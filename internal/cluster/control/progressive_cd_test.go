@@ -28,7 +28,7 @@ func TestProgressiveAppCDOnlyWhenFixed(t *testing.T) {
 			t.Fatal(err)
 		}
 		key := appKey("tenant", scope)
-		entry := apps.entry(key)
+		entry := apps.entries[key]
 		e, _ := apps.Execution("tenant", scope)
 		catalog, _ := f.p.Catalog(f.s)
 		d, err := deployment.NewAcceptedDelivery(e.Blueprint(), entry.Inventory, catalog)
@@ -36,7 +36,7 @@ func TestProgressiveAppCDOnlyWhenFixed(t *testing.T) {
 			t.Fatal(lifetime, "attach", err)
 		}
 		entry.Delivery = &d
-		apps.setEntry(key, entry)
+		apps.entries[key] = entry
 		writes, code := f.p.appsCheckpoint(f.s, apps)
 		if code != state.Applied {
 			t.Fatal(lifetime, code)
@@ -56,7 +56,7 @@ func TestProgressiveAppCDOnlyWhenFixed(t *testing.T) {
 		}
 		f.s = next
 		apps, err = f.p.Apps(f.s)
-		if err != nil || apps.entry(key).Delivery == nil || !apps.fixedProgressive("tenant", scope) {
+		if err != nil || apps.entries[key].Delivery == nil || !apps.fixedProgressive("tenant", scope) {
 			t.Fatal("fixed progressive CD lost", err)
 		}
 		// The CD reads take the scope like the CD actions; other app
@@ -76,7 +76,7 @@ func TestProgressiveAppCDOnlyWhenFixed(t *testing.T) {
 			t.Fatal(err)
 		}
 		ctx.Project, ctx.Deployment = scope, "deploy"
-		got := *apps.entry(key).Delivery
+		got := *apps.entries[key].Delivery
 		replanned, err := got.Replan(got.Revision(), catalog, ctx)
 		if err != nil {
 			t.Fatal("replan progressive", err)

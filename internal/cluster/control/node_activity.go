@@ -98,7 +98,7 @@ func (p Policy) nodeActivity(s state.State, owner [32]byte) (lifecycle.Activity,
 	if err != nil {
 		return activity, err
 	}
-	for _, app := range apps.each() {
+	for _, app := range apps.entries {
 		for _, row := range app.TaskRestarts {
 			if matches(row.Plan.Container.Owner) && (row.Control == nil || !row.Control.Terminal()) {
 				activity.Resources++

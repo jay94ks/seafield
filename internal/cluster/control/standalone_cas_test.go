@@ -74,7 +74,7 @@ func TestStandaloneManagementCASPreservesOriginalAcrossConnectionAndUnrelatedRep
 		t.Run(action, func(t *testing.T) {
 			f, scope := standaloneCoreFixture(t, "temp")
 			apps, _ := f.p.Apps(f.s)
-			entry := apps.entry(appKey("tenant", scope))
+			entry := apps.entries[appKey("tenant", scope)]
 			target := entry.standaloneTarget()
 			root, expected := f.s.Object(AppsKey).Revision, entry.Standalone.Revision
 			q := StandaloneChange{Tenant: "tenant", Name: "debug", Operation: "same-original", Target: &target}
@@ -84,7 +84,7 @@ func TestStandaloneManagementCASPreservesOriginalAcrossConnectionAndUnrelatedRep
 			_, strict := signedStandaloneCAS(t, f, action, "legacy-root", expected, root, legacy, false)
 			standaloneCASConnections(t, f, scope, 12)
 			apps, _ = f.p.Apps(f.s)
-			advanced := apps.entry(appKey("tenant", scope))
+			advanced := apps.entries[appKey("tenant", scope)]
 			if advanced.Standalone.Revision <= expected || advanced.standaloneTarget() != target {
 				t.Fatal("connection observation changed management intent or failed to advance its revision")
 			}
@@ -94,7 +94,7 @@ func TestStandaloneManagementCASPreservesOriginalAcrossConnectionAndUnrelatedRep
 			managedDNSTaskCoreBegin(t, f, "unrelated", "10.80.1.41", "unrelated")
 			result := applyDownCAS(t, f, command, state.Applied)
 			apps, err := f.p.Apps(f.s)
-			entry = apps.entry(appKey("tenant", scope))
+			entry = apps.entries[appKey("tenant", scope)]
 			stored := entry.Down
 			if action == "standalone-pin" {
 				stored = entry.Standalone.LastChange
@@ -121,7 +121,7 @@ func TestStandaloneManagementCASRejectsStaleIntentFutureCoordinatesAndCurrentRev
 		t.Run(mode, func(t *testing.T) {
 			f, scope := standaloneCoreFixture(t, "temp")
 			apps, _ := f.p.Apps(f.s)
-			entry := apps.entry(appKey("tenant", scope))
+			entry := apps.entries[appKey("tenant", scope)]
 			target := entry.standaloneTarget()
 			q := StandaloneChange{Tenant: "tenant", Name: "debug", Operation: "refused-remove", Target: &target}
 			root, expected, want := f.s.Object(AppsKey).Revision, entry.Standalone.Revision, state.ConditionFailed
@@ -195,7 +195,7 @@ func standaloneNativeCASFixture(t *testing.T) (*backupCoreFixture, string, strin
 func uploadStandaloneCASPlan(t *testing.T, f *backupCoreFixture, scope, name, upload string, changeDefinition bool) AppBegin {
 	t.Helper()
 	apps, _ := f.p.Apps(f.s)
-	entry := apps.entry(appKey("tenant", scope))
+	entry := apps.entries[appKey("tenant", scope)]
 	execution, _ := entry.Inventory.Execution()
 	document := execution.Blueprint().OriginalDocument()
 	raw := document.Body
@@ -244,7 +244,7 @@ func TestStandaloneUpCASUsesSameTargetForKeepAndRejectsCompetingDefinition(t *te
 				other = uploadStandaloneCASPlan(t, f, scope, "debug", "definition-first", true)
 			}
 			apps, _ := f.p.Apps(f.s)
-			entry := apps.entry(appKey("tenant", scope))
+			entry := apps.entries[appKey("tenant", scope)]
 			view, _, err := f.p.StandalonePage(f.s, f.session, 11, "tenant", "debug", "")
 			if err != nil || len(view) != 1 || view[0].Target != *q.Target || view[0].Workload.BeginTarget == nil || *view[0].Workload.BeginTarget != *q.Target {
 				t.Fatal("standalone page and existing compose begin consumer disagree", err)
@@ -268,7 +268,7 @@ func TestStandaloneUpCASUsesSameTargetForKeepAndRejectsCompetingDefinition(t *te
 				_, first := signedStandaloneCAS(t, f, "standalone-up", "definition-first", expected, root, other, true)
 				applyDownCAS(t, f, first, state.Applied)
 				apps, _ = f.p.Apps(f.s)
-				entry = apps.entry(appKey("tenant", scope))
+				entry = apps.entries[appKey("tenant", scope)]
 				execution, active := entry.Inventory.Execution()
 				replacement, replacing := execution.Replacement()
 				retirement, retiring := entry.Inventory.Retirement()
@@ -293,7 +293,7 @@ func TestStandaloneUpCASUsesSameTargetForKeepAndRejectsCompetingDefinition(t *te
 			} else {
 				result := applyDownCAS(t, f, command, state.Applied)
 				apps, _ = f.p.Apps(f.s)
-				entry = apps.entry(appKey("tenant", scope))
+				entry = apps.entries[appKey("tenant", scope)]
 				original, _ := json.Marshal(op)
 				retained, _ := json.Marshal(entry.Origin)
 				if !bytes.Equal(original, retained) || entry.standaloneTarget() == *q.Target || applyDownCAS(t, f, command, state.Applied) != result {
@@ -316,7 +316,7 @@ func TestStandaloneUpCreateCASPreservesAbsence(t *testing.T) {
 			// it before ANY Goal dispatch; the actual creation below consumes the
 			// completed upload through the original typed reducer's absence gate.
 			apps, _ := f.p.Apps(f.s)
-			delete(apps.entryMap(), appKey("tenant", scope))
+			delete(apps.entries, appKey("tenant", scope))
 			checkpointStandaloneDNSFixture(t, f, apps)
 			absence := AppCreateTarget(f.p.Cluster, q.Tenant, q.App, q.Deployment)
 			q.Target = &absence
@@ -324,7 +324,7 @@ func TestStandaloneUpCreateCASPreservesAbsence(t *testing.T) {
 			managedDNSTaskCoreBegin(t, f, "unrelated", "10.80.1.41", "unrelated")
 			result := applyDownCAS(t, f, command, state.Applied)
 			apps, err := f.p.Apps(f.s)
-			entry, found := apps.lookup(appKey("tenant", scope))
+			entry, found := apps.entries[appKey("tenant", scope)]
 			if err != nil || !found || entry.Standalone == nil || entry.Standalone.Scope != scope || StandaloneCASAllowed(entry.Origin.Change) != targeted || entry.Origin.RequestID != op.RequestID {
 				t.Fatal("standalone create lost original owner kind/acceptance", err)
 			}
@@ -425,7 +425,7 @@ func TestStandaloneControlCASRejectsForeignManagementNativeAndFutureOrdinals(t *
 			}
 			if mode == "pin-intent" {
 				apps, _ := f.p.Apps(f.s)
-				entry := apps.entry(appKey("tenant", scope))
+				entry := apps.entries[appKey("tenant", scope)]
 				target := entry.standaloneTarget()
 				_, pin := signedStandaloneCAS(t, f, "standalone-pin", "native-competing-pin", expected, root, StandaloneChange{Tenant: "tenant", Name: "debug", Operation: "pin-first", Target: &target}, true)
 				applyDownCAS(t, f, pin, state.Applied)
@@ -494,7 +494,7 @@ func TestStandaloneTargetTracksAcceptedControlsAndNotTheirProgress(t *testing.T)
 		t.Run(kind, func(t *testing.T) {
 			f, scope, _ := standaloneNativeCASFixture(t)
 			apps, _ := f.p.Apps(f.s)
-			entry := apps.entry(appKey("tenant", scope))
+			entry := apps.entries[appKey("tenant", scope)]
 			before := entry.standaloneTarget()
 			_, staleRemove := signedStandaloneCAS(t, f, "standalone-remove", "before-control", entry.Standalone.Revision, f.s.Object(AppsKey).Revision, StandaloneChange{Tenant: "tenant", Name: "debug", Operation: "stale-remove", Target: &before}, true)
 			selection := containerops.Selection{Standalone: "debug"}
@@ -508,7 +508,7 @@ func TestStandaloneTargetTracksAcceptedControlsAndNotTheirProgress(t *testing.T)
 				applyDownCAS(t, f, command, state.Applied)
 			}
 			apps, _ = f.p.Apps(f.s)
-			entry = apps.entry(appKey("tenant", scope))
+			entry = apps.entries[appKey("tenant", scope)]
 			accepted := entry.standaloneTarget()
 			if accepted == before {
 				t.Fatal("accepted native intent did not invalidate earlier management target")

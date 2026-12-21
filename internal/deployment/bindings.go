@@ -5,7 +5,6 @@ package deployment
 import (
 	"bytes"
 	"encoding/json"
-	"github.com/jay94ks/seafield/internal/refusal"
 	"slices"
 	"strconv"
 	"strings"
@@ -84,17 +83,17 @@ func (b Bindings) Reserve(expected uint64, c access.Catalog, trees map[string]se
 	for _, n := range needs {
 		if old, ok := b.live[bindingKey(n)]; ok {
 			if !SameRenewedNeeds(n, old.d.Needs) || old.Check(b, c, trees, a, v, now) != nil {
-				return Reservation{}, inputsCause(refusal.BindingRenewDiffers)
+				return Reservation{}, ErrInputs
 			}
 		} else {
 			if n.Generation <= b.floors[consumerKey(n)] {
-				return Reservation{}, inputsCause(refusal.BindingGenerationUsed)
+				return Reservation{}, ErrInputs
 			}
 			added++
 		}
 	}
 	if len(b.live)+added > maxBindings {
-		return Reservation{}, inputsCause(refusal.BindingLimit)
+		return Reservation{}, ErrInputs
 	}
 	r, e := reserve(b.cluster, c, trees, a, v, needs, now, shares)
 	if e != nil {
@@ -111,13 +110,13 @@ func (b Bindings) Reserve(expected uint64, c access.Catalog, trees map[string]se
 		k := bindingKey(bound.d.Needs)
 		if old, ok := n.live[k]; ok {
 			if !sameRecord(old, bound) {
-				return Reservation{}, inputsCause(refusal.BindingRecordDiffers)
+				return Reservation{}, ErrInputs
 			}
 			continue
 		}
 		base := consumerKey(bound.d.Needs)
 		if _, ok := n.floors[base]; !ok && len(n.floors) >= maxBindings {
-			return Reservation{}, inputsCause(refusal.BindingLimit)
+			return Reservation{}, ErrInputs
 		}
 		n.live[k] = bound
 		n.floors[base] = bound.d.Needs.Generation

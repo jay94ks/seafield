@@ -24,3 +24,21 @@ func (p Policy) NodeDirsRead(s state.State, session access.Session, at int64, no
 	}
 	return p.nodeOwner(s, node)
 }
+
+// SealExportRead authorizes the seal-export call: the session needs
+// ManageCluster at cluster scope, nothing less (the same standing as browsing a
+// node's directories, and nobody below it).
+func (p Policy) SealExportRead(s state.State, session access.Session, at int64) error {
+	p, err := p.Current(s)
+	if err != nil {
+		return err
+	}
+	c, err := p.Catalog(s)
+	if err != nil {
+		return err
+	}
+	if err = c.AuthorizeSession(session, p.Cluster, p.Issuer(session.Issuer), at, "", access.ManageCluster, ""); err != nil {
+		return access.ErrDenied
+	}
+	return nil
+}

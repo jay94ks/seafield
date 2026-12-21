@@ -65,7 +65,7 @@ func standaloneExtendIntent(t *testing.T, f *backupCoreFixture, scope, id string
 	if err != nil {
 		t.Fatal(err)
 	}
-	e := a.entry(appKey("tenant", scope))
+	e := a.entries[appKey("tenant", scope)]
 	q := StandaloneExtendChange{Tenant: "tenant", Name: e.Standalone.Name, Scope: scope, Operation: id, CreatedAt: e.Standalone.CreatedAt, PreviousExpiresAt: e.Standalone.ExpiresAt, TTLSeconds: ttl, Target: e.standaloneTarget()}
 	raw, err := ChangeBytes("standalone-extend", f.session.User, e.Standalone.Revision, q)
 	if err != nil {
@@ -95,7 +95,7 @@ func TestStandaloneExtensionUsesOriginalFSMAndPreservesNativeSources(t *testing.
 	applyRestartCore(t, f, disconnectCommand, state.Applied)
 	standaloneCASNativeObservation(t, f, scope, task, 3004)
 	apps, _ := f.p.Apps(f.s)
-	entry := apps.entry(appKey("tenant", scope))
+	entry := apps.entries[appKey("tenant", scope)]
 	inventory, _ := entry.Inventory.Encode()
 	origin, _ := json.Marshal(entry.Origin)
 	policy := standalonePolicyOrigin(entry)
@@ -106,7 +106,7 @@ func TestStandaloneExtensionUsesOriginalFSMAndPreservesNativeSources(t *testing.
 	before := f.s
 	result := applyDownCAS(t, f, command, state.Applied)
 	apps, err = f.p.Apps(f.s)
-	entry = apps.entry(appKey("tenant", scope))
+	entry = apps.entries[appKey("tenant", scope)]
 	afterInventory, _ := entry.Inventory.Encode()
 	afterOrigin, _ := json.Marshal(entry.Origin)
 	afterSources, _ := json.Marshal(apps.sources)
@@ -177,7 +177,7 @@ func TestStandaloneExtensionRejectsLifecycleScopeAndStaleManagement(t *testing.T
 			// temp coordinate so the actual lifecycle gate must refuse it.
 			if mode == "fixed" {
 				a, _ := f.p.Apps(f.s)
-				e := a.entry(appKey("tenant", scope))
+				e := a.entries[appKey("tenant", scope)]
 				q := StandaloneExtendChange{Tenant: "tenant", Name: "debug", Scope: scope, Operation: "refused-extension", CreatedAt: 2, PreviousExpiresAt: 3602, TTLSeconds: 3600, Target: e.standaloneTarget()}
 				raw, _ := ChangeBytes("standalone-extend", "admin", e.Standalone.Revision, q)
 				var change Change
@@ -306,7 +306,7 @@ func TestStandaloneExtensionUsesCurrentCreatorManagerAndCredentialBoundary(t *te
 			f.apply("extension-membership", "set-membership", 0, access.Membership{Tenant: "tenant", User: "operator", Role: role, Enabled: true}, state.Applied)
 			c, _ := f.p.Catalog(f.s)
 			apps, _ := f.p.Apps(f.s)
-			entry := apps.entry(appKey("tenant", scope))
+			entry := apps.entries[appKey("tenant", scope)]
 			if standaloneActor(c, entry, "operator") != (role == access.Manager) || !standaloneActor(c, entry, "admin") {
 				t.Fatal("extension did not reuse original temp delete ownership gate")
 			}
@@ -332,7 +332,7 @@ func TestStandaloneExtensionKeepsOriginalResultAndProofAfterLaterExtensionAndPin
 	second, secondCommand := standaloneExtendIntent(t, f, scope, "second", 3100, 3600)
 	applyDownCAS(t, f, secondCommand, state.Applied)
 	apps, _ := f.p.Apps(f.s)
-	entry := apps.entry(appKey("tenant", scope))
+	entry := apps.entries[appKey("tenant", scope)]
 	target := entry.standaloneTarget()
 	payload, _ := json.Marshal(StandaloneChange{Tenant: "tenant", Name: "debug", NewName: "kept", Operation: "pin-after-extension", Target: &target})
 	pin := UserOperation{Schema: 1, Session: f.session, At: 3200, Epoch: f.s.ModuleEpoch(), RootRevision: f.s.Object(AppsKey).Revision, RequestID: "pin-after-extension", Change: Change{Schema: 1, Principal: "admin", Action: "standalone-pin", Expected: entry.Standalone.Revision, Payload: payload}}
@@ -343,7 +343,7 @@ func TestStandaloneExtensionKeepsOriginalResultAndProofAfterLaterExtensionAndPin
 	}
 	applyDownCAS(t, f, pinCommand, state.Applied)
 	apps, err = f.p.Apps(f.s)
-	entry = apps.entry(appKey("tenant", scope))
+	entry = apps.entries[appKey("tenant", scope)]
 	if err != nil || entry.Standalone.Lifetime != "fixed" || entry.Standalone.Name != "kept" || entry.Standalone.LastExtension == nil || !sameStandaloneExtensionOperation(*entry.Standalone.LastExtension, second) || !sameStandaloneExtensionOperation(standalonePolicyOrigin(entry), pin) {
 		t.Fatal("pin replaced extension proof or assigned it policy authority", err)
 	}
@@ -379,7 +379,7 @@ func TestStandaloneExtensionSnapshotRejectsForgedProofAndOwnedCopyMutation(t *te
 			if err != nil {
 				t.Fatal(err)
 			}
-			entry := apps.entry(appKey("tenant", scope))
+			entry := apps.entries[appKey("tenant", scope)]
 			m := *entry.Standalone
 			proof := *m.LastExtension
 			var q StandaloneExtendChange
@@ -414,7 +414,7 @@ func TestStandaloneExtensionSnapshotRejectsForgedProofAndOwnedCopyMutation(t *te
 				m.LastExtension = &proof
 			}
 			entry.Standalone = &m
-			apps.setEntry(appKey("tenant", scope), entry)
+			apps.entries[appKey("tenant", scope)] = entry
 			writes, code := f.p.appsCheckpoint(f.s, apps)
 			if code != state.Applied {
 				t.Fatal("construct malformed snapshot input", code)
@@ -429,7 +429,7 @@ func TestStandaloneExtensionSnapshotRejectsForgedProofAndOwnedCopyMutation(t *te
 	if err != nil {
 		t.Fatal(err)
 	}
-	entry := owned.entry(appKey("tenant", scope))
+	entry := owned.entries[appKey("tenant", scope)]
 	entry.Standalone.LastExtension.Signature[0] ^= 1
 	if _, err := f.p.Apps(f.s); err != nil {
 		t.Fatal("owned extension proof contaminated borrowed snapshot", err)
@@ -439,7 +439,7 @@ func TestStandaloneExtensionSnapshotRejectsForgedProofAndOwnedCopyMutation(t *te
 func TestStandaloneExtensionAbsentFieldPreservesLegacyMetadataAndTargetBytes(t *testing.T) {
 	f, scope := standaloneCoreFixture(t, "temp")
 	apps, _ := f.p.Apps(f.s)
-	entry := apps.entry(appKey("tenant", scope))
+	entry := apps.entries[appKey("tenant", scope)]
 	m := *entry.Standalone
 	// This is the exact pre-extension metadata field order and omitempty shape.
 	old := struct {
@@ -497,7 +497,7 @@ func TestStandaloneExtensionTotalLifetimeCapIsEnforcedByFSM(t *testing.T) {
 	accepted, command := standaloneExtendIntent(t, f, scope, "exact-cap", 3002, 83400)
 	applyDownCAS(t, f, command, state.Applied)
 	apps, err := f.p.Apps(f.s)
-	if err != nil || apps.entry(appKey("tenant", scope)).Standalone.ExpiresAt != 86402 {
+	if err != nil || apps.entries[appKey("tenant", scope)].Standalone.ExpiresAt != 86402 {
 		t.Fatal("exact cap was not accepted by original reducer", err)
 	}
 	for _, refusal := range []struct {

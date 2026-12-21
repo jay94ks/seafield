@@ -5,7 +5,6 @@ package deployment
 import (
 	"bytes"
 	"encoding/json"
-	"fmt"
 	"slices"
 
 	"github.com/jay94ks/seafield/internal/cluster/state"
@@ -96,48 +95,6 @@ func (e Execution) surgeTask(i int) bool {
 	stage := e.d.Stages[i]
 	previous := stage.Previous
 	return previous != nil && !previous.Removed && slices.ContainsFunc(r.Plan.Waves[r.Wave].Targets, func(ref ObjectRef) bool { return ref.Key == stage.Key })
-}
-
-// surgeCreated reports whether stage i is an inputs stage the plan creates
-// (no original, no base) for a Task of the current Surge wave: the new
-// generation of that Task reads it, so it runs with the wave and not after
-// it (app-surge-inputs).
-func (e Execution) surgeCreated(i int) bool {
-	r := e.d.Replacement
-	if !e.d.Plan.SurgeInputs || !r.surgeWave() || !r.originalsLive() {
-		return false
-	}
-	stage, step := e.d.Stages[i], e.d.Plan.Steps[i]
-	if step.Kind != "inputs" || stage.Previous != nil || step.BasePresent {
-		return false
-	}
-	for j := range e.d.Stages {
-		if e.surgeTask(j) && slices.ContainsFunc(e.d.Plan.Steps[j].Activation, func(d Dependency) bool { return d.Key == stage.Key }) {
-			return true
-		}
-	}
-	return false
-}
-
-// WavePendingWhy says why a replacement wave does not release stage key yet
-// (the REPLACEMENT_WAVE_PENDING refusal carries no reason): a log line only.
-func (e Execution) WavePendingWhy(key string) string {
-	r := e.d.Replacement
-	i := e.index(key)
-	if r == nil || i < 0 {
-		return ""
-	}
-	step, stage := e.d.Plan.Steps[i], e.d.Stages[i]
-	why := fmt.Sprintf("replacement wave %d of %d is %s (originals live: %v); stage %s (%s) %s", r.Wave+1, len(r.Plan.Waves), r.Phase, r.originalsLive(), key, step.Kind, "is not released by it")
-	switch {
-	case stage.Held():
-		why += ": it is held for the sources of a retiring original"
-	case step.Kind == "inputs" && stage.Previous == nil && !step.BasePresent && r.surgeWave() && r.originalsLive() && !e.d.Plan.SurgeInputs:
-		why += ": the plan creates this inputs stage for a Task of the surge wave and was made without app-surge-inputs, so the wave waits for it until the originals stop (the Task waits for its inputs)"
-	case r.originalsLive() && !step.BasePresent:
-		why += ": it has no original to keep running next to"
-	}
-	return why
 }
 
 // SurgeWindow reports the original generation of a Task while its new

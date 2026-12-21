@@ -192,9 +192,6 @@ type blueprintRecord struct {
 	// ingress step planned from the raised limits, so every replan starts
 	// from them too (CarriedFeatures).
 	IngressDefaults bool `json:",omitempty"`
-	// SurgeInputs: the plan was made with app-surge-inputs, so a surge wave
-	// runs the inputs stage this plan creates (Execution.surgeCreated).
-	SurgeInputs bool `json:",omitempty"`
 	// RefOwnShare: the plan was made with network-ref-own-share and has a
 	// network reference, so every replan compares it the same way.
 	RefOwnShare bool `json:",omitempty"`
@@ -1293,13 +1290,6 @@ func compileOnce(c Compose, policy access.Catalog, ctx PlanningContext, move *Vo
 		}
 	}
 	b.d.ReplaceAll = ctx.Features[FeatureReplaceAll]
-	// Like the others: recorded only when the plan needs it, a created inputs
-	// stage a Task of a plan that has a base (a surge wave can run next to
-	// its originals) lists in its Activation; a plan without one is the same
-	// bytes with or without the feature, whichever path rebuilds it.
-	if ctx.Features[FeatureSurgeInputs] {
-		b.d.SurgeInputs = surgeInputsNeeded(b.d.Steps)
-	}
 	if ctx.Features[FeatureNetworkRefOwnShare] {
 		for _, s := range b.Steps() {
 			if s.Kind == "network-ref" {
@@ -1395,29 +1385,4 @@ func imageCheckError(policy access.Catalog, actor, tenant, node string, err erro
 // meaning (dns: is the resolver).
 func (b Blueprint) sfcResolver() bool {
 	return b.d.InputKind == "app" || b.d.InputKind == ProgressiveInputKind
-}
-
-// surgeInputsNeeded reports whether steps hold an inputs step the plan
-// creates (no base) that a task step of a plan with a base activates.
-func surgeInputsNeeded(steps []Step) bool {
-	based := false
-	for _, s := range steps {
-		if s.BasePresent {
-			based = true
-		}
-	}
-	if !based {
-		return false
-	}
-	for _, s := range steps {
-		if s.Kind != "inputs" || s.BasePresent {
-			continue
-		}
-		for _, t := range steps {
-			if t.Kind == "task" && slices.ContainsFunc(t.Activation, func(d Dependency) bool { return d.Key == s.Key }) {
-				return true
-			}
-		}
-	}
-	return false
 }

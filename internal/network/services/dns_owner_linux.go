@@ -90,20 +90,7 @@ type dnsOwnerDisk struct {
 	Bridges              []dnsBridgeReceipt
 	Roots                []string
 	Process              *dnsProcessIdentity `json:",omitempty"`
-	// Limits records the admission limits under their own version, so a later
-	// 0.2.x can change how they are applied. Nil in journals written before it.
-	Limits *dnsLimits `json:",omitempty"`
 }
-
-// dnsLimits is the recorded admission limits of the owner. The limits are
-// tunables: opening with other values resizes (dnsOwnerLimits); only identity
-// (cluster, owner, boot, roots) must match.
-type dnsLimits struct {
-	Version              uint8
-	MaxViews, MaxQueries int
-}
-
-const dnsLimitsVersion = 1
 
 // DNSOwner owns local socket and query I/O. Settings and DNSManager remain the
 // ONLY lifecycle algorithms and are synced together before admission/release.
@@ -191,18 +178,7 @@ func OpenDNSOwner(path string, options DNSOwnerOptions) (*DNSOwner, error) {
 	options.Roots = slices.Clone(d.protected)
 	_, markerErr := os.Lstat(path + ".owner")
 	fresh := errors.Is(markerErr, os.ErrNotExist)
-	if err = dnsOwnerIdentity(path, options.Cluster, owner); errors.Is(err, errDNSOwnerMarker) {
-		// The files belong to another cluster or owner. They are not trusted and
-		// not needed, but their bridge leases must be returned first.
-		if err = setAsideForeignFiles(path, process, boot, dnsBridgeTeardown{Return: options.Network.ReturnConsumer, Consumers: func(key string) (int, error) {
-			r, err := options.Network.View(key)
-			return len(r.Consumers), err
-		}}); err == nil {
-			fresh = true // journal and marker are gone: this is a first start
-			err = dnsOwnerIdentity(path, options.Cluster, owner)
-		}
-	}
-	if err != nil {
+	if err = dnsOwnerIdentity(path, options.Cluster, owner); err != nil {
 		return nil, err
 	}
 	db, err := storage.Open(path)
@@ -214,19 +190,14 @@ func OpenDNSOwner(path string, options DNSOwnerOptions) (*DNSOwner, error) {
 	raw, err := db.Get("dns-owner")
 	if err == nil {
 		var disk dnsOwnerDisk
-		if json.Unmarshal(raw, &disk) != nil || disk.Schema != 1 || disk.Boot == ([32]byte{}) {
+		if json.Unmarshal(raw, &disk) != nil || disk.Schema != 1 || disk.Cluster != options.Cluster || disk.Owner != owner || disk.Boot == ([32]byte{}) {
 			err = fmt.Errorf("DNS owner journal identity/boot: %w", ErrLease)
-		} else if disk.Cluster != options.Cluster || disk.Owner != owner {
-			err = foreignDNSJournal(disk, process, "cluster-owner", fmt.Errorf("DNS owner journal belongs to another cluster or owner"))
 		} else if o.settings, err = DecodeSettings(disk.Settings); err == nil {
 			o.dns, err = DecodeDNSManager(disk.DNS)
-			if err == nil {
-				err = o.adoptJournalLimits(&disk, owner)
+			if err == nil && (o.settings.cluster != options.Cluster || o.settings.owner != owner || o.settings.boot != disk.Boot || o.settings.maxUsers != options.MaxQueries || o.settings.maxSlots != options.MaxViews || o.dns.cluster != options.Cluster || o.dns.owner != owner || o.dns.maxQueries != options.MaxQueries || o.dns.maxViews != options.MaxViews || !slices.Equal(disk.Roots, options.Roots)) {
+				err = fmt.Errorf("DNS owner journal options differ from the running ones (journal vs now: max queries %d/%d, max views %d/%d, settings users %d slots %d, roots %q/%q, cluster match %v, owner match %v, boot match %v); these options are recorded in the journal and must not change: %w", o.dns.maxQueries, options.MaxQueries, o.dns.maxViews, options.MaxViews, o.settings.maxUsers, o.settings.maxSlots, disk.Roots, options.Roots, o.dns.cluster == options.Cluster, o.dns.owner == owner, o.settings.boot == disk.Boot, ErrLease)
 			}
 			for _, b := range disk.Bridges {
-				if err != nil {
-					break
-				}
 				g, ok := o.settings.groups[b.Group]
 				if b.Boot == ([32]byte{}) && b.Original == nil {
 					b.Boot = disk.Boot // original schema1 receipt, before rebinding
@@ -248,9 +219,6 @@ func OpenDNSOwner(path string, options DNSOwnerOptions) (*DNSOwner, error) {
 	} else if errors.Is(err, storage.ErrMissing) && fresh {
 		err = nil
 	}
-	if foreign := (*dnsForeignJournal)(nil); errors.As(err, &foreign) {
-		err = o.setAsideJournal(path, foreign, m, d, dnsBridgeTeardownFor(options.Network, o.boot, foreign.diskBoot, o.db))
-	}
 	if err == nil {
 		err = o.save(o.settings, o.dns, false)
 	}
@@ -262,323 +230,6 @@ func OpenDNSOwner(path string, options DNSOwnerOptions) (*DNSOwner, error) {
 	return o, nil
 }
 
-// dnsForeignJournal is a journal that belongs to another cluster, owner or root
-// set. It is not trusted, but it is not needed either: the journal is a cache
-// of decided state, so it is set aside and the owner starts fresh and rebuilds
-// from current Raft and live reports. A journal is set aside when it was closed
-// cleanly or when its writer is gone (a crash or power loss leaves every
-// journal unclean); it keeps refusing while the writer process still lives, and
-// when it cannot be read or has a higher version.
-type dnsForeignJournal struct {
-	reason  string
-	cause   error
-	bridges []dnsBridgeReceipt
-	// diskBoot is the boot the journal was written in.
-	diskBoot [32]byte
-}
-
-func (e *dnsForeignJournal) Error() string { return e.cause.Error() }
-func (e *dnsForeignJournal) Unwrap() error { return e.cause }
-
-func foreignDNSJournal(disk dnsOwnerDisk, current dnsProcessIdentity, reason string, cause error) error {
-	if !disk.Stopped {
-		// The DB lock is held while a writer lives and opening it already got
-		// it, so no live writer holds the journal. The recorded process is the
-		// second proof: refuse only while that very process (same PID and start
-		// time, same namespace) is still alive.
-		old := disk.Process
-		if old != nil && old.PID > 0 && old.StartTicks != 0 && old.NamespaceInode != 0 && old.NamespaceDevice == current.NamespaceDevice && old.NamespaceInode == current.NamespaceInode {
-			if err := dnsOriginalProcessEnded(old, current); err != nil {
-				return fmt.Errorf("%w (the journal's writer, process %d started at tick %d, has not exited): %w", cause, old.PID, old.StartTicks, err)
-			}
-		}
-	}
-	return &dnsForeignJournal{reason, errors.Join(cause, ErrLease), disk.Bridges, disk.Boot}
-}
-
-// dnsBridgeTeardown is what returning a journal's bridge leases needs. Return
-// gives one consumer lease back; Consumers counts the consumers the network
-// manager tracks on a bridge (0 when it has no record); Present says whether a
-// receipt's interface still exists; Forget removes a receipt from the journal.
-type dnsBridgeTeardown struct {
-	Return    func(key, consumer string, generation uint64) error
-	Consumers func(key string) (int, error)
-	Present   func(dnsBridgeReceipt) (bool, error)
-	Forget    func(dnsBridgeReceipt) error
-}
-
-// dnsForgetReceipt removes one bridge receipt from the journal row, in its own
-// write, so a retry after a failure only handles what is left.
-func dnsForgetReceipt(db *storage.DB, group uint64) error {
-	raw, err := db.Get("dns-owner")
-	if err != nil {
-		return err
-	}
-	var disk dnsOwnerDisk
-	if err = json.Unmarshal(raw, &disk); err != nil {
-		return err
-	}
-	disk.Bridges = slices.DeleteFunc(disk.Bridges, func(b dnsBridgeReceipt) bool { return b.Group == group })
-	if raw, err = json.Marshal(disk); err != nil {
-		return err
-	}
-	return db.Write(map[string][]byte{"dns-owner": raw})
-}
-
-// returnDNSBridges gives back every bridge consumer lease the journal's
-// receipts hold, in order, and forgets each receipt as it is done. The bridge
-// interface belongs to the network manager, which removes it once its last
-// consumer has returned. A lease the manager does not know (ErrMissing) counts
-// as returned when the manager tracks other consumers on that bridge (it is
-// managed and shared) or when the receipt's interface is really gone; an
-// interface that exists with no consumer at all is an orphan nobody would
-// remove, which refuses. The first failure stops the teardown; what was
-// forgotten stays forgotten.
-func returnDNSBridges(bridges []dnsBridgeReceipt, t dnsBridgeTeardown) error {
-	for _, b := range bridges {
-		err := t.Return(b.Lease.Key, b.Lease.Consumer, b.Lease.Pin.Generation)
-		if errors.Is(err, storage.ErrMissing) {
-			others, cerr := t.Consumers(b.Lease.Key)
-			if cerr != nil && !errors.Is(cerr, storage.ErrMissing) {
-				return fmt.Errorf("bridge %q consumer %q has no lease and the bridge's consumers cannot be read: %w", b.Lease.Key, b.Lease.Consumer, cerr)
-			}
-			if others == 0 {
-				here, perr := t.Present(b)
-				if perr != nil {
-					return fmt.Errorf("bridge %q consumer %q has no lease, the bridge has no consumers and interface %q (namespace %x, index %d) cannot be checked: %w", b.Lease.Key, b.Lease.Consumer, b.Interface, b.Namespace[:8], b.Index, perr)
-				}
-				if here {
-					return fmt.Errorf("interface %q in namespace %x (index %d) still exists, no lease for it and no consumer on bridge %q", b.Interface, b.Namespace[:8], b.Index, b.Lease.Key)
-				}
-			}
-			err = nil
-		}
-		if err != nil {
-			return fmt.Errorf("return bridge %q consumer %q (group %d, interface %q): %w", b.Lease.Key, b.Lease.Consumer, b.Group, b.Interface, err)
-		}
-		if err = t.Forget(b); err != nil {
-			return fmt.Errorf("record the returned bridge %q consumer %q in the journal: %w", b.Lease.Key, b.Lease.Consumer, err)
-		}
-		logsub.Warnf(logsub.DNS, "DNS owner journal of another identity: returned bridge %q consumer %q (group %d, interface %q)", b.Lease.Key, b.Lease.Consumer, b.Group, b.Interface)
-	}
-	return nil
-}
-
-// dnsBridgeTeardownFor is the teardown over the real network manager.
-func dnsBridgeTeardownFor(n *network.Manager, current, journal [32]byte, db *storage.DB) dnsBridgeTeardown {
-	return dnsBridgeTeardown{
-		Return: n.ReturnConsumer,
-		Consumers: func(key string) (int, error) {
-			r, err := n.View(key)
-			return len(r.Consumers), err
-		},
-		Present: dnsInterfaceProbe(current, journal),
-		Forget:  func(b dnsBridgeReceipt) error { return dnsForgetReceipt(db, b.Group) },
-	}
-}
-
-// dnsInterfaceProbe answers whether a receipt's interface still exists. A
-// receipt from before this boot cannot have one (interfaces do not survive a
-// reboot); otherwise the receipt's namespace must be this process's.
-func dnsInterfaceProbe(current, journal [32]byte) func(dnsBridgeReceipt) (bool, error) {
-	return func(b dnsBridgeReceipt) (bool, error) {
-		boot := b.Boot
-		if boot == ([32]byte{}) {
-			boot = journal
-		}
-		if boot != current {
-			return false, nil
-		}
-		return network.InterfacePresent(b.Namespace, b.Interface, b.Index)
-	}
-}
-
-// setAsideJournal first returns the journal's bridge leases, so no interface
-// or lease is orphaned (a failure refuses and leaves the journal as it is),
-// then renames the journal (never deletes it) with the reason and the time,
-// opens a new one and starts from the fresh state.
-func (o *DNSOwner) setAsideJournal(path string, f *dnsForeignJournal, m Settings, d DNSManager, t dnsBridgeTeardown) error {
-	if err := returnDNSBridges(f.bridges, t); err != nil {
-		return fmt.Errorf("DNS owner journal of another identity is kept, its bridges could not be returned: %w: %w", err, ErrLease)
-	}
-	if err := o.db.Close(); err != nil {
-		return errors.Join(err, f)
-	}
-	aside, err := moveDNSJournalAside(path, f.reason, false)
-	if err != nil {
-		return errors.Join(err, f)
-	}
-	db, err := storage.Open(path)
-	if err != nil {
-		return errors.Join(err, f)
-	}
-	o.db, o.settings, o.dns, o.bridges = db, m, d, map[uint64]dnsBridgeReceipt{}
-	logsub.Warnf(logsub.DNS, "DNS owner journal does not match this owner (%s: %v); it was moved to %s and the owner starts fresh from Raft and live reports", f.reason, f.cause, aside)
-	return nil
-}
-
-// moveDNSJournalAside renames the journal (and, when withMarker, its owner
-// marker) to `<path>.aside-<reason>-<unix>[-n]`. It never replaces an earlier
-// aside copy and never deletes.
-func moveDNSJournalAside(path, reason string, withMarker bool) (string, error) {
-	aside := fmt.Sprintf("%s.aside-%s-%d", path, reason, time.Now().Unix())
-	for i := 2; ; i++ {
-		_, e1 := os.Lstat(aside)
-		_, e2 := os.Lstat(aside + ".owner")
-		if errors.Is(e1, os.ErrNotExist) && errors.Is(e2, os.ErrNotExist) {
-			break
-		}
-		aside = fmt.Sprintf("%s.aside-%s-%d-%d", path, reason, time.Now().Unix(), i)
-	}
-	if err := os.Rename(path, aside); err != nil {
-		return "", err
-	}
-	if withMarker {
-		if err := os.Rename(path+".owner", aside+".owner"); err != nil {
-			return "", errors.Join(err, os.Rename(aside, path))
-		}
-	}
-	return aside, nil
-}
-
-// setAsideForeignFiles handles files whose owner marker names another cluster
-// or owner. Opening the DB proves no live writer holds it; an unclean journal
-// is set aside only when its recorded writer is gone. The journal's bridge
-// leases are returned first: a failure refuses and leaves every file as it is.
-func setAsideForeignFiles(path string, current dnsProcessIdentity, boot [32]byte, t dnsBridgeTeardown) error {
-	db, err := storage.Open(path)
-	if err != nil {
-		return err
-	}
-	raw, err := db.Get("dns-owner")
-	if err != nil {
-		_ = db.Close()
-		return fmt.Errorf("DNS owner marker names another owner and its journal is unreadable, kept: %w", errors.Join(err, ErrLease))
-	}
-	var disk dnsOwnerDisk
-	if json.Unmarshal(raw, &disk) != nil || disk.Schema != 1 || disk.Boot == ([32]byte{}) {
-		_ = db.Close()
-		return fmt.Errorf("DNS owner marker names another owner and its journal is unreadable, kept: %w", ErrLease)
-	}
-	cause := fmt.Errorf("DNS owner marker names another cluster or owner than the running one")
-	var f *dnsForeignJournal
-	if e := foreignDNSJournal(disk, current, "owner", cause); !errors.As(e, &f) {
-		_ = db.Close()
-		return e
-	}
-	if t.Present == nil {
-		t.Present = dnsInterfaceProbe(boot, f.diskBoot)
-	}
-	if t.Forget == nil {
-		t.Forget = func(b dnsBridgeReceipt) error { return dnsForgetReceipt(db, b.Group) }
-	}
-	if err = returnDNSBridges(f.bridges, t); err != nil {
-		_ = db.Close()
-		return fmt.Errorf("DNS owner journal of another identity is kept, its bridges could not be returned: %w: %w", err, ErrLease)
-	}
-	if err = db.Close(); err != nil {
-		return err
-	}
-	aside, err := moveDNSJournalAside(path, f.reason, true)
-	if err != nil {
-		return err
-	}
-	logsub.Warnf(logsub.DNS, "DNS owner journal belongs to another cluster or owner; it and its marker were moved to %s and the owner starts fresh from Raft and live reports", aside)
-	return nil
-}
-
-// adoptJournalLimits checks the journal's identity and makes the owner's
-// limits agree with the running options. Identity (cluster, owner, boot,
-// roots) differing is a refusal. Limits differing is not: the decoded state is
-// resized to the running limits and written with the next save. A limit the
-// live state does not fit keeps the recorded value, logged once; the owner
-// then runs with the recorded limits and retries at the next open.
-func (o *DNSOwner) adoptJournalLimits(disk *dnsOwnerDisk, owner [32]byte) error {
-	options := o.options
-	if o.settings.cluster != options.Cluster || o.settings.owner != owner || o.dns.cluster != options.Cluster || o.dns.owner != owner {
-		return foreignDNSJournal(*disk, o.process, "identity", fmt.Errorf("DNS owner journal records another cluster or owner than the running one (cluster match %v, owner match %v)", o.dns.cluster == options.Cluster, o.dns.owner == owner))
-	}
-	if o.settings.boot != disk.Boot {
-		return fmt.Errorf("DNS owner journal settings and journal disagree on the boot: %w", ErrLease)
-	}
-	if disk.Limits != nil && disk.Limits.Version != dnsLimitsVersion {
-		return fmt.Errorf("DNS owner journal limits version %d is not supported (%d): %w", disk.Limits.Version, dnsLimitsVersion, ErrLease)
-	}
-	if o.dns.maxViews != o.settings.maxSlots || o.dns.maxQueries != o.settings.maxUsers || disk.Limits != nil && (disk.Limits.MaxViews != o.dns.maxViews || disk.Limits.MaxQueries != o.dns.maxQueries) {
-		return fmt.Errorf("DNS owner journal records different limits in its settings (slots %d users %d), views (%d/%d) and limits block: %w", o.settings.maxSlots, o.settings.maxUsers, o.dns.maxViews, o.dns.maxQueries, ErrLease)
-	}
-	if o.dns.maxViews != options.MaxViews || o.dns.maxQueries != options.MaxQueries {
-		s, d, err := resizeDNSLimits(o.settings, o.dns, options.MaxViews, options.MaxQueries)
-		if err != nil {
-			logsub.Changed(logsub.DNS, "owner-limits", "DNS owner limits stay at the recorded views %d / queries %d, running options ask views %d / queries %d: %v", o.dns.maxViews, o.dns.maxQueries, options.MaxViews, options.MaxQueries, err)
-			o.options.MaxViews, o.options.MaxQueries = o.dns.maxViews, o.dns.maxQueries
-			o.requests = make(chan struct{}, o.options.MaxQueries)
-			return nil
-		}
-		logsub.ClearChanged(logsub.DNS, "owner-limits")
-		logsub.Infof(logsub.DNS, "DNS owner limits resized from views %d / queries %d to views %d / queries %d", o.dns.maxViews, o.dns.maxQueries, options.MaxViews, options.MaxQueries)
-		o.settings, o.dns = s, d
-	}
-	return o.adoptJournalRoots(disk)
-}
-
-// adoptJournalRoots applies a changed root set in place, keeping every receipt:
-// the new roots are added to the protected zones (recorded ones stay, views
-// were admitted against them) and the journal records the running roots with
-// the next save. Roots the live state cannot take keep the recorded ones, logged
-// once, so the owner never goes dark over them.
-func (o *DNSOwner) adoptJournalRoots(disk *dnsOwnerDisk) error {
-	if slices.Equal(disk.Roots, o.options.Roots) {
-		logsub.ClearChanged(logsub.DNS, "owner-roots")
-		return nil
-	}
-	d, err := o.dns.AddProtected(o.options.Roots)
-	if err == nil {
-		var raw json.RawMessage
-		if raw, err = d.Encode(); err == nil {
-			d, err = DecodeDNSManager(raw)
-		}
-	}
-	if err != nil {
-		logsub.Changed(logsub.DNS, "owner-roots", "DNS owner keeps the recorded roots %q, running options ask %q: %v", disk.Roots, o.options.Roots, err)
-		o.options.Roots = slices.Clone(disk.Roots)
-		return nil
-	}
-	logsub.ClearChanged(logsub.DNS, "owner-roots")
-	logsub.Infof(logsub.DNS, "DNS owner roots changed from %q to %q; receipts and views are kept", disk.Roots, o.options.Roots)
-	o.dns = d
-	return nil
-}
-
-// resizeDNSLimits builds the settings and DNS manager for new limits and
-// proves them with the same encode/decode the journal uses; nothing is kept
-// on failure.
-func resizeDNSLimits(m Settings, d DNSManager, maxViews, maxQueries int) (Settings, DNSManager, error) {
-	s2, err := m.Resize(maxViews, maxQueries)
-	if err != nil {
-		return m, d, fmt.Errorf("settings do not fit: %w", err)
-	}
-	d2, err := d.Resize(maxViews, maxQueries)
-	if err != nil {
-		return m, d, err
-	}
-	rs, err := s2.Encode()
-	if err != nil {
-		return m, d, err
-	}
-	rd, err := d2.Encode()
-	if err != nil {
-		return m, d, err
-	}
-	if s2, err = DecodeSettings(rs); err != nil {
-		return m, d, err
-	}
-	if d2, err = DecodeDNSManager(rd); err != nil {
-		return m, d, err
-	}
-	return s2, d2, nil
-}
-
 func (o *DNSOwner) save(m Settings, d DNSManager, stopped bool) error {
 	s, err := m.Encode()
 	if err != nil {
@@ -588,7 +239,7 @@ func (o *DNSOwner) save(m Settings, d DNSManager, stopped bool) error {
 	if err != nil {
 		return err
 	}
-	disk := dnsOwnerDisk{Schema: 1, Cluster: o.options.Cluster, Owner: m.owner, Boot: o.boot, Stopped: stopped, Settings: s, DNS: raw, Roots: o.options.Roots, Process: &o.process, Limits: &dnsLimits{Version: dnsLimitsVersion, MaxViews: d.maxViews, MaxQueries: d.maxQueries}}
+	disk := dnsOwnerDisk{Schema: 1, Cluster: o.options.Cluster, Owner: m.owner, Boot: o.boot, Stopped: stopped, Settings: s, DNS: raw, Roots: o.options.Roots, Process: &o.process}
 	for _, b := range o.bridges {
 		disk.Bridges = append(disk.Bridges, b)
 	}
@@ -639,9 +290,6 @@ func (o *DNSOwner) proof(step SettingsStep) SettingsProof {
 // A second private durable identity prevents losing the journal from turning
 // an existing Bridge consumer into a fresh owner. Failure leaves the intent;
 // recovery must inspect it, never silently reset the DB.
-// errDNSOwnerMarker: the journal's owner marker names another cluster or owner.
-var errDNSOwnerMarker = errors.New("DNS owner marker names another cluster or owner")
-
 func dnsOwnerIdentity(path string, cluster, owner [32]byte) error {
 	if !filepath.IsAbs(path) {
 		return ErrLease
@@ -661,11 +309,8 @@ func dnsOwnerIdentity(path string, cluster, owner [32]byte) error {
 		}
 		raw := make([]byte, len(want))
 		_, e = f.ReadAt(raw, 0)
-		if e != nil {
+		if e != nil || string(raw) != want {
 			return errors.Join(e, ErrLease)
-		}
-		if string(raw) != want {
-			return fmt.Errorf("%w: %w", errDNSOwnerMarker, ErrLease)
 		}
 		_, e = os.Lstat(path)
 		return e

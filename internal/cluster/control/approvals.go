@@ -396,7 +396,7 @@ func (p Policy) cdApproval(s state.State, c access.Catalog, r ApprovalReader, ap
 	if v.Candidate == nil || v.Status == nil || v.Status.Operation != "AwaitingApproval" {
 		return Approval{}, false
 	}
-	entry, exists := apps.lookup(appKey(row.Tenant, row.App))
+	entry, exists := apps.entries[appKey(row.Tenant, row.App)]
 	if !exists || entry.Delivery == nil {
 		return Approval{}, false
 	}

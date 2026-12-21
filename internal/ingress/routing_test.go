@@ -135,17 +135,17 @@ func TestBackendHealthCapacityAndStaleUpdates(t *testing.T) {
 	}
 }
 
-// A task-bound generation at the floor comes back when nothing holds its ID
-// (its owner restarted under the same Raft task generation); an older one, a
-// draining one and one that is not task-bound never do.
-func TestBalancerTakesTheFloorGenerationBackOnlyWhenTaskBound(t *testing.T) {
+func TestBalancerReintroduceOnlyTheFloorGeneration(t *testing.T) {
 	b, err := NewBalancer(100)
 	if err != nil {
 		t.Fatal(err)
 	}
-	spec := Backend{ID: "a", Generation: 3, Weight: 1, Capacity: 4, TaskBound: true}
+	spec := Backend{ID: "a", Generation: 3, Weight: 1, Capacity: 4}
 	if err = b.Update(spec); err != nil {
 		t.Fatal(err)
+	}
+	if b.Reintroduce("a", 3) {
+		t.Fatal("held backend's floor lowered")
 	}
 	drain := spec
 	drain.Draining = true
@@ -155,35 +155,33 @@ func TestBalancerTakesTheFloorGenerationBackOnlyWhenTaskBound(t *testing.T) {
 	if err = b.Remove("a", 3); err != nil {
 		t.Fatal(err)
 	}
-	plain := spec
-	plain.TaskBound = false
-	if b.Update(plain) == nil {
-		t.Fatal("a generation that is not task-bound came back over its floor")
+	if err = b.Update(spec); err == nil {
+		t.Fatal("removed generation served without Reintroduce")
 	}
-	if b.Update(drain) != nil {
-		t.Fatal("a draining generation at the floor must retire beside, not fail")
+	if b.Reintroduce("a", 2) || b.Reintroduce("a", 4) {
+		t.Fatal("a generation other than the floor's lowered it")
+	}
+	if !b.Reintroduce("a", 3) {
+		t.Fatal("floor generation refused")
+	}
+	if err = b.Update(spec); err != nil {
+		t.Fatalf("same generation back: %v", err)
+	}
+	if err = b.Update(drain); err != nil {
+		t.Fatal(err)
 	}
 	if err = b.Remove("a", 3); err != nil {
 		t.Fatal(err)
 	}
+	b.Reintroduce("a", 3)
 	old := spec
 	old.Generation = 2
-	if b.Update(old) == nil {
+	if err = b.Update(old); err == nil {
 		t.Fatal("an older generation served again")
-	}
-	if err = b.Update(spec); err != nil {
-		t.Fatalf("the same task generation did not come back: %v", err)
-	}
-	// While it is held, nothing else may take the floor generation's place.
-	if err = b.Remove("a", 3); err == nil {
-		// a backend with no requests in flight may be removed; take it again
-		if err = b.Update(spec); err != nil {
-			t.Fatalf("second return: %v", err)
-		}
 	}
 	// A stuck journal: a floor and nothing held.
 	r, err := RestoreBalancer(BalanceJournal{Schema: 1, MaxAge: 100, Floors: map[string]uint64{"a": 3}})
-	if err != nil || r.Update(spec) != nil {
+	if err != nil || !r.Reintroduce("a", 3) || r.Update(spec) != nil {
 		t.Fatalf("stuck floor not recovered: %v", err)
 	}
 }

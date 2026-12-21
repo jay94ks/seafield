@@ -955,3 +955,30 @@ func fromRecord(r catalogRecord) (Catalog, error) {
 	}
 	return c, nil
 }
+
+// Users returns every account as an owned copy, sorted by ID. The export reads
+// the catalog through it.
+func (c Catalog) Users() []User {
+	out := make([]User, 0, len(c.users))
+	for id := range c.users {
+		u, _ := c.User(id)
+		out = append(out, u)
+	}
+	slices.SortFunc(out, func(a, b User) int { return strings.Compare(a.ID, b.ID) })
+	return out
+}
+
+// Memberships returns every tenant membership, sorted by tenant then user.
+func (c Catalog) Memberships() []Membership {
+	out := make([]Membership, 0, len(c.members))
+	for _, m := range c.members {
+		out = append(out, m)
+	}
+	slices.SortFunc(out, func(a, b Membership) int {
+		if d := strings.Compare(a.Tenant, b.Tenant); d != 0 {
+			return d
+		}
+		return strings.Compare(a.User, b.User)
+	})
+	return out
+}

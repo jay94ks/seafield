@@ -27,7 +27,8 @@ func TestFullJournalDropsOnlySettledRecordsOfOlderEpochs(t *testing.T) {
 		}
 	}
 	var notes []string
-	c.JournalNotice = func(l string) { notes = append(notes, l) }
+	JournalNotice = func(l string) { notes = append(notes, l) }
+	defer func() { JournalNotice = nil }()
 	next := journalOperation(t, c, s, "epoch2")
 	next.Epoch = 2
 	next.Signature = ed25519.Sign(c.Self.Private, control.OperationBytes(next))
@@ -145,22 +146,5 @@ func TestFullJournalTakesTheReleasingOperation(t *testing.T) {
 	}
 	if _, err := StageOperation(home, c, journalOperation(t, c, s, "next")); err != nil {
 		t.Fatal("the next operation still has no slot", err)
-	}
-}
-
-// Incident #1943 follow-up: a refused journal operation names the check that
-// refused it, and still matches ErrPrivateState.
-func TestJournalRefusalNamesTheCheck(t *testing.T) {
-	home, c, s, _ := journalFixture(t)
-	op := journalOperation(t, c, s, "same-id")
-	if _, err := StageOperation(home, c, op); err != nil {
-		t.Fatal(err)
-	}
-	other := journalOperation(t, c, s, "same-id")
-	other.RootRevision = 9
-	other.Signature = ed25519.Sign(c.Self.Private, control.OperationBytes(other))
-	_, err := StageOperation(home, c, other)
-	if !errors.Is(err, ErrPrivateState) || !strings.Contains(err.Error(), "request ID already holds a different operation") {
-		t.Fatal("the refusal does not say which check failed", err)
 	}
 }

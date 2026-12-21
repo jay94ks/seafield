@@ -109,7 +109,7 @@ func catalogUserOperation(c Command) bool {
 // domain change committed a moment earlier, an expiry report) must not fail
 // them.
 func certificateUserOperation(c Command) bool {
-	return c.Kind == Module && (c.Key == "control/certificates" || c.Key == "control/cert-records") && strings.HasPrefix(c.Actor, "user/")
+	return c.Kind == Module && c.Key == "control/certificates" && strings.HasPrefix(c.Actor, "user/")
 }
 
 // ingressTreeUserOperation: the same for the ingress tree. A change names
@@ -163,7 +163,6 @@ func applyModuleStage(before, candidate State, index uint64, c Command, validate
 		}
 		if code == NotMet {
 			result.Code, result.Reason = NotMet, refusalReason(writes)
-			result.ReasonCode = refusalCode(before, writes)
 		}
 		return candidate, result, "reduce"
 	}

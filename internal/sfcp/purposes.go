@@ -3,10 +3,8 @@
 package sfcp
 
 import (
-	"context"
 	"slices"
 	"sync"
-	"time"
 
 	"github.com/jay94ks/seafield/internal/buildinfo"
 )
@@ -60,12 +58,6 @@ type purposeSpec struct {
 	// parse deadline; they bind their own plan deadline and idle budget.
 	// On Unix a long-lived exchange also owns its connection.
 	longLived bool
-	// slotWait is how long a stream of this purpose waits for a full slot
-	// before it is refused (ErrBudget). A transfer whose receiver reopens it
-	// at once after a failed attempt arrives while the old attempt's handler
-	// still unwinds (it ends when it notices its stream closed) and holds the
-	// slot for that moment; the new attempt is not an overload.
-	slotWait time.Duration
 	// needs are the features every kind of this purpose requires; a peer
 	// that did not announce them in its handshake is never sent the purpose
 	// and its frames of it are refused (devel/design/sfcp-transit.md 12).
@@ -187,6 +179,7 @@ var purposes = map[Purpose]purposeSpec{
 		KindWorkloadReport: report(),
 		KindEventBatch:     report(),
 		KindAppRenewal:     report(),
+		KindBackendReport:  report(),
 		KindHoldSync:       report(),
 	}, limit: 8, perPeer: 4},
 	Packet: {name: "packet", shape: ShapeDatagram, kinds: map[uint8]kindSpec{
@@ -214,7 +207,7 @@ var purposes = map[Purpose]purposeSpec{
 		KindEnd:     {fields: []int{8, 32, 32}, budget: 128, allow: byMember},
 		KindStored:  {fields: []int{8, 32}, budget: 64, allow: byMember},
 		KindDone:    {fields: []int{8, 32, 32}, budget: 128, allow: byMember},
-	}, limit: 1, longLived: true, slotWait: volumeSlotWait},
+	}, limit: 1, longLived: true},
 	// Response is the metadata. Both sides send End: the puller after its
 	// request, the source after its last chunk.
 	CheckerArtifact: {name: "checker-artifact", shape: ShapeBulk, kinds: map[uint8]kindSpec{
@@ -279,13 +272,6 @@ var purposes = map[Purpose]purposeSpec{
 		KindRequest:  envelope(nodeDirsBudget, byMember),
 		KindResponse: envelope(nodeDirsBudget, byMember),
 	}, limit: 8, perPeer: 4, needs: []buildinfo.Range{buildinfo.From(buildinfo.MemberNodeDirsV1)}},
-	// BackendSync: an owner node sends one of its live ingress backends, or its
-	// whole set, to a gateway and gets an answer per item plus the hash of
-	// what the gateway holds of that owner (kind 1 asks, kind 2 answers).
-	BackendSync: {name: "backend-sync", shape: ShapeUnary, kinds: map[uint8]kindSpec{
-		KindRequest:  envelope(backendSyncBudget, byMember),
-		KindResponse: envelope(backendSyncBudget, byMember),
-	}, limit: 64, perPeer: 8, needs: []buildinfo.Range{buildinfo.From(buildinfo.MemberBackendReportSyncV1)}},
 	// IngressConnect: a placed gateway's ingress asks the node running a task
 	// for one backend connection (kind 1 asks, kind 2 answers; raw bytes
 	// follow an accepted answer on the same stream). Needs the feature so no
@@ -376,7 +362,6 @@ func longLivedPurpose(p Purpose) bool {
 type streamLimits struct {
 	mu      sync.Mutex
 	perPeer map[peerPurpose]int
-	waiting map[Purpose]int // acquireWithin waiters
 }
 type peerPurpose struct {
 	key     Identity
@@ -391,52 +376,6 @@ func newPurposeLimits() map[Purpose]chan struct{} {
 		}
 	}
 	return limits
-}
-
-// volumeSlotWait bounds the wait of a volume transfer for the slot of the
-// attempt it follows.
-const volumeSlotWait = 2 * time.Second
-
-// acquireWithin is acquire that waits, up to the purpose's slotWait, for a slot
-// to free. At most limit waiters per purpose wait at once, so a flood of
-// requests does not pile up goroutines; beyond that, or without slotWait, the
-// answer is false at once.
-func (t *Transport) acquireWithin(ctx context.Context, key Identity, p Purpose) (func(), bool) {
-	wait := purposes[p].slotWait
-	if wait <= 0 {
-		return nil, false
-	}
-	t.streams.mu.Lock()
-	if t.streams.waiting == nil {
-		t.streams.waiting = map[Purpose]int{}
-	}
-	if t.streams.waiting[p] >= max(purposes[p].limit, 1) {
-		t.streams.mu.Unlock()
-		return nil, false
-	}
-	t.streams.waiting[p]++
-	t.streams.mu.Unlock()
-	defer func() {
-		t.streams.mu.Lock()
-		t.streams.waiting[p]--
-		t.streams.mu.Unlock()
-	}()
-	deadline := time.NewTimer(wait)
-	defer deadline.Stop()
-	tick := time.NewTicker(5 * time.Millisecond)
-	defer tick.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return nil, false
-		case <-deadline.C:
-			return nil, false
-		case <-tick.C:
-			if release, ok := t.acquire(key, p); ok {
-				return release, true
-			}
-		}
-	}
 }
 
 // acquire takes one stream of purpose p for key, or reports false when the

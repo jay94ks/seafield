@@ -41,9 +41,6 @@ type OpResult struct {
 	// Reason: why sfcd found a condition not met (ResultNotMet), as it
 	// recorded it; display only.
 	Reason string `json:"reason,omitempty"`
-	// ReasonCode: the closed code of that reason (state-refusal-codes) when
-	// the receipt has one; display only, never decided on.
-	ReasonCode string `json:"reasonCode,omitempty"`
 }
 
 // Op is one original signed UserOperation submitted by a user through the web.

@@ -18,7 +18,6 @@ import (
 	"github.com/jay94ks/seafield/internal/cluster/membership"
 	"github.com/jay94ks/seafield/internal/cluster/state"
 	"github.com/jay94ks/seafield/internal/deployment"
-	"github.com/jay94ks/seafield/internal/refusal"
 	"github.com/jay94ks/seafield/internal/secrets"
 	"github.com/jay94ks/seafield/internal/workload/volumes"
 )
@@ -222,7 +221,7 @@ func (a Apps) GenerationBinding(key string, generation uint64) (deployment.Objec
 // CarryingClaim is the newer same-generation claim of ref's Task whose
 // binding source was never carried to it (carryingClaim).
 func (a Apps) CarryingClaim(tenant, app string, ref deployment.ObjectRef) (deployment.Claim, bool) {
-	return carryingClaim(a.entry(appKey(tenant, app)), ref)
+	return carryingClaim(a.entries[appKey(tenant, app)], ref)
 }
 
 func (a Apps) BindingSource(digest [32]byte) (AppBindingSource, bool) {
@@ -353,11 +352,8 @@ func (a Apps) carryingSource(entry appEntry) bool {
 	return false
 }
 
-// bindingSourceErr is ErrCatalog with the check that failed and its closed
-// refusal code (the text is unchanged).
-func bindingSourceErr(code, why string) error {
-	return coded(code, fmt.Errorf("%w: %s", ErrCatalog, why))
-}
+// bindingSourceErr is ErrCatalog with the check that failed.
+func bindingSourceErr(why string) error { return fmt.Errorf("%w: %s", ErrCatalog, why) }
 
 // Structural ownership checks deliberately do not consult current activation
 // permission: revocation must not make old references or snapshots disappear.
@@ -369,7 +365,7 @@ func bindingSourceErr(code, why string) error {
 func (p Policy) validateAppBindingSources(a Apps, carryInputs bool) error {
 	live := a.bindings.Live()
 	if a.bindings.Cluster() != p.Cluster || len(a.sources) != len(live) {
-		return bindingSourceErr(refusal.BindingsSourcesMismatch, "the bindings do not match the sources")
+		return bindingSourceErr("the bindings do not match the sources")
 	}
 	byDigest := make(map[[32]byte]deployment.Binding, len(live))
 	for _, b := range live {
@@ -379,38 +375,38 @@ func (p Policy) validateAppBindingSources(a Apps, carryInputs bool) error {
 	for i, source := range a.sources {
 		b, ok := byDigest[source.Digest]
 		if !ok || seen[source.Digest] || i > 0 && compareBindingSources(a.sources[i-1], source) >= 0 || source.Plan == ([32]byte{}) || source.Origin.VerifyOriginal(p.Cluster) != nil {
-			return bindingSourceErr(refusal.SourceMalformed, "a source is duplicated, out of order, or has no plan or a bad origin")
+			return bindingSourceErr("a source is duplicated, out of order, or has no plan or a bad origin")
 		}
 		seen[source.Digest] = true
 		n := b.Needs()
 		origin, err := appExecutionOrigin(source.Origin, source.Sync, deployment.AppScope{Cluster: p.Cluster, Tenant: n.Use.Tenant, App: n.Use.App, Deployment: n.Use.Deployment})
 		if err != nil || origin.Operation != source.Operation || source.Origin.Session.User != n.Use.User || source.Origin.Session.Key != n.Use.RequesterKey || source.Sync != nil && source.Sync.Plan != source.Plan || source.Task.Generation != n.Generation || n.Consumer != AppConsumer(source.Task.Key) {
-			return bindingSourceErr(refusal.SourceOriginNeeds, "a source's origin or needs do not match its binding")
+			return bindingSourceErr("a source's origin or needs do not match its binding")
 		}
-		entry, exists := a.lookup(appKey(n.Use.Tenant, n.Use.App))
+		entry, exists := a.entries[appKey(n.Use.Tenant, n.Use.App)]
 		claim, found := bindingClaim(entry, source.Task)
 		carried := false
 		if !found {
 			claim, carried = carryingClaim(entry, source.Task)
 		}
 		if !exists || !found && !carried || claim.Step.Kind != "task" || claim.Step.Owner != n.Use.NodeKey || claim.Step.Node != n.Use.Node {
-			return bindingSourceErr(refusal.TaskClaimMissing, "the task has no claim or one owned by another node")
+			return bindingSourceErr("the task has no claim or one owned by another node")
 		}
 		if !carried && (state.Digest(claim.Command) != source.Command || claim.Command.Actor != origin.Submitter || claim.Command.Epoch != origin.Epoch) {
-			return bindingSourceErr(refusal.TaskClaimCommand, "the task claim's command or origin does not match the source")
+			return bindingSourceErr("the task claim's command or origin does not match the source")
 		}
 		var taskGoal deployment.GoalCommand
 		var taskService deployment.ComposeService
 		if canonical([]byte(claim.Command.Value), &taskGoal) != nil || taskGoal.Kind != "task" || canonical(taskGoal.Config, &taskService) != nil || taskService.CheckVolumeNeeds(n) != nil || taskService.CheckLifecycleNeeds(n) != nil {
-			return bindingSourceErr(refusal.TaskClaimGoal, "the task claim's goal is not a valid task")
+			return bindingSourceErr("the task claim's goal is not a valid task")
 		}
 		instance, instanceErr := deployment.TaskInstanceForKey(n.Use.Tenant, n.Use.App, source.Task.Key, taskService)
 		resourceID, idErr := deployment.ResourceIDFromKey("task", n.Use.Tenant, n.Use.App, source.Task.Key)
 		if instanceErr != nil || idErr != nil || instance.Service != n.Use.Service || instance.Node != n.Use.Node {
-			return bindingSourceErr(refusal.TaskInstance, "the task instance does not match the binding")
+			return bindingSourceErr("the task instance does not match the binding")
 		}
 		if instance.Ordinal == 0 && n.Instance != nil || instance.Ordinal != 0 && (n.Instance == nil || *n.Instance != instance) {
-			return bindingSourceErr(refusal.InstanceOrdinal, "the instance ordinal does not match the binding")
+			return bindingSourceErr("the instance ordinal does not match the binding")
 		}
 		if source.Inputs.Key != "" {
 			input, ok := bindingClaim(entry, source.Inputs)
@@ -422,10 +418,10 @@ func (p Policy) validateAppBindingSources(a Apps, carryInputs bool) error {
 				return d == source.Task || carryInputs && d.Key == source.Task.Key && d.Generation == source.Task.Generation
 			}
 			if !ok || source.Inputs.Key != deployment.ResourceKey("inputs", n.Use.Tenant, n.Use.App, resourceID) || input.Step.Owner != n.Use.NodeKey || canonical([]byte(input.Command.Value), &goal) != nil || !slices.ContainsFunc(goal.Dependencies, follows) {
-				return bindingSourceErr(refusal.InputsClaim, "the inputs claim, owner or dependency does not match the source")
+				return bindingSourceErr("the inputs claim, owner or dependency does not match the source")
 			}
 		} else if source.Inputs != (deployment.ObjectRef{}) || n.HasSources() || len(n.Files) > 0 {
-			return bindingSourceErr(refusal.InputsMissing, "a source without inputs has needs that read them")
+			return bindingSourceErr("a source without inputs has needs that read them")
 		}
 	}
 	return nil
@@ -546,7 +542,7 @@ func (p Policy) reduceAppBinding(s state.State, r AppProgress, a Apps, entry app
 			return p.noteAt(state.Forbidden)
 		}
 		if e.Status() == "Paused" || e.Status() == "Stopping" || e.Status() == "Closed" || e.Status() == "Failed" {
-			return state.Refuse(refusal.AppExecutionNotRunning.Text)
+			return state.Refuse("the app's execution is paused, stopping, closed or failed")
 		}
 		var task deployment.Step
 		for _, step := range e.Steps() {
@@ -556,7 +552,7 @@ func (p Policy) reduceAppBinding(s state.State, r AppProgress, a Apps, entry app
 		}
 		stage, ok := e.Stage(r.Key)
 		if task.Key == "" || !ok || stage.Command == nil || stage.Result == nil || stage.Result.Code != state.Applied {
-			return state.Refuse(refusal.StageNotApplied.Text)
+			return state.Refuse("the stage has no applied command for that key")
 		}
 		o := s.Object(r.Key)
 		if !o.Present || o.Generation != stage.Result.Generation || o.Revision != stage.Result.Revision || o.Value != stage.Command.Value {
@@ -580,7 +576,7 @@ func (p Policy) reduceAppBinding(s state.State, r AppProgress, a Apps, entry app
 			if step.Kind == "inputs" && step.Key == deployment.ResourceKey("inputs", r.Tenant, r.App, service) {
 				input, _ := e.Stage(step.Key)
 				if input.Command == nil || input.Result == nil || input.Result.Code != state.Applied || p.authorizeAppStep(s, c, entry, e, step.Key) != nil {
-					return state.Refuse(refusal.InputsStageNotApplied.Text)
+					return state.Refuse("the inputs stage is not applied or not authorized")
 				}
 				o := s.Object(step.Key)
 				if !o.Present || o.Generation != input.Result.Generation || o.Revision != input.Result.Revision || o.Value != input.Command.Value {
@@ -604,7 +600,7 @@ func (p Policy) reduceAppBinding(s state.State, r AppProgress, a Apps, entry app
 			// The committed text is unchanged (nodes of two builds must commit
 			// the same Reason); the positions and fields go to the node's log
 			// line through note.
-			committed := refusal.BindInputsNeedsDiffer.Text
+			const committed = "the task's binding at this generation has other needs and cannot move to the updated inputs"
 			old := a.sources[held]
 			why := committed + fmt.Sprintf(" (held task %d/%d inputs %d/%d, wanted task %d/%d inputs %d/%d", old.Task.Generation, old.Task.Revision, old.Inputs.Generation, old.Inputs.Revision, source.Task.Generation, source.Task.Revision, source.Inputs.Generation, source.Inputs.Revision)
 			if b, ok := a.binding(old.Digest); ok {
@@ -630,7 +626,7 @@ func (p Policy) reduceAppBinding(s state.State, r AppProgress, a Apps, entry app
 			// until the node settles them. One renewal at a time; the node
 			// asks again once the previous one settled.
 			if len(old.RetiringSocketGrants()) != 0 || n.Lifecycle != nil {
-				return state.Refuse(refusal.SocketGrantPending.Text)
+				return state.Refuse("a socket grant is still retiring or a lifecycle change is pending")
 			}
 			result, err = a.bindings.RenewSocket(a.bindings.Revision(), old, c, vault.Trees, vault.Approvals, int64(r.At))
 			if err != nil {
@@ -656,7 +652,7 @@ func (p Policy) reduceAppBinding(s state.State, r AppProgress, a Apps, entry app
 					}
 				}
 				if global >= g.MaxConsumers || tenant >= q.MaxConsumers {
-					return state.Refuse(refusal.ConsumerLimit.Text)
+					return state.Refuse("the consumer limit is reached")
 				}
 			}
 			shares, err := p.VolumeShares(s)
@@ -665,17 +661,17 @@ func (p Policy) reduceAppBinding(s state.State, r AppProgress, a Apps, entry app
 			}
 			result, err = a.bindings.Reserve(a.bindings.Revision(), c, vault.Trees, vault.Approvals, volumeStates(registry), []deployment.Needs{n}, int64(r.At), shares.mode)
 			if err != nil {
-				return appRefusal(refusal.BindingReserveRefused.Text, err)
+				return appRefusal("the binding cannot be reserved", err)
 			}
 			bound = result.Bindings[0]
 			checkers, err = p.reserveCheckerBinding(s, checkers, bound)
 			if err != nil {
-				return appRefusal(refusal.CheckerBindingRefused.Text, err)
+				return appRefusal("the checker binding cannot be reserved", err)
 			}
 			for _, pin := range bound.Pins() {
 				old := registry.entries[pin.Key]
 				if len(result.Volumes[pin.Key].Consumers()) > len(old.State.Consumers()) && len(result.Volumes[pin.Key].Consumers()) > capacity {
-					return state.Refuse(refusal.VolumeConsumerCapacity.Text)
+					return state.Refuse("a pinned volume is at its consumer capacity")
 				}
 			}
 			if _, exists := a.Binding(source.Task); !exists {
@@ -693,7 +689,7 @@ func (p Policy) reduceAppBinding(s state.State, r AppProgress, a Apps, entry app
 		if !found || bound.Needs().Use.Tenant != r.Tenant || bound.Needs().Use.App != r.App || bound.Needs().Use.NodeKey != r.Reporter || !slices.ContainsFunc(a.sources, func(source AppBindingSource) bool {
 			return source.Digest == r.Release.Digest && source.Task.Key == r.Key
 		}) {
-			return state.Refuse(refusal.NoBindingForTask.Text)
+			return state.Refuse("no binding of that release for the app and task")
 		}
 		result, err = a.bindings.SettleSocket(a.bindings.Revision(), bound, vault.Approvals, r.Release.Proof.Secrets)
 		if err != nil {
@@ -703,13 +699,13 @@ func (p Policy) reduceAppBinding(s state.State, r AppProgress, a Apps, entry app
 		var found bool
 		bound, found = a.binding(r.Release.Digest)
 		if !found || bound.Needs().Use.Tenant != r.Tenant || bound.Needs().Use.App != r.App {
-			return state.Refuse(refusal.NoBindingForApp.Text)
+			return state.Refuse("no binding of that release for the app")
 		}
 		index := slices.IndexFunc(a.sources, func(source AppBindingSource) bool {
 			return source.Digest == r.Release.Digest && source.Task.Key == r.Key
 		})
 		if index < 0 || !p.validBindingClosure(entry, a.sources[index], *r.Observation, r.At, r.Release.Carried) {
-			return state.Refuse(refusal.BindingClosureMismatch.Text)
+			return state.Refuse("the binding closure does not match the task's observation")
 		}
 		result, err = a.bindings.Release(a.bindings.Revision(), bound, vault.Approvals, volumeStates(registry), r.Release.Proof)
 		if err != nil {
@@ -957,7 +953,7 @@ func (p Policy) appBindingPermitFromApps(s state.State, caller [32]byte, request
 		return AppBindingPermit{}, access.ErrDenied
 	}
 	n := b.Needs()
-	entry := a.entry(appKey(n.Use.Tenant, n.Use.App))
+	entry := a.entries[appKey(n.Use.Tenant, n.Use.App)]
 	if retirement, retiring := entry.Inventory.Retirement(); retiring && !retirement.Preserves(request.Task.Key) && (len(retiringPull) == 0 || !retiringPull[0]) {
 		return AppBindingPermit{}, access.ErrDenied
 	}
@@ -1231,7 +1227,7 @@ func (p Policy) AppInputClosure(s state.State, caller [32]byte, request AppBindi
 	}
 	b, ok := a.Binding(request.Task)
 	source, found := a.BindingSource(request.Digest)
-	if !ok || !found || b.Digest() != request.Digest || source.Task != request.Task || !p.ownsResource(s, caller, b.Needs().Use.NodeKey) || request.At < 0 || !p.validBindingClosure(a.entry(appKey(b.Needs().Use.Tenant, b.Needs().Use.App)), source, observation, uint64(request.At), request.Carried) {
+	if !ok || !found || b.Digest() != request.Digest || source.Task != request.Task || !p.ownsResource(s, caller, b.Needs().Use.NodeKey) || request.At < 0 || !p.validBindingClosure(a.entries[appKey(b.Needs().Use.Tenant, b.Needs().Use.App)], source, observation, uint64(request.At), request.Carried) {
 		return AppBindingSource{}, access.ErrDenied
 	}
 	return source, nil

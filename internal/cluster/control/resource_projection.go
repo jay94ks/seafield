@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"maps"
 	"net/netip"
 	"slices"
 	"strconv"
@@ -414,8 +415,8 @@ func hasSource(g deployment.GoalCommand, key string, o state.Object) bool {
 // holds a newer generation (deployment.Inventory.RunningOriginals).
 func runningOriginals(objects map[string]state.Object, apps Apps) map[string]state.Object {
 	out := map[string]state.Object{}
-	for _, k := range slices.Sorted(apps.keys()) {
-		for key, o := range apps.entry(k).Inventory.RunningOriginals() {
+	for _, k := range slices.Sorted(maps.Keys(apps.entries)) {
+		for key, o := range apps.entries[k].Inventory.RunningOriginals() {
 			if now := objects[key]; now.Present && now.Generation > o.Generation {
 				out[key] = o
 			}
@@ -429,9 +430,9 @@ func runningOriginals(objects map[string]state.Object, apps Apps) map[string]sta
 // both generations until the original is gone.
 func supersededReservations(objects map[string]state.Object, apps Apps) []tenancy.Reservation {
 	var out []tenancy.Reservation
-	keys := slices.Sorted(apps.keys())
+	keys := slices.Sorted(maps.Keys(apps.entries))
 	for _, k := range keys {
-		for _, r := range apps.entry(k).Inventory.SupersededReservations() {
+		for _, r := range apps.entries[k].Inventory.SupersededReservations() {
 			task, _, _ := workload.ParkedTask(r.Key)
 			if o := objects[task]; o.Present && o.Generation > r.Generation {
 				out = append(out, r)

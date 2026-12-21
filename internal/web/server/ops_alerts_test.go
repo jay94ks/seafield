@@ -222,21 +222,11 @@ func TestOpsAlertsQuorumOneNodeView(t *testing.T) {
 	if got := notes(t, f, admin, NotifyOpsAlert); len(got) != 0 {
 		t.Fatalf("told with a leader: %v", got)
 	}
-	// A status read that fails is unknown, not unhealthy: nothing opens.
 	clock.Add(1)
 	fake.FailNext("raft-status", sfc.CodeUnavailable)
 	fake.AddEvent(sfc.FixtureEvent{Time: clock.Load(), Scope: "cluster", Node: "node-c", Kind: "quorum-degraded", Target: "node-c"})
 	f.srv.watchOnce(ctx)
-	if got := notes(t, f, admin, NotifyOpsAlert); len(got) != 0 {
-		t.Fatalf("a failed read opened the alert: %v", got)
-	}
-	// The event waited: the next check round reads an unsettled view (the
-	// fixture's voters answered long ago) and opens it.
-	fake.SetClock(func() time.Time { return time.Unix(1795251600+3600, 0) })
-	clock.Add(int64(opsAlertCheckEvery/time.Second) + 1)
-	f.srv.watchOnce(ctx)
-	fake.SetClock(func() time.Time { return time.Unix(1795251600, 0) })
-	if got := notes(t, f, admin, NotifyOpsAlert); len(got) != 1 || got[0] != "합의 불안정: 안정된 리더가 없음 (5분 동안 안정되면 자동으로 해제됩니다)" {
+	if got := notes(t, f, admin, NotifyOpsAlert); len(got) != 1 || got[0] != "합의 불안정: 안정된 리더가 없음" {
 		t.Fatalf("not told: %v", got)
 	}
 	clock.Add(int64(opsAlertQuorumSettled/time.Second) + 1)
@@ -439,30 +429,5 @@ func TestOpsAlertsNodeDownClosesForARemovedNode(t *testing.T) {
 	f.srv.opsAlertCheck(ctx, ws)
 	if a, err := f.store.GetOpsAlert(alertNodeDown + "|node-d"); err != nil || !a.Open() {
 		t.Fatalf("node-d closed: %+v %v", a, err)
-	}
-}
-
-// An event that waited and then finds a settled view is dropped; one older than
-// the quiet time is dropped without a read.
-func TestOpsAlertsPendingQuorumIsDroppedWhenSettledOrOld(t *testing.T) {
-	f, fake, clock := incidentFixture(t)
-	admin := adminID(t, f)
-	makeAutomation(t, f, "sfc-web", "a1b2c3d4-0000-4000-8000-0000000000e7", true, true)
-	fake.SetClock(func() time.Time { return time.Unix(1795251600, 0) })
-	ctx := t.Context()
-	f.srv.watchOnce(ctx)
-	for _, wait := range []int64{int64(opsAlertCheckEvery/time.Second) + 1, int64(opsAlertQuorumQuiet/time.Second) + 1} {
-		clock.Add(1)
-		fake.FailNext("raft-status", sfc.CodeUnavailable)
-		fake.AddEvent(sfc.FixtureEvent{Time: clock.Load(), Scope: "cluster", Node: "node-c", Kind: "quorum-degraded", Target: "node-c"})
-		f.srv.watchOnce(ctx)
-		clock.Add(wait)
-		if wait > int64(opsAlertQuorumQuiet/time.Second) {
-			fake.SetClock(func() time.Time { return time.Unix(1795251600+7200, 0) }) // unhealthy, but too old
-		}
-		f.srv.watchOnce(ctx)
-		if got := notes(t, f, admin, NotifyOpsAlert); len(got) != 0 {
-			t.Fatalf("wait %d: opened: %v", wait, got)
-		}
 	}
 }

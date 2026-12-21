@@ -5,9 +5,6 @@ package enginefake
 import (
 	"bytes"
 	"context"
-	"io"
-	"net"
-	"net/http"
 	"net/netip"
 	"os"
 	"slices"
@@ -243,72 +240,5 @@ func TestHostNamespaces(t *testing.T) {
 	}
 	if _, err = netlink.LinkByName("ef-test0"); err == nil {
 		t.Fatal("bridge left behind")
-	}
-}
-
-// Serve answers from inside the container's own namespace: the host side
-// reaches it over the bridge at the container's address, and it is gone when
-// the container is.
-func TestServeInContainerNamespace(t *testing.T) {
-	if os.Geteuid() != 0 {
-		t.Skip("needs root")
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-	defer cancel()
-	e := start(t)
-	e.UseHost("")
-	if _, err := e.Serve("web", ":8080", nil); err == nil {
-		t.Fatal("served in a container that does not exist")
-	}
-	c, err := engine.Open(ctx, e.Endpoint(), "node-a")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer c.API.Close()
-	api := c.API
-	opts := map[string]string{"com.docker.network.bridge.name": "ef-serve0"}
-	if _, err = api.NetworkCreate(ctx, "app", client.NetworkCreateOptions{Driver: "bridge", Options: opts, IPAM: &network.IPAM{Config: []network.IPAMConfig{{Subnet: netip.MustParsePrefix("10.79.0.0/24")}}}}); err != nil {
-		t.Fatal(err)
-	}
-	e.AddImage(dockerspec.DockerOCIImage{}, "registry.test/web:1")
-	created, err := api.ContainerCreate(ctx, client.ContainerCreateOptions{Name: "web", Config: &container.Config{Image: "registry.test/web:1"}, HostConfig: &container.HostConfig{NetworkMode: "app"}})
-	if err == nil {
-		_, err = api.ContainerStart(ctx, created.ID, client.ContainerStartOptions{})
-	}
-	if err != nil {
-		t.Fatal(err)
-	}
-	stop, err := e.Serve("web", ":8080", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("from the container")) }))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer stop()
-	res, err := http.Get("http://10.79.0.2:8080/")
-	if err != nil {
-		t.Fatal("the container's service is not reachable over the bridge", err)
-	}
-	body, _ := io.ReadAll(res.Body)
-	_ = res.Body.Close()
-	if string(body) != "from the container" {
-		t.Fatal("answer", string(body))
-	}
-	// Not in the test's own namespace: the same port there is free.
-	if l, err := net.Listen("tcp", ":8080"); err != nil {
-		t.Fatal("the service listens in the host namespace", err)
-	} else {
-		_ = l.Close()
-	}
-	if err = e.Exit("web", 0); err != nil {
-		t.Fatal(err)
-	}
-	quick := http.Client{Timeout: time.Second, Transport: &http.Transport{DisableKeepAlives: true}}
-	if _, err = quick.Get("http://10.79.0.2:8080/"); err == nil {
-		t.Fatal("the service outlived the container")
-	}
-	if _, err = api.ContainerRemove(ctx, created.ID, client.ContainerRemoveOptions{}); err == nil {
-		_, err = api.NetworkRemove(ctx, "app", client.NetworkRemoveOptions{})
-	}
-	if err != nil {
-		t.Fatal(err)
 	}
 }

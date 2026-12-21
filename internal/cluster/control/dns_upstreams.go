@@ -430,7 +430,7 @@ func serviceDNSUpstreams(apps Apps, tenant, app, service string) netpolicy.Level
 
 // appDocument is the running app's own document, parsed.
 func appDocument(apps Apps, tenant, app string) (deployment.Compose, bool) {
-	e, ok := apps.lookup(appKey(tenant, app))
+	e, ok := apps.entries[appKey(tenant, app)]
 	if !ok {
 		return deployment.Compose{}, false
 	}
@@ -624,8 +624,8 @@ func (p Policy) DNSDenyImpact(s state.State, tenant, entry string) (DNSDenyImpac
 		v.ByTenant = append(v.ByTenant, impact)
 		byTenant[t.ID] = &v.ByTenant[len(v.ByTenant)-1]
 	}
-	keys := make([]string, 0, a.count())
-	for key := range a.each() {
+	keys := make([]string, 0, len(a.entries))
+	for key := range a.entries {
 		keys = append(keys, key)
 	}
 	slices.Sort(keys)

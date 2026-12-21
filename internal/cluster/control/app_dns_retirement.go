@@ -99,7 +99,7 @@ func bridgeAllocations(a services.Authority, c deployment.Claim) ([]network.Allo
 // shared pool on behalf of an app borrower. It is shared by the reducer and
 // native collector so neither reconstructs a broader cleanup scope.
 func (a Apps) NetworkRetirementAllocations(tenant, app, key string) ([]network.Allocation, error) {
-	entry, exists := a.lookup(appKey(tenant, app))
+	entry, exists := a.entries[appKey(tenant, app)]
 	if !exists {
 		return nil, ErrCatalog
 	}
@@ -245,7 +245,7 @@ func (p Policy) ExplainAddressRetirement(s state.State, r AppProgress) string {
 	if err != nil {
 		return "apps unreadable: " + err.Error()
 	}
-	entry, ok := a.lookup(appKey(r.Tenant, r.App))
+	entry, ok := a.entries[appKey(r.Tenant, r.App)]
 	if !ok {
 		return "app not found"
 	}
@@ -656,7 +656,7 @@ func detachedAddressTask(i deployment.Inventory, a network.Allocation, owner [32
 // DetachedAddressTask is detachedAddressTask for the owner node's native
 // collector, so it proves exactly the Task the reducer will check.
 func (a Apps) DetachedAddressTask(tenant, app string, allocation network.Allocation) (deployment.Claim, bool) {
-	entry, exists := a.lookup(appKey(tenant, app))
+	entry, exists := a.entries[appKey(tenant, app)]
 	raw, err := hex.DecodeString(allocation.Owner)
 	if !exists || err != nil || len(raw) != 32 {
 		return deployment.Claim{}, false

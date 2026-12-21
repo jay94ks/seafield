@@ -41,6 +41,16 @@ CLI는 다음을 확인한다.
 - chunk offset이 이어진다.
 - 받은 바이트 수와 SHA-256이 manifest와 같다.
 
+## 내보내기 모드 (snapshot-export)
+
+0.1.2.44에서 0.2.0으로 옮길 때 쓰는 읽기 전용 호출이다. 같은 purpose 20 스트림을 쓰되 `ClusterBackupRequest.Export`가 참이고 `Operation`이 `"snapshot-export"`다. 둘은 서로를 요구한다(하나만 있으면 거부).
+
+- 기록이 없다. `cluster-backup` user operation도, `control/cluster-backups` 항목도, Raft 쓰기도 없다. 호출 뒤에도 Raft index는 움직이지 않는다.
+- 마스터 키가 없다. 응답의 `Master`는 비어 있고, `Manifest.MasterCheck`는 `SHA-256("sfc-snapshot-export-1\0" || cluster)`로 고정된 파생값이다. CLI는 `(Master == nil) == Export`가 아니면 응답을 버린다.
+- 권한은 `ManageCluster`(클러스터 범위)다. 서버는 chunk를 보내기 전에 세션이 지금도 이 권한을 가지는지와 view가 최신인지 확인한다. 거부 사유는 노드 로그에 따로 남는다.
+- 어느 멤버에서나 받을 수 있다. voter가 아니면 위와 같이 리더로 relay한다.
+- 성공하면 감사 줄이 남는다(사용자, raft index, 바이트 수, digest 앞부분). 값은 남기지 않는다.
+
 ## 마스터 키 봉인
 
 - X25519(1회용 수신 키, voter가 매번 새로 만든 ephemeral 키)로 공유 비밀을 만든다.

@@ -29,7 +29,7 @@ import (
 )
 
 // Kinds in the order they are re-registered (a kind needs the ones before it).
-var Kinds = []string{"nodes", "tenants", "storage", "networks", "domains", "certs", "users", "volumes", "group", "secrets", "registries", "apps"}
+var Kinds = []string{"nodes", "tenants", "storage", "networks", "domains", "certs", "users", "user-credentials", "volumes", "group", "secrets", "registries", "apps"}
 
 // Dropped are the old state's kinds the export declares it does not carry:
 // they are not fixed state of the cluster (the request ledger, feature flags

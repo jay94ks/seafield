@@ -11,7 +11,6 @@ import (
 	"fmt"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/jay94ks/seafield/internal/access"
@@ -21,7 +20,6 @@ import (
 	"github.com/jay94ks/seafield/internal/cluster/state"
 	"github.com/jay94ks/seafield/internal/deployment"
 	"github.com/jay94ks/seafield/internal/identity"
-	"github.com/jay94ks/seafield/internal/logsub"
 	"github.com/jay94ks/seafield/internal/network/services"
 	"github.com/jay94ks/seafield/internal/reconcile"
 	"github.com/jay94ks/seafield/internal/schema"
@@ -621,89 +619,33 @@ func (r *Runtime) appCommand(method, caller string, input []byte, v cluster.View
 	return cmd, nil
 }
 func (r *Runtime) appCall(ctx context.Context, method string, input []byte) (cluster.ManagementReply, error) {
-	// A call to another node's leader is guarded by the breaker; the leader's
-	// own node asks nobody.
-	var key appBreakerKey
-	remote := !r.Engine().IsLeader()
-	if remote {
-		_, id := r.Engine().Leader()
-		key.leader = string(id)
-		if v, err := r.Engine().Read(ctx, false); err == nil {
-			key.term = v.Term
-		}
-	}
-	return r.appBreaker.run(ctx, key, remote, appCallDeadline, method, func(ctx context.Context, step func(stage, leader string)) (cluster.ManagementReply, error) {
-		if r.Engine().IsLeader() {
-			step("read as the leader", "this node")
-			v, err := r.Engine().Read(ctx, true)
-			if err != nil {
-				return cluster.ManagementReply{}, err
-			}
-			reply := cluster.ManagementReply{Schema: 1, Code: "ok", Node: r.installation.record.Root.Self.ID, RaftIndex: v.RaftIndex, AppliedTerm: v.Term, CommandIndex: v.State.Index()}
-			if _, report := cluster.ReportMethod(method); report {
-				cmd, err := r.appCommand(method, r.commandIdentity().Actor(), input, v)
-				if err != nil {
-					return reply, err
-				}
-				step("commit as the leader", "this node")
-				committed, err := r.Engine().Submit(ctx, cmd)
-				if err != nil {
-					return reply, err
-				}
-				reply.Committed = &committed
-				reply.RaftIndex, reply.AppliedTerm, reply.CommandIndex = committed.RaftIndex, committed.Term, committed.Result.Index
-				return reply, nil
-			}
-			step("read module as the leader", "this node")
-			reply.Data, err = r.readModule(ctx, method, r.commandIdentity().Actor(), input, v)
-			return reply, err
-		}
-		_, believed := r.Engine().Leader()
-		step("find the leader's peer", string(believed))
-		peer, err := r.leaderPeer(ctx)
+	if r.Engine().IsLeader() {
+		v, err := r.Engine().Read(ctx, true)
 		if err != nil {
 			return cluster.ManagementReply{}, err
 		}
-		step("call the leader", fmt.Sprintf("%s at %s (node %s)", peer.ID, peer.Endpoint, believed))
-		return cluster.CallManagement(ctx, r.Mesh, r.commandIdentity(), r.controlPolicy.Cluster, peer, cluster.ManagementRequest{Method: method, Latest: true, Input: input})
-	})
-}
-
-// appCallDeadline bounds one appCall. A managed pass makes many of them in a
-// row; one that waits for a leader that never answers must not hold the pass
-// for the life of its context.
-const appCallDeadline = 60 * time.Second
-
-// errAppCallTimeout is an appCall that did not finish in its deadline.
-var errAppCallTimeout = errors.New("app call timed out")
-
-func isAppCallTimeout(err error) bool { return errors.Is(err, errAppCallTimeout) }
-
-// boundedAppCall runs call with a deadline. call reports each stage it reaches
-// and the leader it believes it is talking to; on a timeout the error and one
-// log line (again only when the stage or leader changes) name both, so a call
-// that hangs says where. A caller context that ends first is not a timeout.
-func boundedAppCall(ctx context.Context, deadline time.Duration, method string, call func(ctx context.Context, step func(stage, leader string)) (cluster.ManagementReply, error)) (cluster.ManagementReply, error) {
-	cctx, cancel := context.WithTimeout(ctx, deadline)
-	defer cancel()
-	var mu sync.Mutex
-	stage, leader := "start", "unknown"
-	reply, err := call(cctx, func(s, l string) {
-		mu.Lock()
-		stage, leader = s, l
-		mu.Unlock()
-	})
-	if err != nil && ctx.Err() == nil && cctx.Err() != nil {
-		mu.Lock()
-		s, l := stage, leader
-		mu.Unlock()
-		logsub.Changed(logsub.Engine, "app-call/"+method, "app call %s did not finish in %s: stopped at %q, leader believed to be %s; the pass goes on and retries (%v)", method, deadline, s, l, err)
-		return reply, fmt.Errorf("%w: %s after %s at %q (leader %s): %w", errAppCallTimeout, method, deadline, s, l, err)
+		reply := cluster.ManagementReply{Schema: 1, Code: "ok", Node: r.installation.record.Root.Self.ID, RaftIndex: v.RaftIndex, AppliedTerm: v.Term, CommandIndex: v.State.Index()}
+		if _, report := cluster.ReportMethod(method); report {
+			cmd, err := r.appCommand(method, r.commandIdentity().Actor(), input, v)
+			if err != nil {
+				return reply, err
+			}
+			committed, err := r.Engine().Submit(ctx, cmd)
+			if err != nil {
+				return reply, err
+			}
+			reply.Committed = &committed
+			reply.RaftIndex, reply.AppliedTerm, reply.CommandIndex = committed.RaftIndex, committed.Term, committed.Result.Index
+			return reply, nil
+		}
+		reply.Data, err = r.readModule(ctx, method, r.commandIdentity().Actor(), input, v)
+		return reply, err
 	}
-	if err == nil {
-		logsub.ClearChanged(logsub.Engine, "app-call/"+method)
+	peer, err := r.leaderPeer(ctx)
+	if err != nil {
+		return cluster.ManagementReply{}, err
 	}
-	return reply, err
+	return cluster.CallManagement(ctx, r.Mesh, r.commandIdentity(), r.controlPolicy.Cluster, peer, cluster.ManagementRequest{Method: method, Latest: true, Input: input})
 }
 
 // leaderPeer is the current leader's authenticated member transport peer.
@@ -867,55 +809,49 @@ func (r *Runtime) collectAppResults(ctx context.Context, v cluster.View, apps co
 // retirement and advancement on this node (lab 2026-11-29: a held
 // vt-sfev collect kept the leader from finishing a standalone's removal).
 func (r *Runtime) collectAppResultsHolding(ctx context.Context, v cluster.View, apps control.Apps) (bool, error, error) {
-	// A failing app (a rejected report, an unreadable result, a refused
-	// progress report) is held and the next app goes on; a collect that
-	// committed ends the stage so the pass starts again from the new state.
-	changed, held := holdEachApp("collect", apps.Records(), func(app control.AppView) (string, string) { return app.Tenant, app.App }, func(app control.AppView) (bool, error) {
-		return r.collectApp(ctx, v, apps, app)
-	})
-	return changed, held, ctx.Err()
-}
-
-// collectApp collects the original result of the first step of app that has
-// one waiting; true when it committed the collect report.
-func (r *Runtime) collectApp(ctx context.Context, v cluster.View, apps control.Apps, app control.AppView) (bool, error) {
-	e, ok := apps.Execution(app.Tenant, app.App)
-	if !ok || e.Status() == "Succeeded" || e.Status() == "Closed" {
-		return false, nil
-	}
-	for _, step := range e.Steps() {
-		metadata := step.Kind == "delivery" && step.Owner == ([32]byte{}) && step.Completion == deployment.Committed && r.Engine().IsLeader()
-		if !metadata && step.Owner != r.Identity.Public {
+	var held error
+apps:
+	for _, app := range apps.Records() {
+		e, ok := apps.Execution(app.Tenant, app.App)
+		if !ok || e.Status() == "Succeeded" || e.Status() == "Closed" {
 			continue
 		}
-		stage, _ := e.Stage(step.Key)
-		if stage.Command == nil && !e.ReplacementAllows(step.Key) {
-			continue
-		}
-		if stage.Result != nil || stage.Command == nil || stage.Journal.Pending == nil || stage.Journal.Pending.Phase == reconcile.Prepared {
-			continue
-		}
-		raw, err := state.EncodeCommand(*stage.Command)
-		if err != nil {
-			return false, err
-		}
-		reply, err := r.appCall(ctx, "app-result", raw)
-		if err != nil {
-			return false, err
-		}
-		result, err := schema.Decode[control.AppResult](reply.Data)
-		if err != nil {
-			return false, err
-		}
-		if result.Found && result.Result != nil {
-			r.noteStepResult(v.State, app, step, *stage.Command, *result.Result)
-			if err := r.appProgress(ctx, v, app, "collect", step.Key, nil); err != nil {
-				return false, err
+		for _, step := range e.Steps() {
+			metadata := step.Kind == "delivery" && step.Owner == ([32]byte{}) && step.Completion == deployment.Committed && r.Engine().IsLeader()
+			if !metadata && step.Owner != r.Identity.Public {
+				continue
 			}
-			return true, nil
+			stage, _ := e.Stage(step.Key)
+			if stage.Command == nil && !e.ReplacementAllows(step.Key) {
+				continue
+			}
+			if stage.Result != nil || stage.Command == nil || stage.Journal.Pending == nil || stage.Journal.Pending.Phase == reconcile.Prepared {
+				continue
+			}
+			raw, err := state.EncodeCommand(*stage.Command)
+			if err != nil {
+				return false, held, err
+			}
+			reply, err := r.appCall(ctx, "app-result", raw)
+			if err != nil {
+				return false, held, err
+			}
+			result, err := schema.Decode[control.AppResult](reply.Data)
+			if err != nil {
+				return false, held, err
+			}
+			if result.Found && result.Result != nil {
+				r.noteStepResult(v.State, app, step, *stage.Command, *result.Result)
+				err := r.appProgress(ctx, v, app, "collect", step.Key, nil)
+				if errors.Is(err, reconcile.ErrPending) {
+					held = errors.Join(held, err)
+					continue apps
+				}
+				return true, held, err
+			}
 		}
 	}
-	return false, nil
+	return false, held, nil
 }
 
 // advanceApps never resubmits a Dispatched/Unknown mutation. Only this call's
@@ -1120,50 +1056,48 @@ func (r *Runtime) reconcileManagedOwners(v cluster.View) (dnsVisited bool, err e
 	}
 	r.sweepForeignDevices()
 	current, err := r.Engine().Read(r.ctx, false)
-	if readBarrier("Read", err) != nil {
+	if err != nil {
 		return false, err
 	}
 	apps, err := r.controlPolicy.ReadApps(current.State)
-	if readBarrier("ReadApps", err) != nil {
+	if err != nil {
 		return false, err
 	}
-	// A failing stage below holds its own app (or itself) and is reported at
-	// the end of the pass: the other apps' stages and the managed TUN and
-	// Bridge sources still run (queue item 2; production 2026-12-10).
-	var stageWaits error
-	stageWaits = errors.Join(stageWaits, holdStage("volume-files", r.advanceVolumeFiles(r.ctx, current)))
-	if changed, err := r.advanceStandalonePolicies(r.ctx, current, apps); changed {
+	if err := r.advanceVolumeFiles(r.ctx, current); err != nil {
+		return false, err
+	}
+	if changed, err := r.advanceStandalonePolicies(r.ctx, current, apps); err != nil {
+		return false, err
+	} else if changed {
 		// A connection sample is not completion of the owner pass. Otherwise
 		// enough periodically sampled standalones can starve Task preparation
 		// and retirement forever. Continue from the committed view, not stale CAS.
-		stageWaits = errors.Join(stageWaits, err)
 		current, err = r.Engine().Read(r.ctx, false)
 		if err != nil {
-			return false, errors.Join(err, stageWaits)
+			return false, err
 		}
 		apps, err = r.controlPolicy.ReadApps(current.State)
 		if err != nil {
-			return false, errors.Join(err, stageWaits)
+			return false, err
 		}
-	} else {
-		stageWaits = errors.Join(stageWaits, err)
 	}
-	if changed, err := r.advanceAppTaskEngineRestarts(r.ctx, current, apps); changed {
-		stageWaits = errors.Join(stageWaits, err)
+	if changed, err := r.advanceAppTaskEngineRestarts(r.ctx, current, apps); err != nil {
+		return false, err
+	} else if changed {
 		current, err = r.Engine().Read(r.ctx, false)
 		if err != nil {
-			return false, errors.Join(err, stageWaits)
+			return false, err
 		}
 		apps, err = r.controlPolicy.ReadApps(current.State)
 		if err != nil {
-			return false, errors.Join(err, stageWaits)
+			return false, err
 		}
-	} else {
-		stageWaits = errors.Join(stageWaits, err)
 	}
-	stageWaits = errors.Join(stageWaits, holdStage("task-restarts", r.advanceTaskRestarts(r.ctx, apps)))
+	if err = r.advanceTaskRestarts(r.ctx, apps); err != nil {
+		return false, err
+	}
 	v, err = r.Engine().Read(r.ctx, false)
-	if readBarrier("Read", err) != nil {
+	if err != nil {
 		return false, err
 	}
 	// The projection is borrowed (ReadProjection): this pass only reads it,
@@ -1171,12 +1105,12 @@ func (r *Runtime) reconcileManagedOwners(v cluster.View) (dnsVisited bool, err e
 	// one computation instead of projecting again each (vps1 lab profile
 	// 2026-12-08: projections were 14% of sfcd during an app deploy).
 	borrowed, err := r.controlPolicy.ReadProjection(v.State)
-	if readBarrier("ReadProjection", err) != nil {
+	if err != nil {
 		return false, err
 	}
 	projection := *borrowed
 	apps, err = r.controlPolicy.ReadApps(v.State)
-	if readBarrier("ReadApps", err) != nil {
+	if err != nil {
 		return false, err
 	}
 	refresh := func(floor uint64) error {
@@ -1196,11 +1130,11 @@ func (r *Runtime) reconcileManagedOwners(v cluster.View) (dnsVisited bool, err e
 	var observedFloor uint64
 	changed, held, err := r.collectAppResultsHolding(r.ctx, v, apps)
 	if changed || err != nil {
-		return false, errors.Join(err, held, stageWaits)
+		return false, errors.Join(err, held)
 	}
 	// A held collect is reported once the whole managed pass ran
 	// (reconcileManaged), never as this owner pass's failure.
-	r.ownerWaits = errors.Join(held, stageWaits)
+	r.ownerWaits = held
 	// One app's delivery failure holds only that app; it is reported at the
 	// end of the pass, after the managed TUN/Bridge sources ran.
 	deliveryChanged, heldDelivery, deliveryErr := r.advanceDeliveryController(r.ctx, v, apps)

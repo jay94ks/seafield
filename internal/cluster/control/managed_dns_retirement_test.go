@@ -41,7 +41,7 @@ func TestManagedDNSBorrowerRetirementCoreSelectsOnlyOriginalAppAddresses(t *test
 	if _, err := apps.NetworkRetirementAllocations("tenant", "first", first); err == nil {
 		t.Fatal("a Task was treated as authority over the shared network")
 	}
-	entry := apps.entry(appKey("tenant", "first"))
+	entry := apps.entries[appKey("tenant", "first")]
 	if _, err := f.p.closeAppNetwork(f.s, AppProgress{Tenant: "tenant", App: "first", Key: key, Retire: &AppRetirementProgress{}}, apps, entry); err == nil {
 		t.Fatal("borrower Gone bypassed original address/query/TTL settlement")
 	}

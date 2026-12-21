@@ -59,29 +59,16 @@ func gatewayDiffFixtureOnly(t *testing.T, onlyA bool) (*backupCoreFixture, ed255
 		limit.MaxIngressInstances, limit.MaxIngressListeners, limit.MaxIngressRequests, limit.MaxIngressConnections, limit.IngressBufferBytes = 16, 64, 2048, 16384, 128<<20
 		f.apply("gw-quota-b-"+scope, "set-node-quota", expected, limit, state.Applied)
 	}
-	setNodeGateways(t, f, "node-b", b)
-	catalog, _ := f.p.Catalog(f.s)
-	tenant, _ := catalog.Tenant("tenant")
-	if !onlyA {
-		f.apply("gw-withdraw-b", "set-nodes", tenant.Revision, NodeChangeTo("tenant", tenant.AllowedNodes, []string{"node-a"}), state.Applied)
-	}
-	return f, b
-}
-
-// setNodeGateways gives node name (whose key is key) its signed external and
-// local gateway listeners, the way `sfcli node gateway set` does.
-func setNodeGateways(t *testing.T, f *backupCoreFixture, name string, key ed25519.PrivateKey) {
-	t.Helper()
 	configuration := gatewayPortConfiguration(false)
 	book, err := f.p.IngressManagement(f.s)
 	if err != nil {
 		t.Fatal(err)
 	}
-	previous, _ := book.NodeGateways(name)
-	id := "gateway-" + name
-	evidence := NodeGatewaysEvidence{Cluster: f.p.Cluster, Reporter: [32]byte(key.Public().(ed25519.PublicKey)), Node: name, Request: id, User: "admin", Key: f.session.Key, Epoch: f.s.ModuleEpoch(), Expected: 0, At: 2, Previous: previous.Configuration, Configuration: configuration}
-	evidence.Signature = ed25519.Sign(key, NodeGatewaysEvidenceBytes(evidence))
-	q := NodeGatewaysChange{Node: name, External: &configuration.External, Local: &configuration.Local, Evidence: &evidence}
+	previous, _ := book.NodeGateways("node-b")
+	id := "gateway-b"
+	evidence := NodeGatewaysEvidence{Cluster: f.p.Cluster, Reporter: [32]byte(b.Public().(ed25519.PublicKey)), Node: "node-b", Request: id, User: "admin", Key: f.session.Key, Epoch: f.s.ModuleEpoch(), Expected: 0, At: 2, Previous: previous.Configuration, Configuration: configuration}
+	evidence.Signature = ed25519.Sign(b, NodeGatewaysEvidenceBytes(evidence))
+	q := NodeGatewaysChange{Node: "node-b", External: &configuration.External, Local: &configuration.Local, Evidence: &evidence}
 	raw, err := ChangeBytes("set-node-gateways", "admin", 0, q)
 	if err != nil {
 		t.Fatal(err)
@@ -98,9 +85,15 @@ func setNodeGateways(t *testing.T, f *backupCoreFixture, name string, key ed2551
 	}
 	next, result, err := state.ApplyTransactional(f.s, f.s.Index()+1, command, f.p.ValidateManaged, f.p.Reduce, f.p.AdmitModule, f.p.AdmitAppMutation, f.p.AdmitAppPatch)
 	if err != nil || result.Code != state.Applied {
-		t.Fatal("gateway of "+name, result, err)
+		t.Fatal("gateway of node-b", result, err)
 	}
 	f.s = next
+	catalog, _ := f.p.Catalog(f.s)
+	tenant, _ := catalog.Tenant("tenant")
+	if !onlyA {
+		f.apply("gw-withdraw-b", "set-nodes", tenant.Revision, NodeChangeTo("tenant", tenant.AllowedNodes, []string{"node-a"}), state.Applied)
+	}
+	return f, b
 }
 
 func gatewayDiffDocument(taskNode string) []byte {

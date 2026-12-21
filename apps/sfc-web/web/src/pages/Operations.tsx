@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
 
-import { reasonWithCode } from '../lib/reasonText';
 import { nodeName } from '../lib/nodeNames';
 import { useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
@@ -94,7 +93,7 @@ function DesktopOperations() {
                   [tr('작업 ID'), <code className="break-any">{selected.id}</code>],
                   [tr('요청 ID'), selected.requestId ?? '—'],
                   [tr('결과 코드'), selected.resultCode !== undefined ? `${selected.resultCode} (${ResultCodeName[selected.resultCode] ?? '?'})` : '—'],
-                  ...(selected.resultReason ? [[tr('거절 이유'), <span className="mono">{reasonWithCode(selected.resultReason, selected.resultReasonCode)}</span>] as [string, JSX.Element]] : []),
+                  ...(selected.resultReason ? [[tr('거절 이유'), <span className="mono">{selected.resultReason}</span>] as [string, JSX.Element]] : []),
                   [tr('오류 코드'), selected.errorCode || '—'],
                   [tr('위치'), selected.index ?? '—'],
                   [tr('적용 버전'), selected.revision ?? '—'],
@@ -309,7 +308,7 @@ function MOpDetail({ op, onChange }: { op: OpView; onChange: (o: OpView) => void
           {op.resultReason && (
             <>
               <dt>{tr('거절 이유')}</dt>
-              <dd className="mono">{reasonWithCode(op.resultReason, op.resultReasonCode)}</dd>
+              <dd className="mono">{op.resultReason}</dd>
             </>
           )}
           {op.errorCode && (

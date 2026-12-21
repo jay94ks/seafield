@@ -8,7 +8,6 @@ import (
 	"testing"
 
 	"github.com/jay94ks/seafield/internal/buildinfo"
-	"github.com/jay94ks/seafield/internal/gatetable"
 )
 
 func releaseFeatures(t *testing.T) buildinfo.Features {
@@ -193,32 +192,4 @@ func TestReleaseNeverTouchesAnotherActorsReceipts(t *testing.T) {
 	if _, ok := n.request(requestKey{"user/1", "theirs"}); !ok || n.tombstoneCount("user/1") != 0 || n.tombstoneCount("user/0") != 1 {
 		t.Fatal("a release reached another actor's receipt")
 	}
-}
-
-// Incident #1943 (sfcli journal full at 256): the verdict of a full ledger with
-// and without state-ledger-release, for an entry that names receipts and one
-// that does not.
-func TestGateTableLedgerRelease(t *testing.T) {
-	run := func(release []string) func(*testing.T, bool) string {
-		return func(t *testing.T, gate bool) string {
-			s, reduce, admit := releaseFixture(t)
-			c := releaseCommand(t, "next", release, gate)
-			_, r, err := ApplyAdmitted(s, 301, c, nil, reduce, admit)
-			if err != nil {
-				t.Fatal(err)
-			}
-			switch r.Code {
-			case Applied:
-				return "Applied"
-			case LedgerFull:
-				return "LedgerFull"
-			}
-			return fmt.Sprint(int(r.Code))
-		}
-	}
-	gatetable.Check(t, []gatetable.Case{
-		{Name: "names-settled-receipts", Off: "LedgerFull", On: "Applied", Run: run(ids(0, 32))},
-		gatetable.Same("names-nothing", "LedgerFull", run(nil)),
-		gatetable.Same("names-unknown-ids", "LedgerFull", run([]string{"nope"})),
-	})
 }

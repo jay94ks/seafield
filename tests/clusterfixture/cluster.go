@@ -51,8 +51,6 @@ type Node struct {
 	// Runtime is then nil.
 	child *exec.Cmd
 	stdin io.Closer
-	// log is what a child node wrote to stderr, kept across Restart.
-	log childLog
 	// without are the features a child node's build leaves out (Without):
 	// it stands in for an older build of the same major.
 	without []string
@@ -67,33 +65,6 @@ func Without(id string, features ...string) Option {
 		if n.ID == id {
 			n.without = features
 		}
-	}
-}
-
-// Ingress turns node id's ingress module on, so it can be a gateway (its
-// listeners open once a route or app asks for them). body is the module's
-// YAML after "enabled: true".
-func Ingress(id, body string) Option {
-	return func(n *Node) {
-		if n.ID == id {
-			enginefake.EnableIngress(&n.Config, body)
-		}
-	}
-}
-
-// Gateway turns node id's ingress module on with an external gateway that
-// listens for plain HTTP on the node's own address, port 80 (the tree's default port group), so a test can
-// reach an app's ingress line from outside. Use it with the line's node: id.
-func Gateway(id string) Option {
-	return func(n *Node) {
-		if n.ID != id {
-			return
-		}
-		host, _, err := net.SplitHostPort(n.Config.Node.Listen)
-		if err != nil {
-			panic(err)
-		}
-		enginefake.EnableIngress(&n.Config, "gateways:\n  external:\n    enabled: true\n    addresses: ["+host+"]\n    ports: [80]\n    listeners:\n      - id: http\n        address: "+host+":80\n")
 	}
 }
 

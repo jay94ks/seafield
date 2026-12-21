@@ -25,7 +25,7 @@ func (p Policy) reduceCDApprover(s state.State, a Apps, op UserOperation) (map[s
 		return nil, state.Invalid
 	}
 	key := appKey(q.Tenant, q.App)
-	entry, ok := a.lookup(key)
+	entry, ok := a.entries[key]
 	if !ok || entry.Delivery == nil || entry.Down != nil {
 		return nil, state.ConditionFailed
 	}
@@ -38,6 +38,6 @@ func (p Policy) reduceCDApprover(s state.State, a Apps, op UserOperation) (map[s
 		return nil, state.ConditionFailed
 	}
 	entry.Delivery = &d
-	a.setEntry(key, entry)
+	a.entries[key] = entry
 	return p.appsCheckpoint(s, a, uint64(op.At))
 }

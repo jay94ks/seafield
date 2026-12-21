@@ -33,7 +33,7 @@ func TestKeptTaskServingUsesCurrentSignedOperationWithoutRewritingClaim(t *testi
 		managedDNSTaskCoreSubmit(t, f, app, deployment.ResourceKey("task", "tenant", app, id), true, state.Applied)
 	}
 	apps, _ := f.p.Apps(f.s)
-	entry := apps.entry(appKey("tenant", app))
+	entry := apps.entries[appKey("tenant", app)]
 	execution, _ := entry.Inventory.Execution()
 	execution, err := execution.Finish(execution.Revision(), 10)
 	if err != nil {
@@ -89,7 +89,7 @@ func TestKeptTaskServingUsesCurrentSignedOperationWithoutRewritingClaim(t *testi
 	if err != nil {
 		t.Fatal(err)
 	}
-	apps.setEntry(appKey("tenant", app), entry)
+	apps.entries[appKey("tenant", app)] = entry
 	beforeRaw, _ := json.Marshal(before)
 	afterRaw, _ := json.Marshal(entry.Inventory.Claims())
 	if !bytes.Equal(beforeRaw, afterRaw) {

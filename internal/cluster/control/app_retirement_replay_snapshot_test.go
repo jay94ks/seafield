@@ -113,7 +113,7 @@ func TestClosedOriginalRetirementReplayReachesQuiescenceWithoutExtendingMove(t *
 	if err != nil {
 		t.Fatal(err)
 	}
-	entry := apps.entry(appKey("tenant", "app"))
+	entry := apps.entries[appKey("tenant", "app")]
 	retirement, found := entry.Inventory.Retirement()
 	if !found {
 		t.Fatal("original retirement absent")
@@ -136,7 +136,7 @@ func TestClosedOriginalRetirementReplayReachesQuiescenceWithoutExtendingMove(t *
 		if err != nil {
 			t.Fatal(err)
 		}
-		entry := apps.entry(appKey("tenant", "app"))
+		entry := apps.entries[appKey("tenant", "app")]
 		ret, _ := entry.Inventory.Retirement()
 		r := AppProgress{Tenant: "tenant", App: "app", Operation: ret.ID, Key: key, Action: action, At: uint64(at), Retire: &AppRetirementProgress{Phase: "delete"}}
 		if action == "retire-finish" {

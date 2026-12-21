@@ -106,7 +106,7 @@ type AppTaskWork struct {
 // down, not retiring, not syncing.
 func (a Apps) AppTaskWork(owner [32]byte) []AppTaskWork {
 	var out []AppTaskWork
-	for _, e := range a.each() {
+	for _, e := range a.entries {
 		if e.Standalone != nil || e.Down != nil || e.PendingSync != nil {
 			continue
 		}
@@ -159,7 +159,7 @@ func (p Policy) reduceAppTaskPolicy(s state.State, cmd state.Command) (map[strin
 		return nil, state.Invalid
 	}
 	key := appKey(q.Tenant, q.App)
-	e, ok := a.lookup(key)
+	e, ok := a.entries[key]
 	if !ok || e.Standalone != nil || q.Registration != appRegistrationDigest(e.Origin) || q.At < e.Origin.At {
 		return nil, state.TaskNotDesiredRunning
 	}
@@ -211,7 +211,7 @@ func (p Policy) reduceAppTaskPolicy(s state.State, cmd state.Command) (map[strin
 		return nil, state.Invalid
 	}
 	e.TaskRestarts = append(slices.Clone(e.TaskRestarts), row)
-	a.setEntry(key, e)
+	a.entries[key] = e
 	return p.appsCheckpoint(s, a, uint64(q.At))
 }
 

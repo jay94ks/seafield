@@ -46,7 +46,7 @@ func TestReplanCarriesTheAcceptedPlansDomainPermit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	entry, ok := a.lookup(appKey("tenant", app))
+	entry, ok := a.entries[appKey("tenant", app)]
 	if !ok {
 		t.Fatal("no app entry")
 	}
@@ -77,7 +77,7 @@ func TestCommandFeaturesStampMemoryBudget(t *testing.T) {
 	const app = "source-app"
 	managedDNSTaskCoreSubmit(t, f, app, deployment.ResourceKey("network-ref", "tenant", app, "lan/node-a"), true, state.Applied)
 	a, _ := f.p.Apps(f.s)
-	entry := a.entry(appKey("tenant", app))
+	entry := a.entries[appKey("tenant", app)]
 	ctx := deployment.PlanningContext{Features: map[string]bool{deployment.FeatureMemoryBudget: true}}
 	carryDomainPermit(&ctx, entry)
 	if ctx.Features[deployment.FeatureMemoryBudget] {

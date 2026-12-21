@@ -170,7 +170,7 @@ func appView(entry appEntry, scope deployment.AppScope) AppView {
 	return v
 }
 func (a Apps) Inventory(tenant, app string) (deployment.Inventory, bool) {
-	entry, ok := a.lookup(appKey(tenant, app))
+	entry, ok := a.entries[appKey(tenant, app)]
 	if !ok {
 		return deployment.Inventory{}, false
 	}
@@ -181,7 +181,7 @@ func (a Apps) Inventory(tenant, app string) (deployment.Inventory, bool) {
 	return i, err == nil
 }
 func (a Apps) Claim(tenant, app string, ref deployment.ObjectRef) (deployment.Claim, bool) {
-	return bindingClaim(a.entry(appKey(tenant, app)), ref)
+	return bindingClaim(a.entries[appKey(tenant, app)], ref)
 }
 func (p Policy) authorizeAppRemoval(s state.State, entry appEntry) error {
 	retirement, retiring := entry.Inventory.Retirement()
@@ -228,7 +228,6 @@ func (p Policy) reduceAppRetirement(s state.State, r AppProgress, a Apps, entry 
 		return p.noteAt(state.Invalid)
 	}
 	if r.Action == "retire-send" && p.authorizeAppRemoval(s, entry) != nil {
-		p.note("retire-send of " + r.Key + ": the retirement's actor may not remove it")
 		return p.noteAt(state.Forbidden)
 	}
 	i := entry.Inventory
@@ -239,9 +238,6 @@ func (p Policy) reduceAppRetirement(s state.State, r AppProgress, a Apps, entry 
 	case "retire-addresses":
 		return p.retireAppAddresses(s, r, a, entry)
 	case "retire-send":
-		if why := i.RetireBlocker(r.Key); why != "" {
-			p.note("retire-send of " + r.Key + " waits: " + why)
-		}
 		if m, found := i.Removal(r.Key, r.Retire.Phase); found && m.Journal.Pending != nil && m.Journal.Pending.Phase == reconcile.RecoveryRequired {
 			if _, committed := s.LookupResult(m.Command); committed {
 				return state.Refuse("the removal's command already has a result")
@@ -391,7 +387,7 @@ func (p Policy) reduceAppRetirement(s state.State, r AppProgress, a Apps, entry 
 		return appRefusal("the retirement refused the report", err)
 	}
 	entry.Inventory = i
-	a.setEntry(appKey(r.Tenant, r.App), entry)
+	a.entries[appKey(r.Tenant, r.App)] = entry
 	writes, code := p.appsCheckpoint(s, a, r.At)
 	if code != state.Applied || len(extra) == 0 {
 		return writes, code
@@ -511,7 +507,7 @@ func preserveRetirementBinding(s state.State, a Apps, entry appEntry, retirement
 	return true
 }
 func (p Policy) admitAppRemoval(s state.State, a Apps, cmd state.Command) bool {
-	for _, entry := range a.each() {
+	for _, entry := range a.entries {
 		r, ok := entry.Inventory.Retirement()
 		if !ok || !strings.HasPrefix(cmd.Actor, "user/") && !validStandaloneCleanup(entry) || p.authorizeAppRemoval(s, entry) != nil {
 			continue

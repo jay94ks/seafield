@@ -747,3 +747,35 @@ var volumesBook = Book{
 func (p Policy) admitVolumesReport(s state.State, cmd state.Command) error {
 	return admitReport(volumesReports, p, s, cmd)
 }
+
+// RegisteredVolume is one registered volume as the export reads it: public
+// facts only. Busy says a move, backup or restore of the volume is pending.
+type RegisteredVolume struct {
+	State         volumes.State
+	Native        volumes.NativeReady
+	CapacityBytes uint64
+	Busy          bool
+}
+
+// Registered lists every registered volume, sorted by key. It returns no
+// grant, signature material is left as the checkpoint holds it, and a deleted
+// volume is included so the reader can skip it.
+func (v Volumes) Registered() []RegisteredVolume {
+	keys := make([]string, 0, len(v.entries))
+	for k := range v.entries {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	out := make([]RegisteredVolume, 0, len(keys))
+	for _, k := range keys {
+		e := v.entries[k]
+		busy := v.movingVolume(k) || v.backupHolds(k)
+		for _, r := range v.restores {
+			if volumeKey(r.Binding.Target.Scope) == k && restorePending(r.Phase) {
+				busy = true
+			}
+		}
+		out = append(out, RegisteredVolume{State: e.State, Native: e.Native, CapacityBytes: e.CapacityBytes, Busy: busy})
+	}
+	return out
+}

@@ -117,11 +117,10 @@ func (r *Runtime) openAppDNS() error {
 	return err
 }
 
-// The DNS owner journal records these limits. They are tunables: opening with
-// other values resizes the journal in the same open, and a lower value that the
-// live state does not fit keeps the recorded one (logged once). Only identity
-// (cluster, owner, roots) refuses. Work in flight is bounded by the policy
-// resolve slots instead (dns_policy_cache.go).
+// The DNS owner journal on disk records these limits: opening it with other
+// values fails with ErrLease, so a node that ran with one value cannot start
+// with another (0.1.2.5 exited at start when MaxQueries went 4096 to 512). Work
+// in flight is bounded by the policy resolve slots instead (dns_policy_cache.go).
 const (
 	dnsOwnerMaxViews       = 1024
 	dnsOwnerMaxQueries     = 4096

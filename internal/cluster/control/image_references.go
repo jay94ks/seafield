@@ -132,7 +132,7 @@ func (p Policy) ImageReferences(s state.State, tenant, node string) ([]ImageRefe
 	if err != nil {
 		return nil, err
 	}
-	for _, entry := range apps.each() {
+	for _, entry := range apps.entries {
 		scope := entry.Inventory.Scope()
 		if tenant != "" && scope.Tenant != tenant {
 			continue

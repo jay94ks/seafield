@@ -189,7 +189,7 @@ func TestClosedTargetAppsStructuralReuseRejectsChangedVolume(t *testing.T) {
 	if err != nil {
 		t.Fatal("original target Apps", err)
 	}
-	entry := apps.entry(appKey("tenant", "app"))
+	entry := apps.entries[appKey("tenant", "app")]
 	active, ok := entry.Inventory.Active()
 	if !ok || active.ID != "e8-cold-move-after-replay" {
 		t.Fatal("original target operation changed")

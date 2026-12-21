@@ -38,7 +38,7 @@ func (p Policy) AppDeliverySyncWork(s state.State, caller [32]byte, q AppDeliver
 	if err != nil {
 		return out, err
 	}
-	entry, exists := a.lookup(appKey(q.Tenant, q.App))
+	entry, exists := a.entries[appKey(q.Tenant, q.App)]
 	if !exists || entry.Delivery == nil {
 		return out, ErrCatalog
 	}

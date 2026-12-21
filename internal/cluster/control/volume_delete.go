@@ -107,7 +107,7 @@ func (p Policy) closedAppVolume(s state.State, entry registeredVolume) bool {
 		return true
 	}
 	apps, err := p.Apps(s)
-	app, ok := apps.lookup(appKey(scope.Tenant, scope.App))
+	app, ok := apps.entries[appKey(scope.Tenant, scope.App)]
 	if err != nil || !ok {
 		return false
 	}

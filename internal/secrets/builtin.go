@@ -217,3 +217,19 @@ func (t Tree) AddBuiltinHolder(kind WriteKind, object string, revision uint64, d
 	n.builtin[key] = h
 	return n, nil
 }
+
+// SealTarget is the published builtin value of the secret id: the object and
+// the holding of the value revision it currently references. The holding's
+// Revision (the reference revision, which every publish of a new value raises)
+// is what the seal-export call reports with the box, so the exporter can tell
+// that a secret changed between its snapshot and the seal. A
+// secret of another profile, one that is not active, or one with no published
+// holding has no target.
+func (t Tree) SealTarget(id string) (Object, BuiltinHolding, bool) {
+	o, ok := t.Object(id)
+	if !ok || o.Kind != Secret || o.Status != Active || o.Reference.Profile != BuiltinProfile || o.Reference.Revision == 0 {
+		return Object{}, BuiltinHolding{}, false
+	}
+	h, ok := t.BuiltinHolding(ValueWrite, o.Reference.Object, o.Reference.Revision)
+	return o, h, ok
+}

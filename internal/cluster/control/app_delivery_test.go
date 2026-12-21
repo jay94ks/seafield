@@ -43,7 +43,7 @@ func deliveryControlFixture(t *testing.T) *backupCoreFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	entry := a.entry(appKey("tenant", "source-app"))
+	entry := a.entries[appKey("tenant", "source-app")]
 	e, _ := entry.Inventory.Execution()
 	c, _ := f.p.Catalog(f.s)
 	d, err := deployment.NewAcceptedDelivery(e.Blueprint(), entry.Inventory, c)
@@ -51,7 +51,7 @@ func deliveryControlFixture(t *testing.T) *backupCoreFixture {
 		t.Fatal(err)
 	}
 	entry.Delivery = &d
-	a.setEntry(appKey("tenant", "source-app"), entry)
+	a.entries[appKey("tenant", "source-app")] = entry
 	writes, code := f.p.appsCheckpoint(f.s, a)
 	if code != state.Applied {
 		t.Fatal(code)
@@ -91,7 +91,7 @@ func deliveryControlProgress(t *testing.T, f *backupCoreFixture, r AppDeliveryPr
 func TestDeliverySourceOriginalTicketUploadAndErrorPreserveInventory(t *testing.T) {
 	f := deliveryControlFixture(t)
 	a, _ := f.p.Apps(f.s)
-	original, _ := a.entry(appKey("tenant", "source-app")).Inventory.Encode()
+	original, _ := a.entries[appKey("tenant", "source-app")].Inventory.Encode()
 	deliveryControlProgress(t, f, AppDeliveryProgress{Action: "fetch"}, state.Applied)
 	a, _ = f.p.Apps(f.s)
 	d, _ := a.Delivery("tenant", "source-app")
@@ -114,7 +114,7 @@ func TestDeliverySourceOriginalTicketUploadAndErrorPreserveInventory(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	entry := a.entry(appKey("tenant", "source-app"))
+	entry := a.entries[appKey("tenant", "source-app")]
 	after, _ := entry.Inventory.Encode()
 	if !bytes.Equal(original, after) || entry.DeliveryInput != nil || len(a.uploads) != 0 {
 		t.Fatal("source failure changed original app or retained a dead read-only upload")
@@ -137,7 +137,7 @@ func TestDeliverySourceOriginalTicketUploadAndErrorPreserveInventory(t *testing.
 func TestDeliverySourceCandidatePublicationRetainsOriginalAcceptedRun(t *testing.T) {
 	f := deliveryControlFixture(t)
 	a, _ := f.p.Apps(f.s)
-	entry := a.entry(appKey("tenant", "source-app"))
+	entry := a.entries[appKey("tenant", "source-app")]
 	original, _ := entry.Inventory.Encode()
 	e, _ := entry.Inventory.Execution()
 	// Get canonical current app input from the frozen public Blueprint.
@@ -166,7 +166,7 @@ func TestDeliverySourceCandidatePublicationRetainsOriginalAcceptedRun(t *testing
 	if err != nil {
 		t.Fatal(err)
 	}
-	entry = a.entry(appKey("tenant", "source-app"))
+	entry = a.entries[appKey("tenant", "source-app")]
 	after, _ := entry.Inventory.Encode()
 	if !bytes.Equal(original, after) {
 		t.Fatal("source publication started/replaced an app operation")

@@ -6,7 +6,6 @@ import (
 	"context"
 	"net/netip"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -267,26 +266,5 @@ func TestBackendGrantViaGrantGoalNeedsNoPlacementButTheOwnerKey(t *testing.T) {
 	p.Goals["ingress/hsim/web"] = g
 	if _, ok := buildGrantTable(nil, keys, p, self, grantNow).allows("vps-1", vpsKey, q, grantNow); ok {
 		t.Fatal("a goal that is not ViaGrant was allowed with no Placement")
-	}
-}
-
-// Every refusal names its reason, so the log can say why a gateway got 503.
-func TestBackendGrantRefusalsNameTheirReason(t *testing.T) {
-	self, other := [32]byte{1}, [32]byte{2}
-	placed := grantPlacement(grantTree(t, []tree.Place{{Node: "vps-1"}}))
-	table := buildGrantTable(placed, keys, grantProjection(self, other, false), self, grantNow)
-	q := grantRequest{Schema: 1, Key: "ingress/hsim/web", Service: "web", Task: "web-1", Generation: 7}
-	if _, why := table.decide("vps-1", vpsKey, q, grantNow); why != "" {
-		t.Fatalf("placed gateway refused: %s", why)
-	}
-	for want, call := range map[string]func() string{
-		"older than":                   func() string { _, w := table.decide("vps-1", vpsKey, q, grantNow.Add(time.Hour)); return w },
-		"not a live backend":           func() string { c := q; c.Generation = 1; _, w := table.decide("vps-1", vpsKey, c, grantNow); return w },
-		"not placed":                   func() string { _, w := table.decide("jay3", vpsKey, q, grantNow); return w },
-		"not the node's committed key": func() string { _, w := table.decide("vps-1", sfcp.Identity{8}, q, grantNow); return w },
-	} {
-		if got := call(); !strings.Contains(got, want) {
-			t.Fatalf("reason %q does not say %q", got, want)
-		}
 	}
 }

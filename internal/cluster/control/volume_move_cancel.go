@@ -35,7 +35,7 @@ func (p Policy) moveAppSuperseded(s state.State, j VolumeMove) bool {
 	if err != nil {
 		return false
 	}
-	e, ok := a.lookup(appKey(j.Binding.Scope.Tenant, j.Binding.Scope.App))
+	e, ok := a.entries[appKey(j.Binding.Scope.Tenant, j.Binding.Scope.App)]
 	if !ok {
 		return true
 	}

@@ -16,7 +16,7 @@ func TestAppDiffIngressSlotChanges(t *testing.T) {
 	decl := deployment.IngressDeclaration{Host: "shop.example.com", Routes: []deployment.IngressRouteDeclaration{{Host: "shop.example.com", Service: "web", Port: 80}, {Host: "shop.example.com", Path: "/api", Service: "web", Port: 8080}}}
 	f, scope := acceptedIngressApp(t, false, decl)
 	apps, _ := f.p.Apps(f.s)
-	want, err := apps.entry(appKey("tenant", scope)).Inventory.IngressAutoSlots("", false)
+	want, err := apps.entries[appKey("tenant", scope)].Inventory.IngressAutoSlots("", false)
 	if err != nil || len(want) != 2 {
 		t.Fatal(want, err)
 	}

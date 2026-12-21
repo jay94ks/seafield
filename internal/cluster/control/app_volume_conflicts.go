@@ -53,7 +53,7 @@ func admitAppVolumeConsumers(plan deployment.Blueprint, requester [32]byte, curr
 // Bindings of the same immutable standalone scope, never from plan input.
 func standaloneOriginalVolumeConsumers(apps Apps, scope deployment.AppScope) map[string][]volumes.Consumer {
 	out := map[string][]volumes.Consumer{}
-	entry, exists := apps.lookup(appKey(scope.Tenant, scope.App))
+	entry, exists := apps.entries[appKey(scope.Tenant, scope.App)]
 	originalScope := entry.Inventory.Scope()
 	// Inventory owns resource coordinates; the new requester need not be the
 	// original registering user (for example another current tenant manager).

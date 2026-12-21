@@ -78,7 +78,7 @@ func TestAppDownCASPreservesTargetAcrossObservationAndUnrelatedRoot(t *testing.T
 	advanceDownCASObservation(t, f)
 	apps, _ := f.p.Apps(f.s)
 	advanced, _ := apps.Inventory("tenant", "first")
-	if advanced.Revision() <= original.Revision || appDownTarget(apps.entry(appKey("tenant", "first")).Origin) != *original.DownTarget {
+	if advanced.Revision() <= original.Revision || appDownTarget(apps.entries[appKey("tenant", "first")].Origin) != *original.DownTarget {
 		t.Fatal("observation did not advance the inventory while preserving intent")
 	}
 	applyDownCAS(t, f, legacy, state.ConditionFailed)
@@ -99,7 +99,7 @@ func TestAppDownCASPreservesTargetAcrossObservationAndUnrelatedRoot(t *testing.T
 		t.Fatal("retirement lost original target/expected coordinate", r, err)
 	}
 	originalBytes, _ := json.Marshal(op)
-	storedBytes, _ := json.Marshal(apps.entry(appKey("tenant", "first")).Down)
+	storedBytes, _ := json.Marshal(apps.entries[appKey("tenant", "first")].Down)
 	if !bytes.Equal(originalBytes, storedBytes) {
 		t.Fatal("retirement rewrote original signed down")
 	}
@@ -197,17 +197,17 @@ func TestAppDownCASRejectsReplacedAcceptedOrigin(t *testing.T) {
 	_, command := signedDownCAS(t, f, "stop-original", original.Revision, f.s.Object(AppsKey).Revision, AppDown{Tenant: "tenant", App: "first", Operation: "stop-original", Target: original.DownTarget}, true)
 	// A replacement accepted origin is explicit Mock input, with no native
 	// goal dispatched. Its signed scope/Inventory still pass product checks.
-	entry := a.entry(appKey("tenant", "first"))
+	entry := a.entries[appKey("tenant", "first")]
 	entry.Origin.RequestID = "replacement-acceptance"
 	entry.Origin.Signature = ed25519.Sign(f.admin, OperationBytes(entry.Origin))
-	a.setEntry(appKey("tenant", "first"), entry)
+	a.entries[appKey("tenant", "first")] = entry
 	writes, code := f.p.appsCheckpoint(f.s, a)
 	if code != state.Applied {
 		t.Fatal(code)
 	}
 	f.s, _, err = state.ApplyReduced(f.s, f.s.Index()+1, state.Command{Kind: state.Module, Actor: "anchor", Epoch: f.s.ModuleEpoch(), RequestID: "replacement-fixture", Key: AppsKey, Expected: f.s.Object(AppsKey).Revision, Value: "mock"}, nil, func(state.State, state.Command) (map[string][]byte, state.Code) { return writes, state.Applied })
 	updated, decodeErr := f.p.Apps(f.s)
-	if err != nil || decodeErr != nil || appDownTarget(updated.entry(appKey("tenant", "first")).Origin) == *original.DownTarget || f.s.Object(AppsKey).Revision <= command.Expected {
+	if err != nil || decodeErr != nil || appDownTarget(updated.entries[appKey("tenant", "first")].Origin) == *original.DownTarget || f.s.Object(AppsKey).Revision <= command.Expected {
 		t.Fatal("replacement origin/read point precondition", err, decodeErr)
 	}
 	before := f.s.Object(AppsKey)

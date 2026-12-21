@@ -26,7 +26,7 @@ func TestPartialRetirementPreservesOnlyOriginalUnselectedBinding(t *testing.T) {
 		t.Fatal("original live binding", err)
 	}
 	b := a.bindings.Live()[0]
-	entry := a.entry(appKey("tenant", app))
+	entry := a.entries[appKey("tenant", app)]
 	entry.PendingSync = &AppDeliverySync{} // structural filter only, not admission
 	source, exists := a.BindingSource(b.Digest())
 	if !exists {

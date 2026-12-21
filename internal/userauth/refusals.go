@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/jay94ks/seafield/internal/refusal"
 	"strings"
 	"sync"
 	"time"
@@ -171,13 +170,7 @@ func OperationRefusal(op control.UserOperation, r state.Result) *api.Refusal {
 		return out
 	}
 	if r.Code == state.NotMet {
-		code := api.RefuseConditionNotMet
-		if r.ReasonCode != "" {
-			code = r.ReasonCode // the cluster's own (state-refusal-codes)
-		} else if c, ok := refusal.Lookup(r.Reason); ok {
-			code = c
-		}
-		return &api.Refusal{Code: code, Reason: r.Reason, Target: &api.RefusalTarget{Book: control.CommandKey(op.Change.Action)}}
+		return &api.Refusal{Code: api.RefuseConditionNotMet, Reason: r.Reason, Target: &api.RefusalTarget{Book: control.CommandKey(op.Change.Action)}}
 	}
 	if r.Code != state.ConditionFailed {
 		return nil
@@ -252,19 +245,4 @@ func notMember(ctx context.Context, err error, node string) {
 	if errors.Is(err, control.ErrNotFullMember) {
 		refuseBecause(ctx, api.Refusal{Code: api.RefuseNotMember, Reason: "this server is not an installed member of the cluster (sfcli node list)", Target: &api.RefusalTarget{Kind: "node", Name: node}})
 	}
-}
-
-// ReasonCode is the closed code of a NotMet receipt's reason: the one the
-// receipt carries (state-refusal-codes), else the code its text is registered
-// under (a receipt written before it). sfcli and the web daemon show it next
-// to the reason; nothing decides on it.
-func ReasonCode(r state.Result) string {
-	if r.Code != state.NotMet {
-		return ""
-	}
-	if r.ReasonCode != "" {
-		return r.ReasonCode
-	}
-	code, _ := refusal.Lookup(r.Reason)
-	return code
 }

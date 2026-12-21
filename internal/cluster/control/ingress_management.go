@@ -221,7 +221,7 @@ func (p Policy) ingressBlockTarget(s state.State, b ingress.Block, treeHosts boo
 				return err
 			}
 			for _, app := range b.Apps {
-				if _, ok := apps.lookup(appKey(b.Tenant, app)); !ok {
+				if _, ok := apps.entries[appKey(b.Tenant, app)]; !ok {
 					return access.ErrInvalid
 				}
 			}

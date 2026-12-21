@@ -69,7 +69,7 @@ func (p Policy) NativePermit(s state.State, caller [32]byte, r NativeRequest) (N
 	if err != nil {
 		return NativePermit{}, err
 	}
-	entry, ok := apps.lookup(appKey(goal.Goal.Tenant, goal.Goal.App))
+	entry, ok := apps.entries[appKey(goal.Goal.Tenant, goal.Goal.App)]
 	if !ok {
 		return NativePermit{}, ErrCatalog
 	}

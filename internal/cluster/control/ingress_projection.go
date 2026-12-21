@@ -5,7 +5,6 @@ package control
 import (
 	"encoding/json"
 	"github.com/jay94ks/seafield/internal/access"
-	"github.com/jay94ks/seafield/internal/refusal"
 	"net/netip"
 	"sync"
 
@@ -178,7 +177,7 @@ func (p Policy) projectIngress(s state.State, result *ResourceProjection, checke
 				}
 				spec.BindingRevision = s.Index()
 			}
-			entry := apps.entry(appKey(g.Goal.Tenant, g.Goal.App))
+			entry := apps.entries[appKey(g.Goal.Tenant, g.Goal.App)]
 			for service := range spec.Services {
 				for at := range spec.Services[service].Backends {
 					backend := &spec.Services[service].Backends[at]
@@ -193,7 +192,7 @@ func (p Policy) projectIngress(s state.State, result *ResourceProjection, checke
 				}
 			}
 		}
-		entry, exists := apps.lookup(appKey(g.Goal.Tenant, g.Goal.App))
+		entry, exists := apps.entries[appKey(g.Goal.Tenant, g.Goal.App)]
 		if exists {
 			user, ok := users.User(entry.Origin.Session.User)
 			spec.SystemWildcard = ok && user.SystemAdmin
@@ -351,7 +350,7 @@ func admitConsumerUsage(p ResourceProjection, used map[string]networkConsumerUsa
 	global, gok := p.Resources.Quotas.Limit("", node)
 	scoped, sok := p.Resources.Quotas.Limit(tenant, node)
 	if !gok || !sok || tenant == "" || node == "" || !p.Resources.Quotas.SameOwner(node, global.Owner, owner) || !p.Resources.Quotas.SameOwner(node, scoped.Owner, owner) {
-		return coded(refusal.ConsumerQuotaMissing, ErrCatalog)
+		return ErrCatalog
 	}
 	total, own := 0, 0
 	for _, u := range used {
@@ -359,13 +358,13 @@ func admitConsumerUsage(p ResourceProjection, used map[string]networkConsumerUsa
 			continue
 		}
 		if !p.Resources.Quotas.SameOwner(node, u.owner, owner) || u.base < 0 || u.base > global.MaxConsumers-total || len(u.consumers) > global.MaxConsumers-total-u.base {
-			return coded(refusal.ConsumerNodeLimit, ErrCatalog)
+			return ErrCatalog
 		}
 		count := u.base + len(u.consumers)
 		total += count
 		if u.tenant == tenant {
 			if count > scoped.MaxConsumers-own {
-				return coded(refusal.ConsumerTenantLimit, ErrCatalog)
+				return ErrCatalog
 			}
 			own += count
 		}

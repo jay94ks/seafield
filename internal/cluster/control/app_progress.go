@@ -6,7 +6,6 @@ import (
 	"crypto/ed25519"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"github.com/jay94ks/seafield/internal/buildinfo"
 	"math"
@@ -67,7 +66,7 @@ func (p Policy) CheckObservationRenewal(s state.State, r AppProgress, now uint64
 	if err != nil {
 		return 0, err
 	}
-	entry, ok := a.lookup(appKey(r.Tenant, r.App))
+	entry, ok := a.entries[appKey(r.Tenant, r.App)]
 	if !ok {
 		return 0, fmt.Errorf("%w: the app is not in the book", ErrCatalog)
 	}
@@ -227,7 +226,7 @@ func (p Policy) appProgress(s state.State, cmd state.Command) (AppProgress, erro
 	}
 	if r.Observation != nil && r.Observation.Restart != nil && r.Observation.Restart.User != nil {
 		a, err := p.readOnlyApps(s)
-		if err != nil || !validUserRestart(a.entry(appKey(r.Tenant, r.App)), *r.Observation) {
+		if err != nil || !validUserRestart(a.entries[appKey(r.Tenant, r.App)], *r.Observation) {
 			return r, ErrCatalog
 		}
 	}
@@ -284,14 +283,14 @@ func (p Policy) appProgress(s state.State, cmd state.Command) (AppProgress, erro
 // Execution returns an owned execution value. It is a local internal view; any
 // network caller must pass the existing current tenant/session read admission.
 func (a Apps) Execution(tenant, app string) (deployment.Execution, bool) {
-	e, ok := a.lookup(appKey(tenant, app))
+	e, ok := a.entries[appKey(tenant, app)]
 	if !ok {
 		return deployment.Execution{}, false
 	}
 	return e.Inventory.Execution()
 }
 func (a Apps) Origin(tenant, app string) (UserOperation, bool) {
-	e, ok := a.lookup(appKey(tenant, app))
+	e, ok := a.entries[appKey(tenant, app)]
 	if !ok {
 		return UserOperation{}, false
 	}
@@ -347,7 +346,7 @@ func (p Policy) authorizeAppSourceStep(s state.State, c access.Catalog, entry ap
 
 // CheckAcceptedAppStep previews the same current grant checks as prepare/send.
 func (p Policy) CheckAcceptedAppStep(s state.State, a Apps, c access.Catalog, tenant, app, key string) error {
-	entry, exists := a.lookup(appKey(tenant, app))
+	entry, exists := a.entries[appKey(tenant, app)]
 	e, active := entry.Inventory.Execution()
 	if !exists || !active {
 		return access.ErrDenied
@@ -378,7 +377,7 @@ func (p Policy) reduceAppProgressStep(s state.State, cmd state.Command) (map[str
 		p.note("the app book cannot be read: " + err.Error())
 		return p.noteAt(state.Invalid)
 	}
-	entry, ok := a.lookup(appKey(r.Tenant, r.App))
+	entry, ok := a.entries[appKey(r.Tenant, r.App)]
 	if !ok || r.Expected > entry.Inventory.Revision() {
 		return state.Refuse("no app of that name, or the report is from a later revision")
 	}
@@ -424,7 +423,6 @@ func (p Policy) reduceAppProgressStep(s state.State, cmd state.Command) (map[str
 	if r.Action == "advance-wave" {
 		for _, step := range e.Steps() {
 			if p.authorizeAppStep(s, c, entry, e, step.Key) != nil {
-				p.note("advance-wave: the reporter does not own step " + step.Key)
 				return p.noteAt(state.Forbidden)
 			}
 		}
@@ -433,25 +431,14 @@ func (p Policy) reduceAppProgressStep(s state.State, cmd state.Command) (map[str
 			return appRefusal("the replacement cannot advance", err)
 		}
 		entry.Inventory = updated
-		a.setEntry(appKey(r.Tenant, r.App), entry)
+		a.entries[appKey(r.Tenant, r.App)] = entry
 		return p.appsCheckpoint(s, a, r.At)
 	}
 	if r.Action == "prepare" || r.Action == "send" {
 		if _, retiring := entry.Inventory.Retirement(); retiring && !(r.Action == "prepare" && e.ReplacementAllows(r.Key)) {
-			why := r.Action + " of " + r.Key + ": the app is retiring originals"
-			if rep, ok := e.Replacement(); ok {
-				why += " (replacement phase " + rep.Phase + ")"
-			}
-			if r.Action == "prepare" {
-				why += " and the wave does not release this step yet"
-			} else {
-				why += " and only a prepare of a released step is taken"
-			}
-			p.note(why)
 			return p.noteAt(state.Forbidden)
 		}
 		if p.authorizeAppStep(s, c, entry, e, r.Key) != nil {
-			p.note(r.Action + " of " + r.Key + ": the reporter does not own this step or may not deploy it")
 			return p.noteAt(state.Forbidden)
 		}
 	}
@@ -482,7 +469,7 @@ func (p Policy) reduceAppProgressStep(s state.State, cmd state.Command) (map[str
 		}
 		if next == nil {
 			entry.Inventory = replanned
-			a.setEntry(appKey(r.Tenant, r.App), entry)
+			a.entries[appKey(r.Tenant, r.App)] = entry
 			return p.appsCheckpoint(s, a, r.At)
 		}
 		e = *next
@@ -529,17 +516,13 @@ func (p Policy) reduceAppProgressStep(s state.State, cmd state.Command) (map[str
 		e, err = e.Finish(e.Revision(), r.At)
 	}
 	if err != nil {
-		var input *deployment.InputError
-		if errors.As(err, &input) && input.Code == "REPLACEMENT_WAVE_PENDING" {
-			p.note(e.WavePendingWhy(r.Key))
-		}
 		return appRefusal("the execution refused the report", err)
 	}
 	entry.Inventory, err = p.advanceAppInventory(s, entry.Inventory, e)
 	if err != nil {
 		return appRefusal("the inventory cannot advance", err)
 	}
-	a.setEntry(appKey(r.Tenant, r.App), entry)
+	a.entries[appKey(r.Tenant, r.App)] = entry
 	return p.appsCheckpoint(s, a, r.At)
 }
 
@@ -579,7 +562,7 @@ func (p Policy) AdmitAppMutation(s state.State, cmd state.Command) bool {
 	if err != nil {
 		return false
 	}
-	for _, entry := range a.each() {
+	for _, entry := range a.entries {
 		e, ok := entry.Inventory.Execution()
 		if !ok || e.Status() == "Paused" || e.Status() == "Stopping" || e.Status() == "Closed" || e.Status() == "Succeeded" {
 			continue
@@ -598,7 +581,7 @@ func (p Policy) AdmitAppMutation(s state.State, cmd state.Command) bool {
 // about to be added by the same A1 transaction; no report can supply a result.
 func (p Policy) validateAppCommands(s state.State, a Apps, current state.Command) error {
 	bound := map[string]bool{}
-	for _, entry := range a.each() {
+	for _, entry := range a.entries {
 		e, ok := entry.Inventory.Execution()
 		if ok {
 			for _, step := range e.Steps() {

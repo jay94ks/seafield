@@ -59,7 +59,7 @@ func (p Policy) AppDNSMaterial(s state.State, owner [32]byte, tenant, id string,
 		if !ok || goal.Goal.Kind != "dns" || goal.Goal.Owner != owner || !obj.Present || obj.Generation != row.Source.Generation || obj.Revision < row.Source.Revision {
 			return services.DNSOwnerPolicy{}, row, ErrCatalog
 		}
-		entry, ok := apps.lookup(appKey(goal.Goal.Tenant, goal.Goal.App))
+		entry, ok := apps.entries[appKey(goal.Goal.Tenant, goal.Goal.App)]
 		if !ok {
 			return services.DNSOwnerPolicy{}, row, ErrCatalog
 		}

@@ -50,8 +50,6 @@ import (
 )
 
 type Runtime struct {
-	// afterSeq is a test hook: called in deliverBackend once its Seq is taken.
-	afterSeq func(k liveSentKey)
 	// profileDir is <state>/profiles: the automatic memory profiles and the
 	// heap profile of each diagnostics read (memory_profiles.go).
 	profileDir string
@@ -67,8 +65,6 @@ type Runtime struct {
 	parentRuntime    *Runtime
 	nativeRoot       string
 	livePool         ingress.LivePool // live ingress backends (live_pool.go)
-	certs            certHolder       // live certificate bodies and their verdicts (certificate_holder.go)
-	appBreaker       appCallBreaker   // appCalls to a leader that timed out (app_call_breaker.go)
 	grants           backendGrants    // what placed gateways may connect to (ingress_grant.go)
 	liveBackends     liveBackends
 	dnsShortNames    featureProbe // feature dns-short-name, checked at most every few seconds
@@ -651,6 +647,7 @@ func Open(c config.Node) (*Runtime, error) {
 		service.OwnedVPSStatusReader = r.readOwnedVPSStatus
 		service.OwnedVPSInstancesReader = r.readOwnedVPSInstances
 		service.ClusterBackupMaster = r.certificateMaster
+		service.SealSource = r.sealSource
 		service.IngressObserver = r.readIngresses
 		service.ServiceCaller = r.callService
 		service.LifecycleTrial = r.trialLifecycle
@@ -709,9 +706,6 @@ func Open(c config.Node) (*Runtime, error) {
 		return nil, err
 	}
 	if err = r.serveNodeDirs(); err != nil {
-		return nil, err
-	}
-	if err = r.serveBackendSync(); err != nil {
 		return nil, err
 	}
 	if err = r.serveIngressConnect(); err != nil {

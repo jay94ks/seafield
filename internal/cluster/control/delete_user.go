@@ -98,7 +98,7 @@ func (p Policy) UserLeftovers(s state.State, user string) (UserLeftovers, error)
 	if err != nil {
 		return out, err
 	}
-	for _, e := range apps.each() {
+	for _, e := range apps.entries {
 		if e.Standalone != nil && e.Standalone.Creator == user && !(e.Inventory.Quiescent() && (e.Down != nil || e.Standalone.Cleanup != nil)) {
 			out.Standalone++
 		}

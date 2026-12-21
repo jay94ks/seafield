@@ -113,12 +113,12 @@ type appCheckpoint struct {
 	Network  json.RawMessage    `json:",omitempty"`
 }
 type Apps struct {
-	Revision   uint64
-	uploads    []deployment.Upload
-	appEntries map[string]appEntry
-	bindings   deployment.Bindings
-	sources    []AppBindingSource
-	network    *appNetworkState
+	Revision uint64
+	uploads  []deployment.Upload
+	entries  map[string]appEntry
+	bindings deployment.Bindings
+	sources  []AppBindingSource
+	network  *appNetworkState
 	// diskRows are the rows of the committed book this Apps was decoded from,
 	// by app key. They are read-only; appsCheckpointBody reuses a row whose
 	// app did not change (apps_row_reuse.go).
@@ -132,7 +132,7 @@ func appKey(tenant, app string) string     { return tenant + "/" + app }
 func uploadKey(u deployment.Upload) string { return u.Tenant + "/" + u.User + "/" + u.ID }
 
 func (p Policy) emptyApps() Apps {
-	a := Apps{appEntries: map[string]appEntry{}}
+	a := Apps{entries: map[string]appEntry{}}
 	a.bindings, _ = deployment.NewBindings(p.Cluster)
 	return a
 }
@@ -156,12 +156,12 @@ func (a Apps) owned() (Apps, error) {
 		Sources []AppBindingSource
 		Entries map[string]appEntry
 	}
-	raw, err := json.Marshal(metadata{a.sources, a.entryMap()})
+	raw, err := json.Marshal(metadata{a.sources, a.entries})
 	var copied metadata
 	if err != nil || json.Unmarshal(raw, &copied) != nil {
 		return Apps{}, ErrCatalog
 	}
-	for key, entry := range a.each() {
+	for key, entry := range a.entries {
 		owned := copied.Entries[key]
 		owned.Inventory = entry.Inventory
 		if entry.Delivery != nil {
@@ -177,7 +177,7 @@ func (a Apps) owned() (Apps, error) {
 			uploads[i].Parts[j] = bytes.Clone(part)
 		}
 	}
-	out := Apps{Revision: a.Revision, uploads: uploads, appEntries: copied.Entries, sources: copied.Sources, bindings: a.bindings, diskRows: a.diskRows, diskRaw: a.diskRaw}
+	out := Apps{Revision: a.Revision, uploads: uploads, entries: copied.Entries, sources: copied.Sources, bindings: a.bindings, diskRows: a.diskRows, diskRaw: a.diskRaw}
 	if a.network != nil {
 		out.network, err = a.network.owned()
 		if err != nil {
@@ -252,7 +252,7 @@ func (p Policy) decodeAppsWith(s state.State, raw []byte, revision uint64, rowMe
 				if hit.DeliveryInput != nil && validateAppDelivery(hit, disk.Uploads) != nil {
 					return a, invariantFailure("row-delivery-input app=" + key)
 				}
-				a.setEntry(key, hit)
+				a.entries[key] = hit
 				a.diskRows[key], a.diskRaw[key] = disk.Apps[i], rowRaw(rows, i)
 				continue
 			}
@@ -311,7 +311,7 @@ func (p Policy) decodeAppsWith(s state.State, raw []byte, revision uint64, rowMe
 		if validateAppDelivery(entry, disk.Uploads) != nil || validateAppLocal(entry) != nil {
 			return a, invariantFailure("row-delivery-input app=" + key)
 		}
-		a.setEntry(key, entry)
+		a.entries[key] = entry
 		a.diskRows[key], a.diskRaw[key] = disk.Apps[i], rowRaw(rows, i)
 		if rowMemo {
 			appRowsChecked.put(memoKey, entry)
@@ -332,10 +332,6 @@ func (p Policy) decodeAppsWith(s state.State, raw []byte, revision uint64, rowMe
 		}
 	}
 	if err := p.validateAppBindingSources(a, inputsCarryUsed(s)); err != nil {
-		var c interface{ RefusalCode() string }
-		if errors.As(err, &c) {
-			return a, coded(c.RefusalCode(), invariantFailure("binding-sources: "+err.Error()))
-		}
 		return a, invariantFailure("binding-sources: " + err.Error())
 	}
 	if p.validateMoveAppOrigins(s, a) != nil {
@@ -367,8 +363,8 @@ func (p Policy) appsCheckpointBody(s state.State, a Apps, at uint64) (appCheckpo
 	if a.Revision == ^uint64(0) {
 		return appCheckpoint{}, nil, "REVISION_EXHAUSTED"
 	}
-	if a.count() > maxApps {
-		return appCheckpoint{}, nil, fmt.Sprintf("TOO_MANY_APPS(%d>%d)", a.count(), maxApps)
+	if len(a.entries) > maxApps {
+		return appCheckpoint{}, nil, fmt.Sprintf("TOO_MANY_APPS(%d>%d)", len(a.entries), maxApps)
 	}
 	if len(a.uploads) > maxAppUploads {
 		return appCheckpoint{}, nil, fmt.Sprintf("TOO_MANY_UPLOADS(%d>%d)", len(a.uploads), maxAppUploads)
@@ -394,17 +390,17 @@ func (p Policy) appsCheckpointBody(s state.State, a Apps, at uint64) (appCheckpo
 		disk.Sources = a.sources
 	}
 	slices.SortFunc(disk.Uploads, func(a, b deployment.Upload) int { return strings.Compare(uploadKey(a), uploadKey(b)) })
-	keys := make([]string, 0, a.count())
-	for key := range a.each() {
+	keys := make([]string, 0, len(a.entries))
+	for key := range a.entries {
 		keys = append(keys, key)
 	}
 	slices.Sort(keys)
 	var raws []json.RawMessage // stored bytes of each row, nil when not known
 	for _, key := range keys {
 		app := key
-		e, versionErr := captureAppVersion(a.entry(key))
+		e, versionErr := captureAppVersion(a.entries[key])
 		if versionErr != nil {
-			return appCheckpoint{}, nil, fmt.Sprintf("VERSION_CAPTURE app=%s versions=%d", app, len(a.entry(key).Versions))
+			return appCheckpoint{}, nil, fmt.Sprintf("VERSION_CAPTURE app=%s versions=%d", app, len(a.entries[key].Versions))
 		}
 		if why := appVersionsRefusal(e); why != "" {
 			return appCheckpoint{}, nil, "VERSIONS_" + why + " app=" + app
@@ -413,7 +409,7 @@ func (p Policy) appsCheckpointBody(s state.State, a Apps, at uint64) (appCheckpo
 			return appCheckpoint{}, nil, "LOCAL_SERVICES app=" + app
 		}
 		row := appRow{Standalone: e.Standalone, LocalEdit: e.LocalEdit, Local: ownLocalGrant(e.Local), CDDecision: e.CDDecision, TaskRestarts: e.TaskRestarts, LastVersion: e.LastVersion, Versions: e.Versions, Origin: e.Origin, Down: e.Down, Compacted: e.Compacted, DeliveryInput: e.DeliveryInput, Sync: e.Sync, PendingSync: e.PendingSync}
-		if reused, ok := previous.reusableRow(key, a.entry(key)); ok {
+		if reused, ok := previous.reusableRow(key, a.entries[key]); ok {
 			if appRowReuseVerify {
 				fresh, why := p.freshAppRow(app, e, row, previous, at)
 				if why != "" || !sameAppRow(fresh, reused) {
@@ -632,7 +628,7 @@ func (p Policy) appPlanningFromApps(s state.State, actor, tenant string, apps Ap
 	ctx.CheckerPrograms = map[deployment.AppScope]checker.FrozenProgram{}
 	// Planning only reads accepted recipes. The returned program is cloned by
 	// CheckerProgram; callers never receive the borrowed Apps internals.
-	for _, entry := range apps.each() {
+	for _, entry := range apps.entries {
 		if entry.Inventory.Scope().Tenant != tenant {
 			continue
 		}
@@ -890,11 +886,6 @@ func (p Policy) reduceApps(s state.State, cmd state.Command) (map[string][]byte,
 			return nil, state.Invalid
 		}
 		ctx.Features[deployment.FeatureIngressDefaults] = ingressDefaults
-		surgeInputs := cmd.Uses(buildinfo.From(buildinfo.AppSurgeInputsV1))
-		if plan.SurgeInputs() && !surgeInputs {
-			return nil, state.Invalid
-		}
-		ctx.Features[deployment.FeatureSurgeInputs] = surgeInputs
 		replaceAll := cmd.Uses(buildinfo.From(buildinfo.AppReplaceAllV1))
 		if plan.ReplaceAll() && !replaceAll {
 			return nil, state.Invalid
@@ -910,7 +901,7 @@ func (p Policy) reduceApps(s state.State, cmd state.Command) (map[string][]byte,
 			}
 		}
 		key := appKey(v.Tenant, v.App)
-		entry, exists := a.lookup(key)
+		entry, exists := a.entries[key]
 		if change.Action == "begin-app" && (v.Standalone != nil || exists && entry.Standalone != nil || plan.StandaloneName() != "") {
 			return nil, state.Forbidden
 		}
@@ -935,7 +926,7 @@ func (p Policy) reduceApps(s state.State, cmd state.Command) (map[string][]byte,
 			if change.Expected != 0 {
 				return nil, state.ConditionFailed
 			}
-			if a.count() >= maxApps {
+			if len(a.entries) >= maxApps {
 				return state.Refuse(fmt.Sprintf("the cluster already has %d apps", maxApps))
 			}
 			if v.Target != nil && *v.Target != AppCreateTarget(p.Cluster, v.Tenant, v.App, v.Deployment) {
@@ -1005,7 +996,7 @@ func (p Policy) reduceApps(s state.State, cmd state.Command) (map[string][]byte,
 					a, entry = clearDeliveryInput(a, entry)
 				}
 				entry.Delivery = &configured
-				a.setEntry(key, entry)
+				a.entries[key] = entry
 				a.uploads = slices.Delete(slices.Clone(a.uploads), index, index+1)
 				break
 			}
@@ -1045,14 +1036,14 @@ func (p Policy) reduceApps(s state.State, cmd state.Command) (map[string][]byte,
 				entry.Delivery = &d
 			}
 		}
-		a.setEntry(key, entry)
+		a.entries[key] = entry
 		a.uploads = slices.Delete(slices.Clone(a.uploads), index, index+1)
 	case "down-app":
 		var v AppDown
 		if canonical(change.Payload, &v) != nil {
 			return nil, state.Invalid
 		}
-		entry, ok := a.lookup(appKey(v.Tenant, v.App))
+		entry, ok := a.entries[appKey(v.Tenant, v.App)]
 		if !ok || entry.Standalone != nil {
 			return state.Refuse("no app of that name, or it is a standalone app")
 		}
@@ -1085,16 +1076,16 @@ func (p Policy) reduceApps(s state.State, cmd state.Command) (map[string][]byte,
 			return appRefusal("the app cannot go down", err)
 		}
 		entry.Down = &op
-		a.setEntry(appKey(v.Tenant, v.App), entry)
+		a.entries[appKey(v.Tenant, v.App)] = entry
 	case "rotate-app-history":
 		var v AppHistorySelection
 		if canonical(change.Payload, &v) != nil {
 			return nil, state.Invalid
 		}
-		if entry, exists := a.lookup(appKey(v.Tenant, v.App)); exists && entry.Delivery != nil && c.AuthorizeSessionCleanup(op.Session, p.Cluster, p.Issuer(op.Session.Issuer), op.At, v.Tenant, access.ManageCD) != nil {
+		if entry, exists := a.entries[appKey(v.Tenant, v.App)]; exists && entry.Delivery != nil && c.AuthorizeSessionCleanup(op.Session, p.Cluster, p.Issuer(op.Session.Issuer), op.At, v.Tenant, access.ManageCD) != nil {
 			return nil, state.Forbidden
 		}
-		if entry, exists := a.lookup(appKey(v.Tenant, v.App)); exists && entry.Inventory.Revision() != change.Expected {
+		if entry, exists := a.entries[appKey(v.Tenant, v.App)]; exists && entry.Inventory.Revision() != change.Expected {
 			return nil, state.ConditionFailed
 		}
 		a, err = a.rotateHistory(change.Expected, c, change.Principal, s, v)
@@ -1111,7 +1102,7 @@ func (p Policy) reduceApps(s state.State, cmd state.Command) (map[string][]byte,
 		if !cmd.Features.Has(buildinfo.AppDeleteV1) {
 			return nil, state.Invalid
 		}
-		entry, exists := a.lookup(appKey(v.Tenant, v.App))
+		entry, exists := a.entries[appKey(v.Tenant, v.App)]
 		if !exists {
 			return state.Refuse("there is no app " + v.App + " in " + v.Tenant)
 		}
@@ -1194,7 +1185,7 @@ func (a Apps) Page(c access.Catalog, actor, tenant, after string) ([]AppView, st
 		return nil, "", access.ErrDenied
 	}
 	var keys []string
-	for key, e := range a.each() {
+	for key, e := range a.entries {
 		if e.Standalone == nil && e.Inventory.Scope().Tenant == tenant && key > after {
 			keys = append(keys, key)
 		}
@@ -1205,11 +1196,11 @@ func (a Apps) Page(c access.Catalog, actor, tenant, after string) ([]AppView, st
 		if len(out) == 8 {
 			return out, keys[len(out)-1], nil
 		}
-		i := a.entry(key).Inventory
+		i := a.entries[key].Inventory
 		scope := i.Scope()
-		v := appView(a.entry(key), scope)
+		v := appView(a.entries[key], scope)
 		v.ImageSourceNoLongerTrusted = i.ImageSourceNoLongerTrusted(c)
-		target := a.entry(key).downTarget()
+		target := a.entries[key].downTarget()
 		v.DownTarget = &target
 		out = append(out, v)
 	}
@@ -1232,7 +1223,7 @@ func (a Apps) ObservedPage(c access.Catalog, actor, tenant, after string, now ui
 		if row.Retirement != nil {
 			continue
 		}
-		i := a.entry(appKey(tenant, row.App)).Inventory
+		i := a.entries[appKey(tenant, row.App)].Inventory
 		if e, ok := i.Execution(); ok && e.Status() != "Stopping" && e.Status() != "Closed" {
 			row.Health, row.HealthReason = e.HealthWithReason(now)
 		}
@@ -1270,7 +1261,7 @@ func (a Apps) Quiescent() bool {
 			}
 		}
 	}
-	for _, e := range a.each() {
+	for _, e := range a.entries {
 		if pendingTaskRestarts(e) || !e.Inventory.Quiescent() || e.PendingSync != nil || e.DeliveryInput != nil || e.Delivery != nil && !e.Delivery.Quiescent() {
 			return false
 		}
@@ -1335,13 +1326,13 @@ func appsEvents(p Policy, e EventInput, emit eventEmitter) error {
 		return err
 	}
 	keys := []string{}
-	for key := range next.each() {
+	for key := range next.entries {
 		keys = append(keys, key)
 	}
 	slices.Sort(keys)
 	for _, key := range keys {
-		n := next.entry(key)
-		o := old.entry(key)
+		n := next.entries[key]
+		o := old.entries[key]
 		if e.Origin != nil && e.Action == "standalone-extend" && n.Standalone != nil && n.Standalone.LastExtension != nil && n.Standalone.LastExtension.RequestID == e.Origin.RequestID {
 			scope := n.Inventory.Scope()
 			detail := e.Base
@@ -1476,23 +1467,5 @@ func appRefusal(what string, err error) (map[string][]byte, state.Code) {
 	case errors.Is(err, access.ErrConflict):
 		return nil, state.ConditionFailed
 	}
-	var c interface{ RefusalCode() string }
-	if errors.As(err, &c) {
-		return state.RefuseCode(c.RefusalCode(), what+": "+err.Error())
-	}
 	return state.Refuse(what + ": " + err.Error())
 }
-
-// codedError is err with the closed refusal code of its cause (internal/
-// refusal): its text is err's, unchanged, so the committed reason is too; the
-// code reaches the receipt only once the state allows it (state.RefuseCode).
-type codedError struct {
-	err  error
-	code string
-}
-
-func (e codedError) Error() string       { return e.err.Error() }
-func (e codedError) Unwrap() error       { return e.err }
-func (e codedError) RefusalCode() string { return e.code }
-
-func coded(code string, err error) error { return codedError{err, code} }

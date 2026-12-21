@@ -232,7 +232,7 @@ func (p Policy) managedDNSRegistrationsFromApps(s state.State, apps Apps, projec
 			accepted[command.Key] = *command
 		}
 	}
-	for _, entry := range apps.each() {
+	for _, entry := range apps.entries {
 		for _, claim := range entry.readClaims() {
 			if !claim.Removed && claim.Step.Kind == "task" {
 				accept(&claim.Command, &claim.Result)
@@ -318,7 +318,7 @@ func (p Policy) managedDNSRegistrationsFromApps(s state.State, apps Apps, projec
 // command supplies that same provenance, including the commit/collect gap used
 // by name collision admission. No independent name registration is persisted.
 func standaloneTaskDNSName(s state.State, apps Apps, g deployment.GoalCommand, command state.Command) (string, error) {
-	entry, exists := apps.lookup(appKey(g.Tenant, g.App))
+	entry, exists := apps.entries[appKey(g.Tenant, g.App)]
 	_, keyErr := deployment.ResourceIDFromKey("task", g.Tenant, g.App, command.Key)
 	if !exists || entry.Standalone == nil || g.Kind != "task" || keyErr != nil {
 		return "", ErrCatalog

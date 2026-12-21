@@ -87,7 +87,7 @@ func (p Policy) appApprovalBlueprintFor(s state.State, session access.Session, a
 			}
 			return blueprint, nil
 		}
-		for _, entry := range apps.each() {
+		for _, entry := range apps.entries {
 			execution, active := entry.Inventory.Execution()
 			if !active || execution.ActiveOperation() != selection.Operation || !bytes.Equal(OperationBytes(entry.Origin), OperationBytes(*origin)) || !bytes.Equal(entry.Origin.Signature, origin.Signature) {
 				continue
@@ -124,7 +124,7 @@ func (p Policy) appApprovalBlueprintFor(s state.State, session access.Session, a
 		return deployment.Blueprint{}, err
 	}
 	var b deployment.Blueprint
-	entry, exists := a.lookup(appKey(begin.Tenant, begin.App))
+	entry, exists := a.entries[appKey(begin.Tenant, begin.App)]
 	if exists && bytes.Equal(OperationBytes(entry.Origin), OperationBytes(*origin)) && bytes.Equal(entry.Origin.Signature, origin.Signature) {
 		if selection != nil && selection.Operation != "" {
 			moved, found, err := p.cdMoveApprovalBlueprint(s, session, at, a, entry, selection.Operation)
@@ -292,7 +292,7 @@ func (p Policy) moveApprovalBlueprint(s state.State, session access.Session, at 
 			return deployment.Blueprint{}, access.ErrDenied
 		}
 	} else {
-		entry, exists := a.lookup(appKey(q.Scope.Tenant, q.Scope.App))
+		entry, exists := a.entries[appKey(q.Scope.Tenant, q.Scope.App)]
 		execution, active := entry.Inventory.Execution()
 		if !exists || !active || m.CommitRevision == 0 || !m.Irreversible || entry.Down != nil || execution.ActiveOperation() != q.App.Target.Operation || !bytes.Equal(OperationBytes(entry.Origin), OperationBytes(origin)) || !bytes.Equal(entry.Origin.Signature, origin.Signature) {
 			return deployment.Blueprint{}, access.ErrDenied

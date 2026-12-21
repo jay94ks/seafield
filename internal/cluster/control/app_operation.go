@@ -73,7 +73,7 @@ func (a Apps) Operation(c access.Catalog, actor, tenant string, q AppOperationRe
 		return out, access.ErrConflict
 	}
 	out.Tenant, out.App, out.ID, out.Standalone = tenant, q.App, q.ID, q.Standalone
-	entry, ok := a.lookup(appKey(tenant, q.App))
+	entry, ok := a.entries[appKey(tenant, q.App)]
 	if !ok || (entry.Standalone != nil) != (q.Standalone != "") {
 		return out, nil
 	}

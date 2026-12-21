@@ -21,6 +21,7 @@ import (
 	"github.com/jay94ks/seafield/internal/cluster/membership"
 	"github.com/jay94ks/seafield/internal/clusterbackup"
 	"github.com/jay94ks/seafield/internal/identity"
+	"github.com/jay94ks/seafield/internal/logsub"
 	"github.com/jay94ks/seafield/internal/schema"
 	"github.com/jay94ks/seafield/internal/sfcp"
 )
@@ -33,9 +34,19 @@ type ClusterBackupRequest struct {
 	Operation string
 	ExpiresAt int64
 	Nonce     [32]byte
+	// Export asks for the read-only snapshot export (0.1.2.44): the same
+	// stream with no recorded operation and no master key. Operation is then
+	// SnapshotExportOperation. The session needs ManageCluster at cluster scope.
+	Export bool `json:",omitempty"`
 }
 
+// SnapshotExportOperation is the operation name of a snapshot export.
+const SnapshotExportOperation = "snapshot-export"
+
 func (q ClusterBackupRequest) valid(now int64) bool {
+	if q.Export != (q.Operation == SnapshotExportOperation) {
+		return false
+	}
 	return q.Schema == 1 && q.Operation != "" && len(q.Operation) <= 64 && q.Nonce != ([32]byte{}) && q.ExpiresAt > now && q.ExpiresAt-now <= control.ClusterBackupWindow
 }
 
@@ -104,6 +115,36 @@ func (s Service) clusterBackupWork(ctx context.Context, session access.Session, 
 	return view, policy, record, err
 }
 
+// snapshotExportWork authorizes a snapshot export on a fresh quorum view: the
+// session must be a system administrator. Nothing is recorded.
+func (s Service) snapshotExportWork(ctx context.Context, session access.Session) (cluster.View, control.Policy, error) {
+	view, err := s.authenticationView(ctx)
+	if err != nil {
+		return view, control.Policy{}, err
+	}
+	if s.Enabled != nil && !s.Enabled(view.State) {
+		return view, control.Policy{}, sfcp.ErrAdmission
+	}
+	policy, err := s.Policy.Current(view.State)
+	if err != nil {
+		return view, policy, err
+	}
+	if err = policy.SealExportRead(view.State, session, time.Now().Unix()); err != nil {
+		return view, policy, err
+	}
+	return view, policy, nil
+}
+
+// backupOrExportWork is clusterBackupWork for a recorded backup and
+// snapshotExportWork for an export.
+func (s Service) backupOrExportWork(ctx context.Context, session access.Session, q ClusterBackupRequest) (cluster.View, control.Policy, control.ClusterBackupRecord, error) {
+	if q.Export {
+		view, policy, err := s.snapshotExportWork(ctx, session)
+		return view, policy, control.ClusterBackupRecord{}, err
+	}
+	return s.clusterBackupWork(ctx, session, q.Operation)
+}
+
 func (s Service) handleClusterBackup(base context.Context, conn *sfcp.Session, stream sfcp.Stream, frame sfcp.Frame) error {
 	if frame.Kind != 1 && frame.Kind != 3 {
 		return sfcp.ErrFrame
@@ -138,8 +179,11 @@ func (s Service) handleClusterBackup(base context.Context, conn *sfcp.Session, s
 	defer cancel()
 	stop := context.AfterFunc(ctx, func() { stream.CancelRead(1); stream.CancelWrite(1) })
 	defer stop()
-	view, policy, record, err := s.clusterBackupWork(ctx, session, q.Operation)
+	view, policy, record, err := s.backupOrExportWork(ctx, session, q)
 	if err != nil {
+		if q.Export {
+			logsub.Warnf(logsub.Vault, "snapshot-export by %q refused: %v", session.User, err)
+		}
 		return reply("denied")
 	}
 	s.Policy = policy
@@ -158,7 +202,7 @@ func (s Service) handleClusterBackup(base context.Context, conn *sfcp.Session, s
 		}
 		return s.forwardClusterBackup(ctx, stream, frame, header, envelope, binding, q, members)
 	}
-	if s.ClusterBackupMaster == nil {
+	if s.ClusterBackupMaster == nil && !q.Export {
 		return reply("unavailable")
 	}
 	// Re-check the record and this voter's standing during the transfer, so a
@@ -174,7 +218,7 @@ func (s Service) handleClusterBackup(base context.Context, conn *sfcp.Session, s
 			return nil
 		}
 		checked = time.Now()
-		fresh, p, _, err := s.clusterBackupWork(ctx, session, q.Operation)
+		fresh, p, _, err := s.backupOrExportWork(ctx, session, q)
 		if err != nil {
 			return sfcp.ErrAdmission
 		}
@@ -189,11 +233,15 @@ func (s Service) handleClusterBackup(base context.Context, conn *sfcp.Session, s
 		return reply("unavailable")
 	}
 	defer export.Release()
-	master, err := s.ClusterBackupMaster()
-	if err != nil {
-		return reply("unavailable")
+	// An export carries no master key: its manifest commits to none.
+	var master []byte
+	if !q.Export {
+		master, err = s.ClusterBackupMaster()
+		if err != nil {
+			return reply("unavailable")
+		}
+		defer clear(master)
 	}
-	defer clear(master)
 	self := ""
 	for _, e := range members.Entries {
 		if key, err := identity.ParseKey(e.CurrentPeer().Key); err == nil && key == s.Self.Public {
@@ -201,25 +249,41 @@ func (s Service) handleClusterBackup(base context.Context, conn *sfcp.Session, s
 		}
 	}
 	point := export.Point
-	m := clusterbackup.Manifest{Schema: 1, Cluster: policy.Cluster, Version: backupVersion(), Operation: record.Operation, User: record.Origin.Session.User, CreatedAt: time.Now().Unix(),
+	operation, user, masterCheck := record.Operation, record.Origin.Session.User, [32]byte{}
+	if q.Export {
+		operation, user = q.Operation, session.User
+		masterCheck = sha256.Sum256(append([]byte("sfc-snapshot-export-1\x00"), policy.Cluster[:]...))
+	} else {
+		masterCheck = clusterbackup.MasterCheck(policy.Cluster, master)
+	}
+	m := clusterbackup.Manifest{Schema: 1, Cluster: policy.Cluster, Version: backupVersion(), Operation: operation, User: user, CreatedAt: time.Now().Unix(),
 		RaftIndex: point.RaftIndex, Term: point.Term, Index: point.Index, SnapshotSize: point.Size, SnapshotDigest: point.Digest, StateDigest: point.StateDigest,
-		Members: backupMembers(members), Voter: self, VoterKey: s.Self.Public, MasterCheck: clusterbackup.MasterCheck(policy.Cluster, master),
+		Members: backupMembers(members), Voter: self, VoterKey: s.Self.Public, MasterCheck: masterCheck,
 		Admin: policy.BootstrapKey, TrustRoot: policy.TrustRoot, Genesis: policy.Genesis}
 	signature, err := clusterbackup.Sign(m, s.Self.Private)
 	if err != nil {
 		return reply("unavailable")
 	}
-	sealed, err := clusterbackup.SealMaster(record.Recipient, policy.Cluster, record.Operation, master)
-	if err != nil {
-		return reply("unavailable")
+	var sealed *clusterbackup.SealedMaster
+	if !q.Export {
+		box, err := clusterbackup.SealMaster(record.Recipient, policy.Cluster, record.Operation, master)
+		if err != nil {
+			return reply("unavailable")
+		}
+		sealed = &box
+		clear(master)
 	}
-	clear(master)
 	checked = time.Time{}
 	if err := check(); err != nil {
 		return reply("denied")
 	}
-	if err := writeClusterBackupReply(stream, frame.Request, header, ClusterBackupReply{Operation: q.Operation, Code: "ready", Manifest: &m, Signature: signature, Master: &sealed}); err != nil {
+	if err := writeClusterBackupReply(stream, frame.Request, header, ClusterBackupReply{Operation: q.Operation, Code: "ready", Manifest: &m, Signature: signature, Master: sealed}); err != nil {
 		return err
+	}
+	if q.Export {
+		// The audit line: who, which snapshot (index, size, a digest prefix).
+		// Never the snapshot's content.
+		logsub.Infof(logsub.Vault, "snapshot-export by %q: raft index %d, %d bytes, digest %x", session.User, point.RaftIndex, point.Size, point.Digest[:8])
 	}
 	w := &sfcp.ChunkWriter{Stream: stream, Purpose: sfcp.ClusterBackup, Request: frame.Request, Header: header, Check: check}
 	if _, err := export.WriteTo(w); err != nil {
@@ -268,6 +332,23 @@ func clusterBackupAdmits(self [32]byte, members membership.Directory, envelope E
 		return false
 	}
 	return envelope.Relay == nil || members.MemberKey(envelope.Relay.Node)
+}
+
+// SnapshotExport streams the leader's current state snapshot to to, read only
+// (0.1.2.44): no operation is recorded and no master key is sent. ready gets
+// the signed manifest (cluster id, admin key, trust root, genesis, applied
+// index and time) before the first byte. System administrators only.
+func (c Client) SnapshotExport(ctx context.Context, peer sfcp.Peer, session access.Session, ready func(ClusterBackupReply) error, to io.Writer) (ClusterBackupReply, error) {
+	if c.Verify(session) != nil {
+		return ClusterBackupReply{}, sfcp.ErrAdmission
+	}
+	q := ClusterBackupRequest{Schema: 1, Operation: SnapshotExportOperation, Export: true, ExpiresAt: min(session.ExpiresAt, time.Now().Add(control.ClusterBackupWindow*time.Second).Unix())}
+	if _, err := rand.Read(q.Nonce[:]); err != nil {
+		return ClusterBackupReply{}, err
+	}
+	return c.clusterBackupExchange(ctx, peer, q, 1, func(conn *sfcp.Session, body []byte) (Envelope, error) {
+		return Envelope{Session: &session, Body: body, Signature: ed25519.Sign(c.Self.Private, access.RequestBytes(session, conn.PeerChallenge(), body))}, nil
+	}, ready, to)
 }
 
 // ClusterBackup fetches the backup of a recorded cluster-backup operation.
@@ -353,7 +434,7 @@ func (c Client) clusterBackupExchange(base context.Context, peer sfcp.Peer, q Cl
 			return first, sfcp.ErrFrame
 		}
 		if digest == nil && r.Code == "ready" {
-			if r.Manifest == nil || r.Master == nil || r.Manifest.Operation != q.Operation || r.Manifest.Cluster != c.Cluster || clusterbackup.VerifySignature(*r.Manifest, r.Signature) != nil {
+			if r.Manifest == nil || (r.Master == nil) != q.Export || r.Manifest.Operation != q.Operation || r.Manifest.Cluster != c.Cluster || clusterbackup.VerifySignature(*r.Manifest, r.Signature) != nil {
 				return first, sfcp.ErrFrame
 			}
 			first, digest = r, sha256.New()

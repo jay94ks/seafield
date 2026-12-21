@@ -24,7 +24,7 @@ func standaloneDNSProjectionFixture(t *testing.T, aliases string, dns bool) (*ba
 	t.Helper()
 	f, scope := standaloneCoreFixture(t, "temp")
 	apps, _ := f.p.Apps(f.s)
-	entry := apps.entry(appKey("tenant", scope))
+	entry := apps.entries[appKey("tenant", scope)]
 	execution, _ := entry.Inventory.Execution()
 	raw := execution.Blueprint().OriginalDocument().Body
 	if aliases == "" {
@@ -58,7 +58,7 @@ func standaloneDNSProjectionFixture(t *testing.T, aliases string, dns bool) (*ba
 		t.Fatal(err, commandErr)
 	}
 	entry.Inventory = inventory
-	apps.setEntry(appKey("tenant", scope), entry)
+	apps.entries[appKey("tenant", scope)] = entry
 	checkpointStandaloneDNSFixture(t, f, apps)
 	return f, scope, deployment.ResourceKey("task", "tenant", scope, "debug")
 }
@@ -135,7 +135,7 @@ func TestStandaloneManagedDNSDefaultNameSurvivesPinAndKeptTaskSource(t *testing.
 	managedDNSTaskCoreProgress(t, f, scope, "finish", "", nil)
 	before := f.s.Object(task)
 	apps, _ := f.p.Apps(f.s)
-	entry := apps.entry(appKey("tenant", scope))
+	entry := apps.entries[appKey("tenant", scope)]
 	finished, active := entry.Inventory.Execution()
 	if !active || finished.Status() != "Succeeded" {
 		t.Fatal("original standalone execution was not finished before Keep")
@@ -153,7 +153,7 @@ func TestStandaloneManagedDNSDefaultNameSurvivesPinAndKeptTaskSource(t *testing.
 	}
 	applyRestartCore(t, f, pinCommand, state.Applied)
 	apps, _ = f.p.Apps(f.s)
-	entry = apps.entry(appKey("tenant", scope))
+	entry = apps.entries[appKey("tenant", scope)]
 	after, _ := entry.Inventory.Encode()
 	if !bytes.Equal(inventory, after) || f.s.Object(task) != before || entry.Standalone.Name != "kept" {
 		t.Fatal("pin replaced original Task or inventory")
@@ -191,7 +191,7 @@ func TestStandaloneManagedDNSDefaultNameSurvivesPinAndKeptTaskSource(t *testing.
 		t.Fatal("later Keep acceptance", err)
 	}
 	entry.Origin = origin
-	apps.setEntry(appKey("tenant", scope), entry)
+	apps.entries[appKey("tenant", scope)] = entry
 	checkpointStandaloneDNSFixture(t, f, apps)
 	rows = standaloneDNSRegistrations(t, f)
 	if len(rows) != 1 || !reflect.DeepEqual(rows[0].Aliases, []string{"debug"}) || f.s.Object(task) != before {

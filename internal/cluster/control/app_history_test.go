@@ -65,7 +65,7 @@ func appHistoryFixture(t *testing.T) (Policy, state.State, Apps, access.Catalog)
 		t.Fatal(err)
 	}
 	b, _ := deployment.NewBindings(p.Cluster)
-	a := Apps{appEntries: map[string]appEntry{appKey("tenant", "app"): {Inventory: i, Origin: origin, Down: &down}}, bindings: b}
+	a := Apps{entries: map[string]appEntry{appKey("tenant", "app"): {Inventory: i, Origin: origin, Down: &down}}, bindings: b}
 	s, _ := state.New("legacy-admin")
 	for _, root := range []string{CatalogKey, AppsKey} {
 		writes, code := p.checkpoint(s, c)
@@ -97,11 +97,11 @@ func TestAppHistoryCASConsumesCommittedFloorAndPreservesOriginalAnchor(t *testin
 	q := AppHistorySelection{"tenant", "app"}
 	// Terminal source metadata is a fixture input. The existing real epoch,
 	// closure and cleanup gates must protect it just like operation history.
-	source := a.entry(appKey("tenant", "app"))
+	source := a.entries[appKey("tenant", "app")]
 	body := []byte("# retained original bytes\nname: app\n")
 	source.LastVersion = 7
 	source.Versions = []appVersion{{AppRevisionView: AppRevisionView{Revision: 7, Tenant: "tenant", App: "app", Deployment: "deploy", Digest: sha256.Sum256(body), Plan: [32]byte{1}, Length: len(body), SubmittedBy: "admin", Operation: "original", AcceptedAt: 2, CompletedAt: 9, Source: "upload", Status: "Retired", OriginalRetained: true}, Body: body}}
-	a.setEntry(appKey("tenant", "app"), source)
+	a.entries[appKey("tenant", "app")] = source
 	if _, err := a.rotateHistory(5, c, "admin", s, q); err == nil {
 		t.Fatal("invented uncommitted epoch")
 	}
@@ -125,12 +125,12 @@ func TestAppHistoryCASConsumesCommittedFloorAndPreservesOriginalAnchor(t *testin
 			t.Fatal("bad CAS/permission/scope accepted")
 		}
 	}
-	original := a.entry(appKey("tenant", "app"))
+	original := a.entries[appKey("tenant", "app")]
 	next, err := a.rotateHistory(5, c, "admin", s, q)
 	if err != nil {
 		t.Fatal(err)
 	}
-	entry := next.entry(appKey("tenant", "app"))
+	entry := next.entries[appKey("tenant", "app")]
 	if len(original.Versions) != 1 || len(entry.Versions) != 0 || entry.LastVersion != 7 {
 		t.Fatal("source reclamation mutated original or reset version counter")
 	}

@@ -17,7 +17,6 @@ import (
 	"github.com/jay94ks/seafield/internal/cluster/control"
 	"github.com/jay94ks/seafield/internal/identity"
 	"github.com/jay94ks/seafield/internal/ingress/tree"
-	"github.com/jay94ks/seafield/internal/logsub"
 	"github.com/jay94ks/seafield/internal/sfcp"
 )
 
@@ -166,30 +165,21 @@ func buildGrantTable(placed map[string]map[string]bool, nodeKey func(node string
 // peer key must equal entry.CurrentPeer(), a node id alone proves nothing),
 // and the backend is one of this node's live ones in a table that is fresh.
 func (t *grantTable) allows(node string, key sfcp.Identity, q grantRequest, now time.Time) (netip.AddrPort, bool) {
-	to, why := t.decide(node, key, q, now)
-	return to, why == ""
-}
-
-// decide is allows with the reason for a refusal ("" when allowed).
-func (t *grantTable) decide(node string, key sfcp.Identity, q grantRequest, now time.Time) (netip.AddrPort, string) {
 	if now.Sub(t.at) > grantTableMaxAge {
-		return netip.AddrPort{}, "the grant table is older than " + grantTableMaxAge.String()
+		return netip.AddrPort{}, false
 	}
 	b, ok := t.backends[grantBackendKey{q.Key, q.Service, q.Task, q.Generation}]
 	if !ok {
-		return netip.AddrPort{}, "not a live backend of this node (key, service, task or generation unknown)"
+		return netip.AddrPort{}, false
 	}
 	if b.via != (sfcp.Identity{}) && key == b.via {
-		return b.to, ""
+		return b.to, true
 	}
 	want, placed := t.placed[b.app][node]
-	if !placed {
-		return netip.AddrPort{}, "the node is not placed for the app " + b.app
+	if !placed || want != key {
+		return netip.AddrPort{}, false
 	}
-	if want != key {
-		return netip.AddrPort{}, "the session key is not the node's committed key"
-	}
-	return b.to, ""
+	return b.to, true
 }
 
 // reconcileBackendGrants is the module step that keeps the table fresh: it
@@ -208,15 +198,12 @@ func (r *Runtime) reconcileBackendGrants(_ context.Context, v cluster.View) erro
 // resource projection of this pass.
 func (r *Runtime) refreshBackendGrants(v cluster.View, p control.ResourceProjection) {
 	if !r.Engine().ClusterFeatures().Has(buildinfo.MemberIngressBackendGrantV1) {
-		logsub.Changed(logsub.Ingress, "grant-table", "no table: not every member has the backend-grant feature")
 		r.grants.table.Store(nil)
 		return
 	}
 	book, err := r.controlPolicy.IngressTree(v.State)
 	if err != nil {
-		// Keep the table of the last good pass.
-		logsub.Changed(logsub.Ingress, "grant-table", "table kept as it was: the ingress tree cannot be read: %v", err)
-		return
+		return // keep the table of the last good pass
 	}
 	g := &r.grants
 	g.mu.Lock()
@@ -227,10 +214,8 @@ func (r *Runtime) refreshBackendGrants(v cluster.View, p control.ResourceProject
 	g.mu.Unlock()
 	members, err := r.controlPolicy.Members(v.State)
 	if err != nil {
-		logsub.Changed(logsub.Ingress, "grant-table", "table kept as it was: the members cannot be read: %v", err)
 		return
 	}
-	logsub.ClearChanged(logsub.Ingress, "grant-table")
 	nodeKey := func(node string) (sfcp.Identity, bool) {
 		entry, ok := members.Entry(node)
 		if !ok {
@@ -251,34 +236,28 @@ func (r *Runtime) serveIngressConnect() error {
 }
 
 func (r *Runtime) ingressConnect(ctx context.Context, s *sfcp.Session, raw []byte) (io.ReadWriteCloser, []byte, error) {
-	peer := r.currentPeer(s)
-	var q grantRequest
-	if !peer.Member || peer.ID == "" || len(raw) > maxGrantRequest || json.Unmarshal(raw, &q) != nil || q.Schema != 1 {
-		logsub.Changed(logsub.Ingress, "grant-connect/"+peer.ID, "refused: not a member request (member %v, %d bytes)", peer.Member, len(raw))
-		return nil, nil, sfcp.ErrAdmission
-	}
-	// A refusal logs when its reason changes for the same requester and
-	// backend; an allowed connect forgets it, so the next refusal logs again.
-	logKey := "grant-connect/" + peer.ID + "/" + q.Key
-	refuse := func(code, why string) (io.ReadWriteCloser, []byte, error) {
-		logsub.Changed(logsub.Ingress, logKey, "refused (%s): %s", code, why)
+	refuse := func(code string) (io.ReadWriteCloser, []byte, error) {
 		b, _ := json.Marshal(grantReply{Code: code})
 		return nil, b, nil
 	}
+	peer := s.Peer()
+	var q grantRequest
+	if !peer.Member || peer.ID == "" || len(raw) > maxGrantRequest || json.Unmarshal(raw, &q) != nil || q.Schema != 1 {
+		return nil, nil, sfcp.ErrAdmission
+	}
 	t := r.grants.table.Load()
 	if t == nil {
-		return refuse(grantOff, "this node has no grant table (feature off or no pass yet)")
+		return refuse(grantOff)
 	}
-	to, why := t.decide(peer.ID, peer.Key, q, time.Now())
-	if why != "" {
-		return refuse(grantDenied, why)
+	to, ok := t.allows(peer.ID, peer.Key, q, time.Now())
+	if !ok {
+		return refuse(grantDenied)
 	}
 	dialer := net.Dialer{Timeout: grantDialLimit, KeepAlive: -1}
 	conn, err := dialer.DialContext(ctx, "tcp", to.String())
 	if err != nil {
-		return refuse(grantDialFailed, "dial "+to.String()+": "+err.Error())
+		return refuse(grantDialFailed)
 	}
-	logsub.ClearChanged(logsub.Ingress, logKey)
 	ok2, _ := json.Marshal(grantReply{})
 	return conn, ok2, nil
 }

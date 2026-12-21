@@ -133,7 +133,7 @@ func runUserWithAccount(args []string, cfg config.Client, home, peerID string, t
 	}
 	clusterID, _ := config.ClusterKey(cfg.Cluster)
 	client := userauth.Client{Cluster: clusterID, OperationReason: account.OperationReason, Home: home}
-	client.JournalNotice = func(line string) { fmt.Fprintln(diagnostic, "sfcli: journal:", line) }
+	userauth.JournalNotice = func(line string) { fmt.Fprintln(diagnostic, "sfcli: journal:", line) }
 	var target sfcp.Peer
 	peers := map[sfcp.Identity]sfcp.Peer{}
 	for i, p := range cfg.Peers {

@@ -125,7 +125,7 @@ func (p Policy) AppMovePlanArtifact(s state.State, session access.Session, at in
 	if err != nil {
 		return nil, err
 	}
-	entry, exists := a.lookup(appKey(tenant, r.Project))
+	entry, exists := a.entries[appKey(tenant, r.Project)]
 	if !exists {
 		return nil, ErrCatalog
 	}

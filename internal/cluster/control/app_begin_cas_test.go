@@ -62,7 +62,7 @@ func beginEditFixture(t *testing.T, edit func(*deployment.Compose)) (*backupCore
 		f.apply(fmt.Sprintf("replacement-part-%d", index), "put-app-part", uint64(index+1), AppUploadPart{Tenant: "tenant", ID: "replacement", Index: index, Data: raw[start:min(len(raw), start+deployment.ArtifactPartBytes)]}, state.Applied)
 	}
 	apps, _ = f.p.Apps(f.s)
-	entry := apps.entry(appKey("tenant", "first"))
+	entry := apps.entries[appKey("tenant", "first")]
 	target := entry.beginTarget()
 	return f, AppBegin{Target: &target, Tenant: "tenant", App: "first", Deployment: "deploy", Upload: "replacement", Operation: "replacement"}, entry.Inventory.Revision()
 }
@@ -98,7 +98,7 @@ func TestAppBeginTargetCASPreservesFrozenOperationAcrossHealthAndUploads(t *test
 	_, strictInventory := signedBeginCAS(t, f, "legacy-inventory", revision, f.s.Object(AppsKey).Revision, legacy)
 	applyDownCAS(t, f, strictInventory, state.ConditionFailed)
 	apps, _ := f.p.Apps(f.s)
-	entry := apps.entry(appKey("tenant", "first"))
+	entry := apps.entries[appKey("tenant", "first")]
 	if entry.Inventory.Revision() <= revision || entry.beginTarget() != *q.Target {
 		t.Fatal("health changed deployment intent")
 	}
@@ -115,7 +115,7 @@ func TestAppBeginTargetCASPreservesFrozenOperationAcrossHealthAndUploads(t *test
 		t.Fatal("same original request changed after Snapshot")
 	}
 	apps, err = f.p.Apps(f.s)
-	entry = apps.entry(appKey("tenant", "first"))
+	entry = apps.entries[appKey("tenant", "first")]
 	if err != nil || entry.Inventory.Revision() <= revision || entry.beginTarget() == *q.Target || entry.Origin.RequestID != original.RequestID || len(apps.uploads) != 0 {
 		t.Fatal("new origin did not replace target or consume its exact upload", err)
 	}
@@ -135,7 +135,7 @@ func TestAppBeginTargetCASRejectsCompetingIntentAndCurrentPermissionLoss(t *test
 				revision += 100
 			case "down":
 				apps, _ := f.p.Apps(f.s)
-				entry := apps.entry(appKey("tenant", "first"))
+				entry := apps.entries[appKey("tenant", "first")]
 				target := entry.downTarget()
 				_, stop := signedDownCAS(t, f, "explicit-stop", revision, f.s.Object(AppsKey).Revision, AppDown{Tenant: "tenant", App: "first", Operation: "stop-first", Target: &target}, true)
 				applyDownCAS(t, f, stop, state.Applied)
@@ -219,7 +219,7 @@ func TestAppCreateTargetCASPreservesAbsenceAcrossUnrelatedCheckpoint(t *testing.
 		t.Fatal("same original create result changed after snapshot", err)
 	}
 	apps, err := f.p.Apps(f.s)
-	entry, exists := apps.lookup(appKey("tenant", "new-app"))
+	entry, exists := apps.entries[appKey("tenant", "new-app")]
 	if err != nil || !exists || entry.Origin.RequestID != op.RequestID || len(apps.uploads) != 1 || apps.uploads[0].ID != "new-competing" {
 		t.Fatal("create did not consume only its exact upload", err)
 	}
@@ -247,7 +247,7 @@ func TestAppCreateTargetCASRejectsScopeCompetitionAndCurrentAuthorityLoss(t *tes
 				applyDownCAS(t, f, c, state.Applied)
 				if mode == "existing-target-zero" {
 					apps, _ := f.p.Apps(f.s)
-					value := apps.entry(appKey(q.Tenant, q.App)).beginTarget()
+					value := apps.entries[appKey(q.Tenant, q.App)].beginTarget()
 					q.Target = &value
 				}
 			case "permission":

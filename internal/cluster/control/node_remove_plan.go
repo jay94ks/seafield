@@ -119,7 +119,7 @@ func (p Policy) nodeRemovalPlan(s state.State, node string) (NodeRemovePlan, err
 		return out, err
 	}
 	seen := map[string]bool{}
-	for _, entry := range apps.each() {
+	for _, entry := range apps.entries {
 		candidates, err := acceptedTaskCandidates(s, apps, entry.Inventory.Scope(), entry.Inventory.Claims())
 		if err != nil {
 			return out, err

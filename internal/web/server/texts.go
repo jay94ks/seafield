@@ -71,7 +71,7 @@ var texts = map[string]map[string]string{
 	"ops-alert.node-down.recovered":            {langKorean: "노드 연결 회복: {node}", langEnglish: "Node reachable again: {node}"},
 	"ops-alert.node-down.apps":                 {langKorean: "앱이 도는 노드 연결 끊김: {apps} ({node})", langEnglish: "The node running your apps is unreachable: {apps} ({node})"},
 	"ops-alert.node-down.recovered.apps":       {langKorean: "앱이 도는 노드 연결 회복: {apps} ({node})", langEnglish: "The node running your apps is reachable again: {apps} ({node})"},
-	"ops-alert.quorum-degraded":                {langKorean: "합의 불안정: 안정된 리더가 없음 (5분 동안 안정되면 자동으로 해제됩니다)", langEnglish: "Consensus unstable: no stable leader (clears after 5 minutes of stability)"},
+	"ops-alert.quorum-degraded":                {langKorean: "합의 불안정: 안정된 리더가 없음", langEnglish: "Consensus unstable: no stable leader"},
 	"ops-alert.quorum-degraded.recovered":      {langKorean: "합의 안정됨", langEnglish: "Consensus stable again"},
 	"ops-alert.disk-low":                       {langKorean: "디스크 부족(10% 미만): {node} {fs}", langEnglish: "Disk low (under 10% free): {node} {fs}"},
 	"ops-alert.disk-low.recovered":             {langKorean: "디스크 여유 회복: {node} {fs}", langEnglish: "Disk space back: {node} {fs}"},

@@ -106,7 +106,7 @@ func TestClosedOriginalManualCDContinuationCheckpoint(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	entry, ok := a.lookup(appKey("tenant", "app"))
+	entry, ok := a.entries[appKey("tenant", "app")]
 	if !ok {
 		t.Fatal("original app absent")
 	}
@@ -114,7 +114,7 @@ func TestClosedOriginalManualCDContinuationCheckpoint(t *testing.T) {
 	if err != nil {
 		t.Fatal("original deterministic continue", err)
 	}
-	a.setEntry(appKey("tenant", "app"), entry)
+	a.entries[appKey("tenant", "app")] = entry
 	writes, code := p.appsCheckpoint(s, a)
 	if code != state.Applied {
 		t.Fatal("original checkpoint encode", code)
@@ -139,7 +139,7 @@ func deliverySyncProofFixture(t *testing.T, automatic bool) (*backupCoreFixture,
 	if err != nil {
 		t.Fatal(err)
 	}
-	entry := a.entry(appKey("tenant", "source-app"))
+	entry := a.entries[appKey("tenant", "source-app")]
 	choice := AppDeliveryChoice{Operation: "next-sync", Candidate: [32]byte{1}, Registration: appRegistrationDigest(entry.Origin)}
 	proof := AppDeliverySync{Choice: choice, Plan: [32]byte{2}, Intent: [32]byte{3}, Artifact: [32]byte{4}, Epoch: f.s.ModuleEpoch()}
 	if automatic {
@@ -247,7 +247,7 @@ func TestDeliverySyncProofRejectsChangedChoiceScopeAndMalformedMember(t *testing
 func TestDeliveryManualPauseResumeCASAndCandidateBoundSync(t *testing.T) {
 	f := deliveryControlFixture(t)
 	a, _ := f.p.Apps(f.s)
-	entry := a.entry(appKey("tenant", "source-app"))
+	entry := a.entries[appKey("tenant", "source-app")]
 	choice, _ := entry.Delivery.CandidateSelection()
 	q := AppCDChange{Tenant: "tenant", App: "source-app"}
 	initial, _ := entry.Inventory.Encode()
@@ -256,7 +256,7 @@ func TestDeliveryManualPauseResumeCASAndCandidateBoundSync(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	entry = a.entry(appKey("tenant", "source-app"))
+	entry = a.entries[appKey("tenant", "source-app")]
 	if !entry.Delivery.Paused() {
 		t.Fatal("CD pause was not stored")
 	}
@@ -270,7 +270,7 @@ func TestDeliveryManualPauseResumeCASAndCandidateBoundSync(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	entry = a.entry(appKey("tenant", "source-app"))
+	entry = a.entries[appKey("tenant", "source-app")]
 	if entry.Delivery.Paused() || entry.Inventory.Scope().App != "source-app" {
 		t.Fatal("resume lost source registration")
 	}
@@ -280,7 +280,7 @@ func TestDeliveryManualPauseResumeCASAndCandidateBoundSync(t *testing.T) {
 	q.Choice = &AppDeliveryChoice{Operation: "replacement", Candidate: [32]byte{77}, Registration: appRegistrationDigest(entry.Origin)}
 	f.apply("different-candidate", "sync-app", entry.Delivery.Revision(), q, state.NotMet)
 	a, _ = f.p.Apps(f.s)
-	entry = a.entry(appKey("tenant", "source-app"))
+	entry = a.entries[appKey("tenant", "source-app")]
 	active, _ := entry.Inventory.Active()
 	if active.ID != "run-source-app" || entry.Sync != nil {
 		t.Fatal("rejected candidate replaced the original execution")

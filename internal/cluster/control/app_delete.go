@@ -35,7 +35,7 @@ type AppDeleteView struct {
 // so every node and the dry run agree.
 func (a Apps) appDeleteView(v Volumes, tenant, app string) (AppDeleteView, bool) {
 	out := AppDeleteView{Tenant: tenant, App: app}
-	entry, ok := a.lookup(appKey(tenant, app))
+	entry, ok := a.entries[appKey(tenant, app)]
 	if !ok {
 		return out, false
 	}
@@ -134,13 +134,13 @@ func (a Apps) deleteApp(v Volumes, q AppDelete) (Apps, AppDeleteView, bool) {
 	if !found || len(view.Blockers) != 0 {
 		return a, view, false
 	}
-	entries := make(map[string]appEntry, a.count())
-	for key, old := range a.each() {
+	entries := make(map[string]appEntry, len(a.entries))
+	for key, old := range a.entries {
 		if key != appKey(q.Tenant, q.App) {
 			entries[key] = old
 		}
 	}
-	a.setEntries(entries)
+	a.entries = entries
 	return a, view, true
 }
 
@@ -154,7 +154,7 @@ func appDeleteRefusal(view AppDeleteView) string {
 // touched). delete-app removes them in the same patch, because a goal object
 // with no claim left is an unbound-goal invariant failure.
 func (a Apps) appDeleteNamespaces(tenant, app string) []string {
-	entry, ok := a.lookup(appKey(tenant, app))
+	entry, ok := a.entries[appKey(tenant, app)]
 	if !ok {
 		return nil
 	}

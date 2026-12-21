@@ -24,7 +24,7 @@ func requireBlocker(t *testing.T, view AppDeleteView, want string) {
 // usable, and the checkpoint decodes without the entry.
 func TestAppDeleteRemovesOnlyTheDownApp(t *testing.T) {
 	p, s, a, _ := appHistoryFixture(t)
-	other := a.entry(appKey("tenant", "app"))
+	other := a.entries[appKey("tenant", "app")]
 	view, found := a.appDeleteView(Volumes{}, "tenant", "app")
 	if !found || len(view.Blockers) != 0 || view.Revision != other.Inventory.Revision() {
 		t.Fatal("a down app with nothing open is blocked:", view)
@@ -36,20 +36,20 @@ func TestAppDeleteRemovesOnlyTheDownApp(t *testing.T) {
 	if !deleted {
 		t.Fatal("not deleted")
 	}
-	if _, exists := next.lookup(appKey("tenant", "app")); exists {
+	if _, exists := next.entries[appKey("tenant", "app")]; exists {
 		t.Fatal("the entry survived")
 	}
-	if _, exists := a.lookup(appKey("tenant", "app")); !exists {
+	if _, exists := a.entries[appKey("tenant", "app")]; !exists {
 		t.Fatal("the original book was mutated")
 	}
 	// Another entry (kept in memory only: a stored row is keyed by its own
 	// scope) is not touched by the delete.
-	a.setEntry(appKey("tenant", "keep"), other)
+	a.entries[appKey("tenant", "keep")] = other
 	both, _, deleted := a.deleteApp(Volumes{}, AppDelete{Tenant: "tenant", App: "app"})
-	if _, exists := both.lookup(appKey("tenant", "keep")); !deleted || !exists || both.count() != 1 {
+	if _, exists := both.entries[appKey("tenant", "keep")]; !deleted || !exists || len(both.entries) != 1 {
 		t.Fatal("another app went with it")
 	}
-	delete(a.entryMap(), appKey("tenant", "keep"))
+	delete(a.entries, appKey("tenant", "keep"))
 	writes, code := p.appsCheckpoint(s, next)
 	if code != state.Applied {
 		t.Fatal("checkpoint without the entry:", code)
@@ -64,7 +64,7 @@ func TestAppDeleteRemovesOnlyTheDownApp(t *testing.T) {
 	if err != nil {
 		t.Fatal("the book without the entry is unreadable:", err)
 	}
-	if _, exists := read.lookup(appKey("tenant", "app")); exists {
+	if _, exists := read.entries[appKey("tenant", "app")]; exists {
 		t.Fatal("the entry came back")
 	}
 	if _, found := read.appDeleteView(Volumes{}, "tenant", "app"); found {
@@ -76,10 +76,10 @@ func TestAppDeleteRemovesOnlyTheDownApp(t *testing.T) {
 // refused delete changes nothing.
 func TestAppDeleteRefusalNamesBlockerAndCommand(t *testing.T) {
 	_, _, a, _ := appHistoryFixture(t)
-	entry := a.entry(appKey("tenant", "app"))
+	entry := a.entries[appKey("tenant", "app")]
 	up := entry
 	up.Down = nil
-	a.setEntry(appKey("tenant", "up"), up)
+	a.entries[appKey("tenant", "up")] = up
 	view, _ := a.appDeleteView(Volumes{}, "tenant", "up")
 	requireBlocker(t, view, "not down: sfcli app down up")
 	if _, _, deleted := a.deleteApp(Volumes{}, AppDelete{Tenant: "tenant", App: "up"}); deleted {
@@ -89,7 +89,7 @@ func TestAppDeleteRefusalNamesBlockerAndCommand(t *testing.T) {
 	view, _ = a.appDeleteView(Volumes{}, "tenant", "app")
 	requireBlocker(t, view, "upload u1 is open")
 	next, _, deleted := a.deleteApp(Volumes{}, AppDelete{Tenant: "tenant", App: "app"})
-	if deleted || next.count() != a.count() {
+	if deleted || len(next.entries) != len(a.entries) {
 		t.Fatal("a refused delete changed the book")
 	}
 	if _, found := a.appDeleteView(Volumes{}, "tenant", "nobody"); found {
@@ -115,8 +115,8 @@ func TestAppDeleteOwnVolumeBlocksButSharedOneDoesNot(t *testing.T) {
 		t.Fatal("an app that owns a volume was deleted")
 	}
 	// The same volume is another app's: the down app only names it.
-	entry := a.entry(appKey("tenant", "app"))
-	a.setEntry(appKey("tenant", "other"), entry)
+	entry := a.entries[appKey("tenant", "app")]
+	a.entries[appKey("tenant", "other")] = entry
 	view, _ = a.appDeleteView(f.view(), "tenant", "other")
 	if len(view.Volumes) != 0 || len(view.Blockers) != 0 {
 		t.Fatal("a volume of another app blocks or is listed:", view)
@@ -142,7 +142,7 @@ func TestDeleteAppActionRefusesARunningApp(t *testing.T) {
 		t.Fatal(err)
 	}
 	before := f.s.Object(AppsKey).Revision
-	entry := a.entry(appKey("tenant", "live"))
+	entry := a.entries[appKey("tenant", "live")]
 	f.apply("delete-live", "delete-app", entry.Inventory.Revision(), AppDelete{Tenant: "tenant", App: "live"}, state.NotMet)
 	f.apply("delete-nobody", "delete-app", 1, AppDelete{Tenant: "tenant", App: "nobody"}, state.NotMet)
 	if f.s.Object(AppsKey).Revision != before {

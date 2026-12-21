@@ -110,3 +110,46 @@ func TestDefaultProfileIsBuiltinWithoutAnInstalledOne(t *testing.T) {
 		t.Fatal("create took the default profile", o.Reference)
 	}
 }
+
+// A rotation publishes a new value revision and must raise the secret's
+// reference revision: the seal-export call reports it with the box, so an
+// exporter that read the secret earlier sees that it changed.
+func TestSealTargetRevisionRisesWithEveryPublishedValue(t *testing.T) {
+	f := writable(t)
+	n, err := f.t.Create(f.c, "alice", f.t.Revision(), Object{ID: "token", Parent: "common", Kind: Secret, Reference: Reference{Profile: BuiltinProfile, Object: "token", Keys: []string{"TOKEN"}}})
+	f.t = mustTree(t, n, err)
+	if _, _, ok := f.t.SealTarget("token"); ok {
+		t.Fatal("a secret with no published value has a seal target")
+	}
+	first, second := f.na, f.nb
+	if public(f.nb)[0] < public(f.na)[0] {
+		first, second = f.nb, f.na
+	}
+	publish := func(name string) Object {
+		request := valueRequest(f, name, "token")
+		f = prepare(t, f, request)
+		f = dispatch(t, f, request.ID)
+		f = observe(t, f, builtinObservation(f, request.ID, f.na, first, second))
+		o, _ := f.t.Object("token")
+		n, err := f.t.PublishStored(f.c, "alice", request.ID, request.Epoch, o.Revision, f.t.Revision())
+		f.t = mustTree(t, n, err)
+		got, _ := f.t.Object("token")
+		return got
+	}
+	one := publish("write-1")
+	o1, h1, ok := f.t.SealTarget("token")
+	if !ok || o1.Reference.Revision != one.Reference.Revision || h1.Revision != 1 {
+		t.Fatalf("first target: %+v %+v %v", o1, h1, ok)
+	}
+	two := publish("write-2")
+	o2, h2, ok := f.t.SealTarget("token")
+	if !ok || h2.Revision != 2 || h2.Object != h1.Object {
+		t.Fatalf("second target: %+v %+v %v", o2, h2, ok)
+	}
+	if h2.Revision <= h1.Revision || o2.Reference.Revision != h2.Revision || o1.Reference.Revision != h1.Revision || two.Reference.Revision != h2.Revision {
+		t.Fatalf("the reference revision did not rise with a new value: %d -> %d", h1.Revision, h2.Revision)
+	}
+	if _, _, ok := f.t.SealTarget("common"); ok {
+		t.Fatal("a group has a seal target")
+	}
+}

@@ -19,7 +19,7 @@ func (p Policy) DiagnosticTask(s state.State, key string, generation uint64, own
 	if err != nil {
 		return eventlog.Target{}, err
 	}
-	for _, entry := range a.each() {
+	for _, entry := range a.entries {
 		for _, claim := range entry.Inventory.Claims() {
 			if claim.Command.Key != key || claim.Result.Generation != generation || claim.Result.Code != state.Applied {
 				continue
@@ -55,7 +55,7 @@ func (p Policy) DiagnosticTaskReason(s state.State, target eventlog.Target, deta
 	if err != nil {
 		return
 	}
-	entry, ok := a.lookup(appKey(target.Tenant, target.App))
+	entry, ok := a.entries[appKey(target.Tenant, target.App)]
 	if !ok {
 		return
 	}

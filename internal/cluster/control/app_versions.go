@@ -302,7 +302,7 @@ func (p Policy) appSourceEntryFor(s state.State, session access.Session, at int6
 	} else if a.IsStandalone(tenant, scope) && !(cd && a.fixedProgressive(tenant, scope)) {
 		return appEntry{}, access.ErrDenied
 	}
-	entry, found := a.lookup(appKey(tenant, scope))
+	entry, found := a.entries[appKey(tenant, scope)]
 	if !found || q.Deployment != "" && entry.Inventory.Scope().Deployment != q.Deployment {
 		return appEntry{}, access.ErrDenied
 	}

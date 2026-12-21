@@ -165,7 +165,6 @@ func (r *Runtime) meshLinkLoop() {
 	var links meshLinks
 	skippedLogged := map[string]string{}
 	wantedLogged, inboundLogged := "", false
-	reviewed := ""
 	// The debug tick line is written when it changes or every 30 ticks, so
 	// an idle node does not fill the ring with the same line every second.
 	tickLogged, tickQuiet := "", 0
@@ -190,7 +189,6 @@ func (r *Runtime) meshLinkLoop() {
 		}
 		ctx, cancel := context.WithTimeout(r.ctx, meshLinkTick)
 		wanted, skipped := r.meshPeers(ctx)
-		r.reviewMeshSessions(ctx, &reviewed)
 		cancel()
 		for id, reason := range skipped {
 			if skippedLogged[id] != reason {
@@ -244,34 +242,5 @@ func (r *Runtime) meshLinkLoop() {
 				links.done(time.Now(), peer.Key, err == nil)
 			}()
 		}
-	})
-}
-
-// reviewMeshSessions hands the open sessions to the transport's review when
-// the membership changed since the last one (reviewed holds its fingerprint):
-// a connection opened while its node was still joining then counts as a
-// member's, and one of an evicted node is closed (sfcp.ReviewMembers). An
-// unreadable membership reviews nothing.
-func (r *Runtime) reviewMeshSessions(ctx context.Context, reviewed *string) {
-	_, d, err := r.members(ctx, false)
-	if err != nil {
-		return
-	}
-	var rows []string
-	for _, entry := range d.Entries {
-		full, err := identity.ParseKey(entry.CurrentPeer().Key)
-		if err != nil {
-			continue
-		}
-		rows = append(rows, fmt.Sprintf("%s/%t/%t", entry.CurrentPeer().Key, d.MemberKey(full), d.ReplicationKey(full)))
-	}
-	slices.Sort(rows)
-	fingerprint := strings.Join(rows, " ")
-	if fingerprint == *reviewed {
-		return
-	}
-	*reviewed = fingerprint
-	r.Mesh.ReviewMembers(func(key sfcp.Identity) bool {
-		return !d.MemberKey(key) && !d.ReplicationKey(key)
 	})
 }

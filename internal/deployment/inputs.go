@@ -26,15 +26,6 @@ import (
 
 var ErrInputs = errors.New("application input scope, approval, ownership or projection conflict")
 
-// inputsCause is ErrInputs with the closed refusal code of the check that
-// failed (internal/refusal): its text and errors.Is are ErrInputs', so the
-// committed reason is unchanged; the control reducer reads the code.
-type inputsCause string
-
-func (c inputsCause) Error() string        { return ErrInputs.Error() }
-func (c inputsCause) Is(target error) bool { return target == ErrInputs }
-func (c inputsCause) RefusalCode() string  { return string(c) }
-
 const maxInputs = 256
 
 // Source is qualified even when two realms use the same stable object ID.
@@ -755,7 +746,3 @@ func (b Binding) release(a secrets.Approvals, v map[string]volumes.State, proof 
 	}
 	return q, nil
 }
-
-// ReserveCauseForTest is an ErrInputs carrying code, for tests of the
-// reducers that read it.
-func ReserveCauseForTest(code string) error { return inputsCause(code) }

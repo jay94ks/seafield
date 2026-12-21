@@ -193,7 +193,7 @@ func (p Policy) effectiveEgress(s state.State, scope netpolicy.Scope) (netpolicy
 // appEgress is the app's x-sfc.egress from its current document, or nothing
 // when it has none or no document.
 func appEgress(apps Apps, tenant, app string) netpolicy.LevelRecord {
-	e, ok := apps.lookup(appKey(tenant, app))
+	e, ok := apps.entries[appKey(tenant, app)]
 	if !ok {
 		return netpolicy.LevelRecord{}
 	}
@@ -616,7 +616,7 @@ func (p Policy) ReadEgress(s state.State, session access.Session, at int64, q Eg
 		if err != nil {
 			return EgressView{}, err
 		}
-		if _, ok := apps.lookup(appKey(tenant, q.Scope.App)); !ok {
+		if _, ok := apps.entries[appKey(tenant, q.Scope.App)]; !ok {
 			return EgressView{}, access.ErrDenied
 		}
 		layers = append(layers, netpolicy.Layer{From: netpolicy.Origin{Level: netpolicy.App, Tenant: tenant, App: q.Scope.App}, Record: appEgress(apps, tenant, q.Scope.App)})

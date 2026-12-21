@@ -9,7 +9,6 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"github.com/jay94ks/seafield/internal/refusal"
 	"github.com/jay94ks/seafield/internal/userauth/api"
 	"io"
 	"maps"
@@ -229,9 +228,6 @@ func stageStatusText(st deployment.StageStatus) string {
 	case st.ResultCode != nil && *st.ResultCode != 0:
 		text := fmt.Sprintf("result code %d", *st.ResultCode)
 		if st.ResultReason != "" {
-			if code, ok := refusal.Lookup(st.ResultReason); ok {
-				text += " [" + code + "]"
-			}
 			text += ": " + st.ResultReason
 		}
 		return text

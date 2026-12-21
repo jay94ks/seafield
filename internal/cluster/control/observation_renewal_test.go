@@ -88,7 +88,7 @@ func TestObservationRenewalStaysOutOfRaft(t *testing.T) {
 	if _, err := f.p.CheckObservationRenewal(stale, report(renewal), renewal.At); err == nil {
 		t.Fatal("expired observation renewed without a Raft fact")
 	}
-	if apps, _ := f.p.Apps(stale); apps.entry(appKey("tenant", "source-app")).Inventory.Revision() == i.Revision() {
+	if apps, _ := f.p.Apps(stale); apps.entries[appKey("tenant", "source-app")].Inventory.Revision() == i.Revision() {
 		t.Fatal("expiry did not record one inventory change")
 	}
 }

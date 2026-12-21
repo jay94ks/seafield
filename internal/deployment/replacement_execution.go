@@ -248,7 +248,7 @@ func (e Execution) replacementAllows(i int) bool {
 		return true
 	}
 	step := e.d.Plan.Steps[i]
-	if r.is(phaseSurging) && (e.surgeTask(i) || e.surgeCreated(i)) {
+	if r.is(phaseSurging) && e.surgeTask(i) {
 		// The new generation starts next to the original.
 		return true
 	}

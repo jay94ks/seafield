@@ -19,10 +19,10 @@ func TestShadowCatchesBorrowedAppsWrite(t *testing.T) {
 		t.Fatal(err)
 	}
 	key := appKey("tenant", "source-app")
-	entry := apps.entry(key)
+	entry := apps.entries[key]
 	other, _ := deployment.NewInventory(f.p.Cluster, "tenant", "source-app", "deploy")
 	entry.Inventory = other
-	apps.setEntry(key, entry)
+	apps.entries[key] = entry
 	defer func() {
 		permitAppsDecoded.Store(nil)
 		if recover() == nil {

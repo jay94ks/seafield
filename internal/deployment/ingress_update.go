@@ -165,9 +165,6 @@ func (b Blueprint) IngressDefaults() bool { return b.d.IngressDefaults }
 // ReplaceAll reports whether the user asked this plan to replace at once.
 func (b Blueprint) ReplaceAll() bool { return b.d.ReplaceAll }
 
-// SurgeInputs reports whether the plan was made with app-surge-inputs.
-func (b Blueprint) SurgeInputs() bool { return b.d.SurgeInputs }
-
 // CarriedFeatures are the planning features the plan recorded, for a
 // recompile outside its begin-app entry (the pre-begin approval planning).
 func (b Blueprint) CarriedFeatures() map[string]bool {
@@ -181,7 +178,6 @@ func (b Blueprint) CarriedFeatures() map[string]bool {
 		FeatureGatewayBackendGrant: b.d.GatewayBackendGrant,
 		FeatureReplaceAll:          b.d.ReplaceAll,
 		FeatureIngressDefaults:     b.d.IngressDefaults,
-		FeatureSurgeInputs:         b.d.SurgeInputs,
 	}
 }
 

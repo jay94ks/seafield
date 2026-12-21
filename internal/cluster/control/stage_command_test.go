@@ -15,7 +15,7 @@ func TestStageCommandMatchesStage(t *testing.T) {
 		t.Fatal(err)
 	}
 	seen := 0
-	for _, entry := range a.each() {
+	for _, entry := range a.entries {
 		e, ok := entry.Inventory.Execution()
 		if !ok {
 			continue

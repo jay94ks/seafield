@@ -125,33 +125,15 @@ func TestDNSOwnerJournalReopensOnlyWithItsOptions(t *testing.T) {
 	if err := o.Close(); err != nil {
 		t.Fatal(err)
 	}
-	// The limits are tunables: a smaller one resizes in the same open (0.1.2.5
-	// refused to start with it), and the original one resizes back.
 	smaller := options
 	smaller.MaxQueries = 512
-	o, err = OpenDNSOwner(path, smaller)
-	if err != nil {
-		t.Fatal("a smaller MaxQueries was refused", err)
-	}
-	if err := o.Close(); err != nil {
-		t.Fatal(err)
-	}
-	// Other roots are applied in place: the owner opens, nothing is set aside.
-	other := options
-	other.Roots = []string{"other.test.", "sfc.test."}
-	o, err = OpenDNSOwner(path, other)
-	if err != nil {
-		t.Fatal("other roots blocked the owner", err)
-	}
-	if err := o.Close(); err != nil {
-		t.Fatal(err)
+	if o, err := OpenDNSOwner(path, smaller); err == nil {
+		_ = o.Close()
+		t.Fatal("a journal written with MaxQueries 4096 opened with 512")
 	}
 	o, err = OpenDNSOwner(path, options)
 	if err != nil {
-		t.Fatal("reopen with the original roots", err)
+		t.Fatal("the refused open damaged the journal", err)
 	}
 	_ = o.Close()
-	if asides, _ := filepath.Glob(path + ".aside-*"); len(asides) != 0 {
-		t.Fatal("a roots change set the journal aside", asides)
-	}
 }

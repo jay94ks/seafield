@@ -116,7 +116,7 @@ func (p Policy) reduceStandaloneExtension(s state.State, a Apps, c access.Catalo
 	m.Revision++
 	m.LastExtension = &op
 	entry.Standalone = &m
-	a.setEntry(key, entry)
+	a.entries[key] = entry
 	return p.appsCheckpoint(s, a, uint64(op.At))
 }
 

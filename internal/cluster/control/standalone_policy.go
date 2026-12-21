@@ -106,7 +106,7 @@ func (p Policy) reduceStandalonePolicy(s state.State, cmd state.Command) (map[st
 		return nil, state.Invalid
 	}
 	key := appKey(q.Tenant, q.App)
-	e, ok := a.lookup(key)
+	e, ok := a.entries[key]
 	if !ok || e.Standalone == nil || e.Standalone.Revision != q.Expected || e.Standalone.Cleanup != nil || e.Down != nil || q.Registration != appRegistrationDigest(e.Origin) || q.Authorization != appRegistrationDigest(standalonePolicyOrigin(e)) || q.At < e.Origin.At || q.At < e.Standalone.ConnectionAt || !standaloneOwner(e, q.resourceOwner()) {
 		return nil, state.ConditionFailed
 	}
@@ -167,7 +167,7 @@ func (p Policy) reduceStandalonePolicy(s state.State, cmd state.Command) (map[st
 	}
 	m.Revision++
 	e.Standalone = &m
-	a.setEntry(key, e)
+	a.entries[key] = e
 	return p.appsCheckpoint(s, a, uint64(q.At))
 }
 func (p Policy) reduceStandaloneRemove(s state.State, a Apps, c access.Catalog, op UserOperation) (map[string][]byte, state.Code) {
@@ -201,7 +201,7 @@ func (p Policy) reduceStandaloneRemove(s state.State, a Apps, c access.Catalog, 
 	m.Desired = "stopped"
 	e.Standalone = &m
 	e.Down = &op
-	a.setEntry(key, e)
+	a.entries[key] = e
 	return p.appsCheckpoint(s, a, uint64(op.At))
 }
 
@@ -218,7 +218,7 @@ type StandaloneWork struct {
 
 func (a Apps) StandaloneWork(owner [32]byte) []StandaloneWork {
 	var out []StandaloneWork
-	for _, e := range a.each() {
+	for _, e := range a.entries {
 		if e.Standalone == nil || e.Down != nil || e.Standalone.Cleanup != nil || !standaloneOwner(e, owner) {
 			continue
 		}
@@ -401,7 +401,7 @@ func (p Policy) beginStandalonePolicyRestart(s state.State, a Apps, e appEntry, 
 		return nil, state.Invalid
 	}
 	e.TaskRestarts = append(slices.Clone(e.TaskRestarts), row)
-	a.setEntry(appKey(q.Tenant, q.App), e)
+	a.entries[appKey(q.Tenant, q.App)] = e
 	return p.appsCheckpoint(s, a, uint64(q.At))
 }
 
@@ -419,7 +419,7 @@ func standaloneActivationAllowed(e appEntry, at int64) bool {
 	return e.Standalone == nil || e.Standalone.Cleanup == nil && e.Down == nil && e.Standalone.Desired == "running" && (e.Standalone.Lifetime != "temp" || at > 0 && at < e.Standalone.ExpiresAt)
 }
 func (a Apps) StandaloneActivationAllowed(tenant, scope string, at int64) bool {
-	e, ok := a.lookup(appKey(tenant, scope))
+	e, ok := a.entries[appKey(tenant, scope)]
 	return ok && standaloneActivationAllowed(e, at)
 }
 func standaloneActor(c access.Catalog, e appEntry, user string) bool {
@@ -469,6 +469,6 @@ func progressiveCDAction(action string) bool {
 
 // fixedProgressive is a progressive app whose lifetime is fixed.
 func (a Apps) fixedProgressive(tenant, scope string) bool {
-	e, ok := a.lookup(appKey(tenant, scope))
+	e, ok := a.entries[appKey(tenant, scope)]
 	return ok && e.Standalone != nil && e.Standalone.Lifetime == "fixed"
 }

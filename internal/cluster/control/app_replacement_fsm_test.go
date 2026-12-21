@@ -221,7 +221,7 @@ func beginImageReplacement(t *testing.T, bind ...bool) (*backupCoreFixture, stri
 		f.apply(fmt.Sprintf("replacement-part-%d", index), "put-app-part", uint64(index+1), AppUploadPart{Tenant: "tenant", ID: "replacement", Index: index, Data: raw[start:min(len(raw), start+deployment.ArtifactPartBytes)]}, state.Applied)
 	}
 	apps, _ = f.p.Apps(f.s)
-	entry := apps.entry(appKey("tenant", app))
+	entry := apps.entries[appKey("tenant", app)]
 	target := entry.beginTarget()
 	f.apply("accept-replacement", "begin-app", entry.Inventory.Revision(), AppBegin{Target: &target, Tenant: "tenant", App: app, Deployment: "deploy", Upload: "replacement", Operation: "rolling"}, state.Applied)
 	return f, app

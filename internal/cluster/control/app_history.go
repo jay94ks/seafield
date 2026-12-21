@@ -28,7 +28,7 @@ func validCompactedAppSource(i deployment.Inventory, origin UserOperation, down 
 }
 
 func (a Apps) rotateHistory(expected uint64, c access.Catalog, actor string, shared state.State, q AppHistorySelection) (Apps, error) {
-	entry, ok := a.lookup(appKey(q.Tenant, q.App))
+	entry, ok := a.entries[appKey(q.Tenant, q.App)]
 	if !ok || pendingTaskRestarts(entry) || entry.Inventory.Revision() != expected || c.AuthorizeCleanup(actor, q.Tenant, access.Deploy) != nil || entry.Down == nil || !entry.Inventory.Quiescent() {
 		return a, ErrCatalog
 	}
@@ -77,11 +77,11 @@ func (a Apps) rotateHistory(expected uint64, c access.Catalog, actor string, sha
 	// The existing all-closed/expired-window gate also protects source bytes.
 	// Never reset LastVersion: a later acceptance cannot reuse a reclaimed ID.
 	entry.Versions = nil
-	entries := make(map[string]appEntry, a.count())
-	for key, old := range a.each() {
+	entries := make(map[string]appEntry, len(a.entries))
+	for key, old := range a.entries {
 		entries[key] = old
 	}
 	entries[appKey(q.Tenant, q.App)] = entry
-	a.setEntries(entries)
+	a.entries = entries
 	return a, nil
 }

@@ -60,7 +60,7 @@ func TestInPlaceTaskUpdateCollects(t *testing.T) {
 		f.apply(fmt.Sprintf("update-part-%d", index), "put-app-part", uint64(index+1), AppUploadPart{Tenant: "tenant", ID: "update", Index: index, Data: raw[start:min(len(raw), start+deployment.ArtifactPartBytes)]}, state.Applied)
 	}
 	apps, _ = f.p.Apps(f.s)
-	entry := apps.entry(appKey("tenant", app))
+	entry := apps.entries[appKey("tenant", app)]
 	target := entry.beginTarget()
 	f.apply("accept-update", "begin-app", entry.Inventory.Revision(), AppBegin{Target: &target, Tenant: "tenant", App: app, Deployment: "deploy", Upload: "update", Operation: "update"}, state.Applied)
 	network := deployment.ResourceKey("network-ref", "tenant", app, "lan/node-a")

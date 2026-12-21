@@ -15,7 +15,7 @@
 | 2 | management | unary | 1 (128KiB), 2 (128KiB), 3 (128KiB), 16 (128KiB) | 16 (8) |  |  |
 | 3 | raft | unary | 1 (256KiB), 2 (256KiB) | 32 (16) |  |  |
 | 4 | snapshot | bulk | 1 (4KiB), 4 (131136B), 8 (128B) | 2 |  | ○ |
-| 5 | observation | report | 2 (2KiB), 16 (64KiB), 18 (64KiB), 19 (64KiB), 22 (64KiB) | 8 (4) |  |  |
+| 5 | observation | report | 2 (2KiB), 16 (64KiB), 18 (64KiB), 19 (64KiB), 22 (64KiB), 23 (64KiB) | 8 (4) |  |  |
 | 6 | packet | datagram | 1 (65663B), 2 (65663B) | – |  |  |
 | 7 | path-control | unary | 1 (4KiB), 2 (4KiB) | 8 |  |  |
 | 8 | user | unary | 1 (128KiB), 2 (128KiB), 3 (128KiB), 4 (24640B) | 16 | ○ |  |
@@ -39,7 +39,6 @@
 | 28 | ingress-connect | duplex | 1 (4KiB), 2 (4KiB) | 2048 (1024) |  | ○ |
 | 29 | registry-push | bulk | 1 (128KiB), 2 (128KiB), 4 (24640B), 5 (8KiB) | 2 | ○ | ○ |
 | 42 | node-dirs | unary | 1 (64KiB), 2 (64KiB) | 8 (4) |  |  |
-| 43 | backend-sync | unary | 1 (256KiB), 2 (256KiB) | 64 (8) |  |  |
 <!-- purposes:end -->
 
 ## purpose마다
@@ -65,14 +64,13 @@
 | 17 certificate-material | `app/certificate_store.go` | Member | |
 | 18 volume-file | `userauth/volume_files.go` | UserAuth, Respond, Member | [Volume 파일](rules/30-volume.md) |
 | 19 node-shell | `userauth/node_shell.go` | UserAuth, Respond, Member | [노드 shell](rules/24-shell-purpose19.md) |
-| 20 cluster-backup | `userauth/cluster_backup.go` | UserAuth, Respond, Member | |
+| 20 cluster-backup | `userauth/cluster_backup.go` | UserAuth, Respond, Member | `Export` 모드(`snapshot-export`)는 기록과 Master 없이 같은 스트림을 쓴다. `ManageCluster`만 허용한다. [cluster-backup](../../reference/cluster-backup.md) |
 | 21 vault-value | `app/vault_builtin.go` | Member(handler가 voter 확인) | [VaultValue](rules/32-vault-value.md) |
 | 22 change-watch | `userauth/change_watch.go` | UserAuth, Respond | [변경 watch](../../reference/change-watch.md) |
 | 24 volume-fs | `volumeshare` | Member(handler가 consumer binding 확인) | 연산 하나가 스트림 하나, 데이터는 확장 tag 128 |
 | 27 node-key | `app/node_key.go` | Member | 노드가 지금 넣어 둔 노드 키(넣음 여부, 지문, 만료)를 답한다. 넣기·지우기는 노드가 커밋된 view로 스스로 한다(노드 키) |
 | 26 topic | `internal/sfcp/topics.go` | Member(handler가 가족 ACL 확인) | [Topic 채널](05-reports.md#topic-채널) |
 | 29 registry-push | `userauth/registry_push.go` | UserAuth, Respond | 스트림 하나가 저장소 하나. kind 1은 서명된 Begin(자격·권한은 여기서 한 번), kind 5는 Begin에 묶인 단계(have·blob·manifest·done), kind 4는 blob·manifest 본문 조각(조각마다 답 없음, 본문 끝에 한 번 답). 노드가 registry owner에 직접 쓴다 |
-| 43 backend-sync | `app/live_sync.go` | Member. 받는 쪽은 클러스터의 live backends 기능만 확인하고, 보내는 쪽이 상대 세션의 `backend-report-sync` 알림(canSync)을 확인한다 | 소유자 노드가 자기 live ingress 백엔드 하나 또는 전체 집합(스냅샷, 쪽 나눔)을 게이트웨이로 보내고, 게이트웨이는 항목마다 accepted/stale/parked/refused(사유)와 그 소유자 항목의 해시로 답한다. 풀은 메모리 전용이고 Raft 쓰기는 없다 |
 | 42 node-dirs | `app/node_dirs.go` | Member, 기능 `node-dirs`를 둘 다 알린 때만 | 노드 폴더 하나의 하위 폴더 이름만 한 단계, 64개 페이지(웹 폴더 선택기). 쓰기·캐시 없음. 관리자 확인은 사용자 method `node-dirs`가 하고, 대상 노드는 요청자가 member 키인지 transport에서 다시 확인한다 |
 
 23은 비어 있다. 25는 경유 세션(Transit, 0.1.1)용으로 예약돼 있어 이 빌드에서는 모르는 purpose로 거절된다.

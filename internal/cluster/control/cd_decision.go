@@ -71,7 +71,7 @@ func (p Policy) reduceCDDecision(s state.State, a Apps, op UserOperation) (map[s
 	if !validAppCDDecisionChange(op.Change) || canonical(op.Change.Payload, &q) != nil {
 		return nil, state.Invalid
 	}
-	entry, ok := a.lookup(appKey(q.Tenant, q.App))
+	entry, ok := a.entries[appKey(q.Tenant, q.App)]
 	if !ok || entry.Delivery == nil || entry.Down != nil || entry.PendingSync != nil || op.Change.Expected > entry.Delivery.Revision() || q.Strict && op.Change.Expected != entry.Delivery.Revision() || q.Target != appSyncTarget(entry) {
 		return nil, state.ConditionFailed
 	}
@@ -118,6 +118,6 @@ func (p Policy) reduceCDDecision(s state.State, a Apps, op UserOperation) (map[s
 	}
 	entry.Delivery = &d
 	entry.CDDecision = &AppCDDecision{Origin: op, Selection: selected}
-	a.setEntry(appKey(q.Tenant, q.App), entry)
+	a.entries[appKey(q.Tenant, q.App)] = entry
 	return p.appsCheckpoint(s, a, uint64(op.At))
 }

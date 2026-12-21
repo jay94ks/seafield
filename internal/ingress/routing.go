@@ -173,13 +173,6 @@ type Backend struct {
 	Weight, Capacity  int
 	Healthy, Draining bool
 	ObservedAt        uint64
-	// TaskBound marks a backend the owner reported for a task (its spec
-	// carries a task id). The floor check only tests that flag: a task-bound
-	// generation exactly at the floor may serve again after its report
-	// vanished and returned; any other generation at or below the floor never
-	// does. Whether the generation is the Raft-current one is decided by the
-	// order, not here.
-	TaskBound bool `json:",omitempty"`
 }
 type BackendLease struct {
 	Backend string
@@ -289,7 +282,7 @@ func (b *Balancer) Update(s Backend) error {
 		}
 		return nil
 	}
-	if b.belowFloor(s) || len(b.backends)+len(b.retiring) >= 1024 {
+	if s.Generation <= b.floors[s.ID] || len(b.backends)+len(b.retiring) >= 1024 {
 		return refuse("backend %q generation %d is at or below its removal floor %d or the balancer holds %d backends (limit 1024)", s.ID, s.Generation, b.floors[s.ID], len(b.backends)+len(b.retiring))
 	}
 	l, err := reconcile.NewLeases(s.Generation, s.Capacity)
@@ -326,21 +319,21 @@ func (b *Balancer) Remove(id string, generation uint64) error {
 	return nil
 }
 
-// belowFloor says whether s may not be taken: its generation is below the
-// floor, or equal to it for anything but a task-bound backend that is not
-// draining and whose ID nothing else holds. A task-bound generation comes
-// back when its owner restarts under the same Raft task generation, which
-// the floor, set by that generation having been taken, must not stop; an
-// older generation, and a drained one, never come back.
-func (b *Balancer) belowFloor(s Backend) bool {
-	floor := b.floors[s.ID]
-	if s.Generation < floor {
-		return true
-	}
-	if s.Generation > floor {
+// Reintroduce lets the generation a floor was left on come back: its owner
+// restarted under the same Raft task generation, so the floor was set by a
+// mere absence. Only when nothing is held under id and the floor is exactly
+// that generation; an older generation stays refused. It reports whether the
+// floor was lowered.
+func (b *Balancer) Reintroduce(id string, generation uint64) bool {
+	if generation == 0 || b.floors[id] != generation || b.backends[id] != nil || b.hasRetiring(id) {
 		return false
 	}
-	return !(s.TaskBound && !s.Draining && b.backends[s.ID] == nil && !b.hasRetiring(s.ID))
+	if generation > 1 {
+		b.floors[id] = generation - 1
+	} else {
+		delete(b.floors, id)
+	}
+	return true
 }
 
 func (b *Balancer) hasRetiring(id string) bool {

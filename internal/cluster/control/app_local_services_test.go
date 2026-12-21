@@ -68,7 +68,7 @@ func stageLocalControl(t *testing.T, f *backupCoreFixture, id string, body []byt
 	if err != nil {
 		t.Fatal(err)
 	}
-	entry := apps.entry(appKey("tenant", "source-app"))
+	entry := apps.entries[appKey("tenant", "source-app")]
 	target := appLocalTarget(entry)
 	return AppLocalChange{Tenant: "tenant", App: "source-app", Upload: id, Registration: appRegistrationDigest(entry.Origin), Revision: entry.Delivery.LocalRevision(), Digest: sha256.Sum256(body), Services: []string{"worker"}, Target: &target}
 }
@@ -76,7 +76,7 @@ func stageLocalControl(t *testing.T, f *backupCoreFixture, id string, body []byt
 func TestLocalServicesHaveIndependentAcceptedAuthorAndRetainOriginalExecution(t *testing.T) {
 	f, body := localControlFixture(t)
 	apps, _ := f.p.Apps(f.s)
-	entry := apps.entry(appKey("tenant", "source-app"))
+	entry := apps.entries[appKey("tenant", "source-app")]
 	before, _ := entry.Inventory.Encode()
 	origin, _ := json.Marshal(entry.Origin)
 	// Local author may Deploy but cannot sync/manage the Git app. The original
@@ -85,7 +85,7 @@ func TestLocalServicesHaveIndependentAcceptedAuthorAndRetainOriginalExecution(t 
 	f.session.Signature = ed25519.Sign(f.node, access.SessionBytes(f.session))
 	q := stageLocalControl(t, f, "local-worker", body)
 	apps, _ = f.p.Apps(f.s)
-	entry = apps.entry(appKey("tenant", "source-app"))
+	entry = apps.entries[appKey("tenant", "source-app")]
 	wrong := q
 	wrong.Services = []string{"another"}
 	f.apply("wrong-local-names", "put-app-local-services", entry.Delivery.Revision(), wrong, state.Invalid)
@@ -94,7 +94,7 @@ func TestLocalServicesHaveIndependentAcceptedAuthorAndRetainOriginalExecution(t 
 	if err != nil {
 		t.Fatal(err)
 	}
-	entry = apps.entry(appKey("tenant", "source-app"))
+	entry = apps.entries[appKey("tenant", "source-app")]
 	after, _ := entry.Inventory.Encode()
 	afterOrigin, _ := json.Marshal(entry.Origin)
 	b, _ := entry.Delivery.CandidateBlueprint()
@@ -118,7 +118,7 @@ func TestLocalServicesHaveIndependentAcceptedAuthorAndRetainOriginalExecution(t 
 	if copyErr != nil {
 		t.Fatal(copyErr)
 	}
-	copyEntry := owned.entry(appKey("tenant", "source-app"))
+	copyEntry := owned.entries[appKey("tenant", "source-app")]
 	copyEntry.Local.Services[0] = "caller-mutation"
 	copyEntry.LocalEdit.Change.Payload[0] ^= 1
 	if entry.Local.Services[0] != "worker" || validateAppLocal(entry) != nil {
@@ -136,7 +136,7 @@ func TestLocalServicesHaveIndependentAcceptedAuthorAndRetainOriginalExecution(t 
 	if err != nil {
 		t.Fatal(err)
 	}
-	entry = apps.entry(appKey("tenant", "source-app"))
+	entry = apps.entries[appKey("tenant", "source-app")]
 	if entry.Local != nil || entry.LocalEdit == nil || entry.Delivery.LocalRevision() != 2 || old.verify(entry.Origin, entry.Inventory.Scope(), b.OriginalDocument().LocalServices) != nil {
 		t.Fatal("clear erased an old accepted author or lost its own signed edit")
 	}
@@ -152,7 +152,7 @@ func TestLocalGrantCASAndTamperingFailClosed(t *testing.T) {
 	f, body := localControlFixture(t)
 	q := stageLocalControl(t, f, "local-cas", body)
 	apps, _ := f.p.Apps(f.s)
-	entry := apps.entry(appKey("tenant", "source-app"))
+	entry := apps.entries[appKey("tenant", "source-app")]
 	raw, _ := ChangeBytes("put-app-local-services", "admin", entry.Delivery.Revision(), q)
 	var change Change
 	_ = json.Unmarshal(raw, &change)
@@ -183,7 +183,7 @@ func TestLocalGrantCASAndTamperingFailClosed(t *testing.T) {
 	f.apply("unrelated-local-upload", "begin-app-upload", 0, AppUploadBegin{Tenant: "tenant", App: "other", Deployment: "deploy", ID: "other-local", Length: 1, Digest: sha256.Sum256([]byte{1})}, state.Applied)
 	applyDownCAS(t, f, cmd, state.Applied)
 	apps, _ = f.p.Apps(f.s)
-	entry = apps.entry(appKey("tenant", "source-app"))
+	entry = apps.entries[appKey("tenant", "source-app")]
 	if validateAppLocal(entry) != nil {
 		t.Fatal("scoped acceptance did not survive checkpoint decode")
 	}
@@ -197,7 +197,7 @@ func TestLocalEditRequiresCurrentDeployAndExactUploadScope(t *testing.T) {
 	f, body := localControlFixture(t)
 	q := stageLocalControl(t, f, "local-permission", body)
 	apps, _ := f.p.Apps(f.s)
-	entry := apps.entry(appKey("tenant", "source-app"))
+	entry := apps.entries[appKey("tenant", "source-app")]
 	wrong := q
 	wrong.App = "other"
 	f.apply("wrong-local-scope", "put-app-local-services", entry.Delivery.Revision(), wrong, state.ConditionFailed)
@@ -210,7 +210,7 @@ func TestLocalEditRequiresCurrentDeployAndExactUploadScope(t *testing.T) {
 	f.apply("without-local-deploy", "put-app-local-services", entry.Delivery.Revision(), q, state.Forbidden)
 	f.session = session
 	apps, _ = f.p.Apps(f.s)
-	if len(apps.uploads) != 1 || apps.entry(appKey("tenant", "source-app")).Delivery.LocalRevision() != 0 {
+	if len(apps.uploads) != 1 || apps.entries[appKey("tenant", "source-app")].Delivery.LocalRevision() != 0 {
 		t.Fatal("denial consumed someone else's source or published a local edit")
 	}
 }

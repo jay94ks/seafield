@@ -18,11 +18,11 @@ func TestAppsCheckpointNamesTheFailingApp(t *testing.T) {
 	if _, _, why := p.appsCheckpointBody(s, a, 0); why != "" {
 		t.Fatalf("fixture book refused: %s", why)
 	}
-	source := a.entry(appKey("tenant", "app"))
+	source := a.entries[appKey("tenant", "app")]
 	body := []byte("name: app\n")
 	source.LastVersion = 7
 	source.Versions = []appVersion{{AppRevisionView: AppRevisionView{Revision: 7, Tenant: "tenant", App: "app", Deployment: "deploy", Digest: sha256.Sum256(body), Plan: [32]byte{1}, Length: len(body), SubmittedBy: "admin", Operation: "original", AcceptedAt: 20, CompletedAt: 9, Source: "upload", Status: "Retired", OriginalRetained: true}, Body: body}}
-	a.setEntry(appKey("tenant", "app"), source)
+	a.entries[appKey("tenant", "app")] = source
 	_, _, why := p.appsCheckpointBody(s, a, 0)
 	if !strings.HasPrefix(why, "VERSIONS_COMPLETED_BEFORE_ACCEPTED(revision=7 accepted=20 completed=9)") || !strings.HasSuffix(why, "app=tenant/app") {
 		t.Fatalf("why = %q", why)
@@ -44,7 +44,7 @@ func TestAppsCheckpointNamesTheFailingApp(t *testing.T) {
 // refuses it, so a book that every app change trips over can be found.
 func TestStoredAppRefusalNamesTheInventoryCheck(t *testing.T) {
 	_, _, a, _ := appHistoryFixture(t)
-	raw, err := a.entry(appKey("tenant", "app")).Inventory.Encode()
+	raw, err := a.entries[appKey("tenant", "app")].Inventory.Encode()
 	if err != nil {
 		t.Fatal(err)
 	}

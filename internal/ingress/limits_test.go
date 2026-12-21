@@ -18,7 +18,7 @@ import (
 
 // limitsHarness serves one ingress whose backend holds "/slow" until released,
 // with MaxRequests 1 in the Spec and the node's limits as given.
-func limitsHarness(t *testing.T, node Limits) (do func(path string) (int, string, error), entered chan struct{}, release func(), waiting func() int) {
+func limitsHarness(t *testing.T, node Limits) (do func(path string) (int, string, error), entered chan struct{}, release func()) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	t.Cleanup(cancel)
@@ -85,44 +85,20 @@ func limitsHarness(t *testing.T, node Limits) (do func(path string) (int, string
 		raw, e := io.ReadAll(reply.Body)
 		return reply.StatusCode, string(raw) + "|" + reply.Header.Get("Retry-After"), e
 	}
-	waiting = func() int {
-		m.mu.Lock()
-		defer m.mu.Unlock()
-		if i := m.instances["app"]; i != nil {
-			return int(i.queue.waiting.Load())
-		}
-		return 0
-	}
-	var once sync.Once
-	return do, entered, func() { once.Do(func() { close(gate) }) }, waiting
-}
-
-// waitFor polls until cond holds; it is a signal wait, not a pause: the test
-// continues the moment the state it needs exists, however slow the machine.
-func waitFor(t *testing.T, what string, cond func() bool) {
-	t.Helper()
-	deadline := time.Now().Add(15 * time.Second)
-	for !cond() {
-		if time.Now().After(deadline) {
-			t.Fatal("never happened:", what)
-		}
-		time.Sleep(2 * time.Millisecond)
-	}
+	return do, entered, func() { close(gate) }
 }
 
 func TestRequestWaitsForASlotInsteadOfBeingRefused(t *testing.T) {
-	do, entered, release, waiting := limitsHarness(t, Limits{})
+	do, entered, release := limitsHarness(t, Limits{})
 	first := make(chan int, 1)
 	go func() { c, _, _ := do("/slow"); first <- c }()
 	<-entered
 	second := make(chan [2]any, 1)
 	go func() { c, b, _ := do("/fast"); second <- [2]any{c, b} }()
-	// It is queued, not answered: the queue holds it and nothing came back.
-	waitFor(t, "the second request waits in the queue", func() bool { return waiting() == 1 })
 	select {
 	case got := <-second:
 		t.Fatalf("the second request did not wait for the slot: %v", got)
-	default:
+	case <-time.After(300 * time.Millisecond):
 	}
 	release()
 	got := <-second
@@ -134,44 +110,27 @@ func TestRequestWaitsForASlotInsteadOfBeingRefused(t *testing.T) {
 	}
 }
 
-// A full queue refuses at once. The wait is long on purpose and nothing here
-// depends on how fast the machine is: the test goes on when the first waiter
-// is in the queue, and the waiter is released by the slot, not by a timer.
-func TestFullQueueAnswers503WithRetryAfter(t *testing.T) {
-	do, entered, release, waiting := limitsHarness(t, Limits{QueueLength: 1, QueueWait: 15 * time.Second})
+func TestFullQueueAndWaitTimeoutAnswer503WithRetryAfter(t *testing.T) {
+	do, entered, release := limitsHarness(t, Limits{QueueLength: 1, QueueWait: 600 * time.Millisecond})
 	defer release()
 	go func() { do("/slow") }()
 	<-entered
-	waited := make(chan [2]any, 1)
-	go func() { c, b, _ := do("/fast"); waited <- [2]any{c, b} }()
-	waitFor(t, "the first waiter is in the queue", func() bool { return waiting() == 1 })
+	waiting := make(chan [2]any, 1)
+	go func() { c, b, _ := do("/fast"); waiting <- [2]any{c, b} }()
+	time.Sleep(150 * time.Millisecond)
 	// The queue holds one waiter: this one is refused at once.
+	start := time.Now()
 	code, body, err := do("/fast")
 	if err != nil || code != 503 || body[len(body)-2:] != "|5" {
 		t.Fatalf("queue full: %d %q %v", code, body, err)
 	}
-	release()
-	if got := <-waited; got[0] != 200 {
-		t.Fatalf("the waiter once the slot was free: %v", got)
+	if time.Since(start) > 400*time.Millisecond {
+		t.Fatal("a full queue answered slowly")
 	}
-}
-
-// A request that waits longer than queueWait is answered 503 with Retry-After.
-// The wait is only bounded below: the answer cannot come earlier than the
-// configured wait, however late the machine is.
-func TestWaitTimeoutAnswers503WithRetryAfter(t *testing.T) {
-	const wait = 300 * time.Millisecond
-	do, entered, release, _ := limitsHarness(t, Limits{QueueLength: 1, QueueWait: wait})
-	defer release()
-	go func() { do("/slow") }()
-	<-entered
-	start := time.Now()
-	code, body, err := do("/fast")
-	if err != nil || code != 503 || body[len(body)-2:] != "|5" {
-		t.Fatalf("wait timeout: %d %q %v", code, body, err)
-	}
-	if time.Since(start) < wait {
-		t.Fatalf("answered after %s, before the %s wait", time.Since(start), wait)
+	// The waiter gives up after queueWait.
+	got := <-waiting
+	if got[0] != 503 {
+		t.Fatalf("the waiter after its wait: %v", got)
 	}
 }
 
@@ -208,7 +167,7 @@ func TestRefusingStateLogsEnterAndExit(t *testing.T) {
 	previous := slog.Default()
 	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
 	defer slog.SetDefault(previous)
-	do, entered, release, _ := limitsHarness(t, Limits{QueueLength: -1})
+	do, entered, release := limitsHarness(t, Limits{QueueLength: -1})
 	go func() { do("/slow") }()
 	<-entered
 	for range 3 {

@@ -34,12 +34,6 @@ type peerState struct {
 	// fires when it is set and OnPeerLost when it is cleared, with memberPeer.
 	member     bool
 	memberPeer Peer
-	// memberLive counts the live sessions counted as a member's (memberSeen)
-	// and memberSince is when the first of them began: a join or client
-	// session of the same key is in live but not here. member and memberPeer
-	// are cleared when memberLive reaches 0.
-	memberLive  int
-	memberSince time.Time
 }
 
 // peerOf returns key's record, or nil. Caller holds t.mu.

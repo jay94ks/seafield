@@ -1198,8 +1198,6 @@ export interface DOp {
   resultCode?: number;
   /** resultCode 51(NotMet)일 때 sfcd가 남긴 이유 영어 문장(200바이트 이하). 그대로 보여 준다(04-operation.md) */
   resultReason?: string;
-  /** 그 이유의 닫힌 코드(영수증이 실을 때만). 보여 주기만 한다 */
-  resultReasonCode?: string;
   index?: number;
   revision?: number;
   submittedAt: string;

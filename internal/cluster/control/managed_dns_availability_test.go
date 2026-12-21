@@ -95,7 +95,7 @@ func TestManagedDNSReplicaServingAvailabilityPreservesNameAndAddressOwnership(t 
 	if err != nil || len(unavailable) != 2 {
 		t.Fatal("stale owners remained in DNS", err, unavailable)
 	}
-	candidates, err := acceptedTaskCandidates(f.s, apps, apps.entry(appKey("tenant", app)).Inventory.Scope(), apps.entry(appKey("tenant", app)).Inventory.Claims())
+	candidates, err := acceptedTaskCandidates(f.s, apps, apps.entries[appKey("tenant", app)].Inventory.Scope(), apps.entries[appKey("tenant", app)].Inventory.Claims())
 	if err != nil {
 		t.Fatal(err)
 	}

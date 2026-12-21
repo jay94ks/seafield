@@ -436,7 +436,7 @@ func (e Execution) Prepare(c access.Catalog, expected uint64, key string, base s
 	if err != nil {
 		return e, state.Command{}, err
 	}
-	if r := e.d.Replacement; r != nil && (r.is(phaseRetiring) || r.is(phaseSurging) && !e.surgeTask(i) && !e.surgeCreated(i)) && (!base.Present || base.Value != value) {
+	if r := e.d.Replacement; r != nil && (r.is(phaseRetiring) || r.is(phaseSurging) && !e.surgeTask(i)) && (!base.Present || base.Value != value) {
 		return e, state.Command{}, inputError("REPLACEMENT_WAVE_PENDING", key)
 	}
 	if e.replacementFutureNode(i) && (!base.Present || base.Value != value) {

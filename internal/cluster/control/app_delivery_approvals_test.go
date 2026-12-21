@@ -13,7 +13,7 @@ import (
 func TestCDApprovalSelectorCannotAdoptAnotherCandidateOrOperation(t *testing.T) {
 	f := deliveryControlFixture(t)
 	a, _ := f.p.Apps(f.s)
-	entry := a.entry(appKey("tenant", "source-app"))
+	entry := a.entries[appKey("tenant", "source-app")]
 	before, _ := json.Marshal(entry.Origin)
 	request := AppCDApprovalRequest{App: "source-app", Selection: AppApprovalSelection{Operation: "run-source-app"}}
 	registration, err := f.p.AppDeliveryApprovalRegistration(f.s, f.session, 10, "tenant", request)
@@ -38,7 +38,7 @@ func TestCDApprovalSelectorCannotAdoptAnotherCandidateOrOperation(t *testing.T) 
 	}
 	f.apply("replan-before-candidate-approval", "replan-app", entry.Delivery.Revision(), AppCDChange{Tenant: "tenant", App: "source-app"}, state.Applied)
 	a, _ = f.p.Apps(f.s)
-	entry = a.entry(appKey("tenant", "source-app"))
+	entry = a.entries[appKey("tenant", "source-app")]
 	current, _ := entry.Delivery.CandidateSelection()
 	request.Selection = AppApprovalSelection{Candidate: &current.Candidate}
 	registration, err = f.p.AppDeliveryApprovalRegistration(f.s, f.session, 10, "tenant", request)
@@ -54,10 +54,10 @@ func TestCDApprovalSelectorCannotAdoptAnotherCandidateOrOperation(t *testing.T) 
 func TestCDCandidateApprovalSurvivesSameIntentHealthObservation(t *testing.T) {
 	f, _ := fieldCASFixture(t)
 	a, _ := f.p.Apps(f.s)
-	entry := a.entry(appKey("tenant", "source-app"))
+	entry := a.entries[appKey("tenant", "source-app")]
 	f.apply("fresh-approval-plan", "replan-app", entry.Delivery.Revision(), AppCDChange{Tenant: "tenant", App: "source-app"}, state.Applied)
 	a, _ = f.p.Apps(f.s)
-	entry = a.entry(appKey("tenant", "source-app"))
+	entry = a.entries[appKey("tenant", "source-app")]
 	candidate, _ := entry.Delivery.CandidateSelection()
 	request := AppCDApprovalRequest{App: "source-app", Selection: AppApprovalSelection{Candidate: &candidate.Candidate}}
 	before, ok := entry.Delivery.CandidateBlueprint()
@@ -66,7 +66,7 @@ func TestCDCandidateApprovalSurvivesSameIntentHealthObservation(t *testing.T) {
 	}
 	fieldCASObservation(t, f)
 	a, _ = f.p.Apps(f.s)
-	entry = a.entry(appKey("tenant", "source-app"))
+	entry = a.entries[appKey("tenant", "source-app")]
 	_, ctx, err := f.p.appDeliveryAccess(f.s, entry)
 	catalog, _ := f.p.Catalog(f.s)
 	fresh, replanErr := entry.Delivery.Replan(entry.Delivery.Revision(), catalog, ctx)
@@ -95,7 +95,7 @@ func TestCDCandidateApprovalSurvivesSameIntentHealthObservation(t *testing.T) {
 func TestCDCandidateApprovalRejectsPolicyChangeAfterSelection(t *testing.T) {
 	f, _ := fieldCASFixture(t)
 	a, _ := f.p.Apps(f.s)
-	entry := a.entry(appKey("tenant", "source-app"))
+	entry := a.entries[appKey("tenant", "source-app")]
 	candidate, _ := entry.Delivery.CandidateSelection()
 	policy := entry.Delivery.Policy()
 	policy.Poll++

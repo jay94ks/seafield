@@ -17,7 +17,7 @@ func (p Policy) reduceAppStepReplay(s state.State, a Apps, op UserOperation) (ma
 	if canonical(op.Change.Payload, &q) != nil || q.Tenant == "" || q.App == "" || q.Operation == "" || q.Key == "" || q.Command == ([32]byte{}) {
 		return nil, state.Invalid
 	}
-	entry, found := a.lookup(appKey(q.Tenant, q.App))
+	entry, found := a.entries[appKey(q.Tenant, q.App)]
 	if !found {
 		return state.Refuse("no app of that name")
 	}
@@ -45,6 +45,6 @@ func (p Policy) reduceAppStepReplay(s state.State, a Apps, op UserOperation) (ma
 	if entry.Inventory, err = p.advanceAppInventory(s, entry.Inventory, e); err != nil {
 		return appRefusal("the inventory cannot advance", err)
 	}
-	a.setEntry(appKey(q.Tenant, q.App), entry)
+	a.entries[appKey(q.Tenant, q.App)] = entry
 	return p.appsCheckpoint(s, a, uint64(op.At))
 }

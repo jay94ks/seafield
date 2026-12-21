@@ -58,8 +58,8 @@ func TestAppsReadProjectionReturnsOwnedResults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for key := range owned.each() {
-		delete(owned.entryMap(), key)
+	for key := range owned.entries {
+		delete(owned.entries, key)
 	}
 	check := func() {
 		projection, err := f.p.ProjectResources(f.s)

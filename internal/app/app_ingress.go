@@ -17,7 +17,6 @@ import (
 	"github.com/jay94ks/seafield/internal/deployment"
 	"github.com/jay94ks/seafield/internal/desired"
 	"github.com/jay94ks/seafield/internal/ingress"
-	"github.com/jay94ks/seafield/internal/logsub"
 	"github.com/jay94ks/seafield/internal/schema"
 )
 
@@ -26,13 +25,10 @@ func managedIngressID(key string, generation uint64, spec ingress.Spec) string {
 }
 
 func (r *Runtime) reconcileManagedIngress(v cluster.View, p control.ResourceProjection, apps control.Apps) (uint64, error) {
-	// A node reports the backends of the tasks it owns whether or not it runs
-	// an ingress itself: the gateway is another node, and a worker without the
-	// ingress module is the usual owner.
-	r.reportLiveBackends(p)
 	if r.ingress == nil {
 		return 0, nil
 	}
+	r.reportLiveBackends(p)
 	grantFailures := r.reconcileGrantInstances(v, p)
 	var observedFloor uint64
 	var failures error
@@ -57,11 +53,108 @@ func (r *Runtime) reconcileManagedIngress(v cluster.View, p control.ResourceProj
 	if err := r.ingress.Forget(forgotten); err != nil {
 		failures = errors.Join(failures, err)
 	}
-	observed, err := holdEachIngressKey(desired.Sorted(keys), func(key string) (uint64, error) {
-		return r.reconcileIngressKey(v, p, apps, key)
-	})
-	observedFloor = max(observedFloor, observed)
-	failures = errors.Join(failures, err)
+	for _, key := range desired.Sorted(keys) {
+		o := v.State.Object(key)
+		g, known := p.Goals[key]
+		if !known || g.Ingress == nil {
+			if o.Present {
+				return 0, deployment.ErrInputs
+			}
+			if err := r.ingress.Reconcile(r.ctx, key, o.Revision, o.Generation, nil); err != nil {
+				return 0, err
+			}
+			continue
+		}
+		if g.Goal.Owner != r.Identity.Public {
+			return 0, deployment.ErrInputs
+		}
+		spec := *g.Ingress
+		// The permit and the native binding are bound to the committed spec;
+		// what the listener serves from comes from the live reports.
+		committed := spec
+		if spec.DynamicBackends && r.liveBackendsActive() && !spec.Lifecycle.Drain {
+			spec = r.liveSpec(key, p, spec)
+		}
+		native, err := r.ingressNativeBinding(v.State, apps, g.Goal, key, o, committed, true)
+		if err != nil {
+			return 0, fmt.Errorf("ingress %s native binding: %w", key, err)
+		}
+		old, err := r.ingress.Observe(key)
+		// Original serving/retirement can be observed and settled after rights
+		// are revoked. Every new/restarted listener still needs current quorum.
+		if !spec.Lifecycle.Drain && (err != nil || !old.Ready || r.ingress.NeedsBackendUpdate(key, spec)) {
+			raw, _ := json.Marshal(control.NativeRequest{Source: deployment.ObjectRef{Key: key, Generation: o.Generation, Revision: o.Revision}})
+			reply, err := r.appCall(r.ctx, "app-native-permit", raw)
+			if err != nil {
+				// A refused permit (a retiring app) holds this key only: the
+				// other keys, and this one's drain once its goal says so, go
+				// on in the same pass.
+				failures = errors.Join(failures, fmt.Errorf("ingress %s current native permit: %w", key, err))
+				continue
+			}
+			permit, err := schema.Decode[control.NativePermit](reply.Data)
+			if err != nil || permit.Kind != "ingress" || permit.Native != native || permit.Source != (deployment.ObjectRef{Key: key, Generation: o.Generation, Revision: o.Revision}) || permit.Owner != r.Identity.Public || permit.Spec != ingress.SpecDigest(committed) {
+				return 0, fmt.Errorf("ingress %s permit mismatch (decode=%v kind=%q native=%t source=%t owner=%t spec=%t): %w", key, err, permit.Kind, permit.Native == native, permit.Source == (deployment.ObjectRef{Key: key, Generation: o.Generation, Revision: o.Revision}), permit.Owner == r.Identity.Public, permit.Spec == ingress.SpecDigest(committed), deployment.ErrInputs)
+			}
+		}
+		if err = r.ingress.Reconcile(r.ctx, key, o.Revision, o.Generation, &spec); err != nil {
+			failures = errors.Join(failures, fmt.Errorf("ingress %s runtime reconcile: %w", key, err))
+			// Serving with some backends still to acquire (their path is
+			// not open yet): bind and report what serves, retry the rest.
+			if !errors.Is(err, ingress.ErrBackendsPending) {
+				continue
+			}
+		}
+		if !spec.Lifecycle.Drain {
+			if err = r.ingress.BindNative(key, o.Generation, native); err != nil {
+				return 0, fmt.Errorf("ingress %s persist native binding: %w", key, err)
+			}
+		}
+		observed, err := r.ingress.Observe(key)
+		if err != nil {
+			return 0, err
+		}
+		if !observed.Ready && !spec.DynamicBackends {
+			continue
+		}
+		for _, app := range apps.Records() {
+			e, ok := apps.Execution(app.Tenant, app.App)
+			if !ok {
+				continue
+			}
+			stage, ok := e.Stage(key)
+			if !ok || stage.Command == nil || stage.Result == nil || stage.Result.Code != state.Applied {
+				continue
+			}
+			backends, drained := ingressReplicaFacts(g.Goal, e, observed)
+			// A Task whose new step is not applied yet still serves; it is
+			// reported once this execution has its result (E4 install test
+			// 2026-12-07: naming it was refused, the refusal stopped the
+			// pass, and the Task never moved).
+			backends = slices.DeleteFunc(backends, func(ref deployment.ObjectRef) bool { return !e.IngressBackendCurrent(ref) })
+			if r.freshAppEvidence(stage, native, observed.Started, observed.Ready) && slices.Equal(stage.Observation.IngressBackends, backends) && slices.Equal(stage.Observation.IngressDrained, drained) {
+				continue
+			}
+			observation, err := r.appObservation(app, stage, native, observed.Ready)
+			if err != nil {
+				return 0, err
+			}
+			observation.Pins = uint64(observed.Requests)
+			observation.Applied = observed.Started
+			observation.IngressBackends = backends
+			observation.IngressDrained = drained
+			observation.Signature = ed25519.Sign(r.Identity.Private, deployment.ObservationBytes(observation))
+			index, err := r.sendAppProgressAt(r.ctx, r.newAppProgress(v, app, "observe", key, &observation))
+			if err != nil {
+				// A refused report holds this listener only: the other
+				// keys, and the Tasks it waits for, go on in the same pass.
+				failures = errors.Join(failures, err)
+				break
+			}
+			observedFloor = max(observedFloor, index)
+			break
+		}
+	}
 	return observedFloor, errors.Join(failures, grantFailures)
 }
 
@@ -220,133 +313,4 @@ func (d ingressDependencies) dependencyOwner(ctx context.Context, key string, ge
 		return nil, deployment.ErrInputs
 	}
 	return owner, nil
-}
-
-// holdEachIngressKey runs step for every key: one key's failure holds that
-// key only (its reason is logged once per change), the other listeners, their
-// reports and the managed network steps go on, and the failures come back
-// joined with the highest floor any key reached.
-func holdEachIngressKey(keys []string, step func(key string) (uint64, error)) (uint64, error) {
-	var floor uint64
-	var failures error
-	for _, key := range keys {
-		f, err := step(key)
-		floor = max(floor, f)
-		if err != nil {
-			logsub.Changed(logsub.Ingress, "managed-ingress/"+key, "held: %v", err)
-			failures = errors.Join(failures, err)
-			continue
-		}
-		logsub.ClearChanged(logsub.Ingress, "managed-ingress/"+key)
-	}
-	return floor, failures
-}
-
-// reconcileIngressKey is one listener's pass: its spec, permit, runtime and
-// the observation reports of the apps waiting on it.
-func (r *Runtime) reconcileIngressKey(v cluster.View, p control.ResourceProjection, apps control.Apps, key string) (uint64, error) {
-	// held names what failed for this key.
-	held := func(key, what string, err error) error {
-		return fmt.Errorf("ingress %s: %s: %w", key, what, err)
-	}
-	var failures error
-	o := v.State.Object(key)
-	g, known := p.Goals[key]
-	if !known || g.Ingress == nil {
-		if o.Present {
-			return 0, held(key, "its goal is gone or has no ingress spec but the object is still present", deployment.ErrInputs)
-		}
-		if err := r.ingress.Reconcile(r.ctx, key, o.Revision, o.Generation, nil); err != nil {
-			return 0, held(key, "removing its listener failed", err)
-		}
-		return 0, nil
-	}
-	if g.Goal.Owner != r.Identity.Public {
-		return 0, held(key, "its goal is owned by another node", deployment.ErrInputs)
-	}
-	spec := *g.Ingress
-	// The permit and the native binding are bound to the committed spec;
-	// what the listener serves from comes from the live reports.
-	committed := spec
-	if spec.DynamicBackends && r.liveBackendsActive() && !spec.Lifecycle.Drain {
-		spec = r.liveSpec(key, p, spec)
-	}
-	native, err := r.ingressNativeBinding(v.State, apps, g.Goal, key, o, committed, true)
-	if err != nil {
-		return 0, held(key, "its native binding cannot be built", err)
-	}
-	old, err := r.ingress.Observe(key)
-	// Original serving/retirement can be observed and settled after rights
-	// are revoked. Every new/restarted listener still needs current quorum.
-	if !spec.Lifecycle.Drain && (err != nil || !old.Ready || r.ingress.NeedsBackendUpdate(key, spec)) {
-		raw, _ := json.Marshal(control.NativeRequest{Source: deployment.ObjectRef{Key: key, Generation: o.Generation, Revision: o.Revision}})
-		reply, err := r.appCall(r.ctx, "app-native-permit", raw)
-		if err != nil {
-			// A refused permit (a retiring app) holds this key only: the
-			// other keys, and this one's drain once its goal says so, go
-			// on in the same pass.
-			return 0, fmt.Errorf("ingress %s current native permit: %w", key, err)
-		}
-		permit, err := schema.Decode[control.NativePermit](reply.Data)
-		if err != nil || permit.Kind != "ingress" || permit.Native != native || permit.Source != (deployment.ObjectRef{Key: key, Generation: o.Generation, Revision: o.Revision}) || permit.Owner != r.Identity.Public || permit.Spec != ingress.SpecDigest(committed) {
-			return 0, held(key, fmt.Sprintf("the permit does not match (decode=%v kind=%q native=%t source=%t owner=%t spec=%t)", err, permit.Kind, permit.Native == native, permit.Source == (deployment.ObjectRef{Key: key, Generation: o.Generation, Revision: o.Revision}), permit.Owner == r.Identity.Public, permit.Spec == ingress.SpecDigest(committed)), deployment.ErrInputs)
-		}
-	}
-	if err = r.ingress.Reconcile(r.ctx, key, o.Revision, o.Generation, &spec); err != nil {
-		failures = errors.Join(failures, fmt.Errorf("ingress %s runtime reconcile: %w", key, err))
-		// Serving with some backends still to acquire (their path is
-		// not open yet): bind and report what serves, retry the rest.
-		if !errors.Is(err, ingress.ErrBackendsPending) {
-			return 0, failures
-		}
-	}
-	if !spec.Lifecycle.Drain {
-		if err = r.ingress.BindNative(key, o.Generation, native); err != nil {
-			return 0, held(key, "its native binding cannot be stored", err)
-		}
-	}
-	observed, err := r.ingress.Observe(key)
-	if err != nil {
-		return 0, held(key, "its listener cannot be observed", err)
-	}
-	if !observed.Ready && !spec.DynamicBackends {
-		return 0, failures
-	}
-	for _, app := range apps.Records() {
-		e, ok := apps.Execution(app.Tenant, app.App)
-		if !ok {
-			continue
-		}
-		stage, ok := e.Stage(key)
-		if !ok || stage.Command == nil || stage.Result == nil || stage.Result.Code != state.Applied {
-			continue
-		}
-		backends, drained := ingressReplicaFacts(g.Goal, e, observed)
-		// A Task whose new step is not applied yet still serves; it is
-		// reported once this execution has its result (E4 install test
-		// 2026-12-07: naming it was refused, the refusal stopped the
-		// pass, and the Task never moved).
-		backends = slices.DeleteFunc(backends, func(ref deployment.ObjectRef) bool { return !e.IngressBackendCurrent(ref) })
-		if r.freshAppEvidence(stage, native, observed.Started, observed.Ready) && slices.Equal(stage.Observation.IngressBackends, backends) && slices.Equal(stage.Observation.IngressDrained, drained) {
-			continue
-		}
-		observation, err := r.appObservation(app, stage, native, observed.Ready)
-		if err != nil {
-			return 0, held(key, "its observation cannot be built", err)
-		}
-		observation.Pins = uint64(observed.Requests)
-		observation.Applied = observed.Started
-		observation.IngressBackends = backends
-		observation.IngressDrained = drained
-		observation.Signature = ed25519.Sign(r.Identity.Private, deployment.ObservationBytes(observation))
-		index, err := r.sendAppProgressAt(r.ctx, r.newAppProgress(v, app, "observe", key, &observation))
-		if err != nil {
-			// A refused report holds this listener only: the other
-			// keys, and the Tasks it waits for, go on in the same pass.
-			return 0, errors.Join(failures, err)
-		}
-		return index, failures
-	}
-	return 0, failures
-
 }

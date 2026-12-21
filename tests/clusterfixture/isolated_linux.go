@@ -4,14 +4,12 @@ package clusterfixture
 
 import (
 	"bufio"
-	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net"
 	"net/netip"
 	"os"
@@ -20,7 +18,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
-	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -31,8 +28,6 @@ import (
 	"github.com/jay94ks/seafield/internal/buildinfo"
 	"github.com/jay94ks/seafield/internal/cluster/membership"
 	"github.com/jay94ks/seafield/internal/config"
-	"github.com/jay94ks/seafield/internal/logsub"
-	"github.com/jay94ks/seafield/internal/logsub/logtest"
 	"github.com/jay94ks/seafield/tests/enginefake"
 
 	"github.com/vishvananda/netlink"
@@ -287,60 +282,6 @@ func (c *Cluster) Restart(i int, without ...string) error {
 	return c.runChild(n, i, childSpec{Reopen: true})
 }
 
-// Cut takes child node i's link down, as a pulled cable: nothing passes
-// between it and the other nodes (or the test process, which is node-0's
-// side of the bridge) until Heal. A Restart builds a new link, up.
-func (c *Cluster) Cut(i int) {
-	c.t.Helper()
-	c.setLink(i, false)
-}
-
-// Heal brings child node i's link back up after Cut.
-func (c *Cluster) Heal(i int) {
-	c.t.Helper()
-	c.setLink(i, true)
-}
-
-func (c *Cluster) setLink(i int, up bool) {
-	c.t.Helper()
-	if c.net == nil || i == 0 {
-		c.t.Fatal("Cut and Heal are for the children of NewIsolated")
-	}
-	link, err := netlink.LinkByName(c.net.bridge + "h" + strconv.Itoa(i))
-	if err == nil && up {
-		err = netlink.LinkSetUp(link)
-	} else if err == nil {
-		err = netlink.LinkSetDown(link)
-	}
-	if err != nil {
-		c.t.Fatal(err)
-	}
-}
-
-// childLog is a child node's stderr, kept for the whole test.
-type childLog struct {
-	mu  sync.Mutex
-	buf bytes.Buffer
-}
-
-func (l *childLog) Write(p []byte) (int, error) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return l.buf.Write(p)
-}
-
-func (l *childLog) text() string {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return l.buf.String()
-}
-
-// Log asserts over what node i (a NewIsolated child) has logged, across its
-// restarts: Once, Never and OnlyOnChange as logtest gives them.
-func (c *Cluster) Log(i int) *logtest.Capture {
-	return logtest.Of(c.t, c.Nodes[i].log.text)
-}
-
 // runChild starts n as a child process with spec (its config filled in
 // here) and waits for its ready line.
 func (c *Cluster) runChild(n *Node, i int, spec childSpec) error {
@@ -356,7 +297,7 @@ func (c *Cluster) runChild(n *Node, i int, spec childSpec) error {
 	}
 	cmd := exec.Command(os.Args[0], "-test.run=^$")
 	cmd.Env = append(os.Environ(), childEnv+"="+file)
-	cmd.Stderr = io.MultiWriter(os.Stderr, &n.log)
+	cmd.Stderr = os.Stderr
 	cmd.SysProcAttr = &syscall.SysProcAttr{Cloneflags: syscall.CLONE_NEWNET | syscall.CLONE_NEWNS, Pdeathsig: syscall.SIGKILL}
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
@@ -442,8 +383,6 @@ func runChild(spec string) error {
 	if err = leaveOut(s.Without); err != nil {
 		return err
 	}
-	// The child logs as sfcd does, so assertions see the product's lines.
-	logsub.SetDefault(logsub.New(os.Stderr, 0))
 	in := bufio.NewReader(os.Stdin)
 	if _, err = in.ReadString('\n'); err != nil {
 		return err

@@ -39,6 +39,7 @@ import (
 	"github.com/jay94ks/seafield/internal/logsub"
 	"github.com/jay94ks/seafield/internal/nodestorage"
 	"github.com/jay94ks/seafield/internal/schema"
+	"github.com/jay94ks/seafield/internal/sealexport"
 	"github.com/jay94ks/seafield/internal/secrets"
 	"github.com/jay94ks/seafield/internal/servicecall"
 	"github.com/jay94ks/seafield/internal/sfcp"
@@ -172,8 +173,12 @@ type Service struct {
 	// ClusterBackupMaster returns this voter's cluster master key for a
 	// cluster backup; the caller clears it.
 	ClusterBackupMaster func() ([]byte, error)
-	IngressObserver     func(context.Context, control.IngressRead) (control.IngressPage, error)
-	ServiceCaller       func(context.Context, control.ServiceCallRead) (servicecall.Result, error)
+	// SealSource opens the secret values and certificate keys of the
+	// seal-export call on this voter, with the owning item's revision; the
+	// caller (sealexport.Seal) clears each value.
+	SealSource      func(context.Context) sealexport.Source
+	IngressObserver func(context.Context, control.IngressRead) (control.IngressPage, error)
+	ServiceCaller   func(context.Context, control.ServiceCallRead) (servicecall.Result, error)
 	// LifecycleTrial runs a trial of a lifecycle script on this node.
 	LifecycleTrial     func(context.Context, control.LifecycleTrialRead, []byte) (checker.TrialResult, error)
 	ServiceCallLimiter *servicecall.Limiter

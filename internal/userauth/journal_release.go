@@ -14,13 +14,15 @@ import (
 // releaseThreshold is the journal size from which an operation carries a
 // release: well before the 256 limit, so the operation that releases always
 // has a slot.
-const releaseThreshold = operationLimit * 3 / 4
+const releaseThreshold = 192
 
-// noteJournal hands the client's journal notes (auto-prune, release, a full
-// journal) to Client.JournalNotice. No operation content.
-func (c Client) noteJournal(format string, args ...any) {
-	if c.JournalNotice != nil {
-		c.JournalNotice(fmt.Sprintf(format, args...))
+// JournalNotice, when set, receives the one-line notes the journal makes
+// about itself (auto-prune, release, a full journal). No operation content.
+var JournalNotice func(string)
+
+func noteJournal(format string, args ...any) {
+	if JournalNotice != nil {
+		JournalNotice(fmt.Sprintf(format, args...))
 	}
 }
 
@@ -135,7 +137,7 @@ func ReleasableOperations(home string, c Client, current access.Session, epoch u
 		ids[i] = rec.Operation.RequestID
 	}
 	if len(ids) != 0 {
-		c.noteJournal("%d settled operations of %d are released from the cluster ledger by the next operation", len(ids), len(records))
+		noteJournal("%d settled operations of %d are released from the cluster ledger by the next operation", len(ids), len(records))
 	}
 	return ids
 }
@@ -153,5 +155,5 @@ func dropReleased(r *os.Root, c Client, current access.Session, ids []string) {
 			dropped++
 		}
 	}
-	c.noteJournal("dropped %d released operations from the local journal", dropped)
+	noteJournal("dropped %d released operations from the local journal", dropped)
 }

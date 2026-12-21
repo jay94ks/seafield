@@ -16,19 +16,7 @@ import (
 	"github.com/jay94ks/seafield/internal/cluster/state"
 )
 
-// operationLimit is the cluster's per-actor ledger size: the local journal
-// holds the same set of operations, so there is one number.
-const operationLimit = state.LedgerLimit
-
-// privateStateError is ErrPrivateState with the check that failed (a fixed
-// text: never a record's content).
-type privateStateError struct{ reason string }
-
-func privateState(reason string) error { return privateStateError{reason} }
-
-func (e privateStateError) Error() string { return ErrPrivateState.Error() + ": " + e.reason }
-
-func (privateStateError) Is(target error) bool { return target == ErrPrivateState }
+const operationLimit = 256
 
 var ErrOperationMissing = errors.New("original management intent not found")
 
@@ -112,17 +100,11 @@ func operationRoot(home string, c Client, user string, create bool) (*os.Root, e
 
 func readOperation(root *os.Root, c Client, current access.Session, id string) (OperationRecord, error) {
 	var record operationRecord
-	switch {
-	case id == "":
-		return OperationRecord{}, privateState("empty request ID")
-	case readPrivate(root, operationName(id), &record) != nil:
-		return OperationRecord{}, privateState("journal record unreadable or not private")
-	case record.Schema != 1 || record.Profile != c.JournalProfile() || record.User != current.User || record.Operation.Session.User != current.User || record.Operation.RequestID != id:
-		return OperationRecord{}, privateState("journal record belongs to another profile, user or request")
-	case record.Operation.SelfLogout() || record.Operation.VerifyOriginal(c.Cluster) != nil:
-		return OperationRecord{}, privateState("journal record is not a valid signed original")
-	case record.Result != nil && !settledManagementResult(*record.Result):
-		return OperationRecord{}, privateState("journal record holds an unsettled result")
+	if id == "" || readPrivate(root, operationName(id), &record) != nil || record.Schema != 1 || record.Profile != c.JournalProfile() || record.User != current.User || record.Operation.Session.User != current.User || record.Operation.RequestID != id || record.Operation.SelfLogout() || record.Operation.VerifyOriginal(c.Cluster) != nil {
+		return OperationRecord{}, ErrPrivateState
+	}
+	if record.Result != nil && !settledManagementResult(*record.Result) {
+		return OperationRecord{}, ErrPrivateState
 	}
 	return OperationRecord(record), nil
 }
@@ -153,7 +135,7 @@ func LoadOperation(home string, c Client, current access.Session, id string) (Op
 // An existing ID cannot be rebound to another session/body/signature/CAS.
 func StageOperation(home string, c Client, op control.UserOperation) (OperationRecord, error) {
 	if c.Self == nil || c.Verify(op.Session) != nil || op.Session.Key != c.Self.Public || op.VerifyOriginal(c.Cluster) != nil || op.SelfLogout() {
-		return OperationRecord{}, privateState("operation is not this login's valid signed original")
+		return OperationRecord{}, ErrPrivateState
 	}
 	r, err := operationRoot(home, c, op.Session.User, true)
 	if err != nil {
@@ -167,35 +149,32 @@ func StageOperation(home string, c Client, op control.UserOperation) (OperationR
 	defer unlock()
 	if _, err = r.Lstat(operationName(op.RequestID)); err == nil {
 		existing, err := readOperation(r, c, op.Session, op.RequestID)
-		if err != nil {
-			return OperationRecord{}, err
-		}
-		if !sameOperation(existing.Operation, op) {
-			return OperationRecord{}, privateState("request ID already holds a different operation")
+		if err != nil || !sameOperation(existing.Operation, op) {
+			return OperationRecord{}, ErrPrivateState
 		}
 		return existing, nil
 	} else if !os.IsNotExist(err) {
-		return OperationRecord{}, privateState("journal record cannot be inspected")
+		return OperationRecord{}, ErrPrivateState
 	}
 	dir, err := r.Open(".")
 	if err != nil {
-		return OperationRecord{}, privateState("journal directory cannot be opened")
+		return OperationRecord{}, ErrPrivateState
 	}
 	names, err := dir.Readdirnames(-1)
 	_ = dir.Close()
 	if err != nil {
-		return OperationRecord{}, privateState("journal directory cannot be listed")
+		return OperationRecord{}, ErrPrivateState
 	}
 	count := countOperations(names)
 	command, err := op.SignedCommand()
 	if err != nil {
-		return OperationRecord{}, privateState("operation shape is not a valid signed command")
+		return OperationRecord{}, ErrPrivateState
 	}
 	if count >= operationLimit {
 		// Records settled in an older epoch are gone from the cluster's
 		// ledger too: drop them here instead of refusing (never an unsettled one).
 		if n, perr := pruneSettledBefore(r, c, op.Session, op.Epoch); perr == nil && n != 0 {
-			c.noteJournal("dropped %d settled operations of older ledger epochs (before epoch %d) from the local journal", n, op.Epoch)
+			noteJournal("dropped %d settled operations of older ledger epochs (before epoch %d) from the local journal", n, op.Epoch)
 			count -= n
 		}
 	}
@@ -203,7 +182,7 @@ func StageOperation(home string, c Client, op control.UserOperation) (OperationR
 	// may take the last slot: both free room once they settle.
 	if count >= operationLimit && (count > operationLimit || command.Kind != state.ModuleWindow && len(op.Release) == 0) {
 		settled, unsettled := journalCounts(r, c, op.Session, op.Epoch)
-		c.noteJournal("journal full (%d): same-epoch settled %d, unsettled %d, release in this operation %d", count, settled, unsettled, len(op.Release))
+		noteJournal("journal full (%d): same-epoch settled %d, unsettled %d, release in this operation %d", count, settled, unsettled, len(op.Release))
 		return OperationRecord{}, journalFullError{settled, unsettled}
 	}
 	record := OperationRecord{Schema: 1, Profile: c.JournalProfile(), User: op.Session.User, Operation: op}

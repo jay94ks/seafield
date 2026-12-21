@@ -351,7 +351,7 @@ func (x *appScenario) edit(id string, change func(*deployment.Compose)) {
 		x.change(fmt.Sprintf("%s-part-%d", id, index), "put-app-part", uint64(index+1), AppUploadPart{Tenant: "tenant", ID: id, Index: index, Data: raw[start:min(len(raw), start+deployment.ArtifactPartBytes)]})
 	}
 	a, _, _ := x.view()
-	entry := a.entry(appKey("tenant", x.app))
+	entry := a.entries[appKey("tenant", x.app)]
 	target := entry.beginTarget()
 	x.change(id+"-begin", "begin-app", entry.Inventory.Revision(), AppBegin{Target: &target, Tenant: "tenant", App: x.app, Deployment: "deploy", Upload: id, Operation: id})
 }

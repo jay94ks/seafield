@@ -67,7 +67,7 @@ func TestPermitAppsDecodeRetainsCurrentChecksAndOwnedViews(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	delete(owned.entryMap(), appKey("tenant", "first"))
+	delete(owned.entries, appKey("tenant", "first"))
 	if _, err = f.p.AppBindingPermit(f.s, owner, q); err != nil {
 		t.Fatal("reducer view aliased decode", err)
 	}

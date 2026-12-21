@@ -193,7 +193,7 @@ func (p Policy) tenantInventoryUncached(s state.State, tenant string, freeze boo
 	if err != nil {
 		return nil, err
 	}
-	for _, entry := range apps.each() {
+	for _, entry := range apps.entries {
 		scope := entry.Inventory.Scope()
 		if scope.Tenant != tenant {
 			continue

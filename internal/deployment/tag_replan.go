@@ -70,11 +70,6 @@ const FeatureReplaceAll = "app-replace-all"
 // defaults (RaisedIngressRuntime).
 const FeatureIngressDefaults = "app-ingress-defaults"
 
-// FeatureSurgeInputs is the PlanningContext feature of an entry that uses
-// buildinfo.AppSurgeInputsV1: a surge wave also runs the inputs stage its
-// plan creates for a Task of the wave.
-const FeatureSurgeInputs = "app-surge-inputs"
-
 // TagMoveReason is a moved Task's Change reason code.
 const TagMoveReason = "IMAGE_TAG_MOVED"
 

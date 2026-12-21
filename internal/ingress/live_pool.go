@@ -3,15 +3,8 @@
 package ingress
 
 import (
-	"crypto/sha256"
-	"encoding/json"
-	"fmt"
 	"slices"
-	"strings"
 	"sync"
-	"time"
-
-	"github.com/jay94ks/seafield/internal/logsub"
 )
 
 // The live backend pool. Raft decides only the order of a service's backend
@@ -79,78 +72,6 @@ type LivePool struct {
 	reports map[poolKey]kept
 	orders  map[serviceKey][]Ordered
 	count   uint64
-	// lost are owners whose reports the pool needs again: one a changed order
-	// lists and the pool does not hold. A report the pool drops because the
-	// order does not list it, or evicts while parked, is not wanted back and
-	// never marks its owner. The app layer asks them for a sync (TakeLost).
-	lost map[[32]byte]struct{}
-	// last is the backend each task generation's owner last reported alive,
-	// and absent when Rank began to hold it suspended because its report is
-	// gone from the pool (evicted, dropped, the gateway restarted): it stays
-	// in the serving set, down, until its owner reports again, so a missing
-	// report never removes the backend from the balancer. Both are bounded by
-	// maxReports and cleared when the order stops listing the generation, the
-	// ingress goes, or the owner leaves the cluster (ForgetOwner).
-	last   map[poolKey]BackendSpec
-	absent map[poolKey]time.Time
-}
-
-// maxLostOwners bounds lost: one entry per node, never more.
-const maxLostOwners = 1024
-
-func (p *LivePool) markLostLocked(owner [32]byte) {
-	if owner == ([32]byte{}) {
-		return
-	}
-	if p.lost == nil {
-		p.lost = map[[32]byte]struct{}{}
-	}
-	if len(p.lost) < maxLostOwners {
-		p.lost[owner] = struct{}{}
-	}
-}
-
-func (p *LivePool) dropLastLocked(k poolKey, why string) {
-	delete(p.last, k)
-	p.releaseAbsentLocked(k, why)
-}
-
-func (p *LivePool) releaseAbsentLocked(k poolKey, why string) {
-	if _, held := p.absent[k]; held {
-		delete(p.absent, k)
-		logsub.Infof(logsub.Ingress, "ingress %s service %s: backend task %s generation %d is no longer held suspended: %s", k.key, k.service, k.task, k.generation, why)
-	}
-}
-
-// ForgetOwner drops what is held for owner after it left the cluster: its
-// last backends stop being held suspended.
-func (p *LivePool) ForgetOwner(owner [32]byte) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	for k := range p.last {
-		if k.owner == owner {
-			p.dropLastLocked(k, fmt.Sprintf("its owner %x left the cluster", owner[:4]))
-		}
-	}
-}
-
-// MarkLost puts owner back on the list TakeLost returns.
-func (p *LivePool) MarkLost(owner [32]byte) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	p.markLostLocked(owner)
-}
-
-// TakeLost returns the owners the pool needs a sync from and forgets them.
-func (p *LivePool) TakeLost() [][32]byte {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	out := make([][32]byte, 0, len(p.lost))
-	for o := range p.lost {
-		out = append(out, o)
-	}
-	clear(p.lost)
-	return out
 }
 
 func (p *LivePool) orderedLocked(k poolKey) bool {
@@ -176,46 +97,23 @@ func (p *LivePool) evictParkedLocked(owner [32]byte, all bool) bool {
 	return true
 }
 
-// Verdict is what the pool did with one report (Offer).
-type Verdict string
-
-const (
-	// Accepted: stored, and Raft's order already lists it.
-	Accepted Verdict = "accepted"
-	// Parked: stored before the gateway has read the order that lists it; it
-	// serves once SetOrder lists it and is dropped if the order does not.
-	Parked Verdict = "parked"
-	// Stale: the pool already holds a report of this task generation from
-	// this owner that is as new or newer.
-	Stale Verdict = "stale"
-	// Refused: not stored; the reason says why.
-	Refused Verdict = "refused"
-)
-
 // Accept stores r when it is newer than the kept report of its task
 // generation from the same owner, and reports whether it did. Reports of
 // different owners never compete: Rank picks the one of the owner Raft
 // assigned.
 func (p *LivePool) Accept(r BackendReport) bool {
-	v, _ := p.Offer(r)
-	return v == Accepted || v == Parked
-}
-
-// Offer is Accept with the pool's answer: what it did with r, and for a
-// refusal why.
-func (p *LivePool) Offer(r BackendReport) (Verdict, string) {
 	if r.Key == "" || r.Service == "" || r.Task == "" || r.Generation == 0 || r.Epoch == 0 || r.Seq == 0 || r.Owner == ([32]byte{}) {
-		return Refused, "a field of the report is empty"
+		return false
 	}
 	k := poolKey{r.Key, r.Service, r.Task, r.Generation, r.Owner}
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	old, ok := p.reports[k]
 	if ok && !r.newerThan(old.BackendReport) {
-		return Stale, ""
+		return false
 	}
-	ordered := p.orderedLocked(k)
 	if !ok {
+		ordered := p.orderedLocked(k)
 		if !ordered {
 			parked := 0
 			for pk := range p.reports {
@@ -224,11 +122,11 @@ func (p *LivePool) Offer(r BackendReport) (Verdict, string) {
 				}
 			}
 			if parked >= maxUnorderedPerOwner && !p.evictParkedLocked(r.Owner, false) {
-				return Refused, "the owner has too many reports parked for generations Raft has not ordered"
+				return false
 			}
 		}
 		if len(p.reports) >= maxReports && (!ordered || !p.evictParkedLocked(r.Owner, true)) {
-			return Refused, "the pool is full"
+			return false
 		}
 	}
 	if p.reports == nil {
@@ -236,16 +134,7 @@ func (p *LivePool) Offer(r BackendReport) (Verdict, string) {
 	}
 	p.count++
 	p.reports[k] = kept{r, p.count}
-	if !r.Gone && (len(p.last) < maxReports || p.last[k].ID != "") {
-		if p.last == nil {
-			p.last = map[poolKey]BackendSpec{}
-		}
-		p.last[k] = r.Backend
-	}
-	if !ordered {
-		return Parked, ""
-	}
-	return Accepted, ""
+	return true
 }
 
 // Forget drops every report of key (its ingress is gone).
@@ -255,11 +144,6 @@ func (p *LivePool) Forget(key string) {
 	for k := range p.reports {
 		if k.key == key {
 			delete(p.reports, k)
-		}
-	}
-	for k := range p.last {
-		if k.key == key {
-			p.dropLastLocked(k, "its ingress is gone")
 		}
 	}
 	for sk := range p.orders {
@@ -289,7 +173,6 @@ func (p *LivePool) SetOrder(key, service string, order []Ordered) {
 		p.orders = map[serviceKey][]Ordered{}
 	}
 	sk := serviceKey{key, service}
-	changed := !slices.Equal(p.orders[sk], order)
 	if len(order) == 0 {
 		delete(p.orders, sk)
 	} else {
@@ -298,20 +181,6 @@ func (p *LivePool) SetOrder(key, service string, order []Ordered) {
 	for k := range p.reports {
 		if k.key == key && k.service == service && !p.orderedLocked(k) {
 			delete(p.reports, k)
-		}
-	}
-	for k := range p.last {
-		if k.key == key && k.service == service && !p.orderedLocked(k) {
-			p.dropLastLocked(k, "Raft's order no longer lists it")
-		}
-	}
-	if changed {
-		// An order that newly lists a report the pool does not hold: its
-		// owner may have lost it (or never got it through), ask for a sync.
-		for _, o := range order {
-			if _, ok := p.reports[poolKey{key, service, o.Task, o.Generation, o.Owner}]; !ok {
-				p.markLostLocked(o.Owner)
-			}
 		}
 	}
 }
@@ -330,8 +199,6 @@ func (p *LivePool) Rank(key, service string, order []Ordered, lost func(owner [3
 	type entry struct {
 		b         BackendSpec
 		suspended bool
-		absent    bool // held from its last report, the report itself is gone
-		pk        poolKey
 	}
 	var tasks []string
 	byTask := map[string][]entry{}
@@ -344,23 +211,6 @@ func (p *LivePool) Rank(key, service string, order []Ordered, lost func(owner [3
 		// current one is the owner restarting or stopping it, not its end:
 		// the backend stays, down. It is retired only once Raft moves past it.
 		down := ok && r.Gone && first && r.Backend.ID != ""
-		k := poolKey{key, service, o.Task, o.Generation, o.Owner}
-		heldAbsent := false
-		if !ok && first {
-			// The current generation's report is gone from the pool but its
-			// owner was seen alive: keep it as it was, down, until the owner
-			// reports again (it is not the owner's end). Settled below, once
-			// the task's other generations are known.
-			if spec, had := p.last[k]; had {
-				r = kept{BackendReport: BackendReport{Backend: spec}}
-				ok, down, heldAbsent = true, true, true
-			}
-		} else if ok {
-			if since, held := p.absent[k]; held {
-				delete(p.absent, k)
-				logsub.Infof(logsub.Ingress, "ingress %s service %s: backend task %s generation %d reported again after %s", key, service, o.Task, o.Generation, time.Since(since).Round(time.Second))
-			}
-		}
 		if !ok || r.Gone && !down {
 			continue
 		}
@@ -370,31 +220,11 @@ func (p *LivePool) Rank(key, service string, order []Ordered, lost func(owner [3
 		if _, seen := byTask[o.Task]; !seen {
 			tasks = append(tasks, o.Task)
 		}
-		byTask[o.Task] = append(byTask[o.Task], entry{b, down || lost != nil && lost(o.Owner), heldAbsent, k})
+		byTask[o.Task] = append(byTask[o.Task], entry{b, down || lost != nil && lost(o.Owner)})
 	}
 	var out []BackendSpec
 	for _, task := range tasks {
 		found := byTask[task]
-		// Held from its last report only while no other generation of the
-		// task is listed: beside a serving older one the balancer would take
-		// the suspended newest first and refuse the older, so it is left out.
-		if len(found) > 1 {
-			found = slices.DeleteFunc(found, func(e entry) bool {
-				if e.absent {
-					p.releaseAbsentLocked(e.pk, "another generation of the task is listed")
-				}
-				return e.absent
-			})
-		}
-		for _, e := range found {
-			if _, held := p.absent[e.pk]; e.absent && !held {
-				if p.absent == nil {
-					p.absent = map[poolKey]time.Time{}
-				}
-				p.absent[e.pk] = time.Now()
-				logsub.Infof(logsub.Ingress, "ingress %s service %s: backend task %s generation %d is held suspended: its report is gone from the pool and owner %x has not reported again", key, service, e.pk.task, e.pk.generation, e.pk.owner[:4])
-			}
-		}
 		serving := slices.IndexFunc(found, func(e entry) bool { return !e.suspended })
 		for at, e := range found {
 			e.b.Suspended = e.suspended
@@ -418,98 +248,4 @@ func (p *LivePool) Reported(key, service string, order []Ordered) bool {
 		_, ok := p.reports[poolKey{key, service, o.Task, o.Generation, o.Owner}]
 		return ok
 	})
-}
-
-// Digest is the hash of a set of reports, whatever the order they are given
-// in: it covers each report's key, service, task, generation, whether it is
-// gone and its backend, and not its Epoch, Seq or Owner, so the owner and the
-// gateway get the same value for the same set. The owner compares what it
-// meant to hold on the gateway with what the gateway says it holds.
-func Digest(reports []BackendReport) [32]byte {
-	type row struct {
-		key, service, task string
-		generation         uint64
-		body               []byte
-	}
-	rows := make([]row, 0, len(reports))
-	for _, r := range reports {
-		raw, _ := json.Marshal(struct {
-			B    BackendSpec
-			Gone bool
-		}{r.Backend, r.Gone})
-		rows = append(rows, row{r.Key, r.Service, r.Task, r.Generation, raw})
-	}
-	slices.SortFunc(rows, func(a, b row) int {
-		if c := strings.Compare(a.key, b.key); c != 0 {
-			return c
-		}
-		if c := strings.Compare(a.service, b.service); c != 0 {
-			return c
-		}
-		if c := strings.Compare(a.task, b.task); c != 0 {
-			return c
-		}
-		switch {
-		case a.generation < b.generation:
-			return -1
-		case a.generation > b.generation:
-			return 1
-		}
-		return 0
-	})
-	h := sha256.New()
-	for _, r := range rows {
-		fmt.Fprintf(h, "%d:%s\x00%d:%s\x00%d:%s\x00%d\x00%d:", len(r.key), r.key, len(r.service), r.service, len(r.task), r.task, r.generation, len(r.body))
-		h.Write(r.body)
-	}
-	var out [32]byte
-	copy(out[:], h.Sum(nil))
-	return out
-}
-
-// Held is what the pool holds of owner (reports that say the backend is gone
-// are not part of it), as Digest hashes it, and how many reports that is.
-func (p *LivePool) Held(owner [32]byte) ([32]byte, int) {
-	p.mu.Lock()
-	var rs []BackendReport
-	for k, v := range p.reports {
-		if k.owner == owner && !v.Gone {
-			rs = append(rs, v.BackendReport)
-		}
-	}
-	p.mu.Unlock()
-	return Digest(rs), len(rs)
-}
-
-// ReplaceOwner makes the pool hold exactly reports of owner: what it holds of
-// owner that reports does not list is dropped, and each report is offered as
-// usual (a report the pool already holds as new or newer stays). It returns
-// the verdicts in the order of reports and how many held reports it dropped.
-// Reports carry their owner; a report of another owner is refused. A held
-// report newer than (baseEpoch, baseSeq), the owner's counter when it took the
-// snapshot, was accepted while the snapshot was in flight and is kept.
-func (p *LivePool) ReplaceOwner(owner [32]byte, baseEpoch, baseSeq uint64, reports []BackendReport) (verdicts []Verdict, dropped int) {
-	listed := make(map[poolKey]bool, len(reports))
-	for _, r := range reports {
-		if r.Owner == owner {
-			listed[poolKey{r.Key, r.Service, r.Task, r.Generation, r.Owner}] = true
-		}
-	}
-	p.mu.Lock()
-	for k, v := range p.reports {
-		if k.owner == owner && !listed[k] && !v.newerThan(BackendReport{Epoch: baseEpoch, Seq: baseSeq}) {
-			delete(p.reports, k)
-			dropped++
-		}
-	}
-	p.mu.Unlock()
-	verdicts = make([]Verdict, len(reports))
-	for n, r := range reports {
-		if r.Owner != owner {
-			verdicts[n] = Refused
-			continue
-		}
-		verdicts[n], _ = p.Offer(r)
-	}
-	return verdicts, dropped
 }

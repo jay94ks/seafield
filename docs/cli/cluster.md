@@ -13,7 +13,7 @@
 | `cluster backup create --out FILE (--backup-key-file F \| --backup-password-file F)` | 클러스터 상태와 마스터 키를 암호화한 파일 하나로 받는다(시스템 관리자). 키 파일이나 비밀번호 파일을 주지 않으면 터미널에서 비밀번호를 두 번 묻는다 |
 | `cluster backup verify FILE (--backup-key-file F \| --backup-password-file F)` | 노드 없이 백업 파일을 끝까지 풀어 서명·snapshot·마스터 키를 확인한다 |
 | `cluster backup keygen --out F` | 새 백업 키 파일(32바이트, hex, mode 0600)을 만든다 |
-| `cluster import --check BUNDLE_DIR` | 옛 클러스터에서 `cluster export`로 받은 번들을 클러스터에 붙지 않고 끝까지 확인한다(항목 해시·매니페스트 해시). 종류별 개수, snapshot 인덱스와 시각, 봉인된 비밀이 든 항목 수를 찍는다. 봉인된 상자는 열지 않고 아무것도 쓰지 않는다. 이 빌드에서는 `--check`만 된다(`--check` 없이 부르면 거절). 재등록(adopt) 모드는 나중 빌드에서 추가된다 |
+| `cluster export --out DIR --import-key KEY --import-key-fingerprint FP [--check]` | 옛 클러스터(0.1.2.44)의 운영 데이터를 새 클러스터가 재등록(adopt)할 번들 디렉터리로 내보낸다(시스템 관리자). 클러스터에는 아무것도 쓰지 않고, 스냅샷은 메모리에서만 읽는다. 비밀 값과 인증서 키는 새 클러스터의 가져오기 키로만 열리는 봉투로 나가며 평문은 번들·디스크·로그에 없다. 가져오기 키와 지문이 맞지 않으면 읽기 전에 거절한다. 내보내는 동안 무언가 바뀌면 아무것도 쓰지 않고 실패한다(다시 실행). `--check`는 봉인·쓰기 없이 종류별 개수를 찍고, 첫 거절에서 멈추지 않고 거절되는 항목을 모두 `refused:` 줄로, 버려지거나 주의가 붙는 항목(독립 컨테이너 기록, overlay가 붙은 앱)을 `note:` 줄로 찍는다. 아직 읽지 못하는 종류가 있는 빌드는 시작 전에 거절한다. 앱은 제출 문서와 overlay·로컬 서비스 문서를 함께 싣고, 원본 문서가 없는 앱은 선언 전체를 잃으므로 이름으로 거절한다 |
 | `cluster cli-policy` | 노드 자신의 키로 관리 명령을 내는 것을 막았는지 본다 |
 | `cluster cli-policy block\|allow` | 막거나 푼다. 바꿀 때 등록된 사용자 승인 세션이 필요하다 |
 | `cluster access-policy show` | access 토큰(refresh·외부 토큰 교환으로 받는 JWT)과 refresh 토큰의 수명, 기본값인지, 정책 revision |
@@ -72,17 +72,3 @@ sfcli egress deny add *.ads.example --cluster
 
 읽은 revision을 붙여 더할·뺄 항목만 보내므로 그 사이 바뀌었으면 거절된다. 변경은 이벤트 `cluster-egress-changed`, `tenant-egress-changed`로 남는다. 목록은 테넌트 앱 컨테이너마다 노드 커널 규칙으로 걸리고, 도메인 항목은 노드의 도메인 캐시가 푼 주소를 연다.
 
-## 내보내기 번들 확인
-
-```
-$ sfcli cluster import --check ./bundle
-bundle b1: verified (digest 3f9a…)
-snapshot index 9, taken at 100 (unix ms) 1970-01-01T00:00:00Z
-  nodes      0
-  domains    1
-  secrets    1
-  ...
-1 item(s) carry a sealed secret; this check does not open them
-```
-
-번들이 매니페스트와 어긋나면(항목이 바뀌었거나 모르는 파일이 있으면) 오류로 끝나며 어떤 항목도 가져가지 않는다.

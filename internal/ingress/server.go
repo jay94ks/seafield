@@ -291,6 +291,28 @@ func (i *instance) recordHealth(svc Service, b BackendSpec, healthy bool) {
 	i.healthEvent(r.Spec, current, "health check", was, healthy)
 }
 
+// heldDownAgainstHub says whether the balancer holds a backend unhealthy
+// although the hub still counts its target healthy and nothing else holds it
+// down. That happens when the backend was suspended (its owner lost) and came
+// back: nothing sends a request to a suspended backend, so no failed request
+// or check ever marks the hub's row down, and the same verdict is not newer
+// than the one already applied. It only reads the journal.
+func (i *instance) heldDownAgainstHub(svc Service, b BackendSpec) bool {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	held := false
+	for _, j := range i.record.Balances[svc.ID].Backends {
+		if j.Spec.ID == b.ID && j.Spec.Generation == b.Generation {
+			held = !j.Spec.Healthy && j.Spec.ObservedAt != 0
+		}
+	}
+	if !held {
+		return false
+	}
+	current, exists := backendByID(i.record.Spec, b.ID, b.Generation)
+	return exists && sameBackend(current, b) && !current.Suspended && !i.heldUnacquiredLocked(svc.ID, current)
+}
+
 // healthEvent tells the event log a backend went down or came back, so
 // the web shows (and hides) its check button without polling (the log
 // notifies TopicReport watchers).
@@ -386,6 +408,14 @@ func (i *instance) health() {
 				result, check := i.manager.health.round(target, i, i.manager.recheckOf(s), time.Duration(s.HealthIntervalMS)*time.Millisecond, last, now)
 				if fresh(key, result) {
 					i.recordHealth(svc, b, result.healthy)
+				} else if result.healthy && result.seq != 0 && i.heldDownAgainstHub(svc, b) {
+					// The hub keeps a healthy target as it is and never checks
+					// it again, while the balancer set the backend down without
+					// a failed request (its owner was lost). That verdict
+					// predates the owner's return, so it is not trusted: the
+					// target is checked again now (over a grant the check
+					// dials the path anew) and the new verdict is applied.
+					i.manager.health.stale(target)
 				}
 				if !check {
 					continue

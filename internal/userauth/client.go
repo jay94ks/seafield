@@ -108,8 +108,6 @@ type Client struct {
 	// from the cluster's ledger when every voter can (state-ledger-release).
 	// Empty for a client without a journal.
 	Home string
-	// JournalNotice receives the one-line notes the journal makes about itself.
-	JournalNotice func(string)
 }
 
 func (c Client) exchange(ctx context.Context, target sfcp.Peer, makeEnvelope func(*sfcp.Session) (Envelope, error), redirect bool) (Reply, sfcp.Peer, error) {

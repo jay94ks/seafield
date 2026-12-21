@@ -113,10 +113,7 @@ const (
 )
 
 type Result struct {
-	Reason string `json:",omitempty"`
-	// ReasonCode is the closed code of a NotMet reason (internal/refusal),
-	// written only once an applied entry used buildinfo.StateRefusalCodesV1.
-	ReasonCode           string `json:",omitempty"`
+	Reason               string `json:",omitempty"`
 	Code                 Code
 	Index                uint64
 	Revision, Generation uint64
