@@ -92,6 +92,8 @@ blocks 조회는 원 Revision/Removed/Active/TargetMissing을 보여 준다. `--
 | `ingress gateways set NODE -f gateways.yaml` | `set-node-gateways` | `{Node,External?,Local?}`. 하나 이상 지정, `Evidence`는 사용자가 입력하지 않음 |
 | `ingress drain\|undrain APP [--node NODE] [--grace 30s]` | `drain-ingress` / `undrain-ingress` | `{Tenant,App,Node?,DrainSeconds?}`. node 생략은 앱 전체 |
 | `ingress history [--app APP] [--node NODE] [--all]` | `ingresses` / `history` | 현재 Read 범위의 공개 변경 이력 |
+| `ingress port-permit ls [--tenant T] [--node NODE]` | `ingresses` / `port-permits` | 시스템 관리자는 전체, 테넌트는 `--tenant`로 자기 허가만. 관리자가 허가한 tcp·udp 포트 범위와 revision |
+| `ingress port-permit grant\|revoke TENANT NODE RANGE` | `grant-port-permit` / `revoke-port-permit` | 시스템 관리자(ManageCluster). `{Tenant,Node,Lo,Hi}`, CAS는 `PortPermitRevision`. 같은 노드의 겹침·없는 테넌트·없는 노드는 `PORT_PERMIT_REFUSED` |
 
 입력 파일은32KiB 이내다. 첫 record의 expected는0이며 이후 해당 gateway/balance/drain record의 `Revision`이다. CLI는 이 값을 읽어 넣고, `--if-revision`으로 직접 정할 수 있다. Raft root revision과 record revision은 별개다. 같은 `--id`로 다시 실행하면 원 입력/expected/작업 ID·서명과 gateway evidence를 그대로 보낸다. 재실행으로 새 evidence나 CAS를 붙여 같은 ID의 뜻을 바꾸지 않는다.
 
@@ -116,3 +118,27 @@ Balance는 기존 분배 규격(round-robin/least-request/hash/random, key·weig
 drain은 신규 연결/요청과 대상 backend의 신규 선택을 막는다. 진행 요청은 deadline까지 유지하고 기한이 되면 실제 flow를 취소한다. 기본30초, 최대3600초이며 undrain은 DrainSeconds를0 또는 생략한다. 앱 전체와 node별 선언이 겹치면 마지막 관리 의도가 우선한다. 마지막 mapping을 drain해도 앱이나 native를 삭제하지 않으며 `LastMapping`, `DrainRevision`, `DrainStartedAt`, `DrainDeadline`으로 구분한다. undrain은 같은 native를 다시 사용한다. Runtime의 `ControlRevision`은 실제 설치한 관리 overlay revision이다.
 
 History 행은 `{At,Actor,Action,Request,Tenant,App,Node,Route,Gateway,Detail,Previous}`다. 시각은 원 사용자 서명의 Unix초이며 변경 전후의 공개 설정만 제공한다. Session·승인/노드 서명 원문·비밀값은 반환하지 않는다. gateway·balance·drain/undrain·block/unblock/extend의 수락 이력을 최신순8개, 페이지 본문 약80KiB로 제한한다. checkpoint의 이력 한도는4096건이며 포화 시 새 변경을 거부한다. query의 tenant/app/node와 현재 권한으로 걸러내고 `Next`를 `After`로 이어 읽는다. cursor는 같은 사용자/권한 기준과 필터에서만 유효하다. 이력 수락은 원 요청 성공이며 실제 노드 적용 성공을 의미하지 않는다.
+
+## L4 tcp·udp 자리의 서비스
+
+트리의 tcp·udp 자리(`tcp://NODE:PORT`의 점과 균형 slot)는 그 NODE가 `internal/ingress/l4` 엔진의 한 서비스로 서비스한다. 노드는 트리가 바뀌거나 포트 허가 장부가 바뀔 때마다(ingress 맞춤 한 번에) 서비스 집합을 다시 맞춘다.
+
+- **서비스 조건:** 자리가 이 노드에 있고, 점과 slot이 모두 있으며, slot이 꺼져 있지 않고(`Off`, `Disabled`), 관리자의 포트 허가가 (테넌트, 노드, 포트)를 덮고, 트리 문이 열려 있다. 하나라도 빠지면 그 서비스만 멈춘다(수신 닫음, 열린 연결 끊음). 자리·앱 기록은 그대로 두고, 조건이 돌아오면 자동 재개한다. 멈춘 이유는 `ingress tcp seat <주소> is not served: <이유>`로 이유가 바뀔 때만 한 줄 남긴다.
+- **bind:** `node.yaml`의 bind(없으면 listen) 주소, 그것도 없으면 와일드카드. 포트는 자리의 포트.
+- **sources·한도:** 점의 Routable config(`Sources`, `Limits.Connections`, `Limits.PerClient`)에서 읽는다. 바뀌면 새 연결부터 적용되고 열린 연결과 수신은 그대로다. 읽을 수 없는 config는 그 자리를 멈춘다.
+- **백엔드:** slot 항목의 대상 앱 인스턴스가 지금 건강하다고 가진 백엔드(draining·suspended 제외)다. 연결마다 읽으므로 교체·내림이 바로 따라간다. grant 백엔드는 HTTP와 같은 grant stream으로, 그 밖에는 앱 망의 주소로 dial한다. 한도 초과·sources 불허·백엔드 없음은 큐 없이 연결을 닫고 통계(메모리)만 올린다. Raft에는 아무것도 쓰지 않는다.
+
+**udp:** 같은 자리·허가·문 규칙이 udp에도 적용된다(`udp://NODE:PORT`, Routable `ingress/udp`의 `Sources`, `Limits.Flows`, `Limits.PPS`). 클라이언트(출발 주소·포트)마다 흐름 하나가 있고, 흐름은 시작할 때 백엔드를 하나 골라(최대 3개를 돌려 가며 dial) 끝까지 쓴다. 백엔드 쪽은 데이터그램 경계를 지키는 연결이다. 조용한 흐름은 30초(기본)에 닫힌다. 큐가 없어, 출처 불허·흐름 한도·클라이언트별 초당 한도(`PPS`, 기본 2000, 1초 버스트)·백엔드 없음·흐름이 아직 dial 중일 때의 데이터그램은 버려지고 통계(메모리)만 오른다. **grant 백엔드(앱 망에 가입하지 않은 gateway):** tcp와 같은 제한 권한 규칙(그 노드에 놓인 슬롯의 살아 있는 백엔드만)으로, 같은 grant 스트림(`IngressConnect`)에 요청의 `Datagram`을 켜서 쓴다. 백엔드의 owner 노드가 자기 백엔드로 udp를 dial하고, 스트림에는 데이터그램이 `2바이트 길이 + 내용`으로 실린다(순서·신뢰 스트림이라 손실된 조각이 뒤를 지연시킬 수 있고, 조용한 흐름은 유휴 한도에 닫힌다). 65535바이트를 넘는 데이터그램은 버려진다. owner가 거절하면 tcp grant와 같은 이유로 흐름이 닫힌다.
+
+**VPN 입구:** `udp://NODE:PORT`에 Routable `ingress/vpn:v1`(Config `App`=그 테넌트의 가상 앱, `Sources`)을 놓으면 그 NODE가 가상 앱의 입구다. 슬롯은 없고 게이트웨이는 포트를 열지 않는다(VPN 데몬이 가진다). 만들 때 포트 허가에 더해 가상 앱(`control/virtual-apps`)이 그 테넌트 것이고, NODE가 그 앱의 `Gateways`에 있고, 앱당 노드당 자리가 하나여야 하며, 어긋나면 조건마다 고정 문구의 `INGRESS_VPN_NOT_PERMITTED`다. 노드는 이 자리 목록(허가가 회수되었거나 트리 문이 닫히면 빠짐)을 VPN 데몬이 묻는 대로 답한다(`Manager.VPNSeats`, 변경 대기 `WaitVPNSeats`). 목록이 실제로 바뀔 때만 버전이 오른다. 로그: 서비스하지 못하는 자리는 이유가 바뀔 때 한 줄(`ingress vpn seat … is not served`). 노드는 좌석을 내줄 때마다 확정된 가상 앱 장부(`control/virtual-apps`)를 다시 읽어 이 노드가 지금도 그 앱의 입구인지 확인한다. 입구에서 빠졌거나 앱이 없어졌으면 그 좌석은 내려가고(트리의 기록은 그대로, 이유는 바뀔 때만 한 줄 로그) 입구로 돌아오면 다시 올라온다. 장부를 아직 읽지 못했으면 어떤 VPN 좌석도 내주지 않는다.
+
+**노드 예산 공유:** 한 노드가 ingress gateway와 relay·VPN 입구를 함께 맡으면(소규모 구성) 노드의 연결 한도(`MaxIngressConnections`)와 ingress 버퍼 예산(`IngressBufferBytes`)을 역할이 나눠 쓴다(`internal/rolebudget`: 두 단위 모두 켜진 역할끼리 같은 비율로 균등, 켜고 끄면 live 재계산, 넘쳐도 남의 몫을 빼앗지 않음). 열린 항목마다 비용은 연결 1과 버퍼 바이트이며 둘 중 하나라도 몫을 넘으면 비용 전체가 거절된다. ingress 쪽은 `Manager.SetRoleBudget`로 열린 HTTP gateway 연결(연결이 닿은 ingress마다 연결 1, 버퍼는 ingress 인스턴스의 예약 `BufferBytes`가 이미 세므로 0)과 L4 tcp 연결(연결 1 + 64KiB)·udp 흐름(연결 1 + 8KiB)을 ingress 역할 몫에 청구한다. 몫이 차면 새 연결은 한도 거절(L4는 `l4/<키>/budget` 로그, 이유가 바뀔 때만 한 줄)이고 열린 연결은 닫지 않는다. 예산이 없으면(기본) 아무것도 청구하지 않는다. 앱 시동에서 노드 한도로 예산을 만드는 연결은 relay 역할이 켜지는 PR(경유 P2)에서 한다.
+
+### TLS passthrough 자리
+
+`ingress/tls-passthrough:v1` 자리(`HOST:PORT`의 port 점과 같은 주소의 균형 slot, 기능 `ingress-tls-passthrough`)는 포트 허가가 아니라 도메인 소유로 허가되고, 그 포트의 TLS 게이트웨이가 받는다. 게이트웨이는 자리가 있는 포트의 연결을 HTTP 서버에 주기 전에 ClientHello(16KiB, 5초 안, 동시 512개)만 읽어 서버 이름으로 정한다.
+
+- 이름이 자리의 호스트이고 slot이 이 노드·게이트웨이에 놓였으면 TLS를 풀지 않고 slot의 살아 있는 백엔드로 바이트를 중계한다(한도·`Sources`는 tcp 자리와 같다).
+- 이름이 없거나 다른 호스트이거나 TLS가 아니면 읽은 바이트를 그대로 되돌려 HTTP 서버가 기존대로 받는다.
+- 자리의 호스트인데 놓이지 않았거나 자리가 꺼졌으면(slot off, 설정 오류, 아직 맞춤 전) 여기서 종료하지 않고 연결을 닫는다. 사유는 포트당 한 줄(`passthrough/<포트>`)이고 사유가 바뀔 때만 다시 남는다. 자리 자체가 서비스되지 않는 사유는 `pass-seat/<주소>`로 남는다.
+- 자리가 없는 포트는 엿보기도 없다.

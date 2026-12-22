@@ -55,6 +55,9 @@ type Transport struct {
 	// once-per-peer log lines (version.go); guarded by mu.
 	version       string
 	versionLogged map[Identity]string
+	// compatLogged keeps the peer's last logged app/compat version, once per
+	// peer and version (checkPeerCompat); guarded by mu.
+	compatLogged map[Identity]uint16
 	// engine is the local engine socket (engine.go).
 	engine engineState
 	// inboundOnly keeps this node from dialing other nodes over QUIC; it
@@ -86,6 +89,10 @@ type Transport struct {
 	contacts          sync.Map // string -> *peerContact
 	packetsDropped    atomic.Uint64
 	packetDropReasons [6]atomic.Uint64
+	// transit is the transit side (transit.go), started on first use.
+	transit transitState
+	// reach is the live table of who reaches whom (reach.go).
+	reach reachState
 }
 type Session struct {
 	transport       *Transport
@@ -107,6 +114,9 @@ type Session struct {
 	// memberSeen is set once this session was counted as a member's
 	// (memberSession), so later admissions skip the lock.
 	memberSeen atomic.Bool
+	// transitBucket limits what this peer may ask this node, as relay, to
+	// forward (transit.go).
+	transitBucket transitBucket
 }
 
 func NewTransport(self *identity.Identity, cluster [32]byte, lookup Lookup) (*Transport, error) {
@@ -149,7 +159,7 @@ func (t *Transport) Peer(key Identity) (Peer, bool) { return t.lookup(key) }
 func (t *Transport) On(p Purpose, h Handler) error {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if t.closed || h == nil || p == Handshake || p == Packet || t.handlers[p] != nil {
+	if t.closed || h == nil || p == Handshake || isDatagram(p) || t.handlers[p] != nil {
 		return ErrAdmission
 	}
 	t.handlers[p] = h
@@ -182,47 +192,63 @@ func (t *Transport) Listen(address string) error {
 	t.wg.Add(1)
 	go func() {
 		defer t.wg.Done()
-		for {
-			conn, err := ln.Accept(t.ctx)
-			if err != nil {
-				t.serverFailure("quic", "accept", Identity{}, Frame{}, err)
-				return
-			}
-			t.mu.Lock()
-			if t.closed {
-				t.mu.Unlock()
-				_ = conn.CloseWithError(0, "stopped")
-				return
-			}
-			if len(t.connections) >= 128 {
-				t.mu.Unlock()
-				t.serverFailure("quic", "connection-capacity", Identity{}, Frame{}, ErrBudget)
-				_ = conn.CloseWithError(2, "connection capacity")
-				continue
-			}
+		t.acceptLoop(ln, nil)
+	}()
+	return nil
+}
 
-			t.connections[conn] = struct{}{}
-			t.wg.Add(1)
+// acceptLoop serves the connections ln accepts. viaOf names the relay of a
+// connection that came through one ("" or nil for a direct connection).
+func (t *Transport) acceptLoop(ln *quic.Listener, viaOf func(*quic.Conn) string) {
+	for {
+		conn, err := ln.Accept(t.ctx)
+		if err != nil {
+			t.serverFailure("quic", "accept", Identity{}, Frame{}, err)
+			return
+		}
+		t.mu.Lock()
+		if t.closed {
 			t.mu.Unlock()
-			go func() {
-				defer t.wg.Done()
-				if conn.ConnectionState().TLS.NegotiatedProtocol == discoveryALPN {
-					t.serveQUICDiscovery(conn)
-					return
-				}
-				session, err := t.authenticate(t.ctx, conn, false)
-				if err != nil {
-					t.serverFailure("quic", "authenticate", Identity{}, Frame{}, err)
-					_ = conn.CloseWithError(1, "authentication rejected")
+			_ = conn.CloseWithError(0, "stopped")
+			return
+		}
+		if len(t.connections) >= 128 {
+			t.mu.Unlock()
+			t.serverFailure("quic", "connection-capacity", Identity{}, Frame{}, ErrBudget)
+			_ = conn.CloseWithError(2, "connection capacity")
+			continue
+		}
+
+		t.connections[conn] = struct{}{}
+		t.wg.Add(1)
+		t.mu.Unlock()
+		go func() {
+			defer t.wg.Done()
+			if conn.ConnectionState().TLS.NegotiatedProtocol == discoveryALPN {
+				t.serveQUICDiscovery(conn)
+				return
+			}
+			session, err := t.authenticate(t.ctx, conn, false)
+			if err != nil {
+				t.serverFailure("quic", "authenticate", Identity{}, Frame{}, err)
+				_ = conn.CloseWithError(1, "authentication rejected")
+				t.forget(conn)
+				return
+			}
+			if viaOf != nil {
+				session.via = viaOf(conn)
+				if session.via == "" {
+					// A connection that arrived through the inner
+					// transport without a known relay is not served.
+					_ = conn.CloseWithError(1, "no relay")
 					t.forget(conn)
 					return
 				}
-				t.adoptSession(session)
-				t.serve(session)
-			}()
-		}
-	}()
-	return nil
+			}
+			t.adoptSession(session)
+			t.serve(session)
+		}()
+	}
 }
 
 // Liveness is one mechanism (Jay 2026-11-28 10:42–10:45 KST): any packet
@@ -259,14 +285,27 @@ func (t *Transport) Dial(ctx context.Context, peer Peer) (s *Session, err error)
 }
 
 func (t *Transport) dial(ctx context.Context, peer Peer) (*Session, error) {
+	s, err := t.dialPath(ctx, peer, nil)
+	if err == nil {
+		t.directRestored(peer, s)
+		return s, nil
+	}
+	return t.dialFallback(ctx, peer, err)
+}
+
+// dialPath dials peer directly, or through the relay via when it is not nil
+// (transit.go).
+func (t *Transport) dialPath(ctx context.Context, peer Peer, via *Peer) (*Session, error) {
 	current, ok := t.lookupFor(peer.Key, Handshake)
-	if !ok || current.ID != peer.ID || current.Endpoint != "" && current.Endpoint != peer.Endpoint {
+	if !ok || current.ID != peer.ID || via == nil && current.Endpoint != "" && current.Endpoint != peer.Endpoint {
 		return nil, ErrAdmission
 	}
-	if local, err := managementEndpoint(peer.Endpoint); err != nil {
-		return nil, err
-	} else if local != "" {
-		return t.dialUnix(ctx, peer, local)
+	if via == nil {
+		if local, err := managementEndpoint(peer.Endpoint); err != nil {
+			return nil, err
+		} else if local != "" {
+			return t.dialUnix(ctx, peer, local)
+		}
 	}
 	for {
 		t.mu.Lock()
@@ -274,11 +313,13 @@ func (t *Transport) dial(ctx context.Context, peer Peer) (*Session, error) {
 			t.mu.Unlock()
 			return nil, net.ErrClosed
 		}
-		if s := t.channelOf(peer.Key); s.live() {
+		// A live transit session is the channel but not an answer to a dial
+		// that asks for the direct path (the retry while on transit).
+		if s := t.channelOf(peer.Key); s.live() && (s.via == "" || via != nil || ctx.Value(directOnlyKey{}) == nil) {
 			t.mu.Unlock()
 			return s, nil
 		}
-		if t.inboundOnly {
+		if t.inboundOnly && via == nil {
 			t.mu.Unlock()
 			return nil, fmt.Errorf("%w: %s has not connected to this inbound-only node", ErrNotConnected, peer.ID)
 		}
@@ -321,38 +362,53 @@ func (t *Transport) dial(ctx context.Context, peer Peer) (*Session, error) {
 			var c *quic.Conn
 			var s *Session
 			var err error
-			defer func() { dialErr = err }()
-			address, resolveErr := resolveUDP(handshake, peer.Endpoint)
-			err = resolveErr
-			if err != nil {
-				return
-			}
-			t.mu.Lock()
-			if t.closed {
-				err = net.ErrClosed
-			} else if t.underlay == nil {
-				t.socket, err = net.ListenUDP("udp", nil)
-				if err == nil {
-					t.underlay = &quic.Transport{Conn: t.socket, ConnContext: acceptPath}
-				}
-			}
-			underlay := t.underlay
-			t.mu.Unlock()
-			if err != nil {
-				return
-			}
-			if err = path.bindRoute(address); err != nil {
-				return
-			}
 			var otherKey atomic.Bool
-			c, err = underlay.Dial(handshake, address, t.self.TLS(false, func(key [32]byte) bool {
+			defer func() { dialErr = err }()
+			verify := t.self.TLS(false, func(key [32]byte) bool {
 				if Identity(key) != peer.Key {
 					otherKey.Store(true)
 					return false
 				}
 				_, approved := t.lookupFor(Identity(key), Handshake)
 				return approved
-			}), quicConfig())
+			})
+			if via != nil {
+				if err = t.startTransit(); err != nil {
+					return
+				}
+				t.transit.mu.Lock()
+				conn, inner := t.transit.conn, t.transit.transport
+				t.transit.mu.Unlock()
+				conn.setRoute(peer.Key, via.Key)
+				c, err = inner.Dial(handshake, transitAddr{peer.Key}, verify, transitQUICConfig())
+				if err != nil {
+					conn.forgetRoute(peer.Key, via.Key)
+				}
+			} else {
+				address, resolveErr := resolveUDP(handshake, peer.Endpoint)
+				err = resolveErr
+				if err != nil {
+					return
+				}
+				t.mu.Lock()
+				if t.closed {
+					err = net.ErrClosed
+				} else if t.underlay == nil {
+					t.socket, err = net.ListenUDP("udp", nil)
+					if err == nil {
+						t.underlay = &quic.Transport{Conn: t.socket, ConnContext: acceptPath}
+					}
+				}
+				underlay := t.underlay
+				t.mu.Unlock()
+				if err != nil {
+					return
+				}
+				if err = path.bindRoute(address); err != nil {
+					return
+				}
+				c, err = underlay.Dial(handshake, address, verify, quicConfig())
+			}
 			if err != nil && otherKey.Load() {
 				err = fmt.Errorf("%w: %v", ErrPeerKeyChanged, err)
 			}
@@ -379,6 +435,9 @@ func (t *Transport) dial(ctx context.Context, peer Peer) (*Session, error) {
 				return
 			}
 			s.outbound = true
+			if via != nil {
+				s.via = via.ID
+			}
 			t.mu.Lock()
 			if !t.closed {
 				t.wg.Add(1)
@@ -591,6 +650,11 @@ func (t *Transport) releaseSession(s *Session) {
 // same node, the newer wins, since that node only dials again after giving
 // up on the older one.
 func preferSession(a, b *Session, local Identity) bool {
+	// A direct session always wins over a transit one: transit only fills
+	// the gap while no direct path exists.
+	if (a.via == "") != (b.via == "") {
+		return a.via == ""
+	}
 	ai, bi := a.initiator(local), b.initiator(local)
 	if ai != bi {
 		return bytes.Compare(ai[:], bi[:]) < 0
@@ -962,6 +1026,7 @@ func (t *Transport) Close() error {
 	if ln != nil {
 		_ = ln.Close()
 	}
+	t.closeErr = errors.Join(t.closeErr, t.closeTransit())
 	t.closeErr = errors.Join(t.closeErr, t.CloseUnix())
 	t.closeErr = errors.Join(t.closeErr, t.closeEngine())
 	for _, c := range connections {

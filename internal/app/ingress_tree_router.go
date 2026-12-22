@@ -75,6 +75,8 @@ func (r *Runtime) reconcileIngressTree(ctx context.Context, v cluster.View) erro
 	if r.ingress == nil {
 		return nil
 	}
+	// The L4 services follow whatever state the tree gate ends in.
+	defer r.syncIngressL4(v)
 	if r.ingressTreeContactLost(time.Now()) {
 		r.ingressTree.stale = true
 		return nil
@@ -174,4 +176,28 @@ func ingressTreeTarget(t tree.Target) (string, string, bool) {
 		return deployment.ClusterAppTenant, deployment.ClusterAppPrefix + t.Name, t.Name != ""
 	}
 	return "", "", false
+}
+
+// syncIngressL4 makes this node's tcp services the tree's seats placed on
+// it that the administrator's port grants cover. A grant book that cannot be
+// read leaves the running services as they are and says so once.
+func (r *Runtime) syncIngressL4(v cluster.View) {
+	book, err := r.controlPolicy.PortPermits(v.State)
+	if err != nil {
+		logsub.Changed(logsub.Ingress, "l4/permits", "ingress tcp seats are left as they are: the port permit book does not read")
+		return
+	}
+	logsub.ClearChanged(logsub.Ingress, "l4/permits")
+	entrances, err := r.controlPolicy.VPNEntrances(v.State)
+	if err != nil {
+		logsub.Changed(logsub.Ingress, "l4/vpn-apps", "ingress tcp seats are left as they are: the virtual apps book does not read")
+		return
+	}
+	logsub.ClearChanged(logsub.Ingress, "l4/vpn-apps")
+	r.ingress.SetVPNEntrances(entrances)
+	if err = r.ingress.SyncL4(r.Engine().ObservedNodeID(), book); err != nil {
+		logsub.Changed(logsub.Ingress, "l4/sync", "ingress tcp seats: %v", err)
+		return
+	}
+	logsub.ClearChanged(logsub.Ingress, "l4/sync")
 }

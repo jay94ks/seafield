@@ -121,3 +121,29 @@ func TestDryRunAndCheckExcludeEachOther(t *testing.T) {
 }
 
 func writeFileForTest(p, s string) error { return os.WriteFile(p, []byte(s), 0o600) }
+
+// crossLineBundle is a frozen bundle written by the 0.1.2.x exporter.
+const crossLineBundle = "testdata/bundle-0.1.2"
+
+func TestBundleFromThe012LineReadsAndPlansOnMain(t *testing.T) {
+	out, err := runImport(t, "--check", crossLineBundle)
+	if err != nil || !strings.Contains(out, "snapshot index") || !strings.Contains(out, "sealed secret") {
+		t.Fatalf("--check: out=%q err=%v", out, err)
+	}
+	b, m, err := exportbundle.Read(crossLineBundle)
+	if err != nil || len(m.Entries) != len(exportbundle.Kinds) {
+		t.Fatalf("read: entries=%d err=%v", len(m.Entries), err)
+	}
+	var dry bytes.Buffer
+	if err := dryRunImport(context.Background(), &dry, fakeAdopted{}, b); err != nil {
+		t.Fatalf("dry run: %v\n%s", err, dry.String())
+	}
+	if !strings.Contains(dry.String(), "would be adopted") || !strings.Contains(dry.String(), "nothing was changed") {
+		t.Fatalf("dry run: %s", dry.String())
+	}
+	// Every kind of this line is one the importer plans, and in its order.
+	plan, err := exportbundle.Plan(context.Background(), fakeAdopted{}, b)
+	if err != nil || len(plan) != len(exportbundle.Kinds) {
+		t.Fatalf("plan: %d steps err=%v", len(plan), err)
+	}
+}

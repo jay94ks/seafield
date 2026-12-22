@@ -532,8 +532,8 @@ func (m *checkpointMemo) put(k checkpointMemoKey, raw []byte, revision uint64) {
 func readCheckpointUncached(s state.State, key string, cluster, anchor [32]byte) ([]byte, uint64, error) {
 	root := s.Object(key)
 	if root.Revision == 0 {
-		for _, o := range s.RangeObjects(key + "/") {
-			if o.Present {
+		for k, o := range s.RangeObjects(key + "/") {
+			if o.Present && !checkpointForeign(key, k) {
 				return nil, 0, ErrCatalog
 			}
 		}
@@ -557,7 +557,7 @@ func readCheckpointUncached(s state.State, key string, cluster, anchor [32]byte)
 		return nil, 0, ErrCatalog
 	}
 	for k, o := range s.RangeObjects(key + "/") {
-		if o.Present && !used[k] {
+		if o.Present && !used[k] && !checkpointForeign(key, k) {
 			return nil, 0, ErrCatalog
 		}
 	}
@@ -621,7 +621,7 @@ func writeCheckpoint(s state.State, key string, cluster, anchor [32]byte, revisi
 	}
 	if len(old) == 0 {
 		for part, o := range s.Objects(key + "/") {
-			if o.Present && !keep[part] {
+			if o.Present && !keep[part] && !checkpointForeign(key, part) {
 				writes[part] = nil
 			}
 		}

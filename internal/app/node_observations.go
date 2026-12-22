@@ -325,6 +325,9 @@ func (r *Runtime) collectNodeObservations(ctx context.Context, v cluster.View) (
 		host.RootTenants = slices.Clone(r.rootPolicy.Root)
 	}
 	host.ForwardBlocks = r.forwardBlocks.read(ctx)
+	if r.Mesh != nil {
+		host.Transit = r.Mesh.TransitSummary()
+	}
 	if r.installation != nil {
 		host.ClusterApps = clusterAppReports(ctx, r.installation.config.ClusterApps.Enabled(), readClusterAppRelease, r.clusterAppLiveState)
 	}

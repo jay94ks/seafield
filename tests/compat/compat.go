@@ -125,6 +125,50 @@ func Check(dir, scratch string) error {
 	return nil
 }
 
+// Applies reports whether the bundle in dir was recorded by a build whose
+// app/compat version is compat. A compat break starts a fresh cluster whose
+// operating data is re-registered (adopt), so a build does not replay the
+// bundles of an older compat version; lines that share a version do.
+func Applies(dir string, compat uint16) (bool, error) {
+	b, err := os.ReadFile(filepath.Join(dir, "build.txt"))
+	if err != nil {
+		return false, err
+	}
+	recorded, ok := buildinfo.CompatOfVersion(strings.TrimSpace(strings.SplitN(string(b), "\n", 2)[0]))
+	if !ok {
+		return false, fmt.Errorf("%s: build.txt names no known release line", dir)
+	}
+	return recorded == compat, nil
+}
+
+// BetweenBundle is the name of the throwaway bundle tools/compat-between.sh
+// records with the old commit; it is not a released bundle.
+const BetweenBundle = "between"
+
+// Released reports whether root holds a recorded bundle of a release whose
+// build has the given app/compat version. Compat duty for a compat version
+// starts at its first release (as 0.1 had it at 0.1.0): until then the
+// between replay of two development builds is not enforced (Jay 2026-12-22).
+func Released(root string, compat uint16) (bool, error) {
+	dirs, err := Bundles(root)
+	if err != nil {
+		return false, err
+	}
+	for _, dir := range dirs {
+		if filepath.Base(dir) == BetweenBundle {
+			continue
+		}
+		ok, err := Applies(dir, compat)
+		if err != nil {
+			return false, err
+		}
+		if ok {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 // Bundles lists the bundle directories under root (testdata).
 func Bundles(root string) ([]string, error) {
 	entries, err := os.ReadDir(root)

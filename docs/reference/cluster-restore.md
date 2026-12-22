@@ -16,7 +16,7 @@ sfcli context trust ...   # 새 노드의 키를 CLI context에 더한다
 2. 명령은 백업 파일 전체를 풀어 `sfcli cluster backup verify`와 같은 검사(서명, 마스터 키, snapshot 바인딩·digest·엄격한 decode)를 한다. 키는 `--backup-key-file` 또는 `--backup-password-file`(mode 0600)로 준다.
 3. 클러스터 ID, 백업 정보, 잃을 노드 목록, 이 노드가 유일한 voter가 된다는 것을 보여 준다. 클러스터 ID 앞 8자리를 입력해 확인한다. 터미널이 없거나 `SFC_NONINTERACTIVE=1`이면 `--confirm-cluster XXXXXXXX`를 준다.
 4. 설치 기록(intent `restore`)을 쓰고, snapshot과 서명한 계획을 `control/`에 둔 뒤 runtime을 한 번 연다. engine이 Raft를 시작하기 전에 계획을 실행한다(아래 "실행").
-5. 구성을 설치 기록에 남기고, 백업의 마스터 키를 이 노드 신원으로 봉인해 저장한 뒤 닫는다.
+5. 구성을 설치 기록에 남기고, 백업의 마스터 키를 이 노드 신원으로 봉인해 저장한 뒤, 백업의 인증서 구간(봉인된 본문)을 이 노드의 live 저장소에 되돌리고 닫는다. 복원된 상태에 레코드가 없는 본문, 백업 멤버가 서명하지 않은 본문은 받지 않고 이유를 로그에 남긴다. 새 voter는 마스터 키가 있으므로 옛 멤버가 서명한 본문을 새로 서명한다.
 6. `sfcd`를 시작하면 이 노드 혼자 리더가 된다. 관리자는 같은 wallet으로 다시 로그인한다. 다른 노드는 평소대로 `invite`·`join`·`promote`한다.
 
 같은 `--request-id`로 다시 실행하면 이미 끝난 단계는 건너뛴다.
@@ -64,3 +64,4 @@ member report `restored`의 조건:
 - 백업 뒤에 바뀐 상태는 없다. 백업 뒤에 만든 사용자·테넌트·앱 변경은 다시 한다.
 - CLI context는 옛 노드 키만 믿고 있으므로 새 노드 키를 `sfcli context trust`로 더한다. 로그인 세션은 다시 만든다.
 - 업그레이드: 백업 manifest에 `Admin`, `TrustRoot`, `Genesis`가 더해져 이 버전 전의 백업 파일은 열리지 않는다. 새 member report action, 노드·디렉터리 기록 필드, 설치 intent가 생겨 모든 노드의 sfcd를 함께 바꾼다. 저장 형식은 그대로다.
+- app/compat 버전이 다른 백업은 복원하지 않는다. 복원은 백업을 만든 sfcd 빌드(manifest의 `Version`)에서 app/compat 버전을 읽어 이 빌드의 버전과 다르거나 알 수 없으면 아무것도 쓰지 않고 거절한다: `the state's app/compat version is unknown and this build is app/compat v2; …` 또는 `this installation holds app/compat v1 state and this build is app/compat v2; compatibility is broken, so export the operating data with the older build and re-register it in a new cluster (see the migration guide)`. 0.1.x 빌드의 백업은 이 빌드가 읽지 못하므로 같은 거절을 받는다. 옛 빌드로 운영 데이터를 export해 새 클러스터에 다시 등록한다.

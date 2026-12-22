@@ -100,6 +100,7 @@ const ING_ERR: Record<string, string> = {
   INGRESS_PORT_SECURITY_MISMATCH: tr('같은 포트의 secured 설정이 다릅니다.'),
   INGRESS_PORT_PROTOCOL_MISMATCH: tr('같은 포트의 프로토콜이 다릅니다.'),
   INGRESS_PORT_NOT_LISTENED: tr('게이트웨이가 듣지 않는 포트입니다.'),
+  INGRESS_PORT_NOT_PERMITTED: tr('이 노드의 이 포트를 쓸 수 있는 포트 허가가 없습니다.'),
   INGRESS_DOMAIN_UNKNOWN: tr('등록된 도메인이 덮지 않는 주소입니다. 도메인을 먼저 등록하거나 요청하세요.'),
   INGRESS_NOT_OWNER: tr('이 주소의 주인이 아닙니다.'),
   INGRESS_PATTERN_HAS_CHILD: tr('패턴 자리 아래에는 더할 수 없습니다.'),

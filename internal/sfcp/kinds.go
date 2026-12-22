@@ -42,9 +42,12 @@ const (
 	// KindOwn+7 was KindBackendReport (a live ingress backend, to its gateway
 	// node), removed in 0.2.0: backends go over backend-sync. Never reuse it.
 	KindHoldSync uint8 = KindOwn + 6 // the leader's live hold entry, to every other voter
+	// KindReachReport is a member's set of members it has a direct session
+	// with, sent to each of them when it changes (reach.go). Live only.
+	KindReachReport uint8 = KindOwn + 8
 )
 
 // ReportKind reports whether kind is an Observation report kind.
 func ReportKind(kind uint8) bool {
-	return kind >= KindWorkloadReport && kind <= KindAppRenewal || kind == KindHoldSync
+	return kind >= KindWorkloadReport && kind <= KindAppRenewal || kind == KindHoldSync || kind == KindReachReport
 }

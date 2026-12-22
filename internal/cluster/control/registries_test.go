@@ -311,10 +311,10 @@ func TestRegistryRunOwnerReadsOnlyItsAuthorityCertificate(t *testing.T) {
 	registryReportFixture(t, f, RegistryReport{Tenant: spec.Tenant, ID: spec.ID, Action: "reserve", SpecRevision: 1, Generation: 1}, state.Applied)
 	treeDomain(t, f, "shop.example", "")
 	v := controlCertificate(t, f, 1, fmt.Sprintf("user-%d", f.next+1))
-	f.apply("admin", "put-certificate", 0, CertificatePut{v}, state.Applied)
+	f.apply("admin", "create-cert-record", 0, CertRecordPut{nextRecord(f, 5, "admin", v.Metadata.Hosts...)}, state.Applied)
 	owner := [32]byte(f.node.Public().(ed25519.PublicKey))
-	q := CertificateMaterialRead{Schema: 2, Cluster: f.p.Cluster, Consumer: owner, Certificate: v.Digest(), ID: v.Metadata.ID, Host: "shop.example", Registry: &RegistryCertificateSource{Tenant: spec.Tenant, ID: spec.ID, Generation: 1}, At: 3}
-	if got, err := f.p.CertificateMaterial(f.s, owner, q, 3); err != nil || got.Digest() != v.Digest() {
+	q := CertificateMaterialRead{Schema: 2, Cluster: f.p.Cluster, Consumer: owner, Certificate: v.Digest(), ID: v.Metadata.ID, Record: 5, Host: "shop.example", Registry: &RegistryCertificateSource{Tenant: spec.Tenant, ID: spec.ID, Generation: 1}, At: 3}
+	if got, err := f.p.CertificateRecordAccess(f.s, owner, q, 3, false); err != nil || got.ID != 5 {
 		t.Fatal("registry run owner denied its authority certificate", err)
 	}
 	for name, change := range map[string]func(*CertificateMaterialRead){
@@ -328,7 +328,7 @@ func TestRegistryRunOwnerReadsOnlyItsAuthorityCertificate(t *testing.T) {
 		source := *q.Registry
 		bad.Registry = &source
 		change(&bad)
-		if _, err := f.p.CertificateMaterial(f.s, owner, bad, 3); err == nil {
+		if _, err := f.p.CertificateRecordAccess(f.s, owner, bad, 3, false); err == nil {
 			t.Fatal("registry certificate read accepted", name)
 		}
 	}
@@ -341,13 +341,13 @@ func TestIngressNodeReadsCertificateOfTreeHost(t *testing.T) {
 	f, _ := registryFixture(t)
 	treeDomain(t, f, "shop.example", "")
 	v := controlCertificate(t, f, 1, fmt.Sprintf("user-%d", f.next+1))
-	f.apply("admin", "put-certificate", 0, CertificatePut{v}, state.Applied)
+	f.apply("admin", "create-cert-record", 0, CertRecordPut{nextRecord(f, 5, "admin", v.Metadata.Hosts...)}, state.Applied)
 	owner := [32]byte(f.node.Public().(ed25519.PublicKey))
-	q := CertificateMaterialRead{Schema: 2, Cluster: f.p.Cluster, Consumer: owner, Certificate: v.Digest(), ID: v.Metadata.ID, Host: "shop.example", At: 3}
+	q := CertificateMaterialRead{Schema: 2, Cluster: f.p.Cluster, Consumer: owner, Certificate: v.Digest(), ID: v.Metadata.ID, Record: 5, Host: "shop.example", At: 3}
 	read := func(label string, want bool) {
 		t.Helper()
-		got, err := f.p.CertificateMaterial(f.s, owner, q, 3)
-		if want && (err != nil || got.Digest() != v.Digest()) || !want && err == nil {
+		got, err := f.p.CertificateRecordAccess(f.s, owner, q, 3, false)
+		if want && (err != nil || got.ID != 5) || !want && err == nil {
 			t.Fatal(label, err)
 		}
 	}
@@ -381,7 +381,7 @@ func TestIngressNodeReadsCertificateOfTreeHost(t *testing.T) {
 	} {
 		bad := q
 		change(&bad)
-		if _, err := f.p.CertificateMaterial(f.s, owner, bad, 3); err == nil {
+		if _, err := f.p.CertificateRecordAccess(f.s, owner, bad, 3, false); err == nil {
 			t.Fatal("tree certificate read accepted", name)
 		}
 	}
@@ -444,13 +444,13 @@ func TestIngressNodeReadsCertificateOfRegisteredDomainWithoutRoute(t *testing.T)
 	f, _ := registryFixture(t)
 	treeDomain(t, f, "shop.example", "")
 	v := controlCertificate(t, f, 1, fmt.Sprintf("user-%d", f.next+1))
-	f.apply("admin", "put-certificate", 0, CertificatePut{v}, state.Applied)
+	f.apply("admin", "create-cert-record", 0, CertRecordPut{nextRecord(f, 5, "admin", v.Metadata.Hosts...)}, state.Applied)
 	owner := [32]byte(f.node.Public().(ed25519.PublicKey))
-	q := CertificateMaterialRead{Schema: 2, Cluster: f.p.Cluster, Consumer: owner, Certificate: v.Digest(), ID: v.Metadata.ID, Host: "shop.example", At: 3}
+	q := CertificateMaterialRead{Schema: 2, Cluster: f.p.Cluster, Consumer: owner, Certificate: v.Digest(), ID: v.Metadata.ID, Record: 5, Host: "shop.example", At: 3}
 	read := func(label string, domainCert, want bool) {
 		t.Helper()
-		got, err := f.p.CertificateMaterialWith(f.s, owner, q, 3, domainCert)
-		if want && (err != nil || got.Digest() != v.Digest()) || !want && err == nil {
+		got, err := f.p.CertificateRecordAccess(f.s, owner, q, 3, domainCert)
+		if want && (err != nil || got.ID != 5) || !want && err == nil {
 			t.Fatal(label, err)
 		}
 	}
@@ -465,7 +465,7 @@ func TestIngressNodeReadsCertificateOfRegisteredDomainWithoutRoute(t *testing.T)
 	read("no route, feature on", true, true)
 	deep := q
 	deep.Host = "a.www.shop.example"
-	if _, err := f.p.CertificateMaterialWith(f.s, owner, deep, 3, true); err == nil {
+	if _, err := f.p.CertificateRecordAccess(f.s, owner, deep, 3, true); err == nil {
 		t.Fatal("a name two labels under the domain is not held without a route")
 	}
 }

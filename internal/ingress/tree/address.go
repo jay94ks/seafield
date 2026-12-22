@@ -17,7 +17,52 @@ type Address struct {
 	Host  string
 	Ports []uint16 `json:",omitempty"`
 	Path  string
+	// Node and Proto name an L4 seat (tcp or udp, ingress-l4.md): the
+	// node's internal id (the id Place.Node holds, never its name) and
+	// "tcp" or "udp". Both are set together, Host is empty, Ports holds the
+	// one port and Path is "/". The seat is (Node, Proto, port): tcp/443
+	// and udp/443 of one node are two seats. An HTTP address has neither.
+	Node  string `json:",omitempty"`
+	Proto string `json:",omitempty"`
 }
+
+// L4 protocols of a seat.
+const (
+	ProtoTCP = "tcp"
+	ProtoUDP = "udp"
+)
+
+// L4 Routable families: the kind a seat serves is fixed by its protocol.
+const (
+	FamilyTCP = "ingress/tcp"
+	FamilyUDP = "ingress/udp"
+	// FamilyPassthrough is TLS passthrough: a host on one port.
+	FamilyPassthrough = "ingress/tls-passthrough"
+	// FamilyVPN is the entrance of a virtual app: a udp seat of a node whose
+	// port the VPN daemon owns.
+	FamilyVPN = "ingress/vpn"
+)
+
+// routableFamily is the one L4 family a seat of a's protocol may serve, ""
+// for an HTTP address: none of the L4 families may sit on one.
+func (a Address) routableFamily() string {
+	switch a.Proto {
+	case ProtoTCP:
+		return FamilyTCP
+	case ProtoUDP:
+		return FamilyUDP
+	}
+	return ""
+}
+
+// servesFamily reports whether a seat at a may carry a Routable of family
+// fam: its protocol's own family, and the VPN entrance on a udp seat.
+func (a Address) servesFamily(fam string) bool {
+	return fam == a.routableFamily() || fam == FamilyVPN && a.Proto == ProtoUDP
+}
+
+// L4 reports whether a is a tcp or udp seat on a node.
+func (a Address) L4() bool { return a.Node != "" || a.Proto != "" }
 
 // DefaultPorts is the default port group.
 var DefaultPorts = []uint16{80, 443}
@@ -25,6 +70,16 @@ var DefaultPorts = []uint16{80, 443}
 // ParseAddress reads `host[:port[,port...]][/path]` (sfcli ADDR). The path
 // defaults to `/`.
 func ParseAddress(s string) (Address, error) {
+	for _, proto := range []string{ProtoTCP, ProtoUDP} {
+		if rest, ok := strings.CutPrefix(s, proto+"://"); ok {
+			node, port, ok := strings.Cut(rest, ":")
+			n, err := strconv.ParseUint(port, 10, 16)
+			if !ok || err != nil || n == 0 {
+				return Address{}, refuse(CodeInvalid, s, "an L4 seat is %s://NODE:PORT", proto)
+			}
+			return Address{Node: node, Proto: proto, Ports: []uint16{uint16(n)}, Path: "/"}.Normal()
+		}
+	}
 	hostPart, p := s, "/"
 	if i := strings.IndexByte(s, '/'); i >= 0 {
 		hostPart, p = s[:i], s[i:]
@@ -49,6 +104,15 @@ func ParseAddress(s string) (Address, error) {
 // the path clean with no trailing slash (but `/` itself).
 func (a Address) Normal() (Address, error) {
 	at := a.String()
+	if a.L4() {
+		if a.Node == "" || a.Proto != ProtoTCP && a.Proto != ProtoUDP || !validNodeID(a.Node) {
+			return Address{}, refuse(CodeInvalid, at, "an L4 seat names a node and tcp or udp")
+		}
+		if a.Host != "" || len(a.Ports) != 1 || a.Ports[0] == 0 || a.Path != "" && a.Path != "/" {
+			return Address{}, refuse(CodeInvalid, at, "an L4 seat has no host or path and exactly one port")
+		}
+		return Address{Node: a.Node, Proto: a.Proto, Ports: slices.Clone(a.Ports), Path: "/"}, nil
+	}
 	h := strings.TrimSuffix(strings.ToLower(a.Host), ".")
 	if !validHost(h) {
 		return Address{}, refuse(CodeInvalid, at, "host")
@@ -73,6 +137,13 @@ func (a Address) Normal() (Address, error) {
 }
 
 func (a Address) String() string {
+	if a.L4() {
+		port := ""
+		if len(a.Ports) == 1 {
+			port = strconv.Itoa(int(a.Ports[0]))
+		}
+		return a.Proto + "://" + a.Node + ":" + port
+	}
 	s := a.Host
 	if len(a.Ports) != 0 {
 		parts := make([]string, len(a.Ports))
@@ -101,6 +172,9 @@ func (a Address) PortKey() string {
 
 // Endpoint is the host and port group, without the path.
 func (a Address) Endpoint() string {
+	if a.L4() {
+		return a.String()
+	}
 	if k := a.PortKey(); k != "" {
 		return a.Host + ":" + k
 	}

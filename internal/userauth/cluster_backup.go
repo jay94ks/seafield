@@ -12,10 +12,10 @@ import (
 	"errors"
 	"hash"
 	"io"
-	"runtime/debug"
 	"time"
 
 	"github.com/jay94ks/seafield/internal/access"
+	"github.com/jay94ks/seafield/internal/buildinfo"
 	"github.com/jay94ks/seafield/internal/cluster"
 	"github.com/jay94ks/seafield/internal/cluster/control"
 	"github.com/jay94ks/seafield/internal/cluster/membership"
@@ -60,9 +60,11 @@ func writeClusterBackupReply(stream sfcp.Stream, id uint64, header [32]byte, r C
 	return sfcp.WriteFrame(stream, sfcp.Frame{Purpose: sfcp.ClusterBackup, Kind: 2, Request: id, Fields: []sfcp.Field{{Tag: 1, Required: true, Value: raw}, {Tag: 2, Required: true, Value: header[:]}}})
 }
 
+// backupVersion is the sfcd build that makes the backup (major.minor.build).
+// A restore reads its app/compat version from it (bootstrap.PrepareRestore).
 func backupVersion() string {
-	if info, ok := debug.ReadBuildInfo(); ok && info.Main.Version != "" && info.Main.Version != "(devel)" && len(info.Main.Version) <= 64 {
-		return info.Main.Version
+	if v := buildinfo.Version(); v != "" && len(v) <= 64 {
+		return v
 	}
 	v := localServerVersion()
 	if len(v.Commit) >= 12 {
@@ -200,11 +202,22 @@ func (s Service) handleClusterBackup(base context.Context, conn *sfcp.Session, s
 			self = e.Peer.ID
 		}
 	}
+	var certificates []byte
+	missing := 0
+	if s.ClusterBackupCertificates != nil {
+		if certificates, missing, err = s.ClusterBackupCertificates(view.State); err != nil || len(certificates) > clusterbackup.MaxCertificatesSize {
+			return reply("unavailable")
+		}
+	}
 	point := export.Point
 	m := clusterbackup.Manifest{Schema: 1, Cluster: policy.Cluster, Version: backupVersion(), Operation: record.Operation, User: record.Origin.Session.User, CreatedAt: time.Now().Unix(),
 		RaftIndex: point.RaftIndex, Term: point.Term, Index: point.Index, SnapshotSize: point.Size, SnapshotDigest: point.Digest, StateDigest: point.StateDigest,
+		CertificatesSize: uint64(len(certificates)), CertificatesMissing: uint32(missing),
 		Members: backupMembers(members), Voter: self, VoterKey: s.Self.Public, MasterCheck: clusterbackup.MasterCheck(policy.Cluster, master),
 		Admin: policy.BootstrapKey, TrustRoot: policy.TrustRoot, Genesis: policy.Genesis}
+	if len(certificates) != 0 {
+		m.CertificatesDigest = sha256.Sum256(certificates)
+	}
 	signature, err := clusterbackup.Sign(m, s.Self.Private)
 	if err != nil {
 		return reply("unavailable")
@@ -226,6 +239,12 @@ func (s Service) handleClusterBackup(base context.Context, conn *sfcp.Session, s
 		return err
 	}
 	if w.Offset != point.Size {
+		return sfcp.ErrFrame
+	}
+	if _, err := w.Write(certificates); err != nil {
+		return err
+	}
+	if w.Offset != point.Size+uint64(len(certificates)) {
 		return sfcp.ErrFrame
 	}
 	return reply("ok")
@@ -320,7 +339,7 @@ func (c Client) clusterBackupExchange(base context.Context, peer sfcp.Peer, q Cl
 		return ClusterBackupReply{}, err
 	}
 	var first ClusterBackupReply
-	var digest hash.Hash
+	var digest, certDigest hash.Hash
 	var offset uint64
 	for {
 		f, e := sfcp.ReadFrame(stream, 128<<10)
@@ -334,11 +353,18 @@ func (c Client) clusterBackupExchange(base context.Context, peer sfcp.Peer, q Cl
 			if digest == nil {
 				return first, sfcp.ErrFrame
 			}
-			data, e := sfcp.Chunk(f, header, offset, first.Manifest.SnapshotSize-offset)
+			data, e := sfcp.Chunk(f, header, offset, first.Manifest.SnapshotSize+first.Manifest.CertificatesSize-offset)
 			if e != nil {
 				return first, e
 			}
-			_, _ = digest.Write(data)
+			// The snapshot's digest covers the snapshot bytes; the certificate
+			// section that follows has its own.
+			if inSnapshot := first.Manifest.SnapshotSize - min(offset, first.Manifest.SnapshotSize); inSnapshot >= uint64(len(data)) {
+				_, _ = digest.Write(data)
+			} else {
+				_, _ = digest.Write(data[:inSnapshot])
+				_, _ = certDigest.Write(data[inSnapshot:])
+			}
 			if _, e := to.Write(data); e != nil {
 				return first, e
 			}
@@ -356,7 +382,7 @@ func (c Client) clusterBackupExchange(base context.Context, peer sfcp.Peer, q Cl
 			if r.Manifest == nil || r.Master == nil || r.Manifest.Operation != q.Operation || r.Manifest.Cluster != c.Cluster || clusterbackup.VerifySignature(*r.Manifest, r.Signature) != nil {
 				return first, sfcp.ErrFrame
 			}
-			first, digest = r, sha256.New()
+			first, digest, certDigest = r, sha256.New(), sha256.New()
 			if e := ready(r); e != nil {
 				return first, e
 			}
@@ -374,9 +400,12 @@ func (c Client) clusterBackupExchange(base context.Context, peer sfcp.Peer, q Cl
 		if digest == nil {
 			return first, sfcp.ErrFrame
 		}
-		var got [32]byte
+		var got, certs [32]byte
 		copy(got[:], digest.Sum(nil))
-		if offset != first.Manifest.SnapshotSize || got != first.Manifest.SnapshotDigest {
+		if first.Manifest.CertificatesSize != 0 {
+			copy(certs[:], certDigest.Sum(nil))
+		}
+		if offset != first.Manifest.SnapshotSize+first.Manifest.CertificatesSize || got != first.Manifest.SnapshotDigest || certs != first.Manifest.CertificatesDigest {
 			return first, sfcp.ErrFrame
 		}
 		return first, nil

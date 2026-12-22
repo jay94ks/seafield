@@ -5,6 +5,7 @@ package sfcp
 import (
 	"errors"
 	"fmt"
+	"github.com/jay94ks/seafield/internal/buildinfo"
 	"github.com/jay94ks/seafield/internal/logsub"
 	"strconv"
 	"strings"
@@ -25,6 +26,13 @@ const maxVersion = 64
 // join path reaches it. The dialer keeps retrying with its usual backoff,
 // which succeeds once one side is upgraded.
 var ErrMajor = errors.New("SFCP peer runs another major")
+
+// ErrCompat means the peer announces another app/compat version. A compat
+// break is not rolled in place: such a node does not join the cluster and is
+// not connected as a member; its operating data is exported and re-registered
+// into a new cluster. The dialer retries with its usual backoff, which
+// succeeds once one side is replaced.
+var ErrCompat = errors.New("SFCP peer is of another app/compat version")
 
 func versionField(v string) Field { return Field{Tag: tagVersion, Value: []byte(v)} }
 
@@ -92,5 +100,39 @@ func (t *Transport) logVersionOnce(key Identity, version string) bool {
 		t.versionLogged = map[Identity]string{}
 	}
 	t.versionLogged[key] = version
+	return true
+}
+
+// checkPeerCompat refuses a peer whose announced app/compat version differs
+// from this node's, in both directions: a 0.2 node does not join a 0.1.x
+// cluster and a 0.1.x node does not join a 0.2 cluster (the 0.2 side
+// refuses). It logs the two versions once per peer and pair. The returned
+// text is fixed apart from the versions and points at export and
+// re-registration.
+func (t *Transport) checkPeerCompat(peer Peer, theirs buildinfo.Features) error {
+	ours, other := t.own.AppCompat(), theirs.AppCompat()
+	if ours == other {
+		return nil
+	}
+	name := peer.ID
+	if name == "" {
+		name = fmt.Sprintf("%x", peer.Key[:6])
+	}
+	if t.logCompatOnce(peer.Key, other) {
+		logsub.Infof(logsub.SFCP, "SFCP peer %s is app/compat v%d; this node is app/compat v%d. Compatibility is broken, so it is not connected; export its operating data and re-register it in a new cluster (see the migration guide)", name, other, ours)
+	}
+	return fmt.Errorf("%w: peer %s is v%d, this node v%d", ErrCompat, name, other, ours)
+}
+
+func (t *Transport) logCompatOnce(key Identity, version uint16) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.compatLogged[key] == version {
+		return false
+	}
+	if t.compatLogged == nil {
+		t.compatLogged = map[Identity]uint16{}
+	}
+	t.compatLogged[key] = version
 	return true
 }

@@ -41,6 +41,13 @@ func (e *GrantError) Error() string {
 }
 func (e *GrantError) Unwrap() error { return e.Err }
 
+// GrantPacketDialer is GrantDialer for a udp seat: the connection's Read
+// and Write each carry one datagram, and the same grant rule applies (only
+// a live backend of a slot placed on this node).
+type GrantPacketDialer interface {
+	DialGrantPacket(ctx context.Context, b BackendSpec) (net.Conn, error)
+}
+
 var errNoGrantDialer = errors.New("ingress grant is not available on this node")
 
 // grantSuffix ends the placeholder host a granted backend's URL carries. It

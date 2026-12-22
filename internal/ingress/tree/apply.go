@@ -29,6 +29,18 @@ type Actor struct {
 	// what asks for a decision (a Pending host).
 	User string
 	At   int64
+	// Ports is the administrator's port permit book: an L4 seat (tcp or udp
+	// on a node) is created only where the tenant holds the port in it. nil
+	// grants nothing.
+	Ports PortGrants
+	// VPN is the virtual apps book: a udp seat serving ingress/vpn is
+	// admitted only for an app of the acting tenant whose entrances list the
+	// seat's node. nil admits no such seat.
+	VPN VPNEntrances
+	// Note receives the detail of a refusal that has one the committed text
+	// does not carry (AdmitL4's tenant, node, port and the grants checked),
+	// for the node's log. It never changes a verdict.
+	Note func(string)
 }
 
 // Op is one delta. Address (sfcli ADDR form) or Slot names the place;
@@ -337,6 +349,9 @@ func (a *applier) allowed(o Owner) bool {
 
 // mayWrite checks owner, domain and reservation for a write at addr.
 func (a *applier) mayWrite(addr Address) (Owner, error) {
+	if addr.L4() {
+		return a.mayWriteL4(addr)
+	}
 	o, reserved, ok := a.ownerAt(addr)
 	if !ok {
 		return Owner{}, refuse(CodeDomainUnknown, addr.String(), "no registered domain covers the host")
@@ -351,6 +366,38 @@ func (a *applier) mayWrite(addr Address) (Owner, error) {
 		return Owner{}, refuse(CodeNotOwner, addr.String(), "not the owner")
 	}
 	return o, nil
+}
+
+// mayWriteL4 is mayWrite for a tcp or udp seat. It has no domain: the seat
+// belongs to the tenant that made it (its existing slot or point says so),
+// and a new one to the acting tenant. Creating one needs the port grant
+// (admitL4); editing or removing one does not, so a revoked grant never
+// strands a record the tenant must still be able to delete.
+func (a *applier) mayWriteL4(addr Address) (Owner, error) {
+	var o Owner
+	if s, ok := a.t.Slots[SlotID(addr, false, "")]; ok {
+		o = s.Owner
+	} else if p, ok := a.t.Points[PointID(addr.Proto, addr)]; ok {
+		o = p.Owner
+	} else if t := a.actor.Owner.Tenant; t != "" {
+		o = Owner{Kind: OwnerTenant, Tenant: t}
+	}
+	if o.Tenant == "" {
+		return Owner{}, refuse(CodeNotOwner, addr.String(), "an L4 seat is written for a tenant")
+	}
+	if !a.allowed(o) {
+		return Owner{}, refuse(CodeNotOwner, addr.String(), "not the owner")
+	}
+	return o, nil
+}
+
+// admitL4 checks the port grant for a seat the actor is about to create.
+func (a *applier) admitL4(addr Address) error {
+	detail, err := AdmitL4(a.actor.Owner.Tenant, addr, a.actor.Ports)
+	if err != nil && a.actor.Note != nil {
+		a.actor.Note(detail)
+	}
+	return err
 }
 
 func (a *applier) pendingAt(addr Address) bool {
@@ -425,6 +472,11 @@ func (a *applier) op(op Op) error {
 		place, err := a.mayWrite(addr)
 		if err != nil {
 			return err
+		}
+		if addr.L4() && !exists {
+			if err := a.admitL4(addr); err != nil {
+				return err
+			}
 		}
 		if exists && s.Kind != v.Kind {
 			return refuse(CodeOpNotAllowed, addr.String(), "a %s slot cannot become %s: remove it and add it again", s.Kind, v.Kind)
@@ -681,7 +733,14 @@ func (a *applier) pointAt(address, kind string, create bool) (*Point, error) {
 	if err != nil {
 		return nil, err
 	}
+	if addr.L4() && kind != PointTCP && kind != PointUDP {
+		return nil, refuse(CodeInvalid, address, "a %s mappable is not at an L4 seat", kind)
+	}
 	switch kind {
+	case PointTCP, PointUDP:
+		if !addr.L4() || addr.Proto != kind {
+			return nil, refuse(CodeInvalid, address, "a %s point sits at a %s://NODE:PORT seat", kind, kind)
+		}
 	case PointHost:
 		addr = Address{Host: addr.Host}
 	case PointPort:
@@ -696,6 +755,16 @@ func (a *applier) pointAt(address, kind string, create bool) (*Point, error) {
 	}
 	if !create {
 		return nil, refuse(CodeSlotUnknown, address, "no %s mappable here", kind)
+	}
+	if addr.L4() {
+		o, err := a.mayWriteL4(addr)
+		if err != nil {
+			return nil, err
+		}
+		if err := a.admitL4(addr); err != nil {
+			return nil, err
+		}
+		return &Point{ID: id, Kind: kind, Address: addr, Owner: o, Pinned: true}, nil
 	}
 	o, _, ok := a.ownerAt(addr)
 	if !ok {

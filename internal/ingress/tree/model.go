@@ -28,7 +28,31 @@ const (
 	PointHost = "host"
 	PointPort = "port"
 	PointPath = "path"
+	// PointTCP and PointUDP are the L4 seats (Address.L4).
+	PointTCP = "tcp"
+	PointUDP = "udp"
 )
+
+// Adopted is the provenance of a re-registered domain: the export item's
+// digest, its old ID (the host) and its old revision.
+type Adopted struct {
+	ExportDigest string
+	OldID        string
+	OldRevision  uint64
+}
+
+// Valid is the bound the checkpoint holds it to.
+func (a Adopted) Valid() bool {
+	if len(a.ExportDigest) != 64 || a.OldID == "" || len(a.OldID) > 256 {
+		return false
+	}
+	for _, c := range a.ExportDigest {
+		if c < '0' || c > '9' && c < 'a' || c > 'f' {
+			return false
+		}
+	}
+	return true
+}
 
 // Owner kinds.
 const (
@@ -64,6 +88,9 @@ type Point struct {
 	Owner   Owner
 	// Domain marks a top-level host registered by add-domain.
 	Domain bool `json:",omitempty"`
+	// Adopted is where a domain came from when it was re-registered from an
+	// export of an older cluster (adopt-domain); nil for any other point.
+	Adopted *Adopted `json:",omitempty"`
 	// Pinned keeps a mappable that would otherwise merge (an on/off point).
 	Pinned bool `json:",omitempty"`
 	// Reserved refuses custom registration under it (set by sfcd only).

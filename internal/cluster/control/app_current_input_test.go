@@ -90,9 +90,12 @@ func TestPermitAppsStructuralReuseFollowsItsInputs(t *testing.T) {
 	if _, err := f.p.ReadApps(a); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.p.ReadApps(b); err != nil || decoded.current.Load() == original {
+	// Its row objects have new marks too, so the book is decoded again; either
+	// way no structural success of the old tree is kept.
+	if _, err := f.p.ReadApps(b); err != nil || decoded.current.Load() == original && permitAppsDecoded.Load() == decoded {
 		t.Fatal("a rebuilt tree reused structural success", err)
 	}
+	decoded = permitAppsDecoded.Load()
 	// A committed write outside the inputs keeps their marks: reused.
 	rebuilt := decoded.current.Load()
 	outside := state.Command{Kind: state.Module, Actor: "anchor", Epoch: b.ModuleEpoch(), RequestID: "outside-inputs", Key: "control/zz-outside", Value: "x"}

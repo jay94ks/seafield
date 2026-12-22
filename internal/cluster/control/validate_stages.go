@@ -192,7 +192,12 @@ func ignore[T any](_ T, err error) error { return err }
 
 var validateChecks = []validateCheck{
 	{name: "node-shells", inputs: []string{"control/members", "control/node-shell"}, run: func(v *validation) error { return ignore(v.p.NodeShells(v.after)) }},
-	{name: "certificates", inputs: []string{"control/certificates", "control/ingress-tree"}, run: func(v *validation) error { return ignore(v.p.Certificates(v.after)) }},
+	{name: "certificates", inputs: []string{CertRecordsKey, ACMEResponderKey}, run: func(v *validation) error {
+		if err := ignore(v.p.CertRecords(v.after)); err != nil {
+			return err
+		}
+		return ignore(v.p.ACMEResponder(v.after))
+	}},
 	{name: "ingress", inputs: []string{"control/ingress-management"}, run: func(v *validation) error { return ignore(v.p.IngressManagement(v.after)) }},
 	{name: "image-builds", record: "image-build-views", inputs: []string{"control/access", "control/external-registries", "control/image-builds", "control/members", "control/registries", "control/vault"}, other: []string{state.ReadEpoch}, run: func(v *validation) error { return ignore(v.ImageBuilds()) }},
 	{name: "image-builds", always: true, run: func(v *validation) error {

@@ -194,8 +194,13 @@ type Service struct {
 	// ClusterBackupMaster returns this voter's cluster master key for a
 	// cluster backup; the caller clears it.
 	ClusterBackupMaster func() ([]byte, error)
-	IngressObserver     func(context.Context, control.IngressRead) (control.IngressPage, error)
-	ServiceCaller       func(context.Context, control.ServiceCallRead) (servicecall.Result, error)
+	// ClusterBackupCertificates returns the sealed certificate bodies this
+	// voter holds for the records of the backed-up state (the section a
+	// backup carries after the snapshot) and how many records it holds no
+	// body for. The keys stay sealed.
+	ClusterBackupCertificates func(state.State) (section []byte, missing int, err error)
+	IngressObserver           func(context.Context, control.IngressRead) (control.IngressPage, error)
+	ServiceCaller             func(context.Context, control.ServiceCallRead) (servicecall.Result, error)
 	// LifecycleTrial runs a trial of a lifecycle script on this node.
 	LifecycleTrial     func(context.Context, control.LifecycleTrialRead, []byte) (checker.TrialResult, error)
 	ServiceCallLimiter *servicecall.Limiter
@@ -751,6 +756,28 @@ func (s Service) operation(ctx context.Context, view cluster.View, c access.Cata
 		// "unavailable").
 		logsub.Warnf(logsub.Raft, "user operation %s (%s) not submitted: %v", command.RequestID, op.Change.Action, err)
 		return api.OperationReply{}, "unavailable"
+	}
+	// A refused change says why in the log (the refusal-reason rule): the
+	// committed text is fixed, the explanation has the values. Repeats of
+	// one reason log once; an applied change forgets it.
+	var explain func(state.State, state.Command) string
+	key := ""
+	switch op.Change.Action {
+	case control.GrantPortPermitAction, control.RevokePortPermitAction:
+		explain, key = s.Policy.ExplainPortPermit, "port-permit/refused"
+	case control.ReserveVPNAddressAction, control.ReleaseVPNAddressAction:
+		explain, key = s.Policy.ExplainVPNAddress, "vpn-address/refused"
+	case control.PutVirtualAppAction, control.DeleteVirtualAppAction:
+		explain, key = s.Policy.ExplainVirtualApp, "virtual-app/refused"
+	case control.IngressTreeChangeAction:
+		explain, key = s.Policy.ExplainIngressTree, "ingress-tree/refused"
+	}
+	if explain != nil {
+		if committed.Result.Code == state.Applied {
+			logsub.ClearChanged(logsub.Raft, key)
+		} else if after, readErr := s.Engine.Read(ctx, false); readErr == nil {
+			logsub.Changed(logsub.Raft, key, "%s refused (code %d): %s", op.Change.Action, committed.Result.Code, explain(after.State, command))
+		}
 	}
 	if committed.Result.Code == state.Expired {
 		return api.OperationReply{}, "expired"

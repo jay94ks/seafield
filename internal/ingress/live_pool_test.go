@@ -14,7 +14,9 @@ func report(task string, gen, seq uint64, owner byte, addr string) BackendReport
 		Backend: BackendSpec{ID: task, Network: "n", Address: netip.MustParseAddr(addr), Port: 80, Weight: 1}}
 }
 
-func ord(task string, gen uint64, owner byte) Ordered { return Ordered{task, gen, [32]byte{owner}} }
+func ord(task string, gen uint64, owner byte) Ordered {
+	return Ordered{Task: task, Generation: gen, Owner: [32]byte{owner}}
+}
 
 func TestLivePoolRanksByRaftOrder(t *testing.T) {
 	var p LivePool
@@ -385,5 +387,63 @@ func TestHeldSuspendedBackendClearsWhenItsOwnerLeavesOrTheOrderMovesOn(t *testin
 		if len(p.last) != 0 || len(p.absent) != 0 {
 			t.Fatalf("%s: memory left behind: %d %d", c.name, len(p.last), len(p.absent))
 		}
+	}
+}
+
+func actionRef(b byte) *ActionRef { a := ActionRef{b}; return &a }
+
+// A report of a generation Raft orders with an action must name that action:
+// the pair (action, generation) decides, and a report of another action is
+// refused, one without any too.
+func TestOfferHoldsAnOrderedGenerationToItsRecordedAction(t *testing.T) {
+	var p LivePool
+	owner := [32]byte{1}
+	p.SetOrder("k", "s", []Ordered{{Task: "t", Generation: 1, Owner: owner, Action: ActionRef{7}}})
+	mk := func(seq uint64, a *ActionRef) BackendReport {
+		return BackendReport{Key: "k", Service: "s", Task: "t", Generation: 1, Owner: owner, Epoch: 1, Seq: seq, Backend: BackendSpec{Action: a}}
+	}
+	if v, why := p.Offer(mk(1, nil)); v != Refused || why == "" {
+		t.Fatalf("a report without the action: %s %q", v, why)
+	}
+	if v, why := p.Offer(mk(2, actionRef(8))); v != Refused || why == "" {
+		t.Fatalf("a report of another action: %s %q", v, why)
+	}
+	if v, _ := p.Offer(mk(3, actionRef(7))); v != Accepted {
+		t.Fatalf("a report of the recorded action: %s", v)
+	}
+	// An order whose record has no action (claims from before the pair)
+	// takes the report as it is.
+	p.SetOrder("k", "s", []Ordered{{Task: "t", Generation: 1, Owner: owner}})
+	if v, _ := p.Offer(mk(4, nil)); v != Accepted {
+		t.Fatalf("an order with no recorded action: %s", v)
+	}
+}
+
+// A report of a generation older than the newest one the order lists for its
+// task is superseded (final), not parked for ever; a newer one is parked
+// until the order lists it; a task the order does not know stays parked.
+func TestOfferSupersedesOlderGenerationsAndParksNewerOnes(t *testing.T) {
+	var p LivePool
+	owner := [32]byte{1}
+	p.SetOrder("k", "s", []Ordered{{Task: "t", Generation: 5, Owner: owner}})
+	mk := func(task string, gen, seq uint64) BackendReport {
+		return BackendReport{Key: "k", Service: "s", Task: task, Generation: gen, Owner: owner, Epoch: 1, Seq: seq}
+	}
+	if v, _ := p.Offer(mk("t", 4, 1)); v != Superseded {
+		t.Fatalf("older than the order's newest: %s", v)
+	}
+	if v, _ := p.Offer(mk("t", 6, 2)); v != Parked {
+		t.Fatalf("newer than the order's newest: %s", v)
+	}
+	if v, _ := p.Offer(mk("other", 1, 3)); v != Parked {
+		t.Fatalf("a task the order does not know: %s", v)
+	}
+	if _, n := p.Held(owner); n != 2 {
+		t.Fatalf("held %d: the superseded report must not be kept", n)
+	}
+	// Another service's order never decides this one's reports.
+	p.SetOrder("k", "elsewhere", []Ordered{{Task: "t", Generation: 9, Owner: owner}})
+	if v, _ := p.Offer(mk("t", 5, 4)); v != Accepted {
+		t.Fatalf("another service's order moved on: %s", v)
 	}
 }

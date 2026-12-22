@@ -15,6 +15,7 @@ import (
 
 	"github.com/jay94ks/seafield/internal/access"
 	"github.com/jay94ks/seafield/internal/app"
+	"github.com/jay94ks/seafield/internal/buildinfo"
 	"github.com/jay94ks/seafield/internal/cluster/control"
 	"github.com/jay94ks/seafield/internal/deployment"
 	"github.com/jay94ks/seafield/internal/identity"
@@ -151,7 +152,11 @@ func TestReplayScenario(t *testing.T) {
 	}
 }
 
-// Every recorded bundle replays with this build to the recorded state.
+// Every recorded bundle of this build's app/compat version replays with this
+// build to the recorded state. A bundle of an older compat version is not
+// replayed: 0.2 is a fresh cluster whose operating data is re-registered (Jay
+// 2026-12-22: once lab is on 0.2 the 0.1 compatibility is not needed, and the
+// bundle can then go).
 func TestBundles(t *testing.T) {
 	dirs, err := Bundles("testdata")
 	if err != nil {
@@ -159,9 +164,76 @@ func TestBundles(t *testing.T) {
 	}
 	for _, dir := range dirs {
 		t.Run(filepath.Base(dir), func(t *testing.T) {
+			applies, err := Applies(dir, buildinfo.AppCompat())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !applies {
+				t.Skipf("recorded under another app/compat version than v%d", buildinfo.AppCompat())
+			}
+			if filepath.Base(dir) == BetweenBundle {
+				released, err := Released("testdata", buildinfo.AppCompat())
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !released {
+					t.Skipf("compat v%d has no released bundle yet; replay starts at its first release", buildinfo.AppCompat())
+				}
+			}
 			if err := Check(dir, t.TempDir()); err != nil {
 				t.Fatal(err)
 			}
 		})
+	}
+}
+
+// A bundle is replayed only by builds of its own compat version.
+func TestBundleCompat(t *testing.T) {
+	for version, want := range map[string]uint16{"0.1.0-dev": 1, "0.1.2.45": 1, "0.2.0": 2, "0.2.0.3": 2} {
+		if got, ok := buildinfo.CompatOfVersion(version); !ok || got != want {
+			t.Fatalf("CompatOfVersion(%q) = %d, %v; want %d", version, got, ok, want)
+		}
+	}
+	for _, bad := range []string{"", "dev", "0.x.1", "0", "0.", "9.9.0"} {
+		if _, ok := buildinfo.CompatOfVersion(bad); ok {
+			t.Fatalf("CompatOfVersion(%q) is known", bad)
+		}
+	}
+	dir := filepath.Join("testdata", "v0.1.0")
+	if _, err := os.Stat(dir); err != nil {
+		t.Skip("no v0.1.0 bundle")
+	}
+	if ok, err := Applies(dir, 2); err != nil || ok {
+		t.Fatal("the v1 bundle applies to a v2 build", err)
+	}
+	if ok, err := Applies(dir, 1); err != nil || !ok {
+		t.Fatal("the v1 bundle does not apply to a v1 build", err)
+	}
+}
+
+// The between replay of development builds is enforced once a release bundle
+// of the same compat version exists, and not before.
+func TestBetweenIsEnforcedFromTheFirstRelease(t *testing.T) {
+	root := t.TempDir()
+	write := func(name, version string) {
+		dir := filepath.Join(root, name)
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "build.txt"), []byte(version+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("v0.1.0", "0.1.0-dev")
+	write(BetweenBundle, "0.2.0-dev")
+	if ok, err := Released(root, 2); err != nil || ok {
+		t.Fatal("v2 counts as released with only a v1 bundle and a between bundle", err)
+	}
+	write("v0.2.0", "0.2.0")
+	if ok, err := Released(root, 2); err != nil || !ok {
+		t.Fatal("v2 does not count as released with a v2 bundle", err)
+	}
+	if ok, err := Released(root, 1); err != nil || !ok {
+		t.Fatal("v1 lost its release bundle", err)
 	}
 }

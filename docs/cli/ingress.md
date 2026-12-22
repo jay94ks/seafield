@@ -64,8 +64,12 @@ sfcli ingress unblock maint
 | `sfcli ingress undrain APP [--node NODE]` | 다시 요청을 보낸다 |
 | `sfcli ingress gateways show NODE` | 노드의 게이트웨이 설정과 적용 여부 |
 | `sfcli ingress gateways set NODE -f gateways.yaml` | 노드의 게이트웨이 설정을 바꾼다(시스템 관리자) |
+| `sfcli ingress port-permit grant TENANT NODE RANGE` · `revoke TENANT NODE RANGE` | 테넌트가 노드의 tcp·udp 포트 범위(`8000` 또는 `8000-8100`)를 쓰도록 허가하거나 회수한다(시스템 관리자). 같은 노드에서 범위가 겹치면 어느 테넌트 것이든 거절한다 |
+| `sfcli ingress port-permit ls [--tenant T] [--node NODE]` | 허가한 포트 범위. 시스템 관리자는 전체, 테넌트는 `--tenant`로 자기 것만 본다 |
 
 바꾸는 명령은 `--id ID`를 받고, revision이 있는 대상은 `--if-revision N`도 받는다.
+
+tcp·udp는 host 이름이 없어 도메인 소유로 허가할 수 없으므로 관리자가 포트 범위를 허가한다. 허가를 회수하면 그 범위의 자리는 서비스만 멈추고 자리와 앱은 그대로 남으며, 허가가 다시 생기면 재개한다(자리를 만드는 `ingress/tcp`·`ingress/udp`는 아직 앱 쪽에서 쓸 수 없다).
 
 분배 방식은 slot의 `--rotation`과 항목의 `--weight`로 정한다.
 

@@ -16,12 +16,10 @@ import (
 // holds 1, 3 and 6 apps. It logs the numbers; the per-key work (P3) is done
 // when the cost no longer grows with the app count.
 func TestAppEntryCostByAppCount(t *testing.T) {
-	if testing.Short() {
-		t.Skip("informational timing")
-	}
 	f, keys := hsimComputeFixture(t)
 	features, opts := productionFeatures(t, f)
 	var first *appRun
+	var wrote [1]int
 	for n := 1; n <= 6; n++ {
 		name := fmt.Sprintf("app-%d", n)
 		run := newAppRun(t, f, keys, name)
@@ -46,6 +44,16 @@ func TestAppEntryCostByAppCount(t *testing.T) {
 			cmd, err := p.Command()
 			if err != nil {
 				t.Fatal(err)
+			}
+			// One report writes the same objects whatever the app count.
+			writes, code := f.p.Reduce(f.s, cmd)
+			if code != state.Applied {
+				t.Fatal("reduce", code)
+			}
+			if wrote[0] == 0 {
+				wrote[0] = len(writes)
+			} else if len(writes) != wrote[0] {
+				t.Fatalf("apps=%d: a report wrote %d objects, with one app it wrote %d", n, len(writes), wrote[0])
 			}
 			start := time.Now()
 			for range 10 {

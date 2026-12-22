@@ -518,7 +518,7 @@ func (p Policy) beginNodeDrain(s state.State, op UserOperation, cmd state.Comman
 		entry.Compacted = nil
 		apps.setEntry(key, entry)
 	}
-	appWrites, code := p.appsCheckpoint(s, apps, uint64(op.At))
+	appWrites, code := p.appsCheckpointIfChanged(s, apps, uint64(op.At))
 	if code != state.Applied {
 		return nil, code
 	}

@@ -5,13 +5,16 @@ package control
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
+	"slices"
 	"strings"
 
 	"github.com/jay94ks/seafield/internal/access"
 	"github.com/jay94ks/seafield/internal/cluster/state"
 	"github.com/jay94ks/seafield/internal/eventlog"
 	"github.com/jay94ks/seafield/internal/ingress/tree"
+	"github.com/jay94ks/seafield/internal/permit"
 )
 
 // IngressTreeKey is the ingress mappable/slot tree
@@ -164,12 +167,115 @@ var acmeOps = map[string]bool{tree.OpACMEReserve: true, tree.OpACMERelease: true
 // already ran (authorizeIngressTree), so this only names the role.
 // It refuses ops at or under /.seafield and stamps a new domain's
 // generation (tree.Point.Since): both 0.1.0 baseline.
-func ingressActor(action string, v IngressTreeChange, user string, at int64) tree.Actor {
+func ingressActor(action string, v IngressTreeChange, user string, at int64, env IngressEnv) tree.Actor {
 	const reserve, stamp = true, true
 	if v.Scope == IngressClusterScope {
-		return tree.Actor{Owner: tree.Owner{Kind: tree.OwnerCluster}, Admin: true, System: action == IngressACMEAction, User: user, At: at, ReserveSeafield: reserve, StampSince: stamp}
+		return tree.Actor{Owner: tree.Owner{Kind: tree.OwnerCluster}, Admin: true, System: action == IngressACMEAction, User: user, At: at, ReserveSeafield: reserve, StampSince: stamp, Ports: env.Ports, VPN: env.VPN, Note: env.Note}
 	}
-	return tree.Actor{Owner: tree.Owner{Kind: tree.OwnerTenant, Tenant: v.Scope}, User: user, At: at, ReserveSeafield: reserve, StampSince: stamp}
+	return tree.Actor{Owner: tree.Owner{Kind: tree.OwnerTenant, Tenant: v.Scope}, User: user, At: at, ReserveSeafield: reserve, StampSince: stamp, Ports: env.Ports, VPN: env.VPN, Note: env.Note}
+}
+
+// IngressEnv is what a tree change reads besides the tree: the port permit
+// book (tcp and udp seats are admitted by it) and a sink for the detail of a
+// refusal the committed text leaves out. The zero value grants no port.
+type IngressEnv struct {
+	Ports tree.PortGrants
+	// VPN is the virtual apps book (ingress/vpn seats are admitted by it).
+	VPN  tree.VPNEntrances
+	Note func(string)
+}
+
+// lazyPortGrants reads the port permit book only when a change asks for it:
+// almost every tree change names no tcp or udp seat.
+type lazyPortGrants struct {
+	read func() (permit.PortBook, error)
+	book *permit.PortBook
+	err  error
+}
+
+func (l *lazyPortGrants) load() (permit.PortBook, bool) {
+	if l.book == nil && l.err == nil {
+		b, err := l.read()
+		if err != nil {
+			l.err = err
+		} else {
+			l.book = &b
+		}
+	}
+	if l.err != nil {
+		return permit.PortBook{}, false
+	}
+	return *l.book, true
+}
+
+func (l *lazyPortGrants) Allows(tenant, node string, port uint16) bool {
+	b, ok := l.load()
+	return ok && b.Allows(tenant, node, port)
+}
+
+func (l *lazyPortGrants) Checked(tenant, node string) string {
+	b, ok := l.load()
+	if !ok {
+		return "the port permit book does not read: " + l.err.Error()
+	}
+	return b.Checked(tenant, node)
+}
+
+// lazyVPNEntrances reads the virtual apps book only when a change sets an
+// ingress/vpn seat.
+type lazyVPNEntrances struct {
+	read func() (VirtualApps, error)
+	book *VirtualApps
+	err  error
+}
+
+// Entrance answers VPNNoApp when the book does not read: a seat is never
+// admitted on a guess.
+func (l *lazyVPNEntrances) Entrance(tenant, app, node string) tree.VPNEntrance {
+	if l.book == nil && l.err == nil {
+		b, err := l.read()
+		if err != nil {
+			l.err = err
+		} else {
+			l.book = &b
+		}
+	}
+	if l.err != nil {
+		return tree.VPNNoApp
+	}
+	return vpnBook{*l.book}.Entrance(tenant, app, node)
+}
+
+// vpnBook is a read virtual apps book as tree.VPNEntrances.
+type vpnBook struct{ b VirtualApps }
+
+// Entrance implements tree.VPNEntrances.
+func (v vpnBook) Entrance(tenant, app, node string) tree.VPNEntrance {
+	a, ok := v.b.Lookup(tenant, app)
+	if !ok {
+		return tree.VPNNoApp
+	}
+	if !slices.Contains(a.Gateways, node) {
+		return tree.VPNNotEntrance
+	}
+	return tree.VPNEntranceOK
+}
+
+// VPNEntrances reads the committed virtual apps book as the entrances of
+// the VPN seats (the node side re-checks it each time it serves seats).
+func (p Policy) VPNEntrances(s state.State) (tree.VPNEntrances, error) {
+	b, err := p.VirtualApps(s)
+	if err != nil {
+		return nil, err
+	}
+	return vpnBook{b}, nil
+}
+
+// ingressEnv is the env of a change on state s; note records why a refusal
+// happened (Policy.note) so the explain text can say it.
+func (p Policy) ingressEnv(s state.State) IngressEnv {
+	return IngressEnv{Ports: &lazyPortGrants{read: func() (permit.PortBook, error) { return p.PortPermits(s) }},
+		VPN: &lazyVPNEntrances{read: func() (VirtualApps, error) { return p.VirtualApps(s) }}, Note: p.note}
 }
 
 // PlanIngressTree runs a change against the committed tree without
@@ -193,7 +299,7 @@ func (p Policy) PlanIngressTree(s state.State, session access.Session, at int64,
 		return tree.Result{}, 0, err
 	}
 	// A writer always refuses /.seafield, as the FSM does.
-	r, next, err := planIngress(book, action, v, expected, session.User, at)
+	r, next, err := planIngress(book, action, v, expected, session.User, at, current.ingressEnv(s))
 	if err == nil {
 		err = current.checkRegistryPlaces(s, r.Tree, r.Changed)
 	}
@@ -202,7 +308,7 @@ func (p Policy) PlanIngressTree(s state.State, session access.Session, at int64,
 
 // planIngress checks shape and Expected, then applies the ops at the next
 // revision.
-func planIngress(book IngressTreeState, action string, v IngressTreeChange, expected uint64, user string, at int64) (tree.Result, uint64, error) {
+func planIngress(book IngressTreeState, action string, v IngressTreeChange, expected uint64, user string, at int64, env IngressEnv) (tree.Result, uint64, error) {
 	if len(v.Ops) == 0 || len(v.Ops) > 256 || (v.Scope != IngressClusterScope && !validID(v.Scope)) {
 		return tree.Result{}, 0, &tree.Error{Code: tree.CodeInvalid, Why: "empty or oversized change, or bad scope"}
 	}
@@ -234,7 +340,7 @@ func planIngress(book IngressTreeState, action string, v IngressTreeChange, expe
 		return tree.Result{}, 0, &tree.Error{Code: tree.CodeStale, At: v.Scope}
 	}
 	next := book.Revision + 1
-	r, err := tree.Apply(book.Tree, ingressActor(action, v, user, at), v.Ops, next)
+	r, err := tree.Apply(book.Tree, ingressActor(action, v, user, at, env), v.Ops, next)
 	return r, next, err
 }
 
@@ -260,6 +366,13 @@ func (p Policy) reduceIngressTree(s state.State, cmd state.Command) (map[string]
 	if err != nil || p.authorizeChange(s, users, op) != nil {
 		return nil, state.Forbidden
 	}
+	if op.Change.Action == AdoptDomainAction {
+		book, err := p.IngressTree(s)
+		if err != nil {
+			return nil, state.Invalid
+		}
+		return p.adoptDomain(s, users, op, book)
+	}
 	var v IngressTreeChange
 	if canonical(op.Change.Payload, &v) != nil {
 		return nil, state.Invalid
@@ -274,11 +387,25 @@ func (p Policy) reduceIngressTree(s state.State, cmd state.Command) (map[string]
 	}
 	// The FSM re-runs the whole change (Routable Compile included), so a
 	// committed tree is valid whatever the writer checked.
-	after, err := ApplyIngressBook(book, op.Change.Action, v, op.Change.Expected, op.Session.User, op.At)
+	after, err := ApplyIngressBook(book, op.Change.Action, v, op.Change.Expected, op.Session.User, op.At, p.ingressEnv(s))
 	if err == nil {
 		err = p.checkRegistryPlaces(s, after.Tree, after.Last.Changed)
 	}
 	if err != nil {
+		p.note("the ingress change is refused: " + err.Error())
+		if tree.CodeOf(err) == tree.CodePortNotPermitted {
+			// The committed text is fixed and names no grant of anyone: the
+			// tenant, node, port and the grants checked are in the note.
+			return state.RefuseCode(string(tree.CodePortNotPermitted), "ingress: no port grant covers this seat")
+		}
+		if tree.CodeOf(err) == tree.CodeVPNNotPermitted {
+			// The text is one of tree.VPNText*: fixed, naming no value; the
+			// tenant, app and node are in the note.
+			var te *tree.Error
+			if errors.As(err, &te) {
+				return state.RefuseCode(string(tree.CodeVPNNotPermitted), te.Why)
+			}
+		}
 		if tree.CodeOf(err) == tree.CodeInvalid {
 			return nil, state.Invalid
 		}
@@ -292,8 +419,8 @@ func (p Policy) reduceIngressTree(s state.State, cmd state.Command) (map[string]
 // its Origin): the reduction's body, shared with the web fake. It
 // refuses ops at or under /.seafield and stamps new domains' generations
 // (ingressActor).
-func ApplyIngressBook(book IngressTreeState, action string, v IngressTreeChange, expected uint64, user string, at int64) (IngressTreeState, error) {
-	r, next, err := planIngress(book, action, v, expected, user, at)
+func ApplyIngressBook(book IngressTreeState, action string, v IngressTreeChange, expected uint64, user string, at int64, env IngressEnv) (IngressTreeState, error) {
+	r, next, err := planIngress(book, action, v, expected, user, at, env)
 	if err != nil {
 		return IngressTreeState{}, err
 	}
@@ -311,8 +438,8 @@ func ApplyIngressBook(book IngressTreeState, action string, v IngressTreeChange,
 
 // PlanIngressBook is the plan of one change against a book already read
 // (the web fake's ingress-tree-plan).
-func PlanIngressBook(book IngressTreeState, action string, v IngressTreeChange, expected uint64, user string, at int64) (tree.Result, uint64, error) {
-	return planIngress(book, action, v, expected, user, at)
+func PlanIngressBook(book IngressTreeState, action string, v IngressTreeChange, expected uint64, user string, at int64, env IngressEnv) (tree.Result, uint64, error) {
+	return planIngress(book, action, v, expected, user, at, env)
 }
 
 // ingressOwners are the owners of record id before and after a change: a
@@ -334,6 +461,10 @@ func ingressOwners(before, after tree.Tree, id string) []tree.Owner {
 // scope takes route management on that tenant. The ACME action is cluster
 // scope only.
 func authorizeIngressTree(p Policy, _ state.State, c access.Catalog, op UserOperation) error {
+	if op.Change.Action == AdoptDomainAction {
+		// An export's re-registration is the system administrator's.
+		return c.AuthorizeSession(op.Session, p.Cluster, p.Issuer(op.Session.Issuer), op.At, "", access.ManageCluster, "")
+	}
 	var v IngressTreeChange
 	if canonical(op.Change.Payload, &v) != nil {
 		return access.ErrInvalid
@@ -403,7 +534,7 @@ func ingressTreeTenantGone(p Policy, s state.State, c access.Catalog) (map[strin
 // ingressTreeBook is the IngressTreeKey Raft book (see book.go).
 var ingressTreeBook = Book{
 	Key:       IngressTreeKey,
-	Actions:   []string{IngressTreeChangeAction, IngressSlotControlAction, IngressACMEAction},
+	Actions:   []string{IngressTreeChangeAction, IngressSlotControlAction, IngressACMEAction, AdoptDomainAction},
 	Reduce:    Policy.reduceIngressTree,
 	Authorize: authorizeIngressTree,
 	AdmitReport: func(p Policy, s state.State, cmd state.Command) error {
@@ -559,4 +690,24 @@ func IngressTreeCode(err error) string {
 		return string(e.Code)
 	}
 	return ""
+}
+
+// ExplainIngressTree replays an ingress tree change on the local view and
+// names why it is refused, with the detail the committed text leaves out (a
+// port refusal names the tenant, node, port and the grants checked). It
+// decides nothing: the committed result is the cluster's.
+func (p Policy) ExplainIngressTree(s state.State, cmd state.Command) string {
+	var why string
+	q := p
+	q.why = &why
+	writes, code := q.reduceIngressTree(s, cmd)
+	switch {
+	case code == state.Applied:
+		return "the change applies on this server's view now"
+	case why != "":
+		return fmt.Sprintf("code=%d %s", code, why)
+	case code == state.NotMet:
+		return fmt.Sprintf("code=%d %s", code, string(writes[""]))
+	}
+	return fmt.Sprintf("code=%d (no reason from the reducer)", code)
 }

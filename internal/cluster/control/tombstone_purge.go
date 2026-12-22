@@ -160,7 +160,6 @@ var tombstonePurgeV1Roots = map[string]bool{
 	"control/access":                  true,
 	"control/apps":                    true,
 	"control/backup-stores":           true,
-	"control/certificates":            true,
 	"control/checker-lifecycle":       true,
 	"control/cluster-backups":         true,
 	"control/credentials":             true,

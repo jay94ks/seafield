@@ -186,6 +186,12 @@ func (p Policy) Adopted(s state.State, kind string) (map[string]AdoptedItem, err
 	if kind == "group" || kind == "secrets" {
 		return p.AdoptedVault(s, kind)
 	}
+	if kind == "domains" {
+		return p.AdoptedDomains(s)
+	}
+	if kind == "networks" {
+		return p.AdoptedNetworks(s)
+	}
 	if kind == "storage" {
 		return p.AdoptedStorage(s)
 	}

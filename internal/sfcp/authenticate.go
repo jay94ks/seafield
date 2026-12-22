@@ -63,6 +63,9 @@ func (t *Transport) authenticateStream(stream io.ReadWriter, key Identity, peer 
 		if err = t.checkPeerVersion(peer, gate.version); err != nil {
 			return nil, [32]byte{}, err
 		}
+		if err = t.checkPeerCompat(peer, gate.features); err != nil {
+			return nil, [32]byte{}, err
+		}
 		signed, err := read(2)
 		if err != nil {
 			return nil, [32]byte{}, err
@@ -94,6 +97,9 @@ func (t *Transport) authenticateStream(stream io.ReadWriter, key Identity, peer 
 		// exchange ends, so the client reads this side's hello first and
 		// logs the mismatch too (it closes on reading it).
 		major := t.checkPeerVersion(peer, gate.version)
+		if major == nil {
+			major = t.checkPeerCompat(peer, gate.features)
+		}
 		failed := func(err error) error {
 			if major != nil {
 				return major

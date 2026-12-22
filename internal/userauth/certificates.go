@@ -62,5 +62,5 @@ var _ = define(api.CertificatesMethod, true, func(_ context.Context, s Service, 
 	if err != nil {
 		return api.CertificatesReply{}, "denied"
 	}
-	return api.CertificatesReply{Page: page, RootRevision: view.State.Object(control.CertificatesKey).Revision}, "ok"
+	return api.CertificatesReply{Page: page, RootRevision: view.State.Object(control.CertRecordsKey).Revision}, "ok"
 })

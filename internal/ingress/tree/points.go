@@ -182,8 +182,11 @@ func (a *applier) pointOp(op Op) error {
 				return refuse(CodeRoutableUnknown, op.Address, "kind %s", r)
 			}
 		}
+		if err := a.admitVPN(*p, v.Routable); err != nil {
+			return err
+		}
 		p.Routable = v.Routable
-		if v.Routable == nil && bare(*p) {
+		if v.Routable == nil && (bare(*p) || p.Address.L4()) {
 			a.dropPoint(p.ID)
 			return nil
 		}

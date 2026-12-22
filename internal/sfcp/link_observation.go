@@ -58,6 +58,7 @@ func (t *Transport) observeMemberSession(s *Session, current Peer) {
 		return
 	}
 	c.connections[s] = struct{}{}
+	defer t.wakeReach() // the set of direct members may have changed
 	c.handshakeAt = max(c.handshakeAt, s.authenticatedAt)
 	if c.session == nil || c.session.conn.Context().Err() != nil {
 		c.session = s
@@ -74,6 +75,7 @@ func (t *Transport) observeMemberSession(s *Session, current Peer) {
 		defer t.mu.Unlock()
 		delete(c.connections, s)
 		c.refresh(uint64(time.Now().UnixMilli()))
+		go t.wakeReach()
 	})
 
 }
@@ -115,6 +117,7 @@ func (t *Transport) LinkObservation(local string, peer Peer) (observability.Link
 		}
 		l.Via = carrier.via
 	}
+	l.Transit = string(t.TransitReasonOf(peer.Key))
 	// Planned only for the down that the shutdown signal caused: the signal and
 	// the down are within a few seconds of each other. An older signal (one of
 	// two connections closed, the link later lost another way) does not count.

@@ -28,12 +28,13 @@ import { NewKeyDialog, selfKeyPayload } from './Account';
 import { browserChoice, commitLang, currentLang, LANG_NAME, langPreview, langSource, previewLang, restoreLang, type LangChoice, type LangSource } from '../i18n';
 import { ImportKeyDialog, ReloginDialog } from './Login';
 import { CompatCard } from '../components/CompatPasswords';
+import { VpnKeysCard } from '../components/VpnKeys';
 import { FederationCard } from '../components/CompatFederations';
 import { PasswordDialog } from '../components/PasswordDialog';
 import { tr } from '../i18n';
 import { NodeName, nodeName } from '../lib/nodeNames';
 
-const KIND: Record<UserCredential['kind'], string> = { key: tr('개인키'), password: tr('비밀번호'), token: tr('API 토큰'), card: tr('복구 카드'), compat: tr('외부 도구용 비밀번호') };
+const KIND: Record<UserCredential['kind'], string> = { key: tr('개인키'), password: tr('비밀번호'), token: tr('API 토큰'), card: tr('복구 카드'), compat: tr('외부 도구용 비밀번호'), vpn: tr('VPN 접속 키') };
 const METHOD: Record<string, string> = { key: tr('개인키'), password: tr('비밀번호'), token: tr('API 토큰') };
 const day = (iso?: string) => (iso ? new Date(iso).toLocaleDateString('ko-KR', { month: 'long', day: 'numeric' }) : '—');
 const WAIT = tr('클러스터가 아직 주지 않습니다');
@@ -63,6 +64,7 @@ export function AccountDesktop({ creds }: { creds: Creds }) {
         <TenantsCard />
       </div>
       <CredentialsCard creds={creds} local={local} onImport={() => setImporting(true)} onCreate={() => setCreating(true)} createDisabled={supported === false} onChange={refresh} />
+      {creds.data && <VpnKeysCard own={creds.data} onChange={refresh} />}
       {creds.data && <CompatCard own={creds.data} onChange={refresh} />}
       {creds.data && <FederationCard own={creds.data} onChange={refresh} />}
       <div className="main-side">
@@ -210,7 +212,7 @@ function CredentialsCard({ creds, local, onImport, onCreate, createDisabled, onC
   };
   const [disabling, setDisabling] = useState<UserCredential>();
   const copy = (text: string, what: string) => void navigator.clipboard?.writeText(text).then(() => toast(tr('{what}를 복사했습니다.', { what })), () => toast(tr('{what}를 복사하지 못했습니다.', { what }), 'er'));
-  const n = creds.data?.credentials.filter((x) => x.kind !== 'compat').length;
+  const n = creds.data?.credentials.filter((x) => x.kind !== 'compat' && x.kind !== 'vpn').length;
   const [pwDlg, setPwDlg] = useState(false);
   const hasPw = !!creds.data?.credentials.some((x) => x.kind === 'password' && x.enabled);
   return (
@@ -232,7 +234,7 @@ function CredentialsCard({ creds, local, onImport, onCreate, createDisabled, onC
       <Load q={creds}>
         {(c) => {
           // 복구 카드는 로그인 수단이 아니다: 마지막 수단 셈에서 뺀다
-          const enabled = c.credentials.filter((x) => x.enabled && x.kind !== 'card' && x.kind !== 'compat').length;
+          const enabled = c.credentials.filter((x) => x.enabled && x.kind !== 'card' && x.kind !== 'compat' && x.kind !== 'vpn').length;
           const last = (k: UserCredential) => k.enabled && enabled <= 1;
           const card = c.credentials.find((x) => x.kind === 'card');
           return (
@@ -251,7 +253,7 @@ function CredentialsCard({ creds, local, onImport, onCreate, createDisabled, onC
                   </tr>
                 </thead>
                 <tbody>
-                  {c.credentials.filter((k) => k.kind !== 'compat').map((k, i) => {
+                  {c.credentials.filter((k) => k.kind !== 'compat' && k.kind !== 'vpn').map((k, i) => {
                     // 외부 도구용 비밀번호(compat)는 로그인 수단이 아니라 아래 카드에서 다룬다
                     // ⑦ 내 계정의 카드 줄은 읽기만: 일련번호 · 발급일 · 상태. 칸 값은 어디에도 없다
                     if (k.kind === 'card')

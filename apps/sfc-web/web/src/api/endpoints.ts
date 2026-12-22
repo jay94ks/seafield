@@ -685,7 +685,8 @@ const compatOf = (c: D.DCredential): NonNullable<V.UserCredential['compat']> => 
   const reason = (c.disabledReason ?? g.DisabledReason) as string | undefined;
   return { ...base, token: { format, refreshExpiresAt: isoTime((c.refreshExpiresAt ?? g.RefreshExpiresAt) as string | number | undefined), ...(reason ? { disabledReason: reason } : {}), ...(c.disabledAt ?? g.DisabledAt ? { disabledAt: isoTime((c.disabledAt ?? g.DisabledAt) as string | number) } : {}) } };
 };
-const credKind = (m: string): V.UserCredential['kind'] => (m === 'private-key' ? 'key' : m === 'token' ? 'token' : m === 'recovery-card' ? 'card' : m === 'compat-password' || m === 'compat-token' || m === 'compat-federation' ? 'compat' : 'password');
+const credKind = (m: string): V.UserCredential['kind'] => (m === 'private-key' ? 'key' : m === 'token' ? 'token' : m === 'recovery-card' ? 'card' : m === 'wireguard-key' ? 'vpn' : m === 'compat-password' || m === 'compat-token' || m === 'compat-federation' ? 'compat' : 'password');
+export const credKindOf = credKind;
 export const toUser = (u: D.DUserRecord): V.UserRecord => ({
   id: u.id,
   username: u.username,

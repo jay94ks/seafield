@@ -12,12 +12,21 @@ import (
 // the call sites. Each accessor keeps the map semantics the call sites had.
 
 // entry returns the app's row, or the zero row when the app is unknown.
-func (a Apps) entry(key string) appEntry { return a.appEntries[key] }
+func (a Apps) entry(key string) appEntry {
+	e, ok := a.appEntries[key]
+	if !ok {
+		return e
+	}
+	return a.own(key, e)
+}
 
 // lookup returns the app's row and whether the app is known.
 func (a Apps) lookup(key string) (appEntry, bool) {
 	entry, ok := a.appEntries[key]
-	return entry, ok
+	if !ok {
+		return entry, false
+	}
+	return a.own(key, entry), true
 }
 
 // setEntry stores the app's row.
@@ -29,6 +38,9 @@ func (a Apps) setEntry(key string, entry appEntry) {
 		a.pending.add(key, s, r)
 	}
 	a.appEntries[key] = entry
+	if a.lazy != nil {
+		a.lazy.touched[key] = struct{}{}
+	}
 }
 
 // count is the number of apps in the book.
@@ -47,4 +59,9 @@ func (a Apps) entryMap() map[string]appEntry { return a.appEntries }
 func (a *Apps) setEntries(entries map[string]appEntry) {
 	a.appEntries = entries
 	a.pending = &appPending{}
+	if a.lazy != nil {
+		// The rows of the new map may be borrowed or built by the caller from
+		// borrowed ones: each is copied when first handed out.
+		a.lazy = newLazyRows(^uint64(0)) // no row is provably the committed one
+	}
 }

@@ -56,6 +56,16 @@ func GenerateKey() (public [keySize]byte, private *PrivateKey, err error) {
 	return public, &PrivateKey{k}, nil
 }
 
+// PrivateKeyFromBytes makes a receiving key from 32 private key bytes (a node
+// derives its seal key from its installation seed; see internal/nodeseal).
+func PrivateKeyFromBytes(b []byte) (*PrivateKey, error) {
+	k, err := ecdh.X25519().NewPrivateKey(b)
+	if err != nil {
+		return nil, ErrSeal
+	}
+	return &PrivateKey{k}, nil
+}
+
 // Public is the key's public half.
 func (p *PrivateKey) Public() (public [keySize]byte) {
 	copy(public[:], p.k.PublicKey().Bytes())

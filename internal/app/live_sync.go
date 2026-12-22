@@ -320,11 +320,20 @@ func answerBackendSync(pool *ingress.LivePool, staged *syncStaging, active bool,
 		v, why := pool.Offer(report)
 		a.Results[n] = syncResult{Verdict: v, Reason: why}
 		if v == ingress.Refused {
-			logsub.Changed(logsub.Ingress, fmt.Sprintf("live-report-in/%x", peer.Key[:8]), "backend report from %x refused: %s (%s task %s generation %d)", peer.Key[:4], why, report.Key, report.Task, report.Generation)
+			noteRefusedReport(peer.Key, why, report)
 		}
 	}
 	a.Held, a.Count = pool.Held(peer.Key)
 	return json.Marshal(a)
+}
+
+// noteRefusedReport logs why a gateway refused a report, once per change of
+// reason: the owner sends a refused report again with backoff, and different
+// reports refused for the same reason must not each write a line. Which
+// report it was goes to the debug log only.
+func noteRefusedReport(peer [32]byte, why string, report ingress.BackendReport) {
+	logsub.Changed(logsub.Ingress, fmt.Sprintf("live-report-in/%x", peer[:8]), "backend reports from %x are refused: %s", peer[:4], why)
+	logsub.Debugf(logsub.Ingress, "backend report from %x refused: %s (%s task %s generation %d)", peer[:4], why, report.Key, report.Task, report.Generation)
 }
 
 // syncBackend sends one report through backend-sync. It returns an error for
@@ -355,12 +364,13 @@ func (r *Runtime) syncBackend(ctx context.Context, session *sfcp.Session, report
 // the gateway says accepted.
 var errReportParked = errors.New("the gateway holds the report parked, until Raft's order lists it")
 
-// verdictError is what the owner does with the gateway's verdict: accepted and
-// stale (the gateway already holds a newer report) are final, parked and
+// verdictError is what the owner does with the gateway's verdict: accepted,
+// stale (the gateway already holds a newer report) and superseded (Raft's
+// order moved past the generation) are final, parked and
 // refused are sent again.
 func verdictError(res syncResult) error {
 	switch res.Verdict {
-	case ingress.Accepted, ingress.Stale:
+	case ingress.Accepted, ingress.Stale, ingress.Superseded:
 		return nil
 	case ingress.Parked:
 		return errReportParked

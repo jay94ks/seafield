@@ -705,6 +705,73 @@ func (c *fakeConn) apply(op UserOperation, actor string, next uint64) (bool, err
 		}
 		return true, errors.New("unknown credential")
 
+	case ActionAddVPNKey:
+		var v access.VPNKeyChange
+		if decodePayload(ch.Payload, &v) != nil || v.Credential.ID == "" || v.Credential.Method != access.VPNKey || v.Credential.PublicKey == ([32]byte{}) {
+			return true, errors.New("payload")
+		}
+		if v.User != actor && !w.admin(actor) {
+			return true, errForbidden
+		}
+		u := w.users[v.User]
+		if u == nil {
+			return true, errors.New("user")
+		}
+		if ch.Expected != u.rec.Revision {
+			return true, errCAS
+		}
+		held := 0
+		for _, other := range w.users {
+			for _, cr := range other.rec.Credentials {
+				if cr.Method == access.VPNKey && cr.PublicKey == v.Credential.PublicKey {
+					return true, errors.New("the key is already registered")
+				}
+			}
+		}
+		for _, cr := range u.rec.Credentials {
+			if cr.ID == v.Credential.ID {
+				return true, errors.New("duplicate credential")
+			}
+			if cr.Method == access.VPNKey {
+				held++
+			}
+		}
+		if held >= access.MaxVPNKeys {
+			return true, errors.New("too many VPN keys")
+		}
+		v.Credential.Enabled = true
+		v.Credential.VerifierRef = ""
+		rec := cloneUser(u.rec)
+		rec.Credentials = append(rec.Credentials, v.Credential)
+		rec.Revision = next
+		u.rec = rec
+		return true, nil
+
+	case ActionDeleteVPNKey:
+		var v access.VPNKeyDelete
+		if decodePayload(ch.Payload, &v) != nil || v.User == "" || v.Credential == "" {
+			return true, errors.New("payload")
+		}
+		if v.User != actor && !w.admin(actor) {
+			return true, errForbidden
+		}
+		u := w.users[v.User]
+		if u == nil {
+			return true, errors.New("user")
+		}
+		if ch.Expected != u.rec.Revision {
+			return true, errCAS
+		}
+		i := slices.IndexFunc(u.rec.Credentials, func(cr Credential) bool { return cr.ID == v.Credential && cr.Method == access.VPNKey })
+		if i < 0 {
+			return true, errors.New("unknown credential")
+		}
+		rec := cloneUser(u.rec)
+		rec.Credentials = slices.Delete(rec.Credentials, i, i+1)
+		rec.Revision = next
+		u.rec = rec
+		return true, nil
+
 	case ActionSetCompatPassword:
 		var v credentials.CompatFact
 		if decodePayload(ch.Payload, &v) != nil {

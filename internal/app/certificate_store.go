@@ -25,6 +25,7 @@ import (
 	"github.com/jay94ks/seafield/internal/exportseal"
 	"github.com/jay94ks/seafield/internal/identity"
 	"github.com/jay94ks/seafield/internal/ingress"
+	"github.com/jay94ks/seafield/internal/logsub"
 	"github.com/jay94ks/seafield/internal/schema"
 	"github.com/jay94ks/seafield/internal/sfcp"
 	"github.com/jay94ks/seafield/internal/storage"
@@ -653,29 +654,55 @@ func (r *Runtime) reconcileCertificates(ctx context.Context, view cluster.View) 
 	if r.reports == nil {
 		return nil
 	}
-	catalog, err := r.controlPolicy.Certificates(view.State)
+	book, err := r.controlPolicy.CertRecords(view.State)
 	if err != nil {
 		return err
 	}
 	now := time.Now().Unix()
-	if err = r.certificateNative().Sweep(catalog, now); err != nil {
-		return err
+	// A local view can lag a record the receipt belongs to: only a current
+	// view retires receipts.
+	if !view.Local {
+		if err = r.certificateNative().Sweep(book, now); err != nil {
+			return err
+		}
 	}
-	if r.historicalOwner {
+	if r.historicalOwner || view.Local {
 		return nil
 	}
-	_, expired, err := catalog.Expire(now)
-	if err != nil || len(expired) == 0 {
+	members, err := r.controlPolicy.Members(view.State)
+	if err != nil || !members.VoterKey(r.commandIdentity().Public) {
 		return err
+	}
+	// Bodies are live data: the voter that holds them says which have expired
+	// and the records go (a renewal is a newer body, never an expiry).
+	var expired []certstore.CertID
+	for _, rec := range book.Records {
+		if b, ok := r.certificateBodyOf(rec); ok && now >= b.Certificate.Metadata.NotAfter && len(expired) < control.MaxCertificateExpiryIDs {
+			expired = append(expired, rec.ID)
+		}
+	}
+	if len(expired) == 0 {
+		return nil
 	}
 	p, err := r.controlPolicy.Current(view.State)
 	if err != nil || !p.Issuer(r.commandIdentity().Public).Enabled {
 		return err
 	}
-	report := control.CertificateExpiryReport{Schema: 1, Cluster: p.Cluster, Reporter: r.commandIdentity().Public, RootRevision: view.State.Object(control.CertificatesKey).Revision, Epoch: view.State.ModuleEpoch(), At: uint64(now)}
+	report := control.CertificateExpiryReport{Schema: 1, Cluster: p.Cluster, Reporter: r.commandIdentity().Public, RootRevision: view.State.Object(control.CertRecordsKey).Revision, Epoch: view.State.ModuleEpoch(), At: uint64(now), IDs: expired}
 	report.Signature = r.sign(control.CertificateExpiryBytes(report))
+	// Several voters see the same expired records at the same revision: the
+	// later reports are refused as stale. Say why, once per reason.
+	if why := r.controlPolicy.ExplainCertificateExpiry(view.State, report); why != nil {
+		logsub.Changed(logsub.Engine, "certificate-expiry-send", "the certificate expiry report for %d records is not sent: %v", len(expired), why)
+		return nil
+	}
 	_, err = r.report(ctx, "certificate-expiry-report", report, access.ErrConflict)
-	return err
+	if err != nil {
+		logsub.Changed(logsub.Engine, "certificate-expiry-send", "the certificate expiry report for %d records was not accepted: %v", len(expired), err)
+		return err
+	}
+	logsub.ClearChanged(logsub.Engine, "certificate-expiry-send")
+	return nil
 }
 
 // The existing pair originates only from Manager's already validated private
@@ -691,9 +718,6 @@ func reusableIngressCertificate(v certstore.Certificate, previous []ingress.Cert
 	return ingress.CertificateVersion{}, false
 }
 
-// certificateMaterial is the committed read verdict of a key delivery: a
-// registered domain's apex with no route is held only when the cluster has
-// ingress-domain-cert-v1.
 // certificateBodyRead is the certificate a key read is for: the body held here of
 // the live record the read names, once the committed state lets the consumer
 // have its key.
@@ -711,10 +735,6 @@ func (r *Runtime) certificateBodyRead(s state.State, caller [32]byte, q control.
 		return certstore.Certificate{}, access.ErrDenied
 	}
 	return body.Certificate, nil
-}
-
-func (r *Runtime) certificateMaterial(s state.State, caller [32]byte, q control.CertificateMaterialRead, at int64) (certstore.Certificate, error) {
-	return r.controlPolicy.CertificateMaterialWith(s, caller, q, at, r.Engine().ClusterFeatures().Has(buildinfo.MemberIngressDomainCertV1))
 }
 
 // deriveImportKey makes the receiving key of an import epoch from this

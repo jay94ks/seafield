@@ -24,8 +24,8 @@ import (
 func vpnCommand(g *globals) *cli.Command {
 	return &cli.Command{
 		Name:  "vpn",
-		Short: "Register, list and revoke your VPN access keys",
-		Sub:   []*cli.Command{vpnKeyCommand(g)},
+		Short: "VPN access keys, virtual apps and client addresses",
+		Sub:   []*cli.Command{vpnKeyCommand(g), vpnAppCommand(g), vpnAddressCommand(g)},
 	}
 }
 
@@ -215,7 +215,32 @@ func vpnKeyRevokeCommand(g *globals) *cli.Command {
 				return err
 			}
 			fmt.Fprintf(c.Out, "VPN key %s of %s revoked\n", args[0], target.Username)
-			return nil
+			return releaseRevokedKeyAddresses(g, c, s, target, args[0])
 		}),
 	}
+}
+
+// releaseRevokedKeyAddresses gives back the client addresses a revoked key
+// held (in the tenant named by --tenant; a system administrator without it
+// reads every tenant). It is a mechanical second step of the revoke: the
+// revoke is already committed, so a failure here is reported, not undone, and
+// `vpn address release` finishes it.
+func releaseRevokedKeyAddresses(g *globals, c *cli.Context, s *session, target access.PublicUser, key string) error {
+	page, err := g.vpnPage(c, s, g.tenant)
+	if err != nil {
+		fmt.Fprintf(c.Out, "the key's client addresses stay reserved (%v); free them with `sfcli --tenant T vpn address release APP %s`\n", err, key)
+		return nil
+	}
+	expected := page.AddressRevision
+	for _, a := range page.Addresses {
+		if a.User != target.ID || a.Credential != key {
+			continue
+		}
+		if _, err := g.send(c, s, change{ID: cli.NewID(), Summary: "vpn address release " + a.App + " " + key, Action: control.ReleaseVPNAddressAction, Expected: expected, Payload: control.VPNAddressRelease{Tenant: a.Tenant, App: a.App, User: a.User, Credential: a.Credential}}); err != nil {
+			return fmt.Errorf("the key is revoked, but releasing its address in %s/%s failed: %w", a.Tenant, a.App, err)
+		}
+		expected++
+		fmt.Fprintf(c.Out, "address %s of %s/%s released\n", a.Address, a.Tenant, a.App)
+	}
+	return nil
 }

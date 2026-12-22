@@ -63,7 +63,7 @@ func PrepareJoin(c config.Node, inv membership.Invitation, cluster, source [32]b
 	if err != nil {
 		return Record{}, err
 	}
-	r := Record{Schema: 1, Root: prepared, Admin: inv.Admin, Endpoint: c.Node.Listen, Genesis: inv.Genesis, Join: &inv}
+	r := Record{Schema: 1, Root: prepared, Admin: inv.Admin, Endpoint: c.Node.Listen, Genesis: inv.Genesis, Join: &inv, Compat: newCompat()}
 	r.Signature = ed25519.Sign(self.Private, signingBytes(r))
 	if err = write(c.Node.StateDir, r); err != nil {
 		return Record{}, err

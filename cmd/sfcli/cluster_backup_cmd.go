@@ -339,6 +339,8 @@ func printBackupManifest(c *cli.Context, g *globals, m clusterbackup.Manifest) e
 		t.Add("term", m.Term)
 		t.Add("members", len(m.Members))
 		t.Add("snapshot bytes", m.SnapshotSize)
+		t.Add("certificate section bytes", m.CertificatesSize)
+		t.Add("certificates missing", m.CertificatesMissing)
 		return t
 	})
 }

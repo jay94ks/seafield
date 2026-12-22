@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/jay94ks/seafield/internal/buildinfo"
 	"github.com/jay94ks/seafield/internal/cluster/lifecycle"
 	"github.com/jay94ks/seafield/internal/cluster/nodeid"
 	"github.com/jay94ks/seafield/internal/config"
@@ -20,6 +21,9 @@ import (
 type Policy struct {
 	Cluster, Admin, TrustRoot [32]byte
 	Genesis                   config.Peer
+	// Version is the build that made the backup (clusterbackup.Manifest.Version);
+	// its app/compat version must be this build's.
+	Version string
 }
 
 // PrepareRestore writes the local intent of `sfcd restore` (design B4): this
@@ -30,6 +34,11 @@ func PrepareRestore(c config.Node, policy Policy, operation string) (Record, err
 	c = config.Named(c)
 	if checkManaged(c) != nil || policy.Cluster == ([32]byte{}) || policy.Admin == ([32]byte{}) || policy.TrustRoot == ([32]byte{}) || !lifecycle.ValidID(operation) {
 		return Record{}, ErrInstallation
+	}
+	if stored, _ := buildinfo.CompatOfVersion(policy.Version); stored != buildinfo.AppCompat() {
+		// A backup of another compat version (or of an unknown build) would
+		// be stamped with this build's version and start on foreign state.
+		return Record{}, &CompatError{Stored: stored, Build: buildinfo.AppCompat()}
 	}
 	if c.Common.Cluster != "" && c.Common.Cluster != hex.EncodeToString(policy.Cluster[:]) || c.Common.Admin != "" && c.Common.Admin != hex.EncodeToString(policy.Admin[:]) {
 		return Record{}, ErrInstallation
@@ -75,7 +84,7 @@ func PrepareRestore(c config.Node, policy Policy, operation string) (Record, err
 	if err != nil {
 		return Record{}, err
 	}
-	r := Record{Schema: 1, Root: prepared, Admin: policy.Admin, Endpoint: c.Node.Listen, Genesis: policy.Genesis}
+	r := Record{Schema: 1, Root: prepared, Admin: policy.Admin, Endpoint: c.Node.Listen, Genesis: policy.Genesis, Compat: newCompat()}
 	r.Signature = ed25519.Sign(self.Private, signingBytes(r))
 	if err = write(c.Node.StateDir, r); err != nil {
 		return Record{}, err

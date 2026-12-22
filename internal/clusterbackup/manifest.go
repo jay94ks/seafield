@@ -14,6 +14,9 @@ import (
 
 const maxManifest = 64 << 10
 
+// MaxCertificatesSize bounds the certificate section of a backup.
+const MaxCertificatesSize = 16 << 20
+
 // Member is one cluster member as the backed-up state lists it.
 type Member struct {
 	ID    string
@@ -35,6 +38,17 @@ type Manifest struct {
 	SnapshotDigest         [32]byte // SHA-256 of the whole MDS1 snapshot
 	StateDigest            [32]byte // the MDS1 header's state digest
 
+	// Certificates is the sealed live certificate bodies the voter held
+	// when it made the backup, written after the snapshot: its size (0 when
+	// there are none) and SHA-256. The keys in them stay sealed under the
+	// master key; the backup never holds one unsealed.
+	CertificatesSize   uint64
+	CertificatesDigest [32]byte
+	// CertificatesMissing counts the certificate records whose body the voter
+	// did not hold (a body lives on the leader, voters and gateway nodes):
+	// those are not in this backup.
+	CertificatesMissing uint32
+
 	Members  []Member
 	Voter    string   // member that made the backup
 	VoterKey [32]byte // its identity key, which signs the manifest
@@ -51,7 +65,7 @@ type Manifest struct {
 
 // Valid checks the manifest's own shape.
 func (m Manifest) Valid() bool {
-	if m.Schema != 1 || m.Cluster == ([32]byte{}) || !text(m.Version, 64) || !text(m.Operation, 64) || !text(m.User, 128) || m.CreatedAt <= 0 || m.RaftIndex == 0 || m.Index == 0 || m.SnapshotSize == 0 || m.SnapshotDigest == ([32]byte{}) || m.StateDigest == ([32]byte{}) || len(m.Members) == 0 || len(m.Members) > 512 || !text(m.Voter, 128) || m.VoterKey == ([32]byte{}) || m.MasterCheck == ([32]byte{}) || m.Admin == ([32]byte{}) || m.TrustRoot == ([32]byte{}) || !text(m.Genesis.ID, 128) || !text(m.Genesis.Key, 128) || !text(m.Genesis.Endpoint, 255) || !m.Genesis.Voter {
+	if m.Schema != 1 || m.Cluster == ([32]byte{}) || !text(m.Version, 64) || !text(m.Operation, 64) || !text(m.User, 128) || m.CreatedAt <= 0 || m.RaftIndex == 0 || m.Index == 0 || m.SnapshotSize == 0 || m.SnapshotDigest == ([32]byte{}) || m.StateDigest == ([32]byte{}) || (m.CertificatesSize == 0) != (m.CertificatesDigest == [32]byte{}) || m.CertificatesSize > MaxCertificatesSize || len(m.Members) == 0 || len(m.Members) > 512 || !text(m.Voter, 128) || m.VoterKey == ([32]byte{}) || m.MasterCheck == ([32]byte{}) || m.Admin == ([32]byte{}) || m.TrustRoot == ([32]byte{}) || !text(m.Genesis.ID, 128) || !text(m.Genesis.Key, 128) || !text(m.Genesis.Endpoint, 255) || !m.Genesis.Voter {
 		return false
 	}
 	seen := map[string]bool{}

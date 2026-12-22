@@ -113,7 +113,7 @@ iptables-legacy 노드에서는 sfcd 관리가 거절된다. Ubuntu 24.04·26.04
 
 ## 2. 업그레이드
 
-같은 major 안의 업그레이드(예: 0.1.0 → 0.1.1, 0.1.9 → 0.2.0)는 클러스터를 다시 만들지 않고 노드를 한 대씩 바꾼다. 버전이 섞인 동안에도 클러스터는 그대로 동작한다. major가 다른 노드끼리는 연결하지 않으므로, major 업그레이드는 그 릴리스 설명을 따른다. 동작의 자세한 설명은 [업그레이드](upgrade.md).
+같은 major 안의 업그레이드(예: 0.1.0 → 0.1.1, 0.1.9 → 0.2.0)는 클러스터를 다시 만들지 않고 노드를 한 대씩 바꾼다. 버전이 섞인 동안에도 클러스터는 그대로 동작한다. major가 다른 노드끼리는 연결하지 않으므로, major 업그레이드는 그 릴리스 설명을 따른다. 기능 집합의 app/compat 버전이 다른 빌드(예: 0.1.x와 0.2)도 같은 클러스터에 두지 않는다. 그 노드는 시작·복원·가입을 모두 거절당하고, 운영 데이터는 export해 새 클러스터에 다시 등록한다. 동작의 자세한 설명은 [업그레이드](upgrade.md).
 
 ### 2.1 기능과 버전
 
@@ -322,6 +322,8 @@ firewall:
 | --- | --- |
 | `clock skew: this computer's clock is … behind the cluster's` 또는 거절 코드 `CLOCK_SKEW` | 이 컴퓨터나 노드의 시계가 허용 시차를 넘게 어긋났다. 그 기계의 NTP를 고친다(5.3) |
 | sfcd 로그 `… Majors differ, so it is not connected` | 다른 major의 빌드를 설치했다. 같은 major의 deb로 바꾼다 |
+| sfcd가 시작하지 않고 `this installation holds app/compat v1 state and this build is app/compat v2; compatibility is broken, …` | 이 상태 디렉터리는 다른 app/compat 버전의 빌드가 만들었다. 호환이 끊긴 업그레이드라 제자리에서 올리지 않는다. 옛 빌드로 운영 데이터를 export하고 새 클러스터에 다시 등록한다. 상태 디렉터리를 지우거나 새 `init`으로 덮지 않는다 |
+| sfcd 로그 `SFCP peer … is app/compat vN; this node is app/compat vM. Compatibility is broken, so it is not connected` | 상대 노드의 app/compat 버전이 다르다. 한 클러스터에는 같은 버전의 노드만 가입하고 연결된다(양쪽에서 거절). 0.1.x 노드는 0.2 클러스터에 가입하지 못한다. 그 노드의 데이터를 export해 새 클러스터에 다시 등록한다 |
 | 옛 빌드 노드가 `Raft entry uses a feature this build does not have`로 멈춤 | 클러스터가 이미 새 기능을 쓴다. 그 노드를 새 빌드로 올린다 |
 | 요청이 `a cluster member does not have a feature this command uses`로 거절됨 | 아직 올리지 않은 노드가 있다. `sfcli cluster upgrade status`로 찾는다 |
 | `sfcli node invite`가 서명한 노드 이름과 키 앞부분을 보이며 멈춤 | context가 그 노드를 모른다. 노드를 확인하고 `sfcli context trust`로 더한다 |

@@ -24,6 +24,7 @@ import (
 	"github.com/jay94ks/seafield/internal/errorpage"
 	"github.com/jay94ks/seafield/internal/fdstore"
 	"github.com/jay94ks/seafield/internal/logsub"
+	"github.com/jay94ks/seafield/internal/rolebudget"
 )
 
 type GatewayConfiguration struct {
@@ -44,16 +45,20 @@ type gatewayBinding struct {
 	spec     Spec
 }
 type sharedGateway struct {
-	mu                   sync.RWMutex
-	manager              *Manager
-	kind                 string
-	definition           Listener
-	allowed              []netip.Prefix
-	listener             net.Listener
-	packet               net.PacketConn
-	server               *http.Server
-	quic                 *http3.Server
-	workers              sync.WaitGroup
+	mu         sync.RWMutex
+	manager    *Manager
+	kind       string
+	definition Listener
+	allowed    []netip.Prefix
+	listener   net.Listener
+	packet     net.PacketConn
+	server     *http.Server
+	quic       *http3.Server
+	workers    sync.WaitGroup
+	// fallback takes the connections read for a server name that go to the
+	// HTTP server (mu); peeking counts those still being read.
+	fallback             *fallbackListener
+	peeking              peekCounter
 	failure              string
 	sourceRejected       atomic.Uint64
 	unmatched            atomic.Uint64
@@ -415,6 +420,17 @@ func (g *sharedGateway) startLocked() error {
 	}
 	g.listener, g.server, g.packet, g.quic = listener, server, packet, qs
 	g.failure = ""
+	if config != nil {
+		// Connections that were read for a server name and are not passed
+		// through reach the same server through this second listener.
+		g.fallback = newFallbackListener(listener.Addr())
+		fallback := g.fallback
+		g.workers.Add(1)
+		go func() {
+			defer g.workers.Done()
+			_ = server.ServeTLS(fallback, "", "")
+		}()
+	}
 	g.workers.Add(1)
 	go func() {
 		defer g.workers.Done()
@@ -449,9 +465,12 @@ func (g *sharedGateway) startLocked() error {
 }
 func (g *sharedGateway) stop() {
 	g.mu.Lock()
-	server, qs, listener, packet := g.server, g.quic, g.listener, g.packet
-	g.server, g.quic, g.listener, g.packet = nil, nil, nil, nil
+	server, qs, listener, packet, fallback := g.server, g.quic, g.listener, g.packet, g.fallback
+	g.server, g.quic, g.listener, g.packet, g.fallback = nil, nil, nil, nil, nil
 	g.mu.Unlock()
+	if fallback != nil {
+		_ = fallback.Close()
+	}
 	if server != nil {
 		_ = server.Close()
 	}
@@ -516,7 +535,20 @@ func (l *gatewayListener) Accept() (net.Conn, error) {
 			c.Close()
 			continue
 		}
-		return &gatewayConn{Conn: c, gateway: l.gateway}, nil
+		gc := &gatewayConn{Conn: c, gateway: l.gateway}
+		if l.gateway.readsServerNames() {
+			// A passthrough seat sits on this port: the server name decides
+			// where the connection goes, read in its own goroutine so that
+			// a slow client never holds the accept loop.
+			if !l.gateway.peeking.tryAdd(maxPeekingConnections) {
+				l.gateway.notePassthrough("too many connections are waiting for their server name: closed")
+				gc.Close()
+				continue
+			}
+			go l.gateway.route(gc)
+			continue
+		}
+		return gc, nil
 	}
 }
 
@@ -526,6 +558,8 @@ type gatewayConn struct {
 	gateway *sharedGateway
 	mu      sync.Mutex
 	owners  map[*instance]bool
+	// charged is the role budget each owner of this connection took a unit of.
+	charged map[*instance]*rolebudget.Budget
 	once    sync.Once
 	closed  bool
 }
@@ -543,12 +577,32 @@ func (c *gatewayConn) assign(owner *instance, limit int) bool {
 		owner.connections.Add(-1)
 		return false
 	}
+	if rb := owner.manager.roles.Load(); rb != nil {
+		if err := rb.Use(rolebudget.Ingress, rolebudget.Cost{Conns: 1}); err != nil {
+			owner.connections.Add(-1)
+			return false
+		}
+		if c.charged == nil {
+			c.charged = map[*instance]*rolebudget.Budget{}
+		}
+		c.charged[owner] = rb
+	}
 	if c.owners == nil {
 		c.owners = map[*instance]bool{}
 	}
 	c.owners[owner] = true
 	return true
 }
+
+// CloseWrite passes a half-close through where the connection has one (the
+// L4 engine half-closes a passed-through connection).
+func (c *gatewayConn) CloseWrite() error {
+	if cw, ok := c.Conn.(interface{ CloseWrite() error }); ok {
+		return cw.CloseWrite()
+	}
+	return nil
+}
+
 func (c *gatewayConn) Close() error {
 	err := c.Conn.Close()
 	c.release()
@@ -568,6 +622,9 @@ func (c *gatewayConn) release() {
 		}
 		for owner := range c.owners {
 			owner.connections.Add(-1)
+			if rb := c.charged[owner]; rb != nil {
+				rb.Release(rolebudget.Ingress, rolebudget.Cost{Conns: 1})
+			}
 		}
 	})
 }

@@ -35,7 +35,16 @@ type BackendSpec struct {
 	// this node and no network dependency; each connection is a stream the
 	// task's node opens after checking the placement (SFCP IngressConnect).
 	Grant *BackendGrant `json:",omitempty"`
+	// Action is the action that minted this task generation (the pair
+	// (action, Generation) Raft records for it): the owner's report carries
+	// it and the gateway takes the report only when it names the action Raft
+	// records for the generation. Nil when the claim has none.
+	Action *ActionRef `json:",omitempty"`
 }
+
+// ActionRef is an action id: the first 16 bytes of the digest of the
+// intent's actor and request (control.ActionID).
+type ActionRef [16]byte
 
 // BackendGrant names the task's node and what the grant request carries.
 type BackendGrant struct {

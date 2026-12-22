@@ -63,8 +63,8 @@ export interface CompatFederation {
 }
 export interface UserCredential {
   id: string;
-  /** card = 복구 카드(method recovery-card, web-api 65), compat = 외부 도구용 비밀번호(method compat-password, #1356)·토큰(method compat-token) */
-  kind: 'password' | 'token' | 'key' | 'card' | 'compat';
+  /** card = 복구 카드(method recovery-card, web-api 65), compat = 외부 도구용 비밀번호(method compat-password, #1356)·토큰(method compat-token), vpn = VPN 접속 키(method wireguard-key, 로그인 수단이 아님) */
+  kind: 'password' | 'token' | 'key' | 'card' | 'compat' | 'vpn';
   publicKey?: string;
   enabled: boolean;
   label?: string;

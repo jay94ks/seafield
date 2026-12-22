@@ -183,6 +183,20 @@ func (r *Runtime) reconcileGrantInstances(v cluster.View, p control.ResourceProj
 // DialGrant opens one connection to a granted backend: a stream to the node
 // that runs its task, which checks the placement and dials locally.
 func (d ingressDependencies) DialGrant(ctx context.Context, b ingress.BackendSpec) (net.Conn, error) {
+	return d.dialGrant(ctx, b, false)
+}
+
+// DialGrantPacket is DialGrant for a udp seat: a connection whose Read and
+// Write each carry one datagram (the stream is length-framed).
+func (d ingressDependencies) DialGrantPacket(ctx context.Context, b ingress.BackendSpec) (net.Conn, error) {
+	c, err := d.dialGrant(ctx, b, true)
+	if err != nil {
+		return nil, err
+	}
+	return newDatagramConn(c), nil
+}
+
+func (d ingressDependencies) dialGrant(ctx context.Context, b ingress.BackendSpec, datagram bool) (net.Conn, error) {
 	if b.Grant == nil {
 		return nil, &ingress.GrantError{Code: "unreachable", Err: errors.New("not a granted backend")}
 	}
@@ -194,7 +208,7 @@ func (d ingressDependencies) DialGrant(ctx context.Context, b ingress.BackendSpe
 	if !ok || !peer.Member {
 		return nil, &ingress.GrantError{Code: "unreachable", Err: errors.New("owner is not a reachable member")}
 	}
-	body, _ := json.Marshal(grantRequest{Schema: 1, Key: b.Grant.Key, Service: b.Grant.Service, Task: b.Task, Generation: b.Generation})
+	body, _ := json.Marshal(grantRequest{Schema: 1, Key: b.Grant.Key, Service: b.Grant.Service, Task: b.Task, Generation: b.Generation, Datagram: datagram})
 	session, err := d.r.Mesh.Dial(ctx, peer)
 	if err != nil {
 		return nil, &ingress.GrantError{Code: "unreachable", Err: err}

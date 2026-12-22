@@ -143,7 +143,7 @@ function UserDrawer({ u, onClose, onDone }: { u: UserRecord; onClose: () => void
   const [err, setErr] = useState<unknown>();
   const [inv, setInv] = useState<'new' | 'again' | 'recover' | 'revoke'>();
   const [pwDlg, setPwDlg] = useState(false);
-  const live = u.credentials.some((c) => c.enabled && c.kind !== 'card' && c.kind !== 'compat' && !isInviteCredential(c.id));
+  const live = u.credentials.some((c) => c.enabled && c.kind !== 'card' && c.kind !== 'compat' && c.kind !== 'vpn' && !isInviteCredential(c.id));
   // 비활성화·관리자 지정/빼기는 확인 창을 거친다(캔버스, 검수 5회차 #6)
   const [ask, setAsk] = useState<{ Enabled?: boolean; SystemAdmin?: boolean }>();
   const [deleting, setDeleting] = useState(false);
@@ -269,7 +269,7 @@ function UserDrawer({ u, onClose, onDone }: { u: UserRecord; onClose: () => void
       <div className="table-wrap">
         <table className="tbl">
           <tbody>
-            {u.credentials.filter((c) => c.kind !== 'card' && c.kind !== 'compat').map((c, i) => (
+            {u.credentials.filter((c) => c.kind !== 'card' && c.kind !== 'compat' && c.kind !== 'vpn').map((c, i) => (
               <tr key={c.id || i}>
                 <td>{isInviteCredential(c.id) ? tr('초대 링크') : c.kind === 'key' ? tr('개인키') : c.kind === 'password' ? tr('비밀번호') : tr('토큰')}</td>
                 <td>
@@ -342,7 +342,7 @@ function DeleteUserDialog({ u, onClose, onDeleted, onDisable }: { u: UserRecord;
       onDeleted();
     }
   };
-  const creds = u.credentials.filter((c) => c.kind !== 'card' && c.kind !== 'compat');
+  const creds = u.credentials.filter((c) => c.kind !== 'card' && c.kind !== 'compat' && c.kind !== 'vpn');
   const compat = u.credentials.filter((c) => c.kind === 'compat').length;
   const card = u.credentials.some((c) => c.kind === 'card');
   return (
@@ -595,13 +595,13 @@ export function UsersPage() {
   return usePhone() ? <MUsers /> : <DesktopUsers />;
 }
 
-const CRED_KO = { key: tr('키'), password: tr('비밀번호'), token: tr('토큰'), card: tr('복구 카드'), compat: tr('외부 도구용 비밀번호') } as const;
+const CRED_KO = { key: tr('키'), password: tr('비밀번호'), token: tr('토큰'), card: tr('복구 카드'), compat: tr('외부 도구용 비밀번호'), vpn: tr('VPN 접속 키') } as const;
 /** 상태 칸: 초대됨 · 초대 만료 · 시스템 관리자 · 활성 · 비활성 */
 const statusOf = (u: UserRecord): ['ok' | 'pr' | 'wa' | 'un', string] =>
   !u.enabled ? ['un', tr('비활성')] : u.invite?.state === 'active' ? ['pr', tr('초대됨')] : u.invite?.state === 'expired' ? ['wa', tr('초대 만료')] : ['ok', tr('활성')];
 /** 로그인 수단 칸. 초대 자격 증명은 ‘초대 링크 · n시간 남음’ */
 function credText(u: UserRecord): string {
-  const rest: string[] = u.credentials.filter((c) => c.enabled && c.kind !== 'card' && c.kind !== 'compat' && !isInviteCredential(c.id)).map((c) => CRED_KO[c.kind]);
+  const rest: string[] = u.credentials.filter((c) => c.enabled && c.kind !== 'card' && c.kind !== 'compat' && c.kind !== 'vpn' && !isInviteCredential(c.id)).map((c) => CRED_KO[c.kind]);
   if (u.invite?.state === 'active') rest.unshift(tr('초대 링크 · {inviteLeft}', { inviteLeft: inviteLeft(u.invite.expiresAt) }));
   if (!rest.length) return u.invite?.state === 'expired' ? tr('없음 · {dayTime} 만료', { dayTime: dayTime(u.invite.expiresAt) }) : tr('없음');
   return rest.join(' · ');

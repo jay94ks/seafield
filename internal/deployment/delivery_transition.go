@@ -179,7 +179,7 @@ func (d Delivery) BeginTransition(expected uint64, c access.Catalog, ctx Plannin
 	}
 	n.floors(c, ctx)
 	n.d.Inventory = updated.d
-	n.d.Transition = &deliveryTransition{Mode: mode, Phase: "retiring", Selection: deliverySelection{Candidate: candidate, Operation: id, Submitter: submitter, Epoch: epoch}, Retirement: retirement}
+	n.d.Transition = &deliveryTransition{Mode: mode, Phase: "retiring", Selection: deliverySelection{Candidate: candidate, Operation: id, Submitter: submitter, Epoch: epoch, Action: actionOf(ctx)}, Retirement: retirement}
 	n.d.Approval = nil
 	if mode == DeliveryDown {
 		n.d.Paused = true
@@ -319,7 +319,7 @@ func (d Delivery) ContinueTransition(expected uint64, c access.Catalog, ctx Plan
 		if err != nil {
 			return d, err
 		}
-		updated, err := a.Begin(a.Revision(), c, ctx, b, t.Selection.Operation, t.Selection.Submitter, t.Selection.Epoch, false)
+		updated, err := a.Begin(a.Revision(), c, ctx.withAction(t.Selection.Action), b, t.Selection.Operation, t.Selection.Submitter, t.Selection.Epoch, false)
 		if err != nil {
 			return d, err
 		}
@@ -331,7 +331,7 @@ func (d Delivery) ContinueTransition(expected uint64, c access.Catalog, ctx Plan
 		candidate.Plan, candidate.InventoryRevision = b.d, a.Revision()
 		candidate.ID = candidateID(candidate)
 		n.d.Inventory = updated.d
-		n.d.Running = &deliverySelection{Candidate: candidate, Operation: t.Selection.Operation, Submitter: t.Selection.Submitter, Epoch: t.Selection.Epoch}
+		n.d.Running = &deliverySelection{Candidate: candidate, Operation: t.Selection.Operation, Submitter: t.Selection.Submitter, Epoch: t.Selection.Epoch, Action: t.Selection.Action}
 		n.floors(c, ctx)
 		n.archiveTransition("applying")
 		return n, nil
@@ -349,7 +349,7 @@ func (d Delivery) ContinueTransition(expected uint64, c access.Catalog, ctx Plan
 		return d, inputError("CD_TARGET_REPLAN_REQUIRED", "transition")
 	}
 	a := d.Inventory()
-	updated, err := a.Begin(a.Revision(), c, ctx, Blueprint{candidate.Plan}, t.Selection.Operation, t.Selection.Submitter, t.Selection.Epoch, d.d.Policy.Sync.Prune)
+	updated, err := a.Begin(a.Revision(), c, ctx.withAction(t.Selection.Action), Blueprint{candidate.Plan}, t.Selection.Operation, t.Selection.Submitter, t.Selection.Epoch, d.d.Policy.Sync.Prune)
 	if err != nil {
 		return d, fmt.Errorf("continue CD original inventory: %w", err)
 	}
@@ -361,7 +361,7 @@ func (d Delivery) ContinueTransition(expected uint64, c access.Catalog, ctx Plan
 		n.d.Candidate = &candidate
 	}
 	n.d.Inventory = updated.d
-	n.d.Running = &deliverySelection{Candidate: candidate, Operation: t.Selection.Operation, Submitter: t.Selection.Submitter, Epoch: t.Selection.Epoch}
+	n.d.Running = &deliverySelection{Candidate: candidate, Operation: t.Selection.Operation, Submitter: t.Selection.Submitter, Epoch: t.Selection.Epoch, Action: t.Selection.Action}
 	n.floors(c, ctx)
 	n.archiveTransition("applying")
 	return n, nil

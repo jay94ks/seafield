@@ -102,6 +102,10 @@ func (ctx PlanningContext) WithBudgets() PlanningContext {
 }
 
 type PlanningContext struct {
+	// Action is the user action that begins the execution this context plans
+	// (the intent's ActionID, copied, never rebuilt). Zero means no user
+	// action: NewExecution then derives one from the submitter and operation.
+	Action ActionID
 	// Budgets holds the memory budget of each node that committed its
 	// hardware (control/node-hardware); a plan uses it only with
 	// FeatureMemoryBudget.

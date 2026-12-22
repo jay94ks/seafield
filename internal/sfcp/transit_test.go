@@ -1,0 +1,416 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package sfcp
+
+import (
+	"context"
+	"errors"
+	"net"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/jay94ks/seafield/internal/identity"
+)
+
+type transitTestPolicy struct {
+	relay  func(from, to Identity) bool
+	accept func(origin, via Identity) bool
+}
+
+func (p transitTestPolicy) Relay(from, to Identity) bool {
+	return p.relay == nil || p.relay(from, to)
+}
+func (p transitTestPolicy) Accept(origin, via Identity) bool {
+	return p.accept == nil || p.accept(origin, via)
+}
+
+// threeNodes stands a, relay v and b as members: a and b each hold a direct
+// session with v (they dialed it) and none with each other. b records the
+// reports that reach it.
+type threeNodes struct {
+	a, v, b    *Transport
+	pa, pv, pb Peer
+	got        chan string
+	viaOf      chan string
+	// setEndpoint changes the endpoint every node's lookup gives for key.
+	setEndpoint func(key Identity, endpoint string)
+}
+
+func newThreeNodes(t *testing.T) *threeNodes {
+	t.Helper()
+	ids := make([]*identity.Identity, 3)
+	for i := range ids {
+		id, err := identity.Create(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids[i] = id
+	}
+	peers := map[Identity]Peer{}
+	names := []string{"node-a", "relay", "node-b"}
+	for i, id := range ids {
+		k := Identity(id.Public)
+		peers[k] = Peer{ID: names[i], Policy: Policy{Key: k, Member: true, Respond: true, Report: true, Read: true}}
+	}
+	var mu sync.RWMutex
+	lookup := func(key Identity) (Peer, bool) { mu.RLock(); defer mu.RUnlock(); p, ok := peers[key]; return p, ok }
+	n := &threeNodes{got: make(chan string, 8), viaOf: make(chan string, 8)}
+	n.setEndpoint = func(key Identity, endpoint string) {
+		mu.Lock()
+		defer mu.Unlock()
+		p := peers[key]
+		p.Endpoint = endpoint
+		peers[key] = p
+	}
+	mk := func(i int) *Transport {
+		tr, err := NewTransport(ids[i], [32]byte{1}, lookup)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { tr.Close() })
+		return tr
+	}
+	n.a, n.v, n.b = mk(0), mk(1), mk(2)
+	if err := n.v.Listen("127.0.0.1:0"); err != nil {
+		t.Fatal(err)
+	}
+	// b listens too, but nobody knows where until a test says so.
+	if err := n.b.Listen("127.0.0.1:0"); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	pv := peers[Identity(ids[1].Public)]
+	pv.Endpoint = n.v.Addr().String()
+	peers[pv.Key] = pv
+	mu.Unlock()
+	n.pa, n.pv, n.pb = peers[Identity(ids[0].Public)], pv, peers[Identity(ids[2].Public)]
+	// The reach reports are routed the way the app does; everything else on b
+	// is recorded for the tests.
+	for _, tr := range []*Transport{n.a, n.v} {
+		tr := tr
+		if err := tr.OnReport(func(_ context.Context, s *Session, kind uint8, payload []byte) error {
+			if kind == KindReachReport {
+				return tr.AcceptReach(s, payload)
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := n.b.OnReport(func(_ context.Context, s *Session, kind uint8, payload []byte) error {
+		if kind == KindReachReport {
+			return n.b.AcceptReach(s, payload)
+		}
+		n.got <- s.Peer().ID + ":" + string(payload)
+		n.viaOf <- s.Via()
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	for _, tr := range []*Transport{n.a, n.b} {
+		if _, err := tr.Dial(ctx, pv); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return n
+}
+
+// waitUsable waits until a can open a transit session through the relay.
+func (n *threeNodes) waitUsable(t *testing.T, from *Transport) {
+	t.Helper()
+	deadline := time.Now().Add(15 * time.Second)
+	for {
+		why := from.TransitStatus(n.pv.Key)
+		if why == TransitUsable {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("transit never became usable: %q", why)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+func allowAll() TransitPolicy { return transitTestPolicy{} }
+
+// Two members that have no direct path open a session through a third: the
+// peer is authenticated end to end (b sees "node-a", not the relay), the
+// session says it came through the relay, and the relay counted the packets
+// without being able to read them.
+func TestTransitSessionReachesAMemberThroughARelay(t *testing.T) {
+	n := newThreeNodes(t)
+	for _, tr := range []*Transport{n.a, n.v, n.b} {
+		tr.SetTransitPolicy(allowAll())
+	}
+	n.waitUsable(t, n.a)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	s, err := n.a.DialVia(ctx, n.pb, n.pv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.Via() != "relay" || s.Peer().ID != "node-b" {
+		t.Fatalf("session via %q peer %q", s.Via(), s.Peer().ID)
+	}
+	if err = s.Report(ctx, KindWorkloadReport, []byte("through")); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case got := <-n.got:
+		if got != "node-a:through" {
+			t.Fatalf("b received %q", got)
+		}
+		if via := <-n.viaOf; via != "relay" {
+			t.Fatalf("b's session names the relay %q", via)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the report did not arrive")
+	}
+	if relayed, _ := n.v.TransitCounts(); relayed == 0 {
+		t.Fatal("the relay did not forward anything")
+	}
+	// A direct session is preferred over a transit one once there is one: the
+	// dial reuses what exists, and the direct session wins the channel.
+	if again, err := n.a.DialVia(ctx, n.pb, n.pv); err != nil || again != s {
+		t.Fatal("a second dial opened another session", err)
+	}
+	if got := n.a.TransitReasonOf(n.pb.Key); got != TransitUsable {
+		t.Fatalf("a working transit session still has the reason %q", got)
+	}
+}
+
+// Without a policy a node neither opens nor relays transit sessions, and
+// says why.
+func TestTransitIsOffUntilTheNodeSetsAPolicy(t *testing.T) {
+	n := newThreeNodes(t)
+	if why := n.a.TransitStatus(n.pv.Key); why != TransitDisabled {
+		t.Fatalf("status %q", why)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	var te *TransitError
+	if _, err := n.a.DialVia(ctx, n.pb, n.pv); !errors.As(err, &te) || te.Reason != TransitDisabled {
+		t.Fatalf("dial: %v", err)
+	}
+	// The reason is what the link observation shows for the peer.
+	if got := n.a.TransitReasonOf(n.pb.Key); got != TransitDisabled {
+		t.Fatalf("reason %q", got)
+	}
+	if link, ok := n.a.LinkObservation("node-a", n.pv); !ok || link.Transit != "" {
+		t.Fatalf("the relay's link carries no transit reason: %+v %v", link, ok)
+	}
+	// A relay without a policy drops what it is sent.
+	n.a.SetTransitPolicy(allowAll())
+	n.waitUsable(t, n.a)
+	short, stop := context.WithTimeout(ctx, 2*time.Second)
+	defer stop()
+	_, _ = n.a.DialVia(short, n.pb, n.pv)
+	if n.v.TransitDropCount(TransitDisabled) == 0 {
+		t.Fatal("the relay did not drop for want of a policy")
+	}
+}
+
+// The relay's policy decides the pair: a pair it refuses never gets through,
+// and the refusal is counted under its reason.
+func TestTransitRelayRefusesAPairItsPolicyDoesNotAllow(t *testing.T) {
+	n := newThreeNodes(t)
+	n.a.SetTransitPolicy(allowAll())
+	n.b.SetTransitPolicy(allowAll())
+	n.v.SetTransitPolicy(transitTestPolicy{relay: func(from, to Identity) bool { return false }})
+	n.waitUsable(t, n.a)
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	if _, err := n.a.DialVia(ctx, n.pb, n.pv); err == nil {
+		t.Fatal("a refused pair opened a session")
+	}
+	if n.v.TransitDropCount(TransitRelayDenied) == 0 {
+		t.Fatal("the refusal was not counted")
+	}
+	if relayed, _ := n.v.TransitCounts(); relayed != 0 {
+		t.Fatalf("relayed %d datagrams of a refused pair", relayed)
+	}
+}
+
+// The end checks the relay too: a node that does not accept the origin
+// through that relay drops what arrives, even from a willing relay.
+func TestTransitEndRefusesAnOriginItDoesNotAcceptThroughTheRelay(t *testing.T) {
+	n := newThreeNodes(t)
+	n.a.SetTransitPolicy(allowAll())
+	n.v.SetTransitPolicy(allowAll())
+	n.b.SetTransitPolicy(transitTestPolicy{accept: func(origin, via Identity) bool { return false }})
+	n.waitUsable(t, n.a)
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	if _, err := n.a.DialVia(ctx, n.pb, n.pv); err == nil {
+		t.Fatal("an origin the end does not accept opened a session")
+	}
+	if n.b.TransitDropCount(TransitRelayDenied) == 0 {
+		t.Fatal("the end did not count the refusal")
+	}
+}
+
+// The relay names the sender from the session a datagram came on, never from
+// the datagram: whatever key the sender wrote, the destination sees the
+// sender's own.
+func TestTransitRelayOverwritesTheOriginWithTheSessionsPeer(t *testing.T) {
+	n := newThreeNodes(t)
+	var seen atomic.Pointer[Identity]
+	n.v.SetTransitPolicy(allowAll())
+	n.b.SetTransitPolicy(transitTestPolicy{accept: func(origin, via Identity) bool {
+		o := origin
+		seen.Store(&o)
+		return false
+	}})
+	sa := n.v.directSession(n.pa.Key)
+	if sa == nil {
+		t.Fatal("no session")
+	}
+	// a sends (through its own session) a datagram to the relay for b.
+	as := n.a.directSession(n.pv.Key)
+	if as == nil {
+		t.Fatal("a has no session with the relay")
+	}
+	forged := encodeTransit(TransitToRelay, n.pb.Key, []byte("x"))
+	if err := as.conn.SendDatagram(forged); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for seen.Load() == nil && time.Now().Before(deadline) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if got := seen.Load(); got == nil || *got != n.pa.Key {
+		t.Fatalf("the destination saw origin %v", got)
+	}
+}
+
+// A datagram that came through a transit session is dropped: one step only.
+func TestTransitDatagramThroughATransitSessionIsDropped(t *testing.T) {
+	tr := &Transport{}
+	tr.SetTransitPolicy(allowAll())
+	s := &Session{via: "relay"}
+	tr.transitDatagram(s, encodeTransit(TransitToRelay, Identity{9}, []byte("x")))
+	if tr.TransitDropCount(TransitNestedRelay) != 1 {
+		t.Fatal("a nested datagram was not dropped")
+	}
+}
+
+func TestTransitHeadRoundTripsAndRejectsOtherDatagrams(t *testing.T) {
+	key := Identity{1, 2, 3}
+	b := encodeTransit(TransitFromRelay, key, []byte("quic"))
+	kind, got, payload, err := decodeTransit(b)
+	if err != nil || kind != TransitFromRelay || got != key || string(payload) != "quic" {
+		t.Fatal(kind, got, payload, err)
+	}
+	for name, bad := range map[string][]byte{
+		"short":       b[:20],
+		"wrong magic": append([]byte("XXXX"), b[4:]...),
+		"a packet":    append(append([]byte{}, b[:6]...), append([]byte{byte(Packet)}, b[7:]...)...),
+		"kind 0":      append(append([]byte{}, b[:7]...), append([]byte{0}, b[8:]...)...),
+	} {
+		if _, _, _, err := decodeTransit(bad); err == nil {
+			t.Errorf("%s: parsed", name)
+		}
+	}
+}
+
+// The inner QUIC needs 1200 bytes plus the head: an outer limit under that is
+// a named reason, and one still being probed is another.
+func TestTransitBudgetReasons(t *testing.T) {
+	for _, c := range []struct {
+		b    PacketBudget
+		want TransitReason
+	}{
+		{PacketBudget{FrameBytes: TransitMinOuterFrame}, TransitUsable},
+		{PacketBudget{FrameBytes: 1400, Done: true}, TransitUsable},
+		{PacketBudget{FrameBytes: TransitMinOuterFrame - 1}, TransitPathProbing},
+		{PacketBudget{FrameBytes: TransitMinOuterFrame - 1, Done: true}, TransitPathMTU},
+	} {
+		if got := transitBudgetReason(c.b); got != c.want {
+			t.Errorf("%+v: %q, want %q", c.b, got, c.want)
+		}
+	}
+}
+
+// The virtual connection never fails a write (the QUIC send queue would end
+// the connection): a packet it cannot send is dropped and the reason logged
+// once, and a read honors its deadline.
+func TestTransitConnDropsInsteadOfFailingAndHonorsDeadlines(t *testing.T) {
+	self, err := identity.Create(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	tr := &Transport{self: self, peers: map[Identity]*peerState{}}
+	c := newTransitConn(tr)
+	node := Identity{4}
+	if n, err := c.WriteTo([]byte("x"), transitAddr{node}); n != 1 || err != nil {
+		t.Fatalf("write with no route: %d %v", n, err)
+	}
+	c.setRoute(node, Identity{5})
+	if n, err := c.WriteTo([]byte("x"), transitAddr{node}); n != 1 || err != nil {
+		t.Fatalf("write with a route and no session: %d %v", n, err)
+	}
+	if n, err := c.WriteTo([]byte("x"), &net.UDPAddr{}); n != 1 || err != nil {
+		t.Fatalf("write to a foreign address: %d %v", n, err)
+	}
+	_ = c.SetReadDeadline(time.Now().Add(30 * time.Millisecond))
+	_, _, err = c.ReadFrom(make([]byte, 8))
+	var ne net.Error
+	if !errors.As(err, &ne) || !ne.Timeout() {
+		t.Fatalf("read past its deadline: %v", err)
+	}
+	_ = c.SetReadDeadline(time.Time{})
+	if !c.deliver(node, []byte("hello")) {
+		t.Fatal("deliver")
+	}
+	buf := make([]byte, 16)
+	if n, from, err := c.ReadFrom(buf); err != nil || string(buf[:n]) != "hello" || from.(transitAddr).Node != node {
+		t.Fatalf("read: %d %v %v", n, from, err)
+	}
+	// The queue is bounded: a flood is dropped, not held.
+	accepted := 0
+	for range transitQueue * 2 {
+		if c.deliver(node, []byte("x")) {
+			accepted++
+		}
+	}
+	if accepted != transitQueue {
+		t.Fatalf("queue took %d, want %d", accepted, transitQueue)
+	}
+	_ = c.Close()
+	if _, _, err = c.ReadFrom(buf); !errors.Is(err, net.ErrClosed) {
+		t.Fatalf("read after close: %v", err)
+	}
+}
+
+// A sender over its rate is refused by the relay.
+func TestTransitRelayRateLimitsASender(t *testing.T) {
+	s := &Session{}
+	allowed := 0
+	for range 1000 {
+		if s.allowTransit(1200) {
+			allowed++
+		}
+	}
+	if allowed < 50 || allowed > 60 {
+		t.Fatalf("burst allowed %d datagrams of 1200 bytes", allowed)
+	}
+}
+
+// The reason transit does not work for a peer is on that peer's link record,
+// a named text in node status and not only a log line.
+func TestLinkObservationCarriesTheTransitReason(t *testing.T) {
+	n := newThreeNodes(t)
+	n.a.noteTransit(n.pv.Key, TransitPathMTU)
+	link, ok := n.a.LinkObservation("node-a", n.pv)
+	if !ok || link.Transit != string(TransitPathMTU) {
+		t.Fatalf("link %+v %v", link, ok)
+	}
+	n.a.clearTransit(n.pv.Key)
+	if link, _ = n.a.LinkObservation("node-a", n.pv); link.Transit != "" {
+		t.Fatalf("a cleared reason stays: %q", link.Transit)
+	}
+}

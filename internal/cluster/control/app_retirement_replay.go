@@ -34,6 +34,6 @@ func (p Policy) reduceAppRetirementReplay(s state.State, a Apps, op UserOperatio
 		return appRefusal("the removal replay is not authorized", err)
 	}
 	entry.Inventory = i
-	a.setEntry(appKey(q.Tenant, q.App), entry)
+	a.setIntent(appKey(q.Tenant, q.App), entry, op)
 	return p.appsCheckpoint(s, a, uint64(op.At))
 }

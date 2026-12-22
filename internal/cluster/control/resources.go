@@ -259,6 +259,12 @@ func (p Policy) reduceResources(s state.State, cmd state.Command) (map[string][]
 		if err == nil {
 			native, err = newManagedNetworkSources(s, r.Networks, definition.Tenant, definition.Name)
 		}
+	case AdoptNetworkAction:
+		next, adopted, refused, code := p.adoptNetwork(s, c, r, op)
+		if code != state.Applied {
+			return refused, code
+		}
+		r.Networks, native = next, adopted
 	case "leave-tun-network":
 		r.Networks, native, err = p.leaveNetwork(s, c, r, op)
 	case "set-network-toggle":
@@ -428,6 +434,9 @@ func (p Policy) authorizeResource(s state.State, c access.Catalog, op UserOperat
 			return access.ErrInvalid
 		}
 		tenant, action, cleanup = v.Tenant, access.ManageServices, !v.Policy.Enabled
+	case AdoptNetworkAction:
+		// An export's re-registration is the system administrator's.
+		return c.AuthorizeSession(op.Session, p.Cluster, p.Issuer(op.Session.Issuer), op.At, "", access.ManageCluster, "")
 	case "create-tun-network":
 		var v tenancy.TUNDefinition
 		if canonical(op.Change.Payload, &v) != nil || len(v.Members) == 0 || len(v.Members) > 32 {
@@ -507,7 +516,7 @@ var resourcesBook = Book{
 	Key: ResourcesKey,
 	Actions: []string{
 		"set-node-quota", "reserve-task", "drain-reservation", "release-reservation",
-		"create-tun-network", "join-tun-network", "leave-tun-network", "set-network-toggle", "set-network-packet-queue",
+		"create-tun-network", AdoptNetworkAction, "join-tun-network", "leave-tun-network", "set-network-toggle", "set-network-packet-queue",
 		"configure-network-dns", "plan-network-change", "cancel-network-change", "fence-network-change",
 		"commit-network-change", "reconfigure-tun-network", "propose-route", "approve-route",
 		"withdraw-route", "create-virtual-bridge", "approve-virtual-bridge", "close-virtual-bridge",

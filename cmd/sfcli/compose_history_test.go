@@ -120,7 +120,7 @@ func verifyComposeHistoryCLI(t *testing.T, ctx context.Context, root string, cal
 	}
 	check()
 	read, err := p.Apps(view())
-	if err != nil || !reflect.DeepEqual(a, read) {
+	if err != nil || !a.Same(read) {
 		t.Fatal("same DB changed anchor/claims/floor", err)
 	}
 	t.Log("actual CLI/user SFCP/Raft/bbolt automatic cancellation closure -> committed global epoch -> app history CAS -> original Retired result/claims/floor -> result-only resume/Snapshot/same DB; no native modules or native cleanup claimed")

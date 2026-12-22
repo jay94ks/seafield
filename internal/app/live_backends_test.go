@@ -68,6 +68,31 @@ func TestLiveOrderPerTaskNewestFirst(t *testing.T) {
 	}
 }
 
+// The order carries the action Raft recorded for each generation, and the
+// backend an owner reports keeps it, so the gateway can hold the report to it.
+func TestLiveOrderAndOwnedBackendsCarryTheRecordedAction(t *testing.T) {
+	owner := [32]byte{7}
+	act := ingress.ActionRef{9}
+	svc := ingress.Service{ID: "web", Backends: []ingress.BackendSpec{{Task: "a", Generation: 2, Action: &act}, {Task: "a", Generation: 1}}}
+	p := control.ResourceProjection{Goals: map[string]deployment.GoalResources{
+		"a": {Goal: deployment.GoalCommand{Owner: owner}},
+		"g": {Goal: deployment.GoalCommand{Owner: owner}, Ingress: &ingress.Spec{DynamicBackends: true, Services: []ingress.Service{svc}}},
+	}}
+	got := liveOrder(p, svc)
+	if len(got) != 2 || got[0].Action != act || got[1].Action != (ingress.ActionRef{}) {
+		t.Fatalf("order %+v", got)
+	}
+	var seen *ingress.ActionRef
+	for _, o := range ownedBackends(p, owner) {
+		if o.Backend.Generation == 2 {
+			seen = o.Backend.Action
+		}
+	}
+	if seen == nil || *seen != act {
+		t.Fatal("the owned backend lost its action")
+	}
+}
+
 // A surge as the gateway sees it: the original serves alone, then both are
 // reported (the successor serves, the original drains and the revision
 // grows), then the original stops and leaves.

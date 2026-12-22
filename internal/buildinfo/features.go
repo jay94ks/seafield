@@ -106,6 +106,17 @@ const (
 	// SetIngressTree is the ingress tree's own ops and fields (not a
 	// Routable kind).
 	SetIngressTree uint8 = 1
+	// SetIngressTCP and SetIngressUDP are the Routable kinds ingress/tcp:v1
+	// and ingress/udp:v1 (a tcp or udp seat of a node; next-version/
+	// ingress-l4.md).
+	SetIngressTCP uint8 = 2
+	SetIngressUDP uint8 = 3
+	// SetIngressPassthrough is the Routable kind ingress/tls-passthrough:v1
+	// (a host on a port whose TLS is not terminated here).
+	SetIngressPassthrough uint8 = 4
+	// SetIngressVPN is the Routable kind ingress/vpn:v1 (a udp seat of a node
+	// that is the entrance of a virtual app).
+	SetIngressVPN uint8 = 5
 	// SetCertificateStore is the certificate store actions (control/
 	// certificates).
 	SetCertificateStore uint8 = 1
@@ -227,6 +238,13 @@ const (
 	// the inputs stage it creates (a registry source gained since the last
 	// deploy) next to the originals.
 	SetAppSurgeInputs uint8 = 22
+	// SetAppCompat is the compatibility line of the app group's stored form
+	// (the apps book and what every app record decodes with). Version n+1
+	// breaks compatibility with version n: a node of one version neither
+	// reads another's state nor joins its cluster. A release line
+	// (major.minor) maps to a version in compat.go; a line that breaks
+	// nothing keeps the version of the line before it (Jay 2026-12-22).
+	SetAppCompat uint8 = 23
 	// SetStorageBackupStores is the backup-stores book (control/
 	// backup-stores) and a Volume backup's chosen store.
 	SetStorageBackupStores uint8 = 1
@@ -302,6 +320,10 @@ var setNames = map[[2]uint8]string{
 	{GroupNetwork, SetNetworkLeaveDNS}:              "leave-dns",
 	{GroupNetwork, SetNetworkLeaveDNSApplied}:       "leave-dns-applied",
 	{GroupIngress, SetIngressTree}:                  "tree",
+	{GroupIngress, SetIngressTCP}:                   "ingress-tcp",
+	{GroupIngress, SetIngressUDP}:                   "ingress-udp",
+	{GroupIngress, SetIngressPassthrough}:           "ingress-tls-passthrough",
+	{GroupIngress, SetIngressVPN}:                   "ingress-vpn",
 	{GroupCertificate, SetCertificateStore}:         "store",
 	{GroupAccount, SetAccountCredentialRevisions}:   "credential-revisions",
 	{GroupAccount, SetAccountSessionRenew}:          "session-renew",
@@ -336,6 +358,7 @@ var setNames = map[[2]uint8]string{
 	{GroupApp, SetAppCarriedRelease}:                "carried-release",
 	{GroupApp, SetAppIngressSharedRuntime}:          "ingress-shared-runtime",
 	{GroupApp, SetAppObservationFacts}:              "observation-facts",
+	{GroupApp, SetAppCompat}:                        "compat",
 	{GroupStorage, SetStorageBackupStores}:          "backup-stores",
 	{GroupStorage, SetStorageVolumeRegisterPaths}:   "volume-register-paths",
 	{GroupStorage, SetStorageDiskNames}:             "storage-disk-names",
@@ -368,7 +391,7 @@ var setNames = map[[2]uint8]string{
 var (
 	// NetworkTransitV1: transit sessions through another member (SFCP
 	// purpose 25, Observation kind 21; devel/design/sfcp-transit.md).
-	// Planned for 0.1.1; not in Own until it exists. Not baseline.
+	// In Own since 0.2.0 (sfcp/transit.go). Not baseline.
 	NetworkTransitV1 = Feature{GroupNetwork, SetNetworkTransit, 1, ""}
 	// NetworkRotatedClosureV1: a network leave whose closure an earlier key
 	// of the server signed (node rotate-key).
@@ -387,6 +410,19 @@ var (
 	// @seafield error target, host blocks on tree hosts and the reserved
 	// /.seafield path included.
 	IngressTreeV1 = Feature{GroupIngress, SetIngressTree, 1, ""}
+	// IngressTCPV1 and IngressUDPV1 are the Routable kinds ingress/tcp:v1
+	// and ingress/udp:v1: a tcp or udp seat of a node, admitted by the
+	// administrator's port permits. Not baseline.
+	IngressTCPV1 = Feature{GroupIngress, SetIngressTCP, 1, ""}
+	IngressUDPV1 = Feature{GroupIngress, SetIngressUDP, 1, ""}
+	// IngressPassthroughV1 is ingress/tls-passthrough:v1: a host on a port
+	// that passes its TLS to the target by server name, admitted by the
+	// domain grants like any host. Not baseline.
+	IngressPassthroughV1 = Feature{GroupIngress, SetIngressPassthrough, 1, ""}
+	// IngressVPNV1 is ingress/vpn:v1: a udp seat of a node that is an
+	// entrance of a virtual app (the VPN daemon owns the port). Admitted by
+	// the port permit and the virtual app's entrances. Not baseline.
+	IngressVPNV1 = Feature{GroupIngress, SetIngressVPN, 1, ""}
 	// AppIngressSharedRuntimeV1: an app ingress whose only change is its
 	// shared gateway listeners is a RuntimeUpdate (the runtime spec never
 	// reads Listeners; 0.1.0 planned Replace in the diff and refused the
@@ -396,6 +432,15 @@ var (
 	// execution begun after it takes owner observations in the fact-only form
 	// (Observation.Facts). An older build cannot read such a log.
 	AppObservationFactsV1 = Feature{GroupApp, SetAppObservationFacts, 1, ""}
+	// AppCompatV1 is the stored form of the 0.1 line: the whole apps book in
+	// one object. No build announces it (0.1.2.x predates the set); a state
+	// without a stored compat version is v1.
+	AppCompatV1 = Feature{GroupApp, SetAppCompat, 1, ""}
+	// AppCompatV2 is the stored form of the 0.2 line: the apps book as a small
+	// root and one object per app (devel/design/apps-per-key.md). It does not
+	// read v1 state and its cluster does not take v1 nodes; a 0.1 cluster is
+	// re-registered into a new 0.2 cluster (export, adopt).
+	AppCompatV2 = Feature{GroupApp, SetAppCompat, 2, ""}
 	// CertificateStoreV1 is the 0.1.0 certificate store, delete-certificate
 	// Unlink included.
 	CertificateStoreV1 = Feature{GroupCertificate, SetCertificateStore, 1, ""}
@@ -634,7 +679,13 @@ var featureTable = []struct {
 	{NetworkLeaveDNSV1, "a managed DNS view leaves a leaving network member out instead of being refused"},
 	{NetworkLeaveDNSAppliedV1, "a DNS owner that applied a view without a leaving member ends its coverage of it"},
 	{IngressTreeV1, "the ingress tree: minimal errors, @seafield error target, host blocks, reserved /.seafield"},
+	{IngressTCPV1, "a tcp seat of a node in the ingress tree (ingress/tcp:v1), admitted by the administrator's port permits"},
+	{IngressUDPV1, "a udp seat of a node in the ingress tree (ingress/udp:v1), admitted by the administrator's port permits"},
+	{IngressPassthroughV1, "a host on a port whose TLS passes through to the target by server name (ingress/tls-passthrough:v1)"},
+	{IngressVPNV1, "a udp seat of a node that is an entrance of a virtual app, served by the VPN daemon (ingress/vpn:v1)"},
 	{AppIngressSharedRuntimeV1, "an app ingress whose shared gateway listeners changed is updated in place, not replaced"},
+	{AppCompatV1, "the 0.1 stored form of the app group (one apps book object)"},
+	{AppCompatV2, "the 0.2 stored form of the app group (a small apps root and one object per app); v1 is not read and v1 nodes do not join"},
 	{AppObservationFactsV1, "an app run begun after the activation keeps only facts of its owner observations in the cluster record"},
 	{CertificateStoreV1, "the certificate store, deleting a linked certificate included"},
 	{AccountCredentialRevisionsV1, "per-credential revisions: changing one credential ends only its own sessions"},
@@ -691,7 +742,7 @@ var featureTable = []struct {
 // one, and nothing is refused for one.
 func Baseline(f Feature) bool {
 	f = f.Normalize()
-	if f.Postfix != "" || f.Version != 1 || f.Group == GroupNetwork && f.Set == SetNetworkTransit || f.Group == GroupMember || f.Group == GroupState && (f.Set == SetStateTombstonePurge || f.Set == SetStateLedgerRelease || f.Set == SetStateRefusalCodes) || f.Group == GroupApp && (f.Set == SetAppCarriedRelease || f.Set == SetAppIngressSharedRuntime || f.Set == SetAppIngressDomainPermit || f.Set == SetAppObservationFacts || f.Set == SetAppWorkloadMemoryBudget || f.Set == SetAppNodeMemoryOverrides || f.Set == SetAppIngressGatewayGrant || f.Set == SetAppNetworkRefOwnShare || f.Set == SetAppGatewayStepNode || f.Set == SetAppGatewayApproval || f.Set == SetAppGatewayBackendGrant || f.Set == SetAppGatewayConsumer || f.Set == SetAppFollowedAbsent || f.Set == SetAppInputsCarry || f.Set == SetAppBindingNeeds || f.Set == SetAppIngressDefaults || f.Set == SetAppSurgeInputs || f.Set == SetAppReplaceAll || f.Set == SetAppDelete) {
+	if f.Postfix != "" || f.Version != 1 || f.Group == GroupNetwork && f.Set == SetNetworkTransit || f.Group == GroupIngress && (f.Set == SetIngressTCP || f.Set == SetIngressUDP || f.Set == SetIngressPassthrough || f.Set == SetIngressVPN) || f.Group == GroupMember || f.Group == GroupState && (f.Set == SetStateTombstonePurge || f.Set == SetStateLedgerRelease || f.Set == SetStateRefusalCodes) || f.Group == GroupApp && (f.Set == SetAppCarriedRelease || f.Set == SetAppIngressSharedRuntime || f.Set == SetAppIngressDomainPermit || f.Set == SetAppObservationFacts || f.Set == SetAppWorkloadMemoryBudget || f.Set == SetAppNodeMemoryOverrides || f.Set == SetAppIngressGatewayGrant || f.Set == SetAppNetworkRefOwnShare || f.Set == SetAppGatewayStepNode || f.Set == SetAppGatewayApproval || f.Set == SetAppGatewayBackendGrant || f.Set == SetAppGatewayConsumer || f.Set == SetAppFollowedAbsent || f.Set == SetAppInputsCarry || f.Set == SetAppBindingNeeds || f.Set == SetAppIngressDefaults || f.Set == SetAppSurgeInputs || f.Set == SetAppReplaceAll || f.Set == SetAppDelete) {
 		return false
 	}
 	return slices.ContainsFunc(featureTable, func(e struct {
@@ -716,6 +767,7 @@ var Own = mustFeatures(
 	AccountSessionRenewV1,
 	AppBindingNeedsV1,
 	AppCarriedReleaseV1,
+	AppCompatV2,
 	AppDeleteV1,
 	AppFollowedAbsentV1,
 	AppGatewayApprovalV1,
@@ -738,7 +790,11 @@ var Own = mustFeatures(
 	CertificateStoreV1,
 	DNSRecordsV1,
 	ImageTrustPrefixV1,
+	IngressPassthroughV1,
+	IngressTCPV1,
 	IngressTreeV1,
+	IngressUDPV1,
+	IngressVPNV1,
 	MemberAbortJoinV1,
 	MemberBackendReportSyncV1,
 	MemberDNSShortNameV1,
@@ -755,6 +811,7 @@ var Own = mustFeatures(
 	NetworkLeaveDNSAppliedV1,
 	NetworkLeaveDNSV1,
 	NetworkRotatedClosureV1,
+	NetworkTransitV1,
 	StateLedgerReleaseV1,
 	StateLedgerRotationV1,
 	StateRefusalCodesV1,

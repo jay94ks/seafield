@@ -658,6 +658,7 @@ func Open(c config.Node) (*Runtime, error) {
 		service.OwnedVPSStatusReader = r.readOwnedVPSStatus
 		service.OwnedVPSInstancesReader = r.readOwnedVPSInstances
 		service.ClusterBackupMaster = r.certificateMaster
+		service.ClusterBackupCertificates = r.backupCertificates
 		service.IngressObserver = r.readIngresses
 		service.ServiceCaller = r.callService
 		service.LifecycleTrial = r.trialLifecycle

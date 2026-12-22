@@ -26,7 +26,7 @@ import (
 // and the builds below it keep it.
 const (
 	Major = 0
-	Minor = 1
+	Minor = 2
 )
 
 // build is the release build number, set only by the linker.

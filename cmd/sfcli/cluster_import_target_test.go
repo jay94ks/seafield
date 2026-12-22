@@ -6,7 +6,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/jay94ks/seafield/internal/adopt"
 	"github.com/jay94ks/seafield/internal/certstore"
+	"github.com/jay94ks/seafield/internal/cluster/lifecycle"
 	"strings"
 	"testing"
 
@@ -23,6 +25,10 @@ type fakeNew struct {
 	creds              []string
 	starts             []string
 	certReqs, certPuts []string
+	checks             []api.AdoptCheckQuery
+	checkErr           error
+	values             []string
+	valueErr           error
 	certCreated        uint64
 	certCode           string
 	certErr            error
@@ -73,6 +79,24 @@ func (f *fakeNew) PutCertificate(request string, rec certstore.CertRecord) (stri
 	return f.certCode, "why", nil
 }
 
+func (f *fakeNew) Check(_ context.Context, q api.AdoptCheckQuery) (adopt.Check, error) {
+	f.checks = append(f.checks, q)
+	if f.checkErr != nil {
+		return adopt.Check{}, f.checkErr
+	}
+	return adopt.Check{Node: [32]byte{1}, Subject: q.Native}, nil
+}
+
+func (f *fakeNew) Volume(a exportbundle.Adoption, ck adopt.Check) (string, string, error) {
+	f.calls = append(f.calls, "adopt-volume "+a.OldID+" check="+ck.Subject)
+	return "", "", nil
+}
+
+func (f *fakeNew) SecretValue(a exportbundle.Adoption, realm, object string, keys []string) error {
+	f.values = append(f.values, realm+"/"+object+" "+strings.Join(keys, ","))
+	return f.valueErr
+}
+
 func (f *fakeNew) Start(tenant, id string) (bool, error) {
 	f.starts = append(f.starts, tenant+"/"+id)
 	return true, nil
@@ -106,14 +130,14 @@ func item(kind, id string, sealed bool) exportbundle.Item {
 }
 
 func TestImportAdoptsInKindOrderAndARepeatAdoptsNothing(t *testing.T) {
-	b := importBundle(t, item("users", "u1", false), item("tenants", "shop", false), item("storage", "n1/data", false), item("user-credentials", "vault/x@1", true))
+	b := importBundle(t, item("users", "u1", false), item("tenants", "shop", false), item("storage", "n1/data", false), item("networks", "shop/lan", false), item("user-credentials", "vault/x@1", true))
 	f := newFake()
 	tgt := importTarget{send: f}
 	steps, err := exportbundle.Import(context.Background(), tgt, b)
-	if err != nil || len(steps) != 4 {
+	if err != nil || len(steps) != 5 {
 		t.Fatalf("steps=%+v err=%v", steps, err)
 	}
-	want := []string{"adopt-tenant shop", "adopt-storage n1/data", "adopt-user u1"}
+	want := []string{"adopt-tenant shop", "adopt-storage n1/data", "adopt-network shop/lan", "adopt-user u1"}
 	if strings.Join(f.calls, ",") != strings.Join(want, ",") || len(f.creds) != 1 || f.creds[0] != "vault/x@1" {
 		t.Fatalf("calls=%v creds=%v", f.calls, f.creds)
 	}
@@ -148,8 +172,8 @@ func TestImportTreatsAlreadyAsSuccessAndStopsOnARefusalOrAnUnsupportedKind(t *te
 		t.Fatalf("err = %v", err)
 	}
 	// A kind without an adopt command stops there and says which.
-	nb := importBundle(t, item("networks", "net1", false))
-	if _, err := exportbundle.Import(context.Background(), importTarget{send: newFake()}, nb); err == nil || !strings.Contains(err.Error(), "networks") {
+	nb := importBundle(t, item("apps", "shop", false))
+	if _, err := exportbundle.Import(context.Background(), importTarget{send: newFake()}, nb); err == nil || !strings.Contains(err.Error(), "apps") {
 		t.Fatalf("err = %v", err)
 	}
 }
@@ -328,5 +352,83 @@ func TestACertificateIsNamedByTheIDTheCertificateCommandsShow(t *testing.T) {
 	got, err := importTarget{send: f}.Adopt(context.Background(), exportbundle.Adoption{Kind: "certs", OldID: "fp1", Data: []byte(`{}`), Sealed: []byte("box")})
 	if err != nil || got != certstore.CertID(77).String() || len(got) != 16 {
 		t.Fatalf("got=%q err=%v", got, err)
+	}
+}
+
+func volumeItem(node string) exportbundle.Item {
+	return exportbundle.Item{Kind: "volumes", OldID: "v1", OldRevision: 1,
+		Data: []byte(`{"Tenant":"shop","App":"web","ID":"data","Node":"` + node + `","Native":"native-1","Owner":"owner-1"}`)}
+}
+
+func TestAVolumeIsAdoptedWithTheOwnerNodesCheck(t *testing.T) {
+	b := importBundle(t, volumeItem("jay1"))
+	f := newFake()
+	if _, err := exportbundle.Import(context.Background(), importTarget{send: f}, b); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.checks) != 1 || f.checks[0].Node != "jay1" || f.checks[0].Native != "native-1" || f.checks[0].Owner != "owner-1" || f.checks[0].ExportDigest == [32]byte{} {
+		t.Fatalf("checks=%+v", f.checks)
+	}
+	if len(f.calls) != 1 || f.calls[0] != "adopt-volume v1 check=native-1" {
+		t.Fatalf("calls=%v", f.calls)
+	}
+}
+
+func TestAVolumeWhoseNodeCannotBeAskedStopsWithTheWayOut(t *testing.T) {
+	b := importBundle(t, volumeItem("jay1"))
+	f := newFake()
+	f.checkErr = errors.New("unavailable")
+	_, err := exportbundle.Import(context.Background(), importTarget{send: f}, b)
+	if err == nil || !strings.Contains(err.Error(), "jay1") || !strings.Contains(err.Error(), "member of the new cluster") || len(f.calls) != 0 {
+		t.Fatalf("err=%v calls=%v", err, f.calls)
+	}
+}
+
+func secretItem(sealed bool, ref bool) exportbundle.Item {
+	data := `{"Realm":"shop","ID":"db","Kind":"secret","Keys":["password","user"]}`
+	if ref {
+		data = `{"Realm":"shop","ID":"db","Kind":"secret","Reference":{"Profile":"p","Object":"o"}}`
+	}
+	it := exportbundle.Item{Kind: "secrets", OldID: "shop/db", OldRevision: 1, Data: []byte(data)}
+	if sealed {
+		it.Sealed = []byte("box")
+	}
+	return it
+}
+
+func TestABuiltinSecretGetsItsValueWrittenAndAReferencedOneDoesNot(t *testing.T) {
+	f := newFake()
+	if _, err := exportbundle.Import(context.Background(), importTarget{send: f}, importBundle(t, secretItem(true, false))); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.calls) != 1 || f.calls[0] != "adopt-secret shop/db" || len(f.values) != 1 || f.values[0] != "shop/db password,user" {
+		t.Fatalf("calls=%v values=%v", f.calls, f.values)
+	}
+	g := newFake()
+	if _, err := exportbundle.Import(context.Background(), importTarget{send: g}, importBundle(t, secretItem(false, true))); err != nil || len(g.values) != 0 {
+		t.Fatalf("values=%v err=%v", g.values, err)
+	}
+}
+
+func TestASecretIsAdoptedAgainOnARerunSoItsValueWriteContinues(t *testing.T) {
+	b := importBundle(t, secretItem(true, false))
+	f := newFake()
+	f.valueErr = errors.New("voter unreachable")
+	if _, err := exportbundle.Import(context.Background(), importTarget{send: f}, b); err == nil || !strings.Contains(err.Error(), "run the import again") {
+		t.Fatalf("err=%v", err)
+	}
+	f.valueErr = nil
+	if _, err := exportbundle.Import(context.Background(), importTarget{send: f}, b); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.values) != 2 || len(f.calls) != 2 {
+		t.Fatalf("values=%v calls=%v", f.values, f.calls)
+	}
+}
+
+func TestTheSecretWriteIDIsFixedByTheItemAndValid(t *testing.T) {
+	a := exportbundle.Adoption{Digest: strings.Repeat("ab", 32)}
+	if id := secretWriteID(a); id != secretWriteID(a) || !lifecycle.ValidID(id) {
+		t.Fatalf("id=%q", id)
 	}
 }

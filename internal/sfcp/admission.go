@@ -115,7 +115,7 @@ func (g *Gate) Admit(f Frame, p Policy, earlyData, datagram bool) error {
 	if !known {
 		return refuseAdmission(AdmitUnknownPurpose)
 	}
-	if earlyData || datagram != (f.Purpose == Packet) {
+	if earlyData || datagram != isDatagram(f.Purpose) {
 		return refuseAdmission(AdmitWrongChannel)
 	}
 	if f.Purpose == Handshake {
@@ -140,4 +140,10 @@ func (g *Gate) AdmitOn(stream Purpose, f Frame, p Policy, earlyData, datagram bo
 		return refuseAdmission(AdmitWrongChannel)
 	}
 	return g.Admit(f, p, earlyData, datagram)
+}
+
+// isDatagram reports whether p travels as QUIC DATAGRAMs only.
+func isDatagram(p Purpose) bool {
+	s, ok := purposes[p]
+	return ok && s.shape == ShapeDatagram
 }

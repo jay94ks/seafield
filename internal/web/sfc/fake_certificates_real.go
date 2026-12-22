@@ -83,7 +83,7 @@ func (w *world) expireRealCertificates(now int64) {
 	next, removed, err := w.certCatalog().Expire(now)
 	if err == nil && len(removed) > 0 {
 		w.creal.cat = next
-		w.bumpKey(control.CertificatesKey)
+		w.bumpKey(control.CertRecordsKey)
 		w.loadRealCertificates(now)
 	}
 }

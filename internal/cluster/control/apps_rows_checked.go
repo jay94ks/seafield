@@ -12,7 +12,6 @@ import (
 	"sync/atomic"
 
 	"github.com/jay94ks/seafield/internal/cluster/state"
-	"github.com/jay94ks/seafield/internal/deployment"
 )
 
 // The apps book is one checkpoint that every app command rewrites, so every
@@ -23,53 +22,6 @@ import (
 // Policy, so a row whose exact bytes passed them under the same Policy
 // passes them again. appRowsChecked keeps those rows; decodeApps still runs
 // the checks that read the catalog, the order of rows and the uploads.
-
-// appCheckpointRows is appCheckpoint with each app row kept as its stored
-// bytes. A book is canonical exactly when this header form is canonical and
-// every row is: the row bytes are then what Marshal writes for the row, so
-// the header re-encodes to the same bytes as the whole book would.
-type appCheckpointRows struct {
-	Schema   uint8
-	Cluster  [32]byte
-	Revision uint64
-	Uploads  []deployment.Upload
-	Apps     []json.RawMessage
-	Bindings json.RawMessage    `json:",omitempty"`
-	Sources  []AppBindingSource `json:",omitempty"`
-	Network  json.RawMessage    `json:",omitempty"`
-}
-
-// decodeAppsBookByRow is canonical(raw, &appCheckpoint) row by row. A row
-// whose bytes were already decoded canonically is taken from the memo.
-func decodeAppsBookByRow(raw []byte) (appCheckpoint, []json.RawMessage, bool) {
-	if pb := primedBooks.Load(); pb != nil && bytes.Equal(pb.raw, raw) {
-		// The writer of these exact bytes already holds them decoded.
-		disk := pb.disk
-		disk.Apps = slices.Clone(disk.Apps)
-		disk.Uploads = cloneUploads(disk.Uploads)
-		return disk, pb.rows, true
-	}
-	return parseAppsBookByRow(raw)
-}
-
-func parseAppsBookByRow(raw []byte) (appCheckpoint, []json.RawMessage, bool) {
-	var parts appCheckpointRows
-	if canonical(raw, &parts) != nil {
-		return appCheckpoint{}, nil, false
-	}
-	disk := appCheckpoint{Schema: parts.Schema, Cluster: parts.Cluster, Revision: parts.Revision, Uploads: parts.Uploads, Bindings: parts.Bindings, Sources: parts.Sources, Network: parts.Network}
-	if parts.Apps != nil {
-		disk.Apps = make([]appRow, len(parts.Apps))
-	}
-	for i, rowRaw := range parts.Apps {
-		row, ok := canonicalAppRow(rowRaw)
-		if !ok {
-			return appCheckpoint{}, nil, false
-		}
-		disk.Apps[i] = row
-	}
-	return disk, parts.Apps, true
-}
 
 func canonicalAppRow(raw []byte) (appRow, bool) {
 	key := sha256.Sum256(raw)
@@ -133,9 +85,9 @@ var appRowsDecoded rowMemo[appRow]
 var appRowsChecked rowMemo[appEntry]
 
 // shadowDecodeApps decodes the book both ways and panics when they differ.
-func (p Policy) shadowDecodeApps(s state.State, raw []byte, revision uint64) (Apps, error) {
-	memo, memoErr := p.decodeAppsWith(s, raw, revision, true)
-	full, fullErr := p.decodeAppsWith(s, raw, revision, false)
+func (p Policy) shadowDecodeApps(s state.State, rd appRootRead, revision uint64, prev *permitAppsDecode) (Apps, error) {
+	memo, memoErr := p.decodeAppsWith(s, rd, revision, true, prev)
+	full, fullErr := p.decodeAppsWith(s, rd, revision, false, nil)
 	appsShadowCompared.Add(1)
 	if fmt.Sprint(memoErr) != fmt.Sprint(fullErr) {
 		panic(fmt.Sprintf("apps book decode differs: by row %v, whole %v", memoErr, fullErr))

@@ -133,3 +133,24 @@ func TestLinkShutdownMarkNeedsADownLinkAndAPastTime(t *testing.T) {
 		}
 	}
 }
+
+// A newer node may send a transit line this build does not know: the report
+// stays valid. A line that is long or not printable is still refused.
+func TestHostTransitLineKeepsTheReportValidForUnknownSentences(t *testing.T) {
+	key := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{62}, 32))
+	valid := func(line string) bool {
+		r := Report{Kind: "node-observation", Schema: 1, Cluster: [32]byte{1}, Node: "node-a", Key: [32]byte(key.Public().(ed25519.PublicKey)), Index: 2, At: 1000, Host: &Host{Version: "1", CPUCapacity: 2e9, ModuleReady: true, Transit: line}}
+		r.Signature = ed25519.Sign(key, SigningBytes(r))
+		return r.Valid()
+	}
+	for _, line := range []string{"", TransitOff, TransitOn, "transit on: a sentence from a newer node"} {
+		if !valid(line) {
+			t.Fatalf("%q refused", line)
+		}
+	}
+	for _, line := range []string{strings.Repeat("x", 65), "two\nlines", "bell\x07"} {
+		if valid(line) {
+			t.Fatalf("%q accepted", line)
+		}
+	}
+}

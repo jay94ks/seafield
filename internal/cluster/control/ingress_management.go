@@ -403,7 +403,7 @@ type IngressQuery struct {
 }
 
 func (q IngressQuery) Valid() bool {
-	return (q.Part == "" || q.Part == "mappings" || q.Part == "metrics" || q.Part == "errors" || q.Part == "blocks" || q.Part == "gateways" || q.Part == "history") && validIngressGatewayCheck(q) && q.Offset <= 4096 && len(q.After) <= 512 && (q.Node == "" || validID(q.Node)) && (q.Tenant == "" || validID(q.Tenant)) && (q.App == "" || validID(q.App)) && len(q.Key) <= 512
+	return (q.Part == "" || q.Part == "mappings" || q.Part == "metrics" || q.Part == "errors" || q.Part == "blocks" || q.Part == "gateways" || q.Part == "history" || q.Part == "port-permits") && validIngressGatewayCheck(q) && q.Offset <= 4096 && len(q.After) <= 512 && (q.Node == "" || validID(q.Node)) && (q.Tenant == "" || validID(q.Tenant)) && (q.App == "" || validID(q.App)) && len(q.Key) <= 512
 }
 
 type IngressBlockView struct {
@@ -468,6 +468,8 @@ type IngressPage struct {
 	GatewayCheckError          string                `json:",omitempty"`
 	NodeGateways               []NodeGatewaysView    `json:",omitempty"`
 	History                    []IngressHistoryView  `json:",omitempty"`
+	PortPermits                []PortPermitView      `json:",omitempty"`
+	PortPermitRevision         uint64                `json:",omitempty"`
 	System                     bool                  `json:"-"`
 	SummaryRefs                []IngressSummaryRef   `json:"-"`
 	Schema                     uint8
@@ -553,6 +555,24 @@ func (p Policy) IngressPage(s state.State, session access.Session, at int64, q I
 		}
 		out.History, out.Next, err = book.historyPage(q, ingressHistoryBasis(c.Revision(), session, q), visible)
 		return out, err
+	}
+	if q.Part == "port-permits" {
+		// An administrator sees every grant; a tenant's reader sees the
+		// grants of that tenant only (it needs to know which ports it may use).
+		if q.Tenant == "" && !system || q.Node != "" && !validID(q.Node) {
+			return out, access.ErrDenied
+		}
+		grants, e := p.PortPermits(s)
+		if e != nil {
+			return out, e
+		}
+		out.PortPermitRevision = grants.Revision
+		for _, g := range grants.Permits {
+			if (q.Tenant == "" || g.Tenant == q.Tenant) && (q.Node == "" || g.Node == q.Node) {
+				out.PortPermits = append(out.PortPermits, PortPermitView{Tenant: g.Tenant, Node: g.Node, Lo: g.Lo, Hi: g.Hi})
+			}
+		}
+		return out, nil
 	}
 	if q.Part == "gateways" {
 		if !system || q.Node == "" || q.Tenant != "" || q.App != "" {

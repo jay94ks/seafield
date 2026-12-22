@@ -57,6 +57,9 @@ type StageRecord struct {
 }
 
 type executionRecord struct {
+	// Action names the action that began the execution; every claim it mints
+	// carries it (Claim.Action).
+	Action                   *ActionID             `json:",omitempty"`
 	Replacement              *replacementExecution `json:",omitempty"`
 	Schema                   uint8
 	Plan                     blueprintRecord
@@ -91,7 +94,11 @@ func NewExecution(b Blueprint, c access.Catalog, ctx PlanningContext, operation,
 	if e := b.ValidateCurrent(c, ctx); e != nil {
 		return Execution{}, e
 	}
-	e := Execution{executionRecord{Schema: 1, Plan: b.d, Operation: operation, Submitter: submitter, Epoch: epoch, Revision: 1, Facts: ctx.Features[FeatureObservationFacts]}}
+	action := ctx.Action
+	if action == (ActionID{}) {
+		action = systemAction(submitter, operation)
+	}
+	e := Execution{executionRecord{Action: &action, Schema: 1, Plan: b.d, Operation: operation, Submitter: submitter, Epoch: epoch, Revision: 1, Facts: ctx.Features[FeatureObservationFacts]}}
 	for _, s := range b.Steps() {
 		e.d.Stages = append(e.d.Stages, StageRecord{Key: s.Key})
 	}

@@ -428,7 +428,7 @@ function NewMethods({ user, made, onMade, onNext }: { user?: { id: string; usern
   );
 }
 
-const KIND: Record<UserCredential['kind'], string> = { key: tr('개인키'), password: tr('비밀번호'), token: tr('API 토큰'), card: tr('복구 카드'), compat: tr('외부 도구용 비밀번호') };
+const KIND: Record<UserCredential['kind'], string> = { key: tr('개인키'), password: tr('비밀번호'), token: tr('API 토큰'), card: tr('복구 카드'), compat: tr('외부 도구용 비밀번호'), vpn: tr('VPN 접속 키') };
 
 /** ⑤ 잃은 수단 끄기: 스위치마다 바로 disable-credential. 카드 줄은 목록에 없다 */
 function TurnOff({ made, onFinish }: { made: { key?: string; password?: boolean }; onFinish: () => void }) {

@@ -45,6 +45,6 @@ func (p Policy) reduceAppStepReplay(s state.State, a Apps, op UserOperation) (ma
 	if entry.Inventory, err = p.advanceAppInventory(s, entry.Inventory, e); err != nil {
 		return appRefusal("the inventory cannot advance", err)
 	}
-	a.setEntry(appKey(q.Tenant, q.App), entry)
+	a.setIntent(appKey(q.Tenant, q.App), entry, op)
 	return p.appsCheckpoint(s, a, uint64(op.At))
 }

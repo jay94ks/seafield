@@ -20,10 +20,10 @@ var whoamiRoots = []string{
 	control.CatalogKey, control.AppsKey, control.ResourcesKey, control.VolumesKey, control.VaultKey,
 	control.LifecycleKey, control.RegistriesKey, control.ExternalRegistriesKey, control.RegistryMaintenanceKey,
 	control.ImageBuildKey, control.ImageCacheKey, control.NodeStorageKey, control.StorageKey,
-	control.CertificatesKey, control.CertRecordsKey, control.ACMEResponderKey, control.ProviderAccountsKey, control.VPSKey, control.OwnedVPSKey, control.IngressManagementKey, control.CompactKey,
+	control.CertRecordsKey, control.ACMEResponderKey, control.PortPermitsKey, control.ProviderAccountsKey, control.VPSKey, control.OwnedVPSKey, control.IngressManagementKey, control.CompactKey,
 	control.ClusterBackupKey, control.ImportKeyKey, control.TunnelReconnectKey, control.MembersKey, control.NodeShellKey, control.DNSUpstreamsKey,
 	control.DiagnosticsReadKey, control.RootGrantsKey, control.EgressKey, control.TenantRegistrySourcesKey,
-	control.ClusterFirewallKey, control.VolumeSharesKey, control.ImageMergeKey, control.IngressTreeKey, control.BackupStoresKey, control.DNSRecordsKey, control.NodeCleanupsKey,
+	control.ClusterFirewallKey, control.VolumeSharesKey, control.ImageMergeKey, control.IngressTreeKey, control.BackupStoresKey, control.DNSRecordsKey, control.NodeCleanupsKey, control.VPNAddressesKey, control.VirtualAppsKey,
 }
 
 // rootsOf reads each book's root revision from the one committed view; it

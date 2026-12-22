@@ -72,7 +72,7 @@ func (c *fakeConn) PlanIngressTree(ctx context.Context, action string, change co
 	if !w.ingressTreeAllowed(user, action, change) {
 		return IngressTreePlan{}, fail(m, CodeDenied, "")
 	}
-	r, next, err := control.PlanIngressBook(w.ingressBook(), action, change, expected, user, w.now().Unix())
+	r, next, err := control.PlanIngressBook(w.ingressBook(), action, change, expected, user, w.now().Unix(), control.IngressEnv{})
 	if err != nil {
 		var e *tree.Error
 		if !errors.As(err, &e) {
@@ -92,7 +92,7 @@ func (c *fakeConn) applyIngressTree(op UserOperation, actor string) error {
 	if !w.ingressTreeAllowed(actor, op.Change.Action, v) {
 		return errForbidden
 	}
-	next, err := control.ApplyIngressBook(w.ingressBook(), op.Change.Action, v, op.Change.Expected, op.Session.User, op.At)
+	next, err := control.ApplyIngressBook(w.ingressBook(), op.Change.Action, v, op.Change.Expected, op.Session.User, op.At, control.IngressEnv{})
 	if err != nil {
 		if tree.CodeOf(err) == tree.CodeInvalid {
 			return errors.New("invalid")

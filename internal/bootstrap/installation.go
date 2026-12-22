@@ -18,6 +18,7 @@ import (
 	"strings"
 	"syscall"
 
+	"github.com/jay94ks/seafield/internal/buildinfo"
 	"github.com/jay94ks/seafield/internal/cluster/lifecycle"
 	"github.com/jay94ks/seafield/internal/cluster/membership"
 	"github.com/jay94ks/seafield/internal/cluster/nodeid"
@@ -43,7 +44,34 @@ type Record struct {
 	// (`sfcd set-listen`); Endpoint stays the address it was installed with,
 	// which the genesis and the invitation bind.
 	Listen string `json:",omitempty"`
+	// Compat is the app/compat version (internal/buildinfo/compat.go) of the
+	// state this installation holds. Absent means v1, the 0.1.x data that
+	// predates the field; a build whose own version differs refuses to start
+	// on it (CompatError).
+	Compat uint16 `json:",omitempty"`
 }
+
+// CompatVersion is the app/compat version of the installation's state.
+func (r Record) CompatVersion() uint16 {
+	if r.Compat == 0 {
+		return 1
+	}
+	return r.Compat
+}
+
+// CompatError is the refusal to start on state of another app/compat version.
+// A compat break is not rolled in place: the operating data is exported and
+// re-registered into a new cluster. The text is fixed; it names both versions.
+type CompatError struct{ Stored, Build uint16 }
+
+func (e *CompatError) Error() string {
+	if e.Stored == 0 {
+		return fmt.Sprintf("%v: the state's app/compat version is unknown and this build is app/compat v%d; export the operating data with the build that made it and re-register it in a new cluster (see the migration guide)", ErrInstallation, e.Build)
+	}
+	return fmt.Sprintf("%v: this installation holds app/compat v%d state and this build is app/compat v%d; compatibility is broken, so export the operating data with the older build and re-register it in a new cluster (see the migration guide)", ErrInstallation, e.Stored, e.Build)
+}
+
+func (e *CompatError) Is(target error) bool { return target == ErrInstallation }
 
 // CurrentListen is the listen address node.yaml must have.
 func (r Record) CurrentListen() string {
@@ -62,6 +90,9 @@ func (r Record) Validate() error {
 	key, err := identity.ParseKey(r.Genesis.Key)
 	if r.Schema != 1 || r.Root.Validate() != nil || r.Admin == ([32]byte{}) || err != nil || key != r.Root.TrustRoot || !r.Genesis.Voter || !lifecycle.ValidID(r.Genesis.ID) || config.ValidateCanonicalEndpoint(r.Genesis.Endpoint) != nil || config.ValidateCanonicalEndpoint(r.Endpoint) != nil || !ed25519.Verify(ed25519.PublicKey(r.Root.Self.Key[:]), signingBytes(r), r.Signature) {
 		return ErrInstallation
+	}
+	if r.Compat == 1 {
+		return ErrInstallation // v1 is stored as absent
 	}
 	if r.Listen != "" && (r.Listen == r.Endpoint || config.ValidateCanonicalEndpoint(r.Listen) != nil) {
 		return ErrInstallation
@@ -158,6 +189,9 @@ func readRecord(c config.Node) (Record, error) {
 	canonical, _ := json.Marshal(r)
 	if !bytes.Equal(raw, canonical) {
 		return Record{}, ErrInstallation
+	}
+	if r.CompatVersion() != buildinfo.AppCompat() {
+		return Record{}, &CompatError{Stored: r.CompatVersion(), Build: buildinfo.AppCompat()}
 	}
 	self, err := identity.Load(IdentityPath(c, r))
 	if err != nil {
@@ -301,7 +335,7 @@ func PrepareInit(c config.Node, admin [32]byte, operation string) (Record, error
 	if err != nil {
 		return Record{}, err
 	}
-	r := Record{Schema: 1, Root: prepared, Admin: admin, Endpoint: c.Node.Listen, Genesis: config.Peer{ID: c.Node.ID, Name: c.Node.Name, Key: self.Actor(), Endpoint: c.Node.Listen, Voter: true}}
+	r := Record{Schema: 1, Root: prepared, Admin: admin, Endpoint: c.Node.Listen, Genesis: config.Peer{ID: c.Node.ID, Name: c.Node.Name, Key: self.Actor(), Endpoint: c.Node.Listen, Voter: true}, Compat: newCompat()}
 	r.Signature = ed25519.Sign(self.Private, signingBytes(r))
 	if err = write(c.Node.StateDir, r); err != nil {
 		return Record{}, err
@@ -418,4 +452,13 @@ func SetListen(c config.Node) (string, error) {
 	defer clear(self.Private)
 	r.Signature = ed25519.Sign(self.Private, signingBytes(r))
 	return old, write(c.Node.StateDir, r)
+}
+
+// newCompat is the Compat a new installation stores: this build's version,
+// absent when it is v1.
+func newCompat() uint16 {
+	if v := buildinfo.AppCompat(); v != 1 {
+		return v
+	}
+	return 0
 }

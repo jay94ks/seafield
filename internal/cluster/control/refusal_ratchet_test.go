@@ -33,7 +33,7 @@ var conditionFailedAllowed = map[string]int{
 	"cd_approvers.go":                   2,
 	"cd_decision.go":                    3,
 	"acme_responder.go":                 1,
-	"certificates.go":                   1,
+	"port_permits.go":                   1,
 	"checker_lifecycle.go":              1,
 	"cluster_backup.go":                 2,
 	"cluster_firewall.go":               2,
@@ -121,6 +121,8 @@ var conditionFailedAllowed = map[string]int{
 	"volume_retained_delete.go":         2,
 	"volume_shares.go":                  1,
 	"volumes.go":                        2,
+	"virtual_apps.go":                   1,
+	"vpn_addresses.go":                  1,
 	"vps.go":                            1,
 }
 

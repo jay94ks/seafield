@@ -4,57 +4,58 @@ package control
 
 import (
 	"bytes"
-	"encoding/json"
+	"fmt"
 	"testing"
+
+	"github.com/jay94ks/seafield/internal/cluster/state"
 )
 
-// Reading the book row by row accepts exactly the books the whole-book
-// canonical check accepts, including books changed inside one row.
-func TestAppsBookByRowMatchesWholeCanonical(t *testing.T) {
+// A row changed in storage is accepted by the row memo exactly when the full
+// checks accept it, including rows changed inside one object.
+func TestAppsRowMemoMatchesFullChecksOnChangedRows(t *testing.T) {
 	f, _, _ := observedTaskFixture(t, "docker")
-	raw, _, err := readCheckpoint(f.s, AppsKey, f.p.Cluster, f.p.TrustRoot)
+	rd, revision, err := f.p.readAppsRoot(f.s)
+	if err != nil || len(rd.root.Keys) == 0 {
+		t.Fatal("fixture has no app rows", err)
+	}
+	key := rd.root.Keys[0]
+	row, err := f.p.readAppRow(f.s, key, revision)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var parts appCheckpointRows
-	if err := json.Unmarshal(raw, &parts); err != nil || len(parts.Apps) == 0 {
-		t.Fatal("fixture has no app rows", err)
-	}
-	row := parts.Apps[0]
-	at := bytes.Index(raw, row)
-	if at < 0 {
-		t.Fatal("row not found")
-	}
-	inRow := func(change func([]byte) []byte) []byte {
-		out := append([]byte{}, raw[:at]...)
-		out = append(out, change(bytes.Clone(row))...)
-		return append(out, raw[at+len(row):]...)
-	}
 	cases := map[string][]byte{
-		"same":          raw,
-		"space in row":  inRow(func(r []byte) []byte { return append([]byte{' '}, r...) }),
-		"unknown field": inRow(func(r []byte) []byte { return append([]byte(`{"Unknown":1,`), r[1:]...) }),
-		"duplicate":     inRow(func(r []byte) []byte { return append([]byte(`{"LastVersion":7,`), r[1:]...) }),
-		"null row":      inRow(func([]byte) []byte { return []byte("null") }),
-		"escaped":       inRow(func(r []byte) []byte { return bytes.Replace(r, []byte(`"Origin"`), []byte(`"Origin"`), 1) }),
-		"trailing":      append(bytes.Clone(raw), ' '),
-		"header space":  append([]byte{' '}, raw...),
+		"same":          row,
+		"space in row":  append([]byte{' '}, row...),
+		"unknown field": append([]byte(`{"Unknown":1,`), row[1:]...),
+		"duplicate":     append([]byte(`{"LastVersion":7,`), row[1:]...),
+		"null row":      []byte("null"),
+		"trailing":      append(bytes.Clone(row), ' '),
 	}
-	for name, book := range cases {
+	for name, changed := range cases {
 		forgetAppRowMemos()
-		var whole appCheckpoint
-		wholeOK := canonical(book, &whole) == nil
-		for range 2 { // the second read comes from the row memo
-			disk, _, ok := decodeAppsBookByRow(book)
-			if ok != wholeOK {
-				t.Fatalf("%s: by row %v, whole %v", name, ok, wholeOK)
+		writes, code := writeCheckpoint(f.s, appRowKey(key), f.p.Cluster, f.p.TrustRoot, revision, changed)
+		if code != state.Applied {
+			continue // not a storable row at all
+		}
+		writes[AppsKey] = []byte(f.s.Object(AppsKey).Value) // a module step writes its root
+		bad := permitDecodeWrites(t, f.s, AppsKey, writes)
+		badRoot, badRevision, err := f.p.readAppsRoot(bad)
+		if err != nil {
+			t.Fatal(name, err)
+		}
+		var results [2]error
+		var apps [2]Apps
+		for i, memo := range []bool{true, false} {
+			for range 2 { // the second read comes from the row memo
+				apps[i], results[i] = f.p.decodeAppsWith(bad, badRoot, badRevision, memo, nil)
 			}
-			if ok {
-				a, _ := json.Marshal(disk)
-				b, _ := json.Marshal(whole)
-				if !bytes.Equal(a, b) {
-					t.Fatalf("%s: different decode", name)
-				}
+		}
+		if fmt.Sprint(results[0]) != fmt.Sprint(results[1]) {
+			t.Fatalf("%s: by row %v, whole %v", name, results[0], results[1])
+		}
+		if results[0] == nil {
+			if why := sameApps(apps[0], apps[1]); why != "" {
+				t.Fatalf("%s: %s", name, why)
 			}
 		}
 	}
@@ -64,23 +65,24 @@ func TestAppsBookByRowMatchesWholeCanonical(t *testing.T) {
 // the same Apps; a full decode agrees.
 func TestAppsRowMemoAgreesWithFullDecode(t *testing.T) {
 	f, _, _ := observedTaskFixture(t, "docker")
-	raw, revision, err := readCheckpoint(f.s, AppsKey, f.p.Cluster, f.p.TrustRoot)
+	rd, revision, err := f.p.readAppsRoot(f.s)
 	if err != nil {
 		t.Fatal(err)
 	}
+	raw := rd.raw
 	forgetAppRowMemos()
-	first, err := f.p.decodeAppsWith(f.s, raw, revision, true)
+	first, err := f.p.decodeAppsWith(f.s, rd, revision, true, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(appRowsChecked.m) == 0 {
 		t.Fatal("no checked row kept")
 	}
-	second, err := f.p.decodeAppsWith(f.s, raw, revision, true)
+	second, err := f.p.decodeAppsWith(f.s, rd, revision, true, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	full, err := f.p.decodeAppsWith(f.s, raw, revision, false)
+	full, err := f.p.decodeAppsWith(f.s, rd, revision, false, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

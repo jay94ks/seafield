@@ -32,6 +32,21 @@ type grantDeps struct {
 	dials   atomic.Int64
 	last    atomic.Pointer[BackendSpec]
 	acquire atomic.Int64
+	// The datagram side (DialGrantPacket): connects to the udp echo, or
+	// refuses with refusePacket.
+	echo         string
+	packets      atomic.Int64
+	lastPacket   atomic.Pointer[BackendSpec]
+	refusePacket atomic.Pointer[string]
+}
+
+func (d *grantDeps) DialGrantPacket(ctx context.Context, b BackendSpec) (net.Conn, error) {
+	d.packets.Add(1)
+	d.lastPacket.Store(&b)
+	if code := d.refusePacket.Load(); code != nil {
+		return nil, &GrantError{Code: *code}
+	}
+	return (&net.Dialer{}).DialContext(ctx, "udp", d.echo)
 }
 
 func (d *grantDeps) Acquire(ctx context.Context, b BackendSpec, c string) error {

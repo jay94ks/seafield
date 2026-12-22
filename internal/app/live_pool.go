@@ -171,7 +171,7 @@ func liveOrder(p control.ResourceProjection, svc ingress.Service) []ingress.Orde
 		var list []ingress.Ordered
 		for _, b := range svc.Backends {
 			if b.Task == task {
-				list = append(list, ingress.Ordered{Task: task, Generation: b.Generation, Owner: p.Goals[task].Goal.Owner})
+				list = append(list, ingress.Ordered{Task: task, Generation: b.Generation, Owner: p.Goals[task].Goal.Owner, Action: actionOf(b)})
 			}
 		}
 		slices.SortStableFunc(list, func(a, b ingress.Ordered) int { return cmp.Compare(b.Generation, a.Generation) })
@@ -578,4 +578,13 @@ func (r *Runtime) deliverBackend(k liveSentKey, b ingress.BackendSpec, gone bool
 	// The answered channel: the gateway says what its pool did with the
 	// report, so a refusal comes back with its reason.
 	return r.syncBackend(ctx, session, report)
+}
+
+// actionOf is the action recorded for a backend's task generation, zero when
+// the claim has none.
+func actionOf(b ingress.BackendSpec) ingress.ActionRef {
+	if b.Action == nil {
+		return ingress.ActionRef{}
+	}
+	return *b.Action
 }

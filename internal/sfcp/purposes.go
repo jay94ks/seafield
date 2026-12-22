@@ -188,11 +188,16 @@ var purposes = map[Purpose]purposeSpec{
 		KindEventBatch:     report(),
 		KindAppRenewal:     report(),
 		KindHoldSync:       report(),
-	}, limit: 8, perPeer: 4},
+		KindReachReport:    report(),
+	}, limit: 8, perPeer: 4, kindNeeds: map[uint8][]buildinfo.Range{KindReachReport: {buildinfo.From(buildinfo.NetworkTransitV1)}}},
 	Packet: {name: "packet", shape: ShapeDatagram, kinds: map[uint8]kindSpec{
 		1: {fields: []int{32, 16, 16, -1}, budget: 65535 + 128, allow: byTunnel},
 		2: {fields: []int{32, 16, 16, -1}, budget: 65535 + 128, allow: byTunnel},
 	}},
+	Transit: {name: "transit", shape: ShapeDatagram, kinds: map[uint8]kindSpec{
+		TransitToRelay:   {fields: []int{32, -1}, budget: 65535 + 128, allow: byMember},
+		TransitFromRelay: {fields: []int{32, -1}, budget: 65535 + 128, allow: byMember},
+	}, needs: []buildinfo.Range{buildinfo.From(buildinfo.NetworkTransitV1)}},
 	PathControl: {name: "path-control", shape: ShapeUnary, kinds: map[uint8]kindSpec{
 		KindRequest:  envelope(4096, byPath),
 		KindResponse: envelope(4096, byPath),

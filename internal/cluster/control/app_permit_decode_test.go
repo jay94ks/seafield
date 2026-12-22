@@ -133,11 +133,11 @@ func TestPermitAppsDecodeVerifiesActualCheckpointAndPolicy(t *testing.T) {
 		t.Fatal("parts/digest bypassed")
 	}
 	// Same logical revision, different actual content with a valid outer digest.
-	var disk appCheckpoint
-	if err := json.Unmarshal(cached.raw, &disk); err != nil {
+	var disk appRoot
+	if err := json.Unmarshal(cached.rootRaw, &disk); err != nil {
 		t.Fatal(err)
 	}
-	disk.Schema = 2
+	disk.Schema = appRootSchema + 1
 	raw, _ := json.Marshal(disk)
 	writes, code := writeCheckpoint(f.s, AppsKey, f.p.Cluster, f.p.TrustRoot, cached.revision, raw)
 	if code != state.Applied {

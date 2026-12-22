@@ -62,6 +62,11 @@ func (s *Session) NativeRouteCurrent() (bool, error) {
 	if s.conn == nil || s.path == nil {
 		return false, ErrAdmission
 	}
+	if s.via != "" {
+		// A transit session has no route of its own: it lives and ends with
+		// the outer sessions that carry it.
+		return true, nil
+	}
 	current, err := readNativeRoute(s.RemoteAddr())
 	if err != nil {
 		return false, err

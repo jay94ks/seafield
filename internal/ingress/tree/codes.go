@@ -32,6 +32,8 @@ const (
 	CodePortSecurity     Code = "INGRESS_PORT_SECURITY_MISMATCH"
 	CodePortProtocol     Code = "INGRESS_PORT_PROTOCOL_MISMATCH"
 	CodePortNotListened  Code = "INGRESS_PORT_NOT_LISTENED"
+	CodePortNotPermitted Code = "INGRESS_PORT_NOT_PERMITTED"
+	CodeVPNNotPermitted  Code = "INGRESS_VPN_NOT_PERMITTED"
 	CodeDomainUnknown    Code = "INGRESS_DOMAIN_UNKNOWN"
 	CodeNotOwner         Code = "INGRESS_NOT_OWNER"
 	CodePatternChild     Code = "INGRESS_PATTERN_HAS_CHILD"

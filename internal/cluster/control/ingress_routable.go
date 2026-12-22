@@ -12,6 +12,8 @@ import (
 	"github.com/jay94ks/seafield/internal/buildinfo"
 	"github.com/jay94ks/seafield/internal/credentials"
 	"github.com/jay94ks/seafield/internal/ingress/tree"
+	// The L4 kinds register themselves here: the FSM runs their Compile.
+	_ "github.com/jay94ks/seafield/internal/ingress/l4route"
 	"github.com/jay94ks/seafield/internal/nodestorage"
 )
 

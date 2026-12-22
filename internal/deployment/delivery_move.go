@@ -98,7 +98,7 @@ func (d Delivery) StartMovedGroup(expected uint64, c access.Catalog, ctx Plannin
 	if err != nil {
 		return d, err
 	}
-	n.d.Inventory, n.d.Running = updated.d, &deliverySelection{Candidate: candidate, Operation: id, Submitter: submitter, Epoch: epoch}
+	n.d.Inventory, n.d.Running = updated.d, &deliverySelection{Candidate: candidate, Operation: id, Submitter: submitter, Epoch: epoch, Action: actionOf(ctx)}
 	n.d.Paused, n.d.Approval = false, nil
 	n.floors(c, ctx)
 	if n.validate() != nil {

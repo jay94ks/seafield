@@ -1,6 +1,6 @@
 # 클러스터 백업
 
-`sfcli cluster backup create`는 클러스터 상태(FSM snapshot)와 클러스터 마스터 키를 클러스터 밖으로 꺼내, 관리자가 가진 백업 키로 암호화한 파일 하나에 담는다. 모든 voter를 잃었을 때 되살리는 데 쓴다. 노드 로컬 기록, 노드 신원 키, 볼륨 데이터, registry blob, sfc-web 데이터는 넣지 않는다.
+`sfcli cluster backup create`는 클러스터 상태(FSM snapshot)와 클러스터 마스터 키를 클러스터 밖으로 꺼내, 관리자가 가진 백업 키로 암호화한 파일 하나에 담는다. 모든 voter를 잃었을 때 되살리는 데 쓴다. 노드 로컬 기록, 노드 신원 키, 볼륨 데이터, registry blob, sfc-web 데이터는 넣지 않는다. 인증서 본문(체인과 봉인된 키)은 Raft가 아니라 live 데이터이므로 만든 voter가 가진 것을 **봉인된 채로** snapshot 뒤 구간에 싣는다(만들면서 키를 풀지 않는다).
 
 ## 순서
 
@@ -29,7 +29,7 @@
 `ClusterBackupReply{Schema, Operation, Code, Manifest?, Signature?, Master?}`의 흐름은 다음과 같다.
 
 - 처음 kind2는 `Code:"ready"`다. 서명된 `Manifest`, `Signature`, `Master:{Ephemeral, Box}`를 담는다.
-- 그 뒤 kind4 chunk가 offset 순서로 `Manifest.SnapshotSize` 바이트만큼 온다.
+- 그 뒤 kind4 chunk가 offset 순서로 `Manifest.SnapshotSize + Manifest.CertificatesSize` 바이트만큼 온다(snapshot, 이어서 인증서 구간). 두 구간의 SHA-256은 manifest가 따로 적는다.
 - 마지막 kind2는 `Code:"ok"`다.
 - 거부는 `ready` 없이 kind2 하나로 끝난다. 코드는 `denied`(기록 없음, 기한 지남, 권한 없음), `unavailable`(마스터 키나 snapshot을 못 만듦, 리더 모름), `target-changed`(relay 받은 쪽이 voter가 아님)다.
 - voter는 chunk를 보내기 전마다 기록, 권한, 자기 voter 자격을 다시 확인한다.
@@ -56,6 +56,8 @@ Manifest {
   Schema: 1, Cluster: [32], Version, Operation, User, CreatedAt,
   RaftIndex, Term, Index,            // snapshot 위치(Raft 위치·term·명령 순번)
   SnapshotSize, SnapshotDigest,      // MDS1 전체의 크기와 SHA-256
+  CertificatesSize, CertificatesDigest, // snapshot 뒤 인증서 구간의 크기와 SHA-256(없으면 0)
+  CertificatesMissing,               // 본문을 갖지 못해 빠진 레코드 수
   StateDigest,                       // MDS1 header의 상태 digest
   Members: [{ID, Key, Voter}], Voter, VoterKey,
   MasterCheck,                       // SHA-256("sfc-cluster-backup-master-1\0" || cluster || master)
@@ -91,7 +93,7 @@ chunk* = len:u32 | AES-256-GCM(chunk plaintext)
 ### 평문
 
 ```
-"MDBP" | manifestLength:u32 | manifest JSON | signature[64] | master[32] | MDS1 snapshot(SnapshotSize)
+"MDBP" | manifestLength:u32 | manifest JSON | signature[64] | master[32] | MDS1 snapshot(SnapshotSize) | 인증서 구간(CertificatesSize)
 ```
 
 ## 확인 (`verify`)

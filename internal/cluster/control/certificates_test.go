@@ -11,14 +11,14 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"math/big"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
-	"github.com/jay94ks/seafield/internal/access"
-	"github.com/jay94ks/seafield/internal/buildinfo"
 	"github.com/jay94ks/seafield/internal/certstore"
 	"github.com/jay94ks/seafield/internal/cluster/state"
 	"github.com/jay94ks/seafield/internal/ingress/tree"
@@ -47,96 +47,14 @@ func controlCertificate(t *testing.T, f *nodeStorageFixture, serial int64, reque
 	}
 	return v
 }
-func TestCertificateManagementIsSystemAdminOnlyAndLinksFollowDomains(t *testing.T) {
+
+// A voter reports expired records; only a voter that is an enabled issuer may,
+// only for the current book revision, and only the listed records go.
+func TestCertificateExpiryReportDestroysTheListedRecords(t *testing.T) {
 	f := newNodeStorageFixture(t)
-	v := controlCertificate(t, f, 1, fmt.Sprintf("user-%d", f.next+1))
-	f.apply("manager", "put-certificate", 0, CertificatePut{v}, state.Forbidden)
-	v = controlCertificate(t, f, 1, fmt.Sprintf("user-%d", f.next+1))
-	f.apply("admin", "put-certificate", 1, CertificatePut{v}, state.Invalid)
-	v = controlCertificate(t, f, 1, fmt.Sprintf("user-%d", f.next+1))
-	f.apply("admin", "put-certificate", 0, CertificatePut{v}, state.Applied)
-	old, err := f.p.Certificates(f.s)
-	rows := old.Public(3)
-	if err != nil || len(rows) != 1 || rows[0].Metadata.ID != v.Metadata.ID || rows[0].State != certstore.StateUnlinked {
-		t.Fatal("public certificate missing", err)
-	}
-	public, _ := json.Marshal(rows)
-	if bytes.Contains(public, []byte("SealedKey")) || bytes.Contains(public, []byte("Signature")) || bytes.Contains(public, []byte("Chain")) {
-		t.Fatal("read page exposed replication-only material")
-	}
-	if _, err = f.p.CertificatePage(f.s, f.sessions["manager"], 3, CertificateQuery{}, nil); err == nil {
-		t.Fatal("tenant manager read cluster certificates")
-	}
-	again := v
-	again.Request = fmt.Sprintf("user-%d", f.next+1)
-	again.Signature = ed25519.Sign(f.node, certstore.CertificateBytes(again))
-	f.apply("admin", "put-certificate", 0, CertificatePut{again}, state.NotMet)
-	treeDomain(t, f, "shop.example", "")
-	newer := controlCertificate(t, f, 2, fmt.Sprintf("user-%d", f.next+1))
-	f.apply("admin", "put-certificate", 0, CertificatePut{newer}, state.Applied)
-	c, _ := f.p.Certificates(f.s)
-	if got := c.LookupHost("shop.example", 3); len(got) != 1 || got[0].Metadata.ID != newer.Metadata.ID {
-		t.Fatal("later NotAfter did not take the link")
-	}
-	f.apply("admin", "delete-certificate", 0, CertificateSelection{ID: newer.Metadata.ID}, state.ConditionFailed)
-	f.apply("admin", "disable-certificate", 0, CertificateSelection{ID: newer.Metadata.ID}, state.Applied)
-	f.apply("admin", "delete-certificate", 0, CertificateSelection{ID: newer.Metadata.ID}, state.Applied)
-	f.apply("admin", "delete-certificate", 0, CertificateSelection{ID: v.Metadata.ID}, state.ConditionFailed)
-	// Unlink deletes a linked certificate; only delete-certificate takes
-	// it, and it names no feature (0.1.0 baseline).
-	unlink := CertificateSelection{ID: v.Metadata.ID, Unlink: true}
-	if used, err := f.p.CommandFeatures(UserOperation{Change: Change{Action: "delete-certificate", Payload: mustJSON(t, unlink)}}, state.State{}, buildinfo.Own); err != nil || !used.Empty() {
-		t.Fatal("unlink features", used, err)
-	}
-	f.apply("admin", "disable-certificate", 0, unlink, state.Invalid)
-	f.apply("admin", "delete-certificate", 0, unlink, state.Applied)
-	if c, _ = f.p.Certificates(f.s); len(c.LookupHost("shop.example", 3)) != 0 || len(c.Certificates) != 0 {
-		t.Fatal("unlinked delete left the certificate or its link")
-	}
-	v = controlCertificate(t, f, 1, fmt.Sprintf("user-%d", f.next+1))
-	f.apply("admin", "put-certificate", 0, CertificatePut{v}, state.Applied)
-	// A key's ceiling is fixed when it is added: sign in with a put-only key.
-	u, _ := f.users.User("admin")
-	putOnly := [32]byte(ed25519.NewKeyFromSeed(bytes.Repeat([]byte{202}, ed25519.SeedSize)).Public().(ed25519.PublicKey))
-	users, err := f.users.AddCredential("admin", f.p.Cluster, u.Revision, access.CredentialAddition{User: "admin", Credential: access.CredentialKey{ID: "put-only", Method: access.PrivateKey, PublicKey: putOnly}, Operations: []string{"put-certificate"}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	f.users = users
-	writes, code := f.p.checkpoint(f.s, users)
-	if code != state.Applied {
-		t.Fatal(code)
-	}
-	f.checkpoint(CatalogKey, writes)
-	u, _ = users.User("admin")
-	session := f.sessions["admin"]
-	session.AccountRevision, session.Credential, session.Key = u.Revision, "put-only", putOnly
-	session.Signature = ed25519.Sign(f.node, access.SessionBytes(session))
-	f.sessions["admin"] = session
-	if f.p.CertificateAllowed(f.s, session, 3, "put-certificate") != nil || f.p.CertificateAllowed(f.s, session, 3, "disable-certificate") == nil {
-		t.Fatal("put-only system credential ceiling widened")
-	}
-	if _, err = f.p.CertificatePage(f.s, session, 3, CertificateQuery{}, nil); err == nil {
-		t.Fatal("put-only credential acquired read privilege")
-	}
-	encoded, err := state.Encode(f.s)
-	if err != nil {
-		t.Fatal(err)
-	}
-	restored, err := state.Decode(encoded)
-	if err != nil {
-		t.Fatal(err)
-	}
-	store, err := f.p.Certificates(restored)
-	if err != nil || len(store.Certificates) != 1 || store.Certificates[0].Certificate.Metadata.ID != v.Metadata.ID {
-		t.Fatal("snapshot lost certificates", err)
-	}
-}
-func TestCertificateExpiryRequiresCurrentControlAndPurgesPayloadFromCurrentSnapshot(t *testing.T) {
-	f := newNodeStorageFixture(t)
-	v := controlCertificate(t, f, 1, fmt.Sprintf("user-%d", f.next+1))
-	f.apply("admin", "put-certificate", 0, CertificatePut{v}, state.Applied)
-	report := CertificateExpiryReport{Schema: 1, Cluster: f.p.Cluster, Reporter: f.p.TrustRoot, RootRevision: f.s.Object(CertificatesKey).Revision, Epoch: f.s.ModuleEpoch(), At: 101}
+	f.apply("admin", "create-cert-record", 0, CertRecordPut{nextRecord(f, 5, "admin", "a.example")}, state.Applied)
+	f.apply("admin", "create-cert-record", 0, CertRecordPut{nextRecord(f, 6, "admin", "b.example")}, state.Applied)
+	report := CertificateExpiryReport{Schema: 1, Cluster: f.p.Cluster, Reporter: f.p.TrustRoot, RootRevision: f.s.Object(CertRecordsKey).Revision, Epoch: f.s.ModuleEpoch(), At: 101, IDs: []certstore.CertID{5, 77}}
 	report.Signature = ed25519.Sign(f.node, CertificateExpiryBytes(report))
 	cmd, err := report.Command()
 	if err != nil {
@@ -149,23 +67,43 @@ func TestCertificateExpiryRequiresCurrentControlAndPurgesPayloadFromCurrentSnaps
 	if err != nil || result.Code != state.Applied {
 		t.Fatal("expiry did not commit", result.Code, err)
 	}
-	store, err := f.p.Certificates(next)
-	if err != nil {
-		t.Fatal(err)
+	book, err := f.p.CertRecords(next)
+	if err != nil || len(book.Records) != 1 || book.Records[0].ID != 6 {
+		t.Fatalf("book %+v %v", book, err)
 	}
-	if _, ok := store.Entry(v.Metadata.ID); ok {
-		t.Fatal("expired certificate kept")
+	// A stale book revision, an empty list, and a user key are refused.
+	stale := report
+	stale.Signature = ed25519.Sign(f.node, CertificateExpiryBytes(stale))
+	if c, _ := stale.Command(); f.p.AdmitModule(next, c) {
+		t.Fatal("a report for an old book revision was admitted")
 	}
-	encoded, _ := json.Marshal(store)
-	if bytes.Contains(encoded, v.Chain) || bytes.Contains(encoded, v.SealedKey) {
-		t.Fatal("expired certificate payload retained")
+	// The refusal says which condition failed and the numbers, never a bare class.
+	why := f.p.ExplainCertificateExpiry(next, stale)
+	var refusal ExpiryRefusal
+	if !errors.Is(why, ErrCatalog) || !errors.As(why, &refusal) || !strings.Contains(refusal.Reason, "records revision") || !strings.Contains(refusal.Reason, "reported") {
+		t.Fatalf("stale reason %v", why)
 	}
-	report.Reporter = [32]byte(f.manager.Public().(ed25519.PublicKey))
-	report.RootRevision = next.Object(CertificatesKey).Revision
-	report.Signature = ed25519.Sign(f.manager, CertificateExpiryBytes(report))
-	cmd, _ = report.Command()
-	if f.p.AdmitModule(next, cmd) {
+	empty := report
+	empty.RootRevision, empty.IDs = next.Object(CertRecordsKey).Revision, nil
+	empty.Signature = ed25519.Sign(f.node, CertificateExpiryBytes(empty))
+	if c, _ := empty.Command(); f.p.AdmitModule(next, c) {
+		t.Fatal("a report that lists nothing was admitted")
+	}
+	if why := f.p.ExplainCertificateExpiry(next, empty); !strings.Contains(fmt.Sprint(why), "lists 0 certificates") {
+		t.Fatalf("empty reason %v", why)
+	}
+	user := report
+	user.Reporter = [32]byte(f.manager.Public().(ed25519.PublicKey))
+	user.RootRevision = next.Object(CertRecordsKey).Revision
+	user.Signature = ed25519.Sign(f.manager, CertificateExpiryBytes(user))
+	if c, _ := user.Command(); f.p.AdmitModule(next, c) {
 		t.Fatal("user key became system expiry reporter")
+	}
+	if why := f.p.ExplainCertificateExpiry(next, user); !strings.Contains(fmt.Sprint(why), "not an enabled issuer") {
+		t.Fatalf("user reason %v", why)
+	}
+	if why := f.p.ExplainCertificateExpiry(f.s, report); why != nil {
+		t.Fatalf("a good report explained as refused: %v", why)
 	}
 }
 
@@ -191,17 +129,17 @@ func TestCertificateDomainsAreTreeDomainPoints(t *testing.T) {
 	f.apply("admin", "add-domain", 0, json.RawMessage(`{"Name":"shop.example"}`), state.Forbidden)
 	treeDomain(t, f, "shop.example", "")
 	treeDomain(t, f, "team.example", "tenant")
-	c, err := f.p.Certificates(f.s)
-	if err != nil || !slices.Equal(c.Domains(), []string{"shop.example", "team.example"}) || c.Revision != 0 {
-		t.Fatal("domains", c.Domains(), c.Revision, err)
+	domains, err := f.p.TreeDomains(f.s)
+	if err != nil || !slices.Equal(domains, []string{"shop.example", "team.example"}) {
+		t.Fatal("domains", domains, err)
 	}
 	if got, _, err := f.p.TenantDomains(f.s, "tenant"); err != nil || !slices.Equal(got, []string{"team.example"}) {
 		t.Fatal("tenant domains", got, err)
 	}
 	book, _ := f.p.IngressTree(f.s)
 	f.apply("admin", IngressTreeChangeAction, book.Roots[IngressClusterScope], IngressTreeChange{Scope: IngressClusterScope, Ops: []tree.Op{ingressOp(t, tree.OpDomainRemove, "shop.example", nil)}}, state.Applied)
-	if c, err := f.p.Certificates(f.s); err != nil || !slices.Equal(c.Domains(), []string{"team.example"}) {
-		t.Fatal("domain not removed", c.Domains(), err)
+	if domains, err := f.p.TreeDomains(f.s); err != nil || !slices.Equal(domains, []string{"team.example"}) {
+		t.Fatal("domain not removed", domains, err)
 	}
 }
 

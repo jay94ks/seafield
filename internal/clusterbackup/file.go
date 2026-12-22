@@ -282,7 +282,8 @@ type Contents struct {
 const plainMagic = "MDBP"
 
 // Write encrypts one backup to w: the signed manifest, the master key and
-// the MDS1 snapshot read from snapshot (exactly Manifest.SnapshotSize bytes).
+// the MDS1 snapshot read from snapshot, followed by the sealed certificate
+// bodies (exactly Manifest.SnapshotSize + Manifest.CertificatesSize bytes).
 func Write(w io.Writer, key Key, c Contents, snapshot io.Reader) error {
 	raw, err := c.Manifest.encode()
 	if err != nil || len(c.Signature) != 64 || len(c.Master) != 32 {
@@ -318,14 +319,15 @@ func Write(w io.Writer, key Key, c Contents, snapshot io.Reader) error {
 	if err != nil {
 		return err
 	}
-	if uint64(n) != c.Manifest.SnapshotSize {
+	if uint64(n) != c.Manifest.SnapshotSize+c.Manifest.CertificatesSize {
 		return ErrBackup
 	}
 	return e.Close()
 }
 
 // Open decrypts a backup's head. The returned reader yields the MDS1
-// snapshot and returns io.EOF only after the authenticated end of the file.
+// snapshot, then the certificate section (Manifest.CertificatesSize bytes),
+// and returns io.EOF only after the authenticated end of the file.
 // Open checks the manifest's shape, not its signature: Verify does that.
 func Open(r io.Reader, key Key) (Contents, io.Reader, error) {
 	br := bufio.NewReader(r)
@@ -363,7 +365,7 @@ func Open(r io.Reader, key Key) (Contents, io.Reader, error) {
 		clear(master)
 		return Contents{}, nil, err
 	}
-	return Contents{Manifest: m, Signature: sig, Master: master}, &exact{r: d, left: m.SnapshotSize}, nil
+	return Contents{Manifest: m, Signature: sig, Master: master}, &exact{r: d, left: m.SnapshotSize + m.CertificatesSize}, nil
 }
 
 // exact yields exactly left bytes, then requires the stream's end.

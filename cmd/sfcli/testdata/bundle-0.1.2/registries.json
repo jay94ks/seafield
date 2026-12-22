@@ -1,0 +1,78 @@
+[
+ {
+  "kind": "registries",
+  "oldId": "hosted/shop/r1",
+  "oldRevision": 2,
+  "data": {
+   "Type": "hosted",
+   "Spec": {
+    "Schema": 0,
+    "Tenant": "shop",
+    "ID": "r1",
+    "Node": "jay1",
+    "Address": "10.0.0.1:5000",
+    "Authority": "reg.example.com",
+    "Volume": {
+     "Cluster": [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+     ],
+     "Tenant": "shop",
+     "App": "",
+     "ID": "blobs",
+     "Generation": 0,
+     "Registry": "r1"
+    },
+    "Enabled": true,
+    "Metadata": {
+     "ManifestBytes": 0,
+     "Records": 0,
+     "TotalBytes": 0
+    },
+    "Blobs": {
+     "BlobBytes": 0,
+     "TotalBytes": 0,
+     "Records": 0
+    },
+    "Budget": {
+     "CPU": 0,
+     "Memory": 0
+    },
+    "MaxRequests": 0,
+    "MaxHeaderBytes": 0,
+    "RequestTimeoutMS": 0,
+    "TokenSeconds": 0
+   }
+  }
+ }
+]

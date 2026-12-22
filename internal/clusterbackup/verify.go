@@ -24,18 +24,53 @@ func Verify(r io.Reader, key Key) (Manifest, error) {
 		return Manifest{}, ErrBackup
 	}
 	h := sha256.New()
-	point, _, err := cluster.ReadSnapshot(m.Cluster, io.TeeReader(snapshot, h))
+	snap := io.LimitReader(snapshot, int64(m.SnapshotSize))
+	point, _, err := cluster.ReadSnapshot(m.Cluster, io.TeeReader(snap, h))
 	if err != nil {
 		return Manifest{}, ErrBackup
 	}
-	// Drain to the authenticated end: trailing bytes or a cut file fail here.
-	if _, err := io.Copy(h, snapshot); err != nil {
+	if _, err := io.Copy(h, snap); err != nil {
 		return Manifest{}, ErrBackup
 	}
-	var digest [32]byte
+	// The certificate section follows; draining it reaches the authenticated
+	// end, so trailing bytes or a cut file fail here.
+	ch := sha256.New()
+	n, err := io.Copy(ch, snapshot)
+	if err != nil || uint64(n) != m.CertificatesSize {
+		return Manifest{}, ErrBackup
+	}
+	var digest, certs [32]byte
 	copy(digest[:], h.Sum(nil))
-	if digest != m.SnapshotDigest || point.RaftIndex != m.RaftIndex || point.Term != m.Term || point.Index != m.Index || point.StateDigest != m.StateDigest {
+	if m.CertificatesSize != 0 {
+		copy(certs[:], ch.Sum(nil))
+	}
+	if certs != m.CertificatesDigest || digest != m.SnapshotDigest || point.RaftIndex != m.RaftIndex || point.Term != m.Term || point.Index != m.Index || point.StateDigest != m.StateDigest {
 		return Manifest{}, ErrBackup
 	}
 	return m, nil
+}
+
+// Sections reads the snapshot and the certificate section of an opened
+// backup whole and checks the sizes and digests the manifest states. The
+// certificate section is empty when the backup carries none.
+func Sections(m Manifest, body io.Reader) (snapshot, certificates []byte, err error) {
+	if m.SnapshotSize == 0 || m.SnapshotSize > 1<<40 || m.CertificatesSize > MaxCertificatesSize {
+		return nil, nil, ErrBackup
+	}
+	snapshot = make([]byte, m.SnapshotSize)
+	if _, err = io.ReadFull(body, snapshot); err != nil {
+		return nil, nil, ErrBackup
+	}
+	certificates = make([]byte, m.CertificatesSize)
+	if _, err = io.ReadFull(body, certificates); err != nil {
+		return nil, nil, ErrBackup
+	}
+	// The authenticated end: nothing may follow.
+	if n, err := io.Copy(io.Discard, body); err != nil || n != 0 {
+		return nil, nil, ErrBackup
+	}
+	if sha256.Sum256(snapshot) != m.SnapshotDigest || (m.CertificatesSize != 0 && sha256.Sum256(certificates) != m.CertificatesDigest) {
+		return nil, nil, ErrBackup
+	}
+	return snapshot, certificates, nil
 }

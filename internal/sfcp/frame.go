@@ -57,13 +57,14 @@ const (
 	VolumeFS Purpose = 24
 )
 
-// Numbers reserved for transit sessions (devel/design/sfcp-transit.md,
-// 0.1.1). No build before then defines them, so a frame using them is an
-// ordinary unknown-purpose/kind refusal; nothing else may take them.
-const (
-	reservedTransitPurpose Purpose = 25
-	reservedTransitLoad    uint8   = KindOwn + 5 // Observation: transit load report
-)
+// Transit carries the QUIC packets of a session between two members through
+// a third (transit.go, devel/design/sfcp-transit.md). It is a DATAGRAM
+// purpose like Packet: never a stream.
+const Transit Purpose = 25
+
+// reservedTransitLoad is reserved for transit load reports (a later step);
+// nothing else may take it.
+const reservedTransitLoad uint8 = KindOwn + 5 // Observation: transit load report
 
 // codec checks frames against the purpose table.
 var codec = wire.Rules(func(p Purpose, kind uint8) (wire.Rule, bool) {
@@ -71,7 +72,7 @@ var codec = wire.Rules(func(p Purpose, kind uint8) (wire.Rule, bool) {
 	if !ok {
 		return wire.Rule{}, false
 	}
-	return wire.Rule{Fields: k.fields, Budget: k.budget, NoRequest: p == Packet}, true
+	return wire.Rule{Fields: k.fields, Budget: k.budget, NoRequest: isDatagram(p)}, true
 })
 
 func Encode(f Frame) ([]byte, error)                  { return codec.Encode(f) }

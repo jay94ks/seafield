@@ -168,6 +168,10 @@ func (t *Transport) receivePackets(s *Session) {
 		if err != nil {
 			return
 		}
+		if len(b) > 7 && Purpose(b[6]) == Transit {
+			t.transitDatagram(s, b)
+			continue
+		}
 		f, err := decodePacket(b, s.peer.Key)
 		if err != nil {
 			t.dropPacket(0)

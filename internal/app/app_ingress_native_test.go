@@ -167,15 +167,11 @@ func verifyManagedIngressServing(t *testing.T, ctx context.Context, r *Runtime, 
 	if len(trustedRoots) == 1 {
 		root = trustedRoots[0]
 	} else {
-		catalog, e := p.Certificates(read().State)
-		if e != nil {
-			t.Fatal(e)
+		plan, e := r.certificatePlan(read(), "app.test", time.Now().Unix())
+		if e != nil || len(plan.Picks) == 0 {
+			t.Fatal("no store certificate for app.test", e)
 		}
-		served := catalog.LookupHost("app.test", time.Now().Unix())
-		if len(served) == 0 {
-			t.Fatal("no store certificate for app.test")
-		}
-		root = served[0].Chain
+		root = plan.Picks[0].Body.Certificate.Chain
 	}
 	tlsCfg.RootCAs = x509.NewCertPool()
 	if !tlsCfg.RootCAs.AppendCertsFromPEM(root) {

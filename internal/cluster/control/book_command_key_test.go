@@ -8,7 +8,7 @@ import (
 )
 
 // s3Books are the books whose Actions S3 moved out of the switch.
-var s3Books = []string{CertificatesKey, CertRecordsKey, ACMEResponderKey, IngressManagementKey, ImageBuildKey, RegistryMaintenanceKey, ExternalRegistriesKey, AppsKey, RegistriesKey, LifecycleKey, NodeStorageKey, VaultKey, VolumesKey, MembersKey, ResourcesKey, CatalogKey}
+var s3Books = []string{CertRecordsKey, ACMEResponderKey, PortPermitsKey, IngressManagementKey, ImageBuildKey, RegistryMaintenanceKey, ExternalRegistriesKey, AppsKey, RegistriesKey, LifecycleKey, NodeStorageKey, VaultKey, VolumesKey, MembersKey, ResourcesKey, CatalogKey}
 
 // legacyCommandKey is CommandKey as it was before S3 moved its action lists
 // into each Book's Actions, kept verbatim so the move is checked against it.
@@ -18,12 +18,12 @@ func legacyCommandKey(action string) string {
 		return b.Key
 	}
 	switch action {
-	case "put-certificate", "delete-certificate", "disable-certificate", "add-domain", "assign-domain", "remove-domain", "approve-ingress-host", "deny-ingress-host", "revoke-ingress-host":
-		return CertificatesKey
 	case "create-cert-record", "disable-cert-record", "destroy-cert-record":
 		return CertRecordsKey
 	case "set-acme-responder":
 		return ACMEResponderKey
+	case GrantPortPermitAction, RevokePortPermitAction:
+		return PortPermitsKey
 	case "set-node-gateways", "set-ingress-balance", "drain-ingress", "undrain-ingress", "ingress-block", "ingress-unblock", "ingress-block-extend", "put-cluster-app-route", "remove-cluster-app-route":
 		return IngressManagementKey
 	case ImageBuildCachePruneAction:
@@ -56,7 +56,7 @@ func legacyCommandKey(action string) string {
 		return StorageKey
 	case "rotate-node-identity", "set-node-endpoint", "drain-node", "cordon-node", AdoptNodeAction, "uncordon-node", "invite-node", "cancel-node-invite", "abort-node-join", "promote-node", "demote-node", "isolate-node", "restore-node", "remove-node", "force-remove-node", "resume-node-operation", "rotate-node-operations":
 		return MembersKey
-	case "set-node-quota", "reserve-task", "drain-reservation", "release-reservation", "create-tun-network", "join-tun-network", "leave-tun-network", "set-network-toggle", "set-network-packet-queue", "configure-network-dns", "plan-network-change", "cancel-network-change", "fence-network-change", "commit-network-change", "reconfigure-tun-network", "propose-route", "approve-route", "withdraw-route", "create-virtual-bridge", "approve-virtual-bridge", "close-virtual-bridge", "drain-network":
+	case "set-node-quota", "reserve-task", "drain-reservation", "release-reservation", "create-tun-network", AdoptNetworkAction, "join-tun-network", "leave-tun-network", "set-network-toggle", "set-network-packet-queue", "configure-network-dns", "plan-network-change", "cancel-network-change", "fence-network-change", "commit-network-change", "reconfigure-tun-network", "propose-route", "approve-route", "withdraw-route", "create-virtual-bridge", "approve-virtual-bridge", "close-virtual-bridge", "drain-network":
 		return ResourcesKey
 	default:
 		return CatalogKey

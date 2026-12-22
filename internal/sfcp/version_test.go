@@ -101,3 +101,72 @@ func TestHandshakeRefusesAnotherMajor(t *testing.T) {
 		t.Fatal("no version announced", err)
 	}
 }
+
+// A peer of another app/compat version is refused on both ends, whichever
+// side is older, and a peer of the same version connects. A 0.1.x build
+// announces no app/compat feature, which reads as v1.
+func TestHandshakeRefusesAnotherCompat(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	a, err := identity.Create(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := identity.Create(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var old []buildinfo.Feature
+	for _, f := range buildinfo.Own.List() {
+		if f.Group != buildinfo.GroupApp || f.Set != buildinfo.SetAppCompat {
+			old = append(old, f)
+		}
+	}
+	v1, ok := buildinfo.NewFeatures(old...)
+	if !ok || v1.AppCompat() != 1 || buildinfo.Own.AppCompat() != buildinfo.AppCompat() {
+		t.Fatal("a set without app/compat is v1", ok, v1.AppCompat())
+	}
+	peers := map[Identity]Peer{Identity(a.Public): {ID: "sender", Policy: Policy{Key: Identity(a.Public), Member: true, Report: true}}, Identity(b.Public): {ID: "receiver", Policy: Policy{Key: Identity(b.Public), Member: true, Respond: true}}}
+	var mu sync.RWMutex
+	lookup := func(key Identity) (Peer, bool) { mu.RLock(); defer mu.RUnlock(); p, ok := peers[key]; return p, ok }
+	try := func(receiverOwn, senderOwn buildinfo.Features) (*Transport, *Session, error) {
+		receiver, err := NewTransport(b, [32]byte{1}, lookup)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { receiver.Close() })
+		receiver.own = receiverOwn
+		if err = receiver.Listen("127.0.0.1:0"); err != nil {
+			t.Fatal(err)
+		}
+		mu.Lock()
+		target := peers[Identity(b.Public)]
+		target.Endpoint = receiver.Addr().String()
+		peers[target.Key] = target
+		mu.Unlock()
+		sender, err := NewTransport(a, [32]byte{1}, lookup)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { sender.Close() })
+		sender.own = senderOwn
+		s, err := sender.Dial(ctx, target)
+		return receiver, s, err
+	}
+
+	for name, sets := range map[string][2]buildinfo.Features{"0.2 receiver, 0.1 sender": {buildinfo.Own, v1}, "0.1 receiver, 0.2 sender": {v1, buildinfo.Own}} {
+		receiver, _, err := try(sets[0], sets[1])
+		if !errors.Is(err, ErrCompat) {
+			t.Fatal(name, "connected", err)
+		}
+		if _, live := receiver.PeerFeatures(Identity(a.Public)); live {
+			t.Fatal(name, "receiver kept a session to another compat version")
+		}
+	}
+	if _, s, err := try(buildinfo.Own, buildinfo.Own); err != nil || s == nil {
+		t.Fatal("same version", err)
+	}
+	if _, s, err := try(v1, v1); err != nil || s == nil {
+		t.Fatal("both v1", err)
+	}
+}

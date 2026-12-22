@@ -162,6 +162,9 @@ func (p Policy) acceptCDSync(s state.State, entry appEntry, choice AppDeliveryCh
 	if err != nil {
 		return entry, err
 	}
+	if manual != nil {
+		ctx.Action = OpID(manual.Session.User, manual.RequestID)
+	}
 	if member != nil && d.Policy().Sync.Mode != "automatic" && !acceptedCDApproval(c, entry) {
 		return entry, access.ErrDenied
 	}
@@ -458,6 +461,6 @@ func (p Policy) reduceUserCD(s state.State, a Apps, op UserOperation) (map[strin
 	if err != nil {
 		return appRefusal("the delivery refused the sync", err)
 	}
-	a.setEntry(key, entry)
+	a.setIntent(key, entry, op)
 	return p.appsCheckpoint(s, a, uint64(op.At))
 }

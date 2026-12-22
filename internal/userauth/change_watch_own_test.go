@@ -23,3 +23,13 @@ func TestChangeWatchOwnAccountIsOwnOnly(t *testing.T) {
 		t.Fatal("another account's row was shown")
 	}
 }
+
+// A port permit is a cluster manager's to see: a login with no right on the
+// cluster hears nothing of it.
+func TestChangeWatchPortPermitNeedsManageCluster(t *testing.T) {
+	ref := control.WatchRef{WatchKey: control.WatchKey{Kind: "port-permit", Tenant: "t", Name: "node-a/8000-8100"}}
+	var cluster [32]byte
+	if changeWatchAllowed(access.Catalog{}, access.Session{User: "alice"}, cluster, access.Issuer{}, 0, ref) {
+		t.Fatal("a login without ManageCluster was told of a port permit")
+	}
+}

@@ -13,7 +13,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jay94ks/seafield/internal/access"
 	"github.com/jay94ks/seafield/internal/cluster/control"
+	"github.com/jay94ks/seafield/internal/cluster/state"
 )
 
 // These tests are written against the Client/Conn contract. They run on the
@@ -653,3 +655,46 @@ func TestCommandKeyRoots(t *testing.T) {
 
 // fc: the fake behind a Conn, for the fake-only readers PublicRead builds on.
 func fc(c Conn) *fakeConn { return c.(*fakeConn) }
+
+// A VPN access key is registered and revoked through the account's own
+// revision, is never a login method, is kept to one account, and the same
+// public key may be registered again once it is revoked.
+func TestOwnVPNKey(t *testing.T) {
+	f, _ := newTestFake(t)
+	alice := passwordLogin(t, f, "alice", "alice")
+	w, _ := alice.Whoami(ctx)
+	k := pub32(FixtureKey("alice-phone"))
+	add := func(c Conn, user string, rev uint64, id string, key [32]byte) state.Code {
+		_, res := submit(t, c, ActionAddVPNKey, rev, access.VPNKeyChange{User: user, Credential: Credential{ID: id, Method: access.VPNKey, PublicKey: key}}, w.RootRevision)
+		return res.Code
+	}
+	if code := add(alice, w.User.ID, w.User.Revision, "phone", k); code != ResultApplied {
+		t.Fatal("add", code)
+	}
+	own, err := alice.OwnCredentials(ctx)
+	if err != nil || len(own.Credentials) != 2 || own.Credentials[1].Method != access.VPNKey || !own.Credentials[1].Enabled {
+		t.Fatalf("own credentials %+v %v", own, err)
+	}
+	// A stale revision, another account's name and the same key twice are refused.
+	if code := add(alice, w.User.ID, w.User.Revision, "tablet", pub32(FixtureKey("other"))); code != ResultConditionFailed {
+		t.Fatal("stale revision", code)
+	}
+	if code := add(alice, "u-bob", own.Revision, "tablet", pub32(FixtureKey("other"))); code != ResultForbidden {
+		t.Fatal("another account", code)
+	}
+	if code := add(alice, w.User.ID, own.Revision, "dup", k); code == ResultApplied {
+		t.Fatal("the same key was registered twice")
+	}
+	// Revoking removes it; the key can then be registered again.
+	_, res := submit(t, alice, ActionDeleteVPNKey, own.Revision, access.VPNKeyDelete{User: w.User.ID, Credential: "phone"}, w.RootRevision)
+	if res.Code != ResultApplied {
+		t.Fatalf("revoke %+v", res)
+	}
+	own, _ = alice.OwnCredentials(ctx)
+	if len(own.Credentials) != 1 {
+		t.Fatalf("the key stayed: %+v", own)
+	}
+	if code := add(alice, w.User.ID, own.Revision, "phone", k); code != ResultApplied {
+		t.Fatal("re-register", code)
+	}
+}

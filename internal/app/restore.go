@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/jay94ks/seafield/internal/bootstrap"
+	"github.com/jay94ks/seafield/internal/certstore"
 	"github.com/jay94ks/seafield/internal/cluster"
 	"github.com/jay94ks/seafield/internal/cluster/control"
 	"github.com/jay94ks/seafield/internal/cluster/lifecycle"
@@ -33,6 +34,7 @@ type RestoreBackup struct {
 	Generation uint64             // the restore generation this restore makes
 	master     []byte
 	snapshot   []byte
+	bodies     []certstore.CertBody // the sealed certificate bodies the backup carries
 	state      state.State
 	directory  membership.Directory
 }
@@ -52,14 +54,18 @@ func ReadRestoreBackup(r io.Reader, key clusterbackup.Key) (*RestoreBackup, erro
 	if err != nil {
 		return nil, err
 	}
-	snapshot, err := io.ReadAll(body)
+	m := c.Manifest
+	if clusterbackup.VerifySignature(m, c.Signature) != nil || clusterbackup.MasterCheck(m.Cluster, c.Master) != m.MasterCheck {
+		clear(c.Master)
+		return nil, clusterbackup.ErrBackup
+	}
+	snapshot, section, err := clusterbackup.Sections(m, body)
 	if err != nil {
 		clear(c.Master)
 		return nil, clusterbackup.ErrBackup
 	}
 	b := &RestoreBackup{Manifest: c.Manifest, master: c.Master, snapshot: snapshot}
-	m := c.Manifest
-	if clusterbackup.VerifySignature(m, c.Signature) != nil || clusterbackup.MasterCheck(m.Cluster, c.Master) != m.MasterCheck || sha256.Sum256(snapshot) != m.SnapshotDigest || uint64(len(snapshot)) != m.SnapshotSize {
+	if b.bodies, err = certstore.DecodeBackupBodies(m.Cluster, section); err != nil {
 		b.Clear()
 		return nil, clusterbackup.ErrBackup
 	}
@@ -101,7 +107,7 @@ type Restored struct {
 // server's identity. A repeated call with the same request resumes.
 func Restore(ctx context.Context, c config.Node, b *RestoreBackup, requestID string, now time.Time) (Restored, error) {
 	m := b.Manifest
-	record, err := bootstrap.PrepareRestore(c, bootstrap.Policy{Cluster: m.Cluster, Admin: m.Admin, TrustRoot: m.TrustRoot, Genesis: m.Genesis}, requestID)
+	record, err := bootstrap.PrepareRestore(c, bootstrap.Policy{Cluster: m.Cluster, Admin: m.Admin, TrustRoot: m.TrustRoot, Genesis: m.Genesis, Version: m.Version}, requestID)
 	if err != nil {
 		return Restored{}, err
 	}
@@ -119,6 +125,9 @@ func Restore(ctx context.Context, c config.Node, b *RestoreBackup, requestID str
 	if err == nil {
 		if n := r.certificateNative(); !n.HasMaster() {
 			err = n.InstallMaster(b.master)
+		}
+		if err == nil {
+			err = r.restoreCertificateBodies(b)
 		}
 	}
 	return Restored{Installation: installed, Generation: b.Generation, Lost: b.Lost}, errors.Join(err, r.Close())

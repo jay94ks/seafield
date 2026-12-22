@@ -232,7 +232,7 @@ func TestIngressTreeReservesSeafield(t *testing.T) {
 	f.apply("admin", IngressTreeChangeAction, root(), add("shop.example/.seafield"), state.ConditionFailed)
 	f.apply("admin", IngressTreeChangeAction, root(), add("shop.example/.seafieldx"), state.Applied)
 	book, _ := f.p.IngressTree(f.s)
-	if _, _, err := PlanIngressBook(book, IngressTreeChangeAction, add("shop.example/.seafield/plan"), root(), "admin", 1); tree.CodeOf(err) != tree.CodeMappableReserved {
+	if _, _, err := PlanIngressBook(book, IngressTreeChangeAction, add("shop.example/.seafield/plan"), root(), "admin", 1, IngressEnv{}); tree.CodeOf(err) != tree.CodeMappableReserved {
 		t.Fatal("writer plan", err)
 	}
 

@@ -31,7 +31,7 @@ func TestMain(m *testing.M) { Main(m) }
 // the cluster, changes keep applying, and an app deploys and runs.
 //
 // The restarted nodes are an OLD build: they leave out every feature outside
-// the baseline (Without), so the cluster's feature set is the baseline and no
+// the baseline (Without), except the line's compat feature, so the cluster's feature set is the baseline and no
 // change may record a feature as used. Node-0 keeps the current build with
 // all of its non-baseline features: a cluster whose nodes all run the current
 // build legitimately records those (every 0.1.2.x feature), which this test
@@ -66,7 +66,10 @@ func TestRollingUpgradeMixedBuilds(t *testing.T) {
 	domain(0, "shop.example")
 	var gated []string // the features an old build does not have
 	for _, f := range buildinfo.Own.List() {
-		if !buildinfo.Baseline(f) {
+		// A build of this release line always carries the line's compat
+		// feature (SFCP refuses a peer of another compat version), so an "old
+		// build" of the line leaves it in.
+		if !buildinfo.Baseline(f) && f != buildinfo.AppCompatFeature() {
 			gated = append(gated, f.String())
 		}
 	}

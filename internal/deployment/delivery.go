@@ -33,6 +33,7 @@ type deliverySelection struct {
 	Candidate            deliveryCandidate
 	Operation, Submitter string
 	Epoch                uint64
+	Action               *ActionID `json:",omitempty"`
 }
 type deliveryRecord struct {
 	LocalServices                           *LocalServicesDocument      `json:",omitempty"`
@@ -529,7 +530,7 @@ func (d Delivery) Start(expected uint64, c access.Catalog, ctx PlanningContext, 
 	}
 	n.floors(c, ctx)
 	n.d.Inventory = next.d
-	n.d.Running = &deliverySelection{candidate, id, submitter, epoch}
+	n.d.Running = &deliverySelection{candidate, id, submitter, epoch, actionOf(ctx)}
 	n.d.Approval = nil
 	return n, nil
 }

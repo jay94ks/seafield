@@ -1,0 +1,80 @@
+{
+ "schema": 1,
+ "id": "cross-line-fixture",
+ "snapshotIndex": 77,
+ "snapshotAt": 1700000000000,
+ "dropped": [
+  "request-ledger",
+  "v1-flags",
+  "tombstones",
+  "workaround-rows"
+ ],
+ "entries": [
+  {
+   "kind": "nodes",
+   "oldId": "nodes-1",
+   "digest": "5b57796e5acd1d5a56c7137dab30ba7475b2044717d92c0fc6d2e3d4a455e5da"
+  },
+  {
+   "kind": "tenants",
+   "oldId": "tenants-1",
+   "digest": "69c01a716ac79ebca80c50e7bf55c9eaff2a552af1b5be37f25e5bdbbabc6ede"
+  },
+  {
+   "kind": "storage",
+   "oldId": "storage-1",
+   "digest": "d87b9a48b196647a953683d0050dfc2fa62e735d6f253a21d68db79135e8f007"
+  },
+  {
+   "kind": "networks",
+   "oldId": "networks-1",
+   "digest": "a322f2ec7d10d963bebc2c99de31454ad65e5affe25c9cb4c345d319684ff389"
+  },
+  {
+   "kind": "domains",
+   "oldId": "domains-1",
+   "digest": "ad572b6e9b5b5c010a20bea675191d2f7a2da128fc808c0a5fbb2232221c4cd2"
+  },
+  {
+   "kind": "certs",
+   "oldId": "certs-1",
+   "digest": "818793409ca061779a01f2511365204884335aa2bcee5b506ea9d1db0228d6fa"
+  },
+  {
+   "kind": "users",
+   "oldId": "users-1",
+   "digest": "d3b3d38b36e8a6268cf8d49b3a3674ed1cdd57079075ea9d0d0a53640a332889"
+  },
+  {
+   "kind": "user-credentials",
+   "oldId": "user-credentials-1",
+   "digest": "92b02d69790f7fc8c0174e08045894e8aeeb6e4226a56d59bc062eedf2e757db"
+  },
+  {
+   "kind": "volumes",
+   "oldId": "volumes-1",
+   "digest": "4161b4577bbdf40ea6d91ca3cd4bd740f0d6aabc1e1e6d3c2eb942f698fee86f"
+  },
+  {
+   "kind": "group",
+   "oldId": "group-1",
+   "digest": "8eca717e625c1ec09e18488137f9f570efd99c418b368a039a934b6b6e44efb8"
+  },
+  {
+   "kind": "secrets",
+   "oldId": "secrets-1",
+   "digest": "0a2d41b246819c41e56fe84490101b07bd93afe074c342d213d39108d9b1a249"
+  },
+  {
+   "kind": "registries",
+   "oldId": "hosted/shop/r1",
+   "digest": "4a42779449e93c62001ed128d0650e7d7188734049ac3497693d830f67cf0712"
+  },
+  {
+   "kind": "apps",
+   "oldId": "shop/web",
+   "digest": "c5c7a45648eb424795fe441b4f257849000ed880b948f9ff70771bd0ceb7dd99"
+  }
+ ],
+ "digest": "861fd1638c9adf4421ede85a1e1018a6c69d8ddfd90ee3118a725e216899e74d"
+}

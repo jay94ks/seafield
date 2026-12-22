@@ -76,6 +76,7 @@ type appEntry struct {
 	Inventory         deployment.Inventory
 	Origin            UserOperation
 	Down              *UserOperation               `json:",omitempty"`
+	Op                *OpMark                      `json:",omitempty"`
 	Compacted         *deployment.OperationSummary `json:",omitempty"`
 	Delivery          *deployment.Delivery
 	DeliveryInput     *AppDeliveryInput
@@ -96,21 +97,12 @@ type appRow struct {
 	Inventory     json.RawMessage      `json:",omitempty"`
 	Origin        UserOperation
 	Down          *UserOperation               `json:",omitempty"`
+	Op            *OpMark                      `json:",omitempty"`
 	Compacted     *deployment.OperationSummary `json:",omitempty"`
 	Delivery      json.RawMessage              `json:",omitempty"`
 	DeliveryInput *AppDeliveryInput            `json:",omitempty"`
 	Sync          *AppDeliverySync             `json:",omitempty"`
 	PendingSync   *AppDeliverySync             `json:",omitempty"`
-}
-type appCheckpoint struct {
-	Schema   uint8
-	Cluster  [32]byte
-	Revision uint64
-	Uploads  []deployment.Upload
-	Apps     []appRow
-	Bindings json.RawMessage    `json:",omitempty"`
-	Sources  []AppBindingSource `json:",omitempty"`
-	Network  json.RawMessage    `json:",omitempty"`
 }
 type Apps struct {
 	Revision   uint64
@@ -128,6 +120,13 @@ type Apps struct {
 	diskRaw map[string]json.RawMessage
 	// pending is the derived index of unsettled commands (apps_pending_index.go).
 	pending *appPending
+	// rootRaw is the stored root this Apps was decoded from, and marks the
+	// marks of its row objects (decode reuses a row whose mark is the same).
+	rootRaw []byte
+	marks   map[string]state.ObjectsMark
+	// lazy is set on an owned view: its rows are borrowed from the decoded
+	// book until entry/lookup first hands one out (apps_lazy_rows.go).
+	lazy *lazyRows
 }
 
 func appKey(tenant, app string) string     { return tenant + "/" + app }
@@ -150,27 +149,18 @@ func (p Policy) Apps(s state.State) (Apps, error) {
 }
 
 func (a Apps) owned() (Apps, error) {
-	// Only control metadata is copied through JSON. The private deployment
-	// records would serialize as {}, so restore those immutable values below.
-	// Decode into a zero destination: reusing a's maps/slices here would let
-	// json.Unmarshal overwrite the borrowed interpretation in place.
-	type metadata struct {
-		Sources []AppBindingSource
-		Entries map[string]appEntry
-	}
-	raw, err := json.Marshal(metadata{a.sources, a.entryMap()})
-	var copied metadata
-	if err != nil || json.Unmarshal(raw, &copied) != nil {
-		return Apps{}, ErrCatalog
-	}
+	// Rows are borrowed and copied one at a time when first handed out
+	// (apps_lazy_rows.go), so the copy no longer costs a pass over the book.
+	// Only control metadata is copied through JSON in ownEntry: the private
+	// deployment records would serialize as {}, so those immutable values are
+	// restored there.
+	entries := make(map[string]appEntry, a.count())
 	for key, entry := range a.each() {
-		owned := copied.Entries[key]
-		owned.Inventory = entry.Inventory
-		if entry.Delivery != nil {
-			delivery := *entry.Delivery
-			owned.Delivery = &delivery
-		}
-		copied.Entries[key] = owned
+		entries[key] = entry
+	}
+	sources, err := ownSources(a.sources)
+	if err != nil {
+		return Apps{}, err
 	}
 	uploads := slices.Clone(a.uploads)
 	for i := range uploads {
@@ -179,7 +169,7 @@ func (a Apps) owned() (Apps, error) {
 			uploads[i].Parts[j] = bytes.Clone(part)
 		}
 	}
-	out := Apps{Revision: a.Revision, uploads: uploads, appEntries: copied.Entries, sources: copied.Sources, bindings: a.bindings, diskRows: a.diskRows, diskRaw: a.diskRaw, pending: a.pending.copy()}
+	out := Apps{Revision: a.Revision, uploads: uploads, appEntries: entries, sources: sources, bindings: a.bindings, diskRows: a.diskRows, diskRaw: a.diskRaw, rootRaw: a.rootRaw, marks: a.marks, pending: a.pending.copy(), lazy: newLazyRows(a.Revision)}
 	if a.network != nil {
 		out.network, err = a.network.owned()
 		if err != nil {
@@ -189,30 +179,25 @@ func (a Apps) owned() (Apps, error) {
 	return out, nil
 }
 
-// decodeApps returns an owned view for reducers and ordinary callers. Rows
-// whose exact bytes already passed every check that reads only the row are
-// taken from appRowsChecked (apps_rows_checked.go); the checks that read
-// other parts of the book or the catalog run every time.
-func (p Policy) decodeApps(s state.State, raw []byte, revision uint64) (Apps, error) {
+// decodeApps returns the checked view of the stored book. Rows whose exact
+// bytes already passed every check that reads only the row are taken from
+// appRowsChecked (apps_rows_checked.go), and a row whose object is the one
+// the previous decode read is taken from it; the checks that read other
+// parts of the book or the catalog run every time.
+func (p Policy) decodeApps(s state.State, rd appRootRead, revision uint64, prev *permitAppsDecode) (Apps, error) {
 	if validateMode() == validateShadow {
-		return p.shadowDecodeApps(s, raw, revision)
+		return p.shadowDecodeApps(s, rd, revision, prev)
 	}
-	return p.decodeAppsWith(s, raw, revision, validateMode() != validateFull)
+	return p.decodeAppsWith(s, rd, revision, validateMode() != validateFull, prev)
 }
 
-func (p Policy) decodeAppsWith(s state.State, raw []byte, revision uint64, rowMemo bool) (Apps, error) {
+func (p Policy) decodeAppsWith(s state.State, rd appRootRead, revision uint64, rowMemo bool, prev *permitAppsDecode) (Apps, error) {
 	a := p.emptyApps()
 	a.diskRows = map[string]appRow{}
 	a.diskRaw = map[string]json.RawMessage{}
-	var disk appCheckpoint
-	var rows []json.RawMessage
-	var bookOK bool
-	if rowMemo {
-		disk, rows, bookOK = decodeAppsBookByRow(raw)
-	} else {
-		bookOK = canonical(raw, &disk) == nil
-	}
-	if !bookOK || disk.Schema != 1 || disk.Cluster != p.Cluster || disk.Revision != revision || revision == 0 || len(disk.Uploads) > maxAppUploads || len(disk.Apps) > maxApps {
+	a.marks = map[string]state.ObjectsMark{}
+	disk := rd.root
+	if rd.raw == nil || disk.Schema != appRootSchema || disk.Cluster != p.Cluster || disk.Revision != revision || revision == 0 || len(disk.Uploads) > maxAppUploads || len(disk.Keys) > maxApps {
 		return a, invariantFailure("book-header")
 	}
 	c, err := p.Catalog(s)
@@ -234,28 +219,56 @@ func (p Policy) decodeAppsWith(s state.State, raw []byte, revision uint64, rowMe
 		}
 		last = key
 	}
-	last = ""
 	policy := p.policyKey()
-	for i, row := range disk.Apps {
+	reusable := prev != nil && prev.policy == p.ID() && prev.apps.marks != nil
+	for _, rootKey := range disk.Keys {
+		mark := s.ObjectsMark(appRowKey(rootKey))
+		if reusable && prev.apps.marks[rootKey] == mark {
+			// The row object is the one the previous decode read: its row
+			// checks passed; the ones that read the catalog or the uploads
+			// run again.
+			if old, ok := prev.apps.lookup(rootKey); ok {
+				scope := old.Inventory.Scope()
+				_, exists := c.Tenant(scope.Tenant)
+				_, userExists := c.User(old.Origin.Session.User)
+				if !exists || !userExists || old.DeliveryInput != nil && validateAppDelivery(old, disk.Uploads) != nil {
+					return a, invariantFailure("row-key app=" + rootKey)
+				}
+				a.setEntry(rootKey, old)
+				a.diskRows[rootKey], a.diskRaw[rootKey], a.marks[rootKey] = prev.apps.diskRows[rootKey], prev.apps.diskRaw[rootKey], mark
+				continue
+			}
+		}
+		raw, err := p.readAppRow(s, rootKey, revision)
+		if err != nil {
+			return a, err
+		}
+		var row appRow
+		if rowMemo {
+			var ok bool
+			if row, ok = canonicalAppRow(raw); !ok {
+				return a, invariantFailure("row-canonical app=" + rootKey)
+			}
+		} else if canonical(raw, &row) != nil {
+			return a, invariantFailure("row-canonical app=" + rootKey)
+		}
 		var memoKey [32]byte
 		if rowMemo {
-			memoKey = appRowMemoKey(policy, rows[i])
+			memoKey = appRowMemoKey(policy, raw)
 			if hit, ok := appRowsChecked.get(memoKey); ok {
 				// Every check that reads only this row passed for these exact
-				// bytes; these are the ones that read the catalog, the order
-				// of rows, or the uploads.
+				// bytes; these are the ones that read the catalog or the uploads.
 				_, exists := c.Tenant(hit.Inventory.Scope().Tenant)
 				_, userExists := c.User(hit.Origin.Session.User)
 				key := appKey(hit.Inventory.Scope().Tenant, hit.Inventory.Scope().App)
-				if key <= last || !exists || !userExists {
+				if key != rootKey || !exists || !userExists {
 					return a, invariantFailure("row-key app=" + key)
 				}
-				last = key
 				if hit.DeliveryInput != nil && validateAppDelivery(hit, disk.Uploads) != nil {
 					return a, invariantFailure("row-delivery-input app=" + key)
 				}
 				a.setEntry(key, hit)
-				a.diskRows[key], a.diskRaw[key] = disk.Apps[i], rowRaw(rows, i)
+				a.diskRows[key], a.diskRaw[key], a.marks[key] = row, raw, mark
 				continue
 			}
 		}
@@ -284,7 +297,7 @@ func (p Policy) decodeAppsWith(s state.State, raw []byte, revision uint64, rowMe
 		_, exists := c.Tenant(scope.Tenant)
 		_, userExists := c.User(row.Origin.Session.User)
 		key := appKey(scope.Tenant, scope.App)
-		if key <= last || !exists || !userExists {
+		if key != rootKey || !exists || !userExists {
 			return a, invariantFailure("row-key app=" + key)
 		}
 		execution, _ := inventory.Execution()
@@ -299,8 +312,7 @@ func (p Policy) decodeAppsWith(s state.State, raw []byte, revision uint64, rowMe
 		if !ok || active.ID != identity.Operation || active.Submitter != identity.Submitter || active.Epoch != identity.Epoch || executing && execution.Scope().Actor != row.Origin.Session.User {
 			return a, invariantFailure("row-operation app=" + key)
 		}
-		last = key
-		entry := appEntry{Standalone: row.Standalone, LocalEdit: row.LocalEdit, Local: row.Local, CDHistory: row.CDHistory, CDHistoryNext: row.CDHistoryNext, CDDecision: row.CDDecision, TaskRestarts: row.TaskRestarts, LastVersion: row.LastVersion, Versions: row.Versions, Inventory: inventory, Origin: row.Origin, Down: row.Down, Compacted: row.Compacted, Delivery: delivery, DeliveryInput: row.DeliveryInput, Sync: row.Sync, PendingSync: row.PendingSync}
+		entry := appEntry{Standalone: row.Standalone, LocalEdit: row.LocalEdit, Local: row.Local, CDHistory: row.CDHistory, CDHistoryNext: row.CDHistoryNext, CDDecision: row.CDDecision, TaskRestarts: row.TaskRestarts, LastVersion: row.LastVersion, Versions: row.Versions, Inventory: inventory, Origin: row.Origin, Down: row.Down, Op: row.Op, Compacted: row.Compacted, Delivery: delivery, DeliveryInput: row.DeliveryInput, Sync: row.Sync, PendingSync: row.PendingSync}
 		entry.views = &appEntryViews{key: entry.Inventory.ViewKey()}
 		for _, claim := range entry.Inventory.Claims() {
 			if claim.Observation != nil && !validUserRestart(entry, *claim.Observation) {
@@ -314,12 +326,15 @@ func (p Policy) decodeAppsWith(s state.State, raw []byte, revision uint64, rowMe
 			return a, invariantFailure("row-delivery-input app=" + key)
 		}
 		a.setEntry(key, entry)
-		a.diskRows[key], a.diskRaw[key] = disk.Apps[i], rowRaw(rows, i)
+		a.diskRows[key], a.diskRaw[key], a.marks[key] = row, raw, mark
 		if rowMemo {
 			appRowsChecked.put(memoKey, entry)
 		}
 	}
-	a.Revision, a.uploads = revision, disk.Uploads
+	if stray := strayRow(s, disk.Keys); stray != "" {
+		return a, invariantFailure("stray-row")
+	}
+	a.Revision, a.uploads, a.rootRaw = revision, disk.Uploads, rd.raw
 	if disk.Bindings != nil {
 		a.bindings, err = deployment.DecodeBindings(disk.Bindings)
 		if err != nil || a.bindings.Revision() == 0 || a.bindings.Cluster() != p.Cluster {
@@ -355,66 +370,107 @@ func (p Policy) appsCheckpoint(s state.State, a Apps, signedAt ...uint64) (map[s
 	if len(signedAt) == 1 {
 		at = signedAt[0]
 	}
-	disk, raw, why := p.appsCheckpointBody(s, a, at)
+	w, why := p.appsBookWrite(s, a, at)
 	if why != "" {
 		p.note("the app book refuses its checkpoint: " + why)
 		return nil, state.Invalid
 	}
-	return writeCheckpoint(s, AppsKey, p.Cluster, p.TrustRoot, disk.Revision, raw)
+	return p.writeAppsBook(s, w, a.rootRaw, true)
+}
+
+// appsCheckpointIfChanged is appsCheckpoint for a reduction of another book
+// that patches the apps book: when the patch changes no app and no shared part
+// it writes nothing, so it does not move the apps root (and the CAS number
+// every app report carries).
+func (p Policy) appsCheckpointIfChanged(s state.State, a Apps, signedAt uint64) (map[string][]byte, state.Code) {
+	w, why := p.appsBookWrite(s, a, signedAt)
+	if why != "" {
+		p.note("the app book refuses its checkpoint: " + why)
+		return nil, state.Invalid
+	}
+	return p.writeAppsBook(s, w, a.rootRaw, false)
 }
 
 // appsCheckpointBody is the stored form of a, or the check that refused it
 // (ExplainAppsBook names it to a person).
-func (p Policy) appsCheckpointBody(s state.State, a Apps, at uint64) (appCheckpoint, []byte, string) {
+func (p Policy) appsCheckpointBody(s state.State, a Apps, at uint64) (appBookWrite, string) {
+	return p.appsBookWrite(s, a, at)
+}
+
+func (p Policy) appsBookWrite(s state.State, a Apps, at uint64) (appBookWrite, string) {
 	if a.Revision == ^uint64(0) {
-		return appCheckpoint{}, nil, "REVISION_EXHAUSTED"
+		return appBookWrite{}, "REVISION_EXHAUSTED"
 	}
 	if a.count() > maxApps {
-		return appCheckpoint{}, nil, fmt.Sprintf("TOO_MANY_APPS(%d>%d)", a.count(), maxApps)
+		return appBookWrite{}, fmt.Sprintf("TOO_MANY_APPS(%d>%d)", a.count(), maxApps)
 	}
 	if len(a.uploads) > maxAppUploads {
-		return appCheckpoint{}, nil, fmt.Sprintf("TOO_MANY_UPLOADS(%d>%d)", len(a.uploads), maxAppUploads)
+		return appBookWrite{}, fmt.Sprintf("TOO_MANY_UPLOADS(%d>%d)", len(a.uploads), maxAppUploads)
 	}
 	previous, previousErr := p.readOnlyApps(s)
 	if previousErr != nil {
-		return appCheckpoint{}, nil, "BOOK_UNREADABLE"
+		return appBookWrite{}, "BOOK_UNREADABLE"
 	}
-	disk := appCheckpoint{Schema: 1, Cluster: p.Cluster, Revision: a.Revision + 1, Uploads: slices.Clone(a.uploads)}
+	root := appRoot{Schema: appRootSchema, Cluster: p.Cluster, Revision: a.Revision + 1, Uploads: slices.Clone(a.uploads)}
 	if a.network != nil {
 		var err error
-		disk.Network, err = a.network.encode()
+		root.Network, err = a.network.encode()
 		if err != nil {
-			return appCheckpoint{}, nil, "NETWORK_ENCODE"
+			return appBookWrite{}, "NETWORK_ENCODE"
 		}
 	}
 	if a.bindings.Revision() != 0 {
 		var err error
-		disk.Bindings, err = a.bindings.Encode()
+		root.Bindings, err = a.bindings.Encode()
 		if err != nil {
-			return appCheckpoint{}, nil, "BINDINGS_ENCODE"
+			return appBookWrite{}, "BINDINGS_ENCODE"
 		}
-		disk.Sources = a.sources
+		root.Sources = a.sources
 	}
-	slices.SortFunc(disk.Uploads, func(a, b deployment.Upload) int { return strings.Compare(uploadKey(a), uploadKey(b)) })
-	keys := make([]string, 0, a.count())
+	slices.SortFunc(root.Uploads, func(a, b deployment.Upload) int { return strings.Compare(uploadKey(a), uploadKey(b)) })
+	root.Keys = make([]string, 0, a.count())
 	for key := range a.each() {
-		keys = append(keys, key)
+		root.Keys = append(root.Keys, key)
 	}
-	slices.Sort(keys)
-	var raws []json.RawMessage // stored bytes of each row, nil when not known
-	for _, key := range keys {
+	slices.Sort(root.Keys)
+	w := appBookWrite{Root: root, Rows: make(map[string]json.RawMessage, len(root.Keys))}
+	if a.lazy != nil && a.lazy.failed {
+		return appBookWrite{}, "BOOK_COPY"
+	}
+	for _, key := range root.Keys {
 		app := key
+		if appRowReuse && a.untouched(key) && a.lazy.base == previous.Revision && a.Revision == previous.Revision {
+			// Never handed out and never set since the committed book was
+			// decoded: it is the committed row, which passed every check
+			// below when it was written. Nothing is written for it.
+			if row, ok := previous.diskRows[key]; ok && previous.diskRaw[key] != nil {
+				if appRowReuseVerify {
+					// Tests: the borrowed row must still encode to the stored row.
+					e, versionErr := captureAppVersion(a.appEntries[key])
+					if versionErr != nil {
+						panic("control: untouched apps row cannot be captured: app=" + app)
+					}
+					own := appRow{Standalone: e.Standalone, LocalEdit: e.LocalEdit, Local: ownLocalGrant(e.Local), CDDecision: e.CDDecision, TaskRestarts: e.TaskRestarts, LastVersion: e.LastVersion, Versions: e.Versions, Origin: e.Origin, Down: e.Down, Op: e.Op, Compacted: e.Compacted, DeliveryInput: e.DeliveryInput, Sync: e.Sync, PendingSync: e.PendingSync}
+					fresh, why := p.freshAppRow(app, e, own, previous, at)
+					if why != "" || !sameAppRow(fresh, row) {
+						panic("control: untouched apps row differs from a full encode: app=" + app + " " + why)
+					}
+				}
+				w.Rows[key] = previous.diskRaw[key]
+				continue
+			}
+		}
 		e, versionErr := captureAppVersion(a.entry(key))
 		if versionErr != nil {
-			return appCheckpoint{}, nil, fmt.Sprintf("VERSION_CAPTURE app=%s versions=%d", app, len(a.entry(key).Versions))
+			return appBookWrite{}, fmt.Sprintf("VERSION_CAPTURE app=%s versions=%d", app, len(a.entry(key).Versions))
 		}
 		if why := appVersionsRefusal(e); why != "" {
-			return appCheckpoint{}, nil, "VERSIONS_" + why + " app=" + app
+			return appBookWrite{}, "VERSIONS_" + why + " app=" + app
 		}
 		if validateAppLocal(e) != nil {
-			return appCheckpoint{}, nil, "LOCAL_SERVICES app=" + app
+			return appBookWrite{}, "LOCAL_SERVICES app=" + app
 		}
-		row := appRow{Standalone: e.Standalone, LocalEdit: e.LocalEdit, Local: ownLocalGrant(e.Local), CDDecision: e.CDDecision, TaskRestarts: e.TaskRestarts, LastVersion: e.LastVersion, Versions: e.Versions, Origin: e.Origin, Down: e.Down, Compacted: e.Compacted, DeliveryInput: e.DeliveryInput, Sync: e.Sync, PendingSync: e.PendingSync}
+		row := appRow{Standalone: e.Standalone, LocalEdit: e.LocalEdit, Local: ownLocalGrant(e.Local), CDDecision: e.CDDecision, TaskRestarts: e.TaskRestarts, LastVersion: e.LastVersion, Versions: e.Versions, Origin: e.Origin, Down: e.Down, Op: e.Op, Compacted: e.Compacted, DeliveryInput: e.DeliveryInput, Sync: e.Sync, PendingSync: e.PendingSync}
 		if reused, ok := previous.reusableRow(key, a.entry(key)); ok {
 			if appRowReuseVerify {
 				fresh, why := p.freshAppRow(app, e, row, previous, at)
@@ -422,26 +478,32 @@ func (p Policy) appsCheckpointBody(s state.State, a Apps, at uint64) (appCheckpo
 					panic("control: reused apps row differs from a full encode: app=" + app + " " + why)
 				}
 			}
-			disk.Apps = append(disk.Apps, reused)
-			raws = append(raws, previous.diskRaw[key])
+			w.Rows[key] = previous.diskRaw[key]
 			continue
 		}
 		row, why := p.freshAppRow(app, e, row, previous, at)
 		if why != "" {
-			return appCheckpoint{}, nil, why
+			return appBookWrite{}, why
 		}
-		disk.Apps = append(disk.Apps, row)
-		raws = append(raws, nil)
+		raw, err := json.Marshal(row)
+		if err != nil {
+			return appBookWrite{}, "MARSHAL app=" + app
+		}
+		if len(raw) > maxAppRow {
+			return appBookWrite{}, fmt.Sprintf("ROW_TOO_LARGE app=%s(%d>%d)", app, len(raw), maxAppRow)
+		}
+		w.Rows[key] = raw
+		if !bytes.Equal(raw, previous.diskRaw[key]) {
+			w.Changed = append(w.Changed, key)
+		}
 	}
-	raw, err := json.Marshal(disk)
-	if err != nil {
-		return appCheckpoint{}, nil, "MARSHAL"
+	for key := range previous.each() {
+		if _, ok := w.Rows[key]; !ok {
+			w.Removed = append(w.Removed, key)
+		}
 	}
-	if len(raw) > maxAppCheckpoint {
-		return appCheckpoint{}, nil, fmt.Sprintf("BOOK_TOO_LARGE(%d>%d)", len(raw), maxAppCheckpoint)
-	}
-	primeWrittenBook(disk, raws, raw)
-	return disk, raw, ""
+	slices.Sort(w.Removed)
+	return w, ""
 }
 
 func (p Policy) authorizeApp(c access.Catalog, op UserOperation) error {
@@ -812,6 +874,16 @@ func (p Policy) reduceApps(s state.State, cmd state.Command) (map[string][]byte,
 		if registry.appMovePending(v.Tenant, v.App) {
 			return state.Refuse("a volume move for the app is pending")
 		}
+		virtual, err := p.VirtualApps(s)
+		if err != nil {
+			p.note("the virtual app book does not read: " + err.Error())
+			return nil, state.Invalid
+		}
+		if _, taken := virtual.Lookup(v.Tenant, v.App); taken {
+			// An app and a virtual app share one name space of the tenant.
+			p.note("the tenant " + v.Tenant + " has a virtual app named " + v.App + ", and an app cannot take its name")
+			return state.Refuse("a virtual app has that name")
+		}
 		index := slices.IndexFunc(a.uploads, func(u deployment.Upload) bool {
 			return u.Tenant == v.Tenant && u.User == change.Principal && u.ID == v.Upload && u.App == v.App && u.Deployment == v.Deployment
 		})
@@ -1021,6 +1093,7 @@ func (p Policy) reduceApps(s state.State, cmd state.Command) (map[string][]byte,
 		if cmd.Uses(buildinfo.From(buildinfo.AppBindingNeedsV1)) {
 			entry.Inventory = entry.Inventory.WithBoundNeeds(a.BoundNeeds(v.Tenant, v.App))
 		}
+		ctx.Action = OpID(op.Session.User, op.RequestID)
 		begin := entry.Inventory.Begin
 		if change.Action == "begin-app" {
 			begin = entry.Inventory.BeginDeploy
@@ -1031,6 +1104,7 @@ func (p Policy) reduceApps(s state.State, cmd state.Command) (map[string][]byte,
 		}
 		if entry.Inventory.Revision() != previousRevision {
 			entry.Origin = op
+			entry = a.withOp(entry, op)
 			// A new explicit app acceptance is its own source. Historical
 			// recreation records keep their original signed proof separately.
 			entry.Sync = nil
@@ -1087,7 +1161,7 @@ func (p Policy) reduceApps(s state.State, cmd state.Command) (map[string][]byte,
 			return appRefusal("the app cannot go down", err)
 		}
 		entry.Down = &op
-		a.setEntry(appKey(v.Tenant, v.App), entry)
+		a.setIntent(appKey(v.Tenant, v.App), entry, op)
 	case "rotate-app-history":
 		var v AppHistorySelection
 		if canonical(change.Payload, &v) != nil {

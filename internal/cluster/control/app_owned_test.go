@@ -17,11 +17,11 @@ import (
 // exact next checkpoint writes. The reference is not a second reducer.
 func requireOwnedAppSnapshot(t *testing.T, f *backupCoreFixture) (Apps, []byte) {
 	t.Helper()
-	raw, revision, err := readCheckpoint(f.s, AppsKey, f.p.Cluster, f.p.TrustRoot)
+	rd, revision, err := f.p.readAppsRoot(f.s)
 	if err != nil {
 		t.Fatal(err)
 	}
-	full, err := f.p.decodeApps(f.s, raw, revision)
+	full, err := f.p.decodeApps(f.s, rd, revision, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

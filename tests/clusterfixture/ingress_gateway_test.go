@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/netip"
 	"os"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -70,6 +71,13 @@ func gatewayApp(t *testing.T, c *Cluster, host string) {
 // the container. It returns the cluster and the gateway's address.
 func startGatewayApp(t *testing.T, timeout time.Duration) (*Cluster, string) {
 	t.Helper()
+	return startGatewayAppWith(t, timeout)
+}
+
+// startGatewayAppWith is startGatewayApp with more listeners on the gateway
+// (each address host:port, the port added to the gateway's ports).
+func startGatewayAppWith(t *testing.T, timeout time.Duration, more ...ingress.Listener) (*Cluster, string) {
+	t.Helper()
 	if testing.Short() {
 		t.Skip("starts real sfcd nodes")
 	}
@@ -83,6 +91,13 @@ func startGatewayApp(t *testing.T, timeout time.Duration) (*Cluster, string) {
 	// administrator sets from the node's own preflight (set-node-gateways).
 	host, _, _ := net.SplitHostPort(c.Nodes[1].Config.Node.Listen)
 	external := ingress.Gateway{Enabled: true, Addresses: []netip.Addr{netip.MustParseAddr(host)}, Ports: []uint16{80}, Listeners: []ingress.Listener{{ID: "http", Address: host + ":80"}}}
+	for _, l := range more {
+		l.Address = host + ":" + l.Address
+		_, port, _ := net.SplitHostPort(l.Address)
+		n, _ := strconv.Atoi(port)
+		external.Ports = append(external.Ports, uint16(n))
+		external.Listeners = append(external.Listeners, l)
+	}
 	c.Change(0, "gateways-node-1", "set-node-gateways", 0, control.NodeGatewaysChange{Node: "node-1", External: &external})
 	// The host's domain belongs to the tenant, so its app may map it.
 	book, err := c.Policy.IngressTree(c.State())

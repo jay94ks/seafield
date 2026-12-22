@@ -12,6 +12,7 @@ import (
 	"github.com/jay94ks/seafield/internal/cluster/state"
 	"github.com/jay94ks/seafield/internal/deployment"
 	"github.com/jay94ks/seafield/internal/desired"
+	"github.com/jay94ks/seafield/internal/ingress"
 	"github.com/jay94ks/seafield/internal/network"
 )
 
@@ -183,6 +184,10 @@ func (p Policy) projectIngress(s state.State, result *ResourceProjection, checke
 				for at := range spec.Services[service].Backends {
 					backend := &spec.Services[service].Backends[at]
 					goal := result.Goals[backend.Task].Goal
+					if op, ok := apps.TaskOp(goal.Tenant, goal.App, backend.Task); ok && op.Revision == backend.Generation {
+						id := ingress.ActionRef(op.ID)
+						backend.Action = &id
+					}
 					backend.Suspended = !members.WorkKey(p.currentResourceKey(s, goal.Owner, true))
 					if _, bound := apps.Binding(deployment.ObjectRef{Key: backend.Task, Generation: backend.Generation, Revision: backend.Revision}); !bound {
 						backend.Suspended = true

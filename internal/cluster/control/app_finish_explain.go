@@ -3,6 +3,7 @@
 package control
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -139,10 +140,21 @@ func ExplainAppChange(p Policy, s state.State, op UserOperation) string {
 		}
 		return "BOOK_UNREADABLE"
 	}
-	if _, raw, why := current.appsCheckpointBody(s, a, uint64(op.At)); why != "" {
+	if w, why := current.appsCheckpointBody(s, a, uint64(op.At)); why != "" {
 		return "BOOK_" + why
-	} else if _, _, err := splitCheckpoint(raw); err != nil {
-		return "BOOK_SPLIT"
+	} else {
+		root, err := json.Marshal(w.Root)
+		if err != nil {
+			return "BOOK_SPLIT"
+		}
+		if _, _, err := splitCheckpoint(root); err != nil {
+			return "BOOK_SPLIT"
+		}
+		for _, key := range w.Changed {
+			if _, _, err := splitCheckpoint(w.Rows[key]); err != nil {
+				return "BOOK_SPLIT"
+			}
+		}
 	}
 	if op.Change.Action == "begin-app-upload" {
 		var v AppUploadBegin

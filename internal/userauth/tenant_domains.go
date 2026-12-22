@@ -63,7 +63,7 @@ var _ = define(api.TenantCertificatesMethod, true, func(_ context.Context, s Ser
 	if err != nil {
 		return api.TenantCertificatesReply{}, "unavailable"
 	}
-	return api.TenantCertificatesReply{Revision: revision, Certificates: rows, RootRevision: view.State.Object(control.CertificatesKey).Revision}, "ok"
+	return api.TenantCertificatesReply{Revision: revision, Certificates: rows, RootRevision: view.State.Object(control.CertRecordsKey).Revision}, "ok"
 })
 
 func (c Client) QueryTenantCertificates(ctx context.Context, target sfcp.Peer, session access.Session, tenant string) (api.TenantCertificatesReply, error) {

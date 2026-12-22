@@ -322,7 +322,7 @@ function MAccountBody({
   const toast = useToast();
   useMobileTop({ title: tr('내 계정'), sub: session.user.username }, [session.user.username]);
   const hm = new Date(session.expiresAt).toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit', hour12: false });
-  const enabled = creds.data?.credentials.filter((x) => x.enabled && x.kind !== 'compat').length ?? 0;
+  const enabled = creds.data?.credentials.filter((x) => x.enabled && x.kind !== 'compat' && x.kind !== 'vpn').length ?? 0;
   return (
     <>
       <div className="mc">
@@ -367,7 +367,7 @@ function MAccountBody({
       <Load q={creds} what={tr('로그인 수단을 읽지 못했습니다')}>
         {(c) => (
           <div className="li">
-            {c.credentials.filter((k) => k.kind !== 'compat').map((k, i) => {
+            {c.credentials.filter((k) => k.kind !== 'compat' && k.kind !== 'vpn').map((k, i) => {
               const here = k.publicKey ? mine.find((m) => m.publicKey === k.publicKey) : undefined;
               const current = !!here && session.method === 'key';
               const other = k.kind === 'key' && !here;

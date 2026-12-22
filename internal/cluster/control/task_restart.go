@@ -381,7 +381,7 @@ func (p Policy) beginTaskRestart(s state.State, a Apps, op UserOperation) (map[s
 		}
 		entry.Standalone = &m
 	}
-	a.setEntry(appKey(q.Tenant, plan.App), entry)
+	a.setIntent(appKey(q.Tenant, plan.App), entry, op)
 	return p.appsCheckpoint(s, a)
 }
 

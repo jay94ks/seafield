@@ -13,7 +13,6 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
-	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -467,7 +466,7 @@ func testRealComposeAppBoundary(t *testing.T, up, down bool, mode ...string) {
 		}
 	}
 	after, e := policy.Apps(restored)
-	if e != nil || !reflect.DeepEqual(saved, after) || restored.Index() != before.Index() {
+	if e != nil || !saved.Same(after) || restored.Index() != before.Index() {
 		t.Fatal("same DB inventory/original origin", e)
 	}
 	receipt, e = client.Result(ctx, peer, session, accept)

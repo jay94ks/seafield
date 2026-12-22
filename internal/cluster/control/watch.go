@@ -27,7 +27,7 @@ type WatchKey struct {
 	// Kind is "app", "volume", "network", "node", "tenant", "registry",
 	// "registry-maintenance" (a built-in registry's GC and prune jobs, named
 	// by the registry ID), "ingress", "dns", "certificate", "provider-account",
-	// "acme-responder", "tenant-limit" (a node limit, named <tenant>/<node>; Tenant ""
+	// "acme-responder", "port-permit" (a tenant's port grant, named <node>/<ports>), "tenant-limit" (a node limit, named <tenant>/<node>; Tenant ""
 	// for the cluster-wide limit), "build" / "build-context" / "build-policy" /
 	// "build-upload" (an image build job, context, policy or upload, named by its
 	// ID), "build-cache" (a build cache cleaning, named by its operation or
@@ -68,7 +68,7 @@ type WatchRecords map[WatchKey][32]byte
 
 // WatchBooks is every book a change watch follows, by its root key. Managed
 // DNS is one row per network under services.ManagedDNSPrefix.
-var WatchBooks = []string{AppsKey, VolumesKey, ResourcesKey, MembersKey, CatalogKey, RegistriesKey, RegistryMaintenanceKey, IngressManagementKey, IngressTreeKey, DNSRecordsKey, CertRecordsKey, ACMEResponderKey, ProviderAccountsKey, VPSKey, NodeShellKey, CompactKey, BookRevisionsKey, ImageBuildCachePrunePrefix, ImageBuildCacheAutomaticPrefix, ImageBuildJobPrefix, ImageBuildContextPrefix, ImageBuildPolicyPrefix, ImageBuildUploadPrefix, services.ManagedDNSPrefix}
+var WatchBooks = []string{AppsKey, VolumesKey, ResourcesKey, MembersKey, CatalogKey, RegistriesKey, RegistryMaintenanceKey, IngressManagementKey, IngressTreeKey, DNSRecordsKey, CertRecordsKey, ACMEResponderKey, PortPermitsKey, ProviderAccountsKey, VPSKey, NodeShellKey, CompactKey, BookRevisionsKey, ImageBuildCachePrunePrefix, ImageBuildCacheAutomaticPrefix, ImageBuildJobPrefix, ImageBuildContextPrefix, ImageBuildPolicyPrefix, ImageBuildUploadPrefix, services.ManagedDNSPrefix}
 
 // BookRevisionsKey is a pseudo-book: one row per policy book in
 // WatchedBookRevisions, whose value is only that book's root revision. A
@@ -348,6 +348,16 @@ func (p Policy) WatchRecords(s state.State, book string) (WatchRecords, error) {
 		}
 		if b.Responder != nil && !out.add(WatchKey{Kind: "acme-responder", Tenant: "", Name: "acme-responder"}, b.Responder) {
 			return nil, ErrCatalog
+		}
+	case PortPermitsKey:
+		b, err := p.PortPermits(s)
+		if err != nil {
+			return nil, err
+		}
+		for _, r := range b.Permits {
+			if !out.add(WatchKey{Kind: "port-permit", Tenant: r.Tenant, Name: r.Node + "/" + r.String()}, r) {
+				return nil, ErrCatalog
+			}
 		}
 	case CertRecordsKey:
 		b, err := p.CertRecords(s)

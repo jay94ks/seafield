@@ -19,7 +19,7 @@ import (
 type permitAppsDecode struct {
 	policy   [32]byte
 	revision uint64
-	raw      []byte
+	rootRaw  []byte
 	apps     Apps
 	current  atomic.Pointer[permitAppsCurrent]
 	// revisions is each row's Inventory revision at decode, kept only under
@@ -55,16 +55,17 @@ func (p Policy) ReadApps(s state.State) (Apps, error) {
 }
 
 func (p Policy) readOnlyApps(s state.State) (Apps, error) {
-	// Even a hit must verify the current root, every part, and the digest.
-	raw, revision, err := readCheckpointShared(s, AppsKey, p.Cluster, p.TrustRoot)
-	if err != nil || len(raw) > maxAppCheckpoint {
-		return Apps{}, ErrCatalog
+	// Even a hit must verify the current root and every row object.
+	rd, revision, err := p.readAppsRoot(s)
+	if err != nil {
+		return Apps{}, err
 	}
-	if raw == nil {
+	if rd.raw == nil {
 		return p.emptyApps(), nil
 	}
 	id := p.ID()
-	if cached := permitAppsDecoded.Load(); cached != nil && cached.policy == id && cached.revision == revision && sameBytes(cached.raw, raw) {
+	cached := permitAppsDecoded.Load()
+	if cached != nil && cached.policy == id && cached.revision == revision && sameBytes(cached.rootRaw, rd.raw) && cached.sameRows(s, rd.root.Keys) {
 		// Compare every current structural input, including state outside Apps.
 		if err := cached.validateCurrent(p, s); err != nil {
 			return Apps{}, err
@@ -74,11 +75,11 @@ func (p Policy) readOnlyApps(s state.State) (Apps, error) {
 		}
 		return cached.apps, nil
 	}
-	a, err := p.decodeApps(s, raw, revision)
+	a, err := p.decodeApps(s, rd, revision, cached)
 	if err != nil {
 		return Apps{}, err
 	}
-	decoded := &permitAppsDecode{policy: id, revision: revision, raw: raw, apps: a}
+	decoded := &permitAppsDecode{policy: id, revision: revision, rootRaw: rd.raw, apps: a}
 	if validateMode() == validateShadow {
 		decoded.revisions = map[string]uint64{}
 		for key, entry := range a.each() {
@@ -89,6 +90,19 @@ func (p Policy) readOnlyApps(s state.State) (Apps, error) {
 	decoded.current.Store(&permitAppsCurrent{p.Genesis, permitAppsCurrentInputs.pass(s, [32]byte{})})
 	permitAppsDecoded.Store(decoded)
 	return a, nil
+}
+
+// sameRows reports whether every row object is the one this decode read.
+func (d *permitAppsDecode) sameRows(s state.State, keys []string) bool {
+	if len(keys) != len(d.apps.marks) {
+		return false
+	}
+	for _, key := range keys {
+		if mark, ok := d.apps.marks[key]; !ok || mark != s.ObjectsMark(appRowKey(key)) {
+			return false
+		}
+	}
+	return true
 }
 
 func (d *permitAppsDecode) validateCurrent(p Policy, s state.State) error {

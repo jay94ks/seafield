@@ -107,3 +107,4 @@ SFCP method는 각각 `app-source`·`app-revisions`다. [형식·원문 분할·
 | 단독 컨테이너·Volume 파일 | [command-targets/13-volume.md](command-targets/13-volume.md) |
 | 관리 자원 읽기 대상 | [command-targets/14-section.md](command-targets/14-section.md) |
 | Lifecycle 원본 도구 | [command-targets/15-lifecycle.md](command-targets/15-lifecycle.md) |
+| VPN 접속 키·가상 앱·클라이언트 주소 | [command-targets/16-vpn.md](command-targets/16-vpn.md) |

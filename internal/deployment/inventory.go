@@ -16,12 +16,15 @@ import (
 )
 
 type Claim struct {
-	Removal           *RemovalProof
-	RetainProof       *RetainReceipt
-	Step              Step
-	Command           state.Command
-	Result            state.Result
-	Operation         string
+	Removal     *RemovalProof
+	RetainProof *RetainReceipt
+	Step        Step
+	Command     state.Command
+	Result      state.Result
+	Operation   string
+	// Action is the action that minted this generation; a Noop keeps the
+	// prior claim's. Apps.TaskOp reads it with the generation.
+	Action            *ActionID `json:",omitempty"`
 	Plan              [32]byte
 	Native            string
 	Observation       *Observation
@@ -618,7 +621,7 @@ func (a Inventory) advance(expected uint64, next Execution, shared state.State, 
 			continue
 		}
 		step := next.d.Plan.Steps[i]
-		claim := Claim{Step: step, Command: *s.Command, Result: *s.Result, Operation: next.d.Operation, Plan: (Blueprint{next.d.Plan}).Digest(), Observation: s.Observation}
+		claim := Claim{Step: step, Command: *s.Command, Result: *s.Result, Operation: next.d.Operation, Action: next.d.Action, Plan: (Blueprint{next.d.Plan}).Digest(), Observation: s.Observation}
 		j := n.claim(s.Key)
 		if j >= 0 {
 			prior := n.d.Claims[j]

@@ -5,6 +5,7 @@ package app
 import (
 	"bytes"
 	"context"
+	"encoding/pem"
 	"os"
 	"path/filepath"
 	"slices"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"github.com/jay94ks/seafield/internal/bootstrap"
+	"github.com/jay94ks/seafield/internal/certstore"
 	"github.com/jay94ks/seafield/internal/cluster"
 	"github.com/jay94ks/seafield/internal/cluster/control"
 	"github.com/jay94ks/seafield/internal/cluster/lifecycle"
@@ -36,6 +38,8 @@ func TestRestoreClusterFromBackupOnNewServer(t *testing.T) {
 	}
 	m := newManagedVoters(t, ctx, t.TempDir(), admin, 2)
 	m.Change(0, "before", "create-tenant", 0, control.TenantID{ID: "before"})
+	// A certificate that cannot be issued again: its body travels in the backup.
+	certRecord, oldID, der := adoptedFixtureCertificate(t, ctx, m)
 	key, _ := clusterbackup.KeyFromFile(bytes.Repeat([]byte{5}, 32))
 	recipient, err := clusterbackup.NewRecipient()
 	if err != nil {
@@ -72,7 +76,7 @@ func TestRestoreClusterFromBackupOnNewServer(t *testing.T) {
 	fresh.Node.Listen = old[0].Node.Listen
 	// Keep the plan and snapshot as the command writes them, to play back
 	// a start that stopped after storing the restored Raft snapshot.
-	record, err := bootstrap.PrepareRestore(fresh, bootstrap.Policy{Cluster: b.Manifest.Cluster, Admin: b.Manifest.Admin, TrustRoot: b.Manifest.TrustRoot, Genesis: b.Manifest.Genesis}, "restore-1")
+	record, err := bootstrap.PrepareRestore(fresh, bootstrap.Policy{Cluster: b.Manifest.Cluster, Admin: b.Manifest.Admin, TrustRoot: b.Manifest.TrustRoot, Genesis: b.Manifest.Genesis, Version: b.Manifest.Version}, "restore-1")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -116,6 +120,18 @@ func TestRestoreClusterFromBackupOnNewServer(t *testing.T) {
 	node, err := Open(fresh)
 	if err != nil {
 		t.Fatal("start after restore", err)
+	}
+	// The sealed body is back in the new server's live store, and its key
+	// opens with the master key the restore installed.
+	if held, err := node.certLive().Get(certRecord.ID); err != nil || held.Version != 1 || held.Certificate.Metadata.ID != oldID {
+		t.Fatalf("the certificate body did not come back: %+v %v", held, err)
+	} else if opened, err := certstore.OpenMaterial(held.Certificate, mustVoterKey(t, node, oldID)); err != nil {
+		t.Fatal("the restored body does not open with the master key", err)
+	} else {
+		if block, _ := pem.Decode(opened.Chain); block == nil || !bytes.Equal(block.Bytes, der) {
+			t.Fatal("the restored chain is not the adopted one")
+		}
+		opened.Clear()
 	}
 	m.Nodes[0], m.Configs[0] = node, fresh
 	self := config.Peer{ID: "node-9", Key: node.Identity.Actor(), Endpoint: fresh.Node.Listen, Voter: true}

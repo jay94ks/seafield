@@ -15,7 +15,7 @@ import (
 // every app change as Invalid; the explanation names the app and the check.
 func TestAppsCheckpointNamesTheFailingApp(t *testing.T) {
 	p, s, a, _ := appHistoryFixture(t)
-	if _, _, why := p.appsCheckpointBody(s, a, 0); why != "" {
+	if _, why := p.appsCheckpointBody(s, a, 0); why != "" {
 		t.Fatalf("fixture book refused: %s", why)
 	}
 	source := a.entry(appKey("tenant", "app"))
@@ -23,7 +23,7 @@ func TestAppsCheckpointNamesTheFailingApp(t *testing.T) {
 	source.LastVersion = 7
 	source.Versions = []appVersion{{AppRevisionView: AppRevisionView{Revision: 7, Tenant: "tenant", App: "app", Deployment: "deploy", Digest: sha256.Sum256(body), Plan: [32]byte{1}, Length: len(body), SubmittedBy: "admin", Operation: "original", AcceptedAt: 20, CompletedAt: 9, Source: "upload", Status: "Retired", OriginalRetained: true}, Body: body}}
 	a.setEntry(appKey("tenant", "app"), source)
-	_, _, why := p.appsCheckpointBody(s, a, 0)
+	_, why := p.appsCheckpointBody(s, a, 0)
 	if !strings.HasPrefix(why, "VERSIONS_COMPLETED_BEFORE_ACCEPTED(revision=7 accepted=20 completed=9)") || !strings.HasSuffix(why, "app=tenant/app") {
 		t.Fatalf("why = %q", why)
 	}

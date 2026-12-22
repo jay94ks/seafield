@@ -127,9 +127,13 @@ func TestDeliverySourceOriginalTicketUploadAndErrorPreserveInventory(t *testing.
 	if f.s.Object(AppsKey) != before {
 		t.Fatal("late old error rewrote completed source outcome")
 	}
-	var row appCheckpoint
-	raw, _, err := readCheckpoint(f.s, AppsKey, f.p.Cluster, f.p.TrustRoot)
-	if err != nil || json.Unmarshal(raw, &row) != nil || len(row.Apps) != 1 || len(row.Apps[0].Inventory) != 0 || len(row.Apps[0].Delivery) == 0 {
+	var row appRow
+	rd, revision, err := f.p.readAppsRoot(f.s)
+	if err != nil || len(rd.root.Keys) != 1 {
+		t.Fatal("checkpoint root", err)
+	}
+	raw, err := f.p.readAppRow(f.s, rd.root.Keys[0], revision)
+	if err != nil || json.Unmarshal(raw, &row) != nil || len(row.Inventory) != 0 || len(row.Delivery) == 0 {
 		t.Fatal("checkpoint persisted duplicate inventory authorities", err)
 	}
 }

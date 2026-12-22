@@ -8,7 +8,7 @@ import "testing"
 // without its frame rules, sender rules and limits fails here, not at run
 // time.
 func TestPurposeTableComplete(t *testing.T) {
-	defined := []Purpose{VolumeFS, Topic, NodeKey, IngressConnect, RegistryPush, NodeDirs, BackendSync, AdoptCheck}
+	defined := []Purpose{VolumeFS, Transit, Topic, NodeKey, IngressConnect, RegistryPush, NodeDirs, BackendSync, AdoptCheck}
 	for p := Handshake; p <= ChangeWatch; p++ {
 		defined = append(defined, p)
 	}
@@ -25,11 +25,11 @@ func TestPurposeTableComplete(t *testing.T) {
 				t.Fatalf("purpose %s kind %d sender rule", s.name, kind)
 			}
 		}
-		streams := p != Handshake && p != Packet
+		streams := p != Handshake && !isDatagram(p)
 		if streams != (s.limit > 0 || s.unlimited) || s.perPeer > s.limit || s.unlimited && s.limit != 0 {
 			t.Fatalf("purpose %s limits %d/%d", s.name, s.limit, s.perPeer)
 		}
-		if s.local && (p == Handshake || p == Packet) {
+		if s.local && (p == Handshake || isDatagram(p)) {
 			t.Fatalf("purpose %s cannot be local", s.name)
 		}
 	}

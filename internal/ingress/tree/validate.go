@@ -27,7 +27,9 @@ func Validate(t Tree) error {
 		if s.Internal {
 			continue
 		}
-		addGroup(s.Address)
+		if !s.Address.L4() {
+			addGroup(s.Address)
+		}
 		// the slot at P and the slot at P/* are the same fallback
 		key := s.Address.Endpoint() + s.Address.Path
 		if lastSegment(s.Address) == "*" {
@@ -43,6 +45,12 @@ func Validate(t Tree) error {
 		if p.ID != PointID(p.Kind, p.Address) {
 			return refuse(CodeInvalid, p.Address.String(), "point id")
 		}
+		if l4 := p.Kind == PointTCP || p.Kind == PointUDP; l4 != p.Address.L4() || l4 && p.Kind != p.Address.Proto {
+			return refuse(CodeInvalid, p.Address.String(), "an L4 seat is a tcp or udp point on a node, and only that")
+		}
+		if p.Adopted != nil && (!p.Domain || !p.Adopted.Valid()) {
+			return refuse(CodeInvalid, p.Address.String(), "adopted")
+		}
 		if p.Request != nil && (!p.Pending || p.Request.By == "" || len(p.Request.By) > 256 || p.Request.At <= 0) {
 			return refuse(CodeInvalid, p.Address.String(), "request")
 		}
@@ -53,9 +61,19 @@ func Validate(t Tree) error {
 			}
 		}
 		if p.Routable != nil {
-			if _, ok := ParseKind(p.Routable.Resolved); !ok {
+			k, ok := ParseKind(p.Routable.Resolved)
+			if !ok {
 				return refuse(CodeRoutableUnknown, p.Address.String(), "kind %q", p.Routable.Resolved)
 			}
+			if fam := k.Family(); p.Address.L4() && !p.Address.servesFamily(fam) || !p.Address.L4() && (fam == FamilyTCP || fam == FamilyUDP || fam == FamilyVPN) {
+				return refuse(CodeInvalid, p.Address.String(), "the Routable kind and the address protocol differ")
+			} else if fam == FamilyPassthrough {
+				if err := validPassthrough(t, p); err != nil {
+					return err
+				}
+			}
+		} else if p.Address.L4() {
+			return refuse(CodeInvalid, p.Address.String(), "an L4 seat names its Routable kind")
 		}
 	}
 	for host, keys := range groups {
@@ -196,4 +214,38 @@ func (t Tree) PortSettings(a Address, n uint16) Port {
 	}
 	secured := len(a.Ports) == 0 && n == 443
 	return Port{Number: n, Secured: secured, Protocols: DefaultProtocols(secured)}
+}
+
+// validPassthrough checks a TLS passthrough point: it sits on a host's one
+// port (a port point), and nothing else is mapped on that host and port. A
+// host on a port is either passed through or terminated here, never both:
+// the server name alone decides before any HTTP is read, so a second record
+// could never be reached (and a path under it would look served).
+func validPassthrough(t Tree, p Point) error {
+	at := p.Address.String()
+	if p.Kind != PointPort || len(p.Address.Ports) != 1 || p.Address.Path != "/" {
+		return refuse(CodeInvalid, at, "TLS passthrough is set on a host's one port")
+	}
+	port := p.Address.Ports[0]
+	same := func(a Address) bool {
+		if a.L4() || a.Host != p.Address.Host {
+			return false
+		}
+		ports := a.Ports
+		if len(ports) == 0 {
+			ports = DefaultPorts
+		}
+		return slices.Contains(ports, port)
+	}
+	for _, id := range sortedKeys(t.Slots) {
+		if s := t.Slots[id]; !s.Internal && same(s.Address) && (s.Address.Path != "/" || len(s.Address.Ports) != 1) {
+			return refuse(CodeHostConflict, s.Address.String(), "a host on a port is either TLS passthrough or terminated here")
+		}
+	}
+	for _, id := range sortedKeys(t.Points) {
+		if q := t.Points[id]; q.ID != p.ID && q.Kind != PointHost && same(q.Address) {
+			return refuse(CodeHostConflict, q.Address.String(), "a host on a port is either TLS passthrough or terminated here")
+		}
+	}
+	return nil
 }

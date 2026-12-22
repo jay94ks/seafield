@@ -120,19 +120,24 @@ func (n Native) Prepare(user, request string, at int64, material Material, key [
 	return v, nil
 }
 
-// Sweep retires the upload receipts of certificates that left the store. A
-// prepared certificate not yet in the store survives until it can no longer
-// commit (commitWindow after UploadedAt) or expires.
-func (n Native) Sweep(c Catalog, at int64) error {
-	if !n.valid() || c.Validate() != nil || c.Cluster != n.Cluster {
+// Sweep retires the upload receipts of certificates that left the book. A
+// prepared certificate whose record is not in the book yet survives until it
+// can no longer commit (commitWindow after UploadedAt); one whose record is
+// there survives until it expires or the record is gone.
+func (n Native) Sweep(b RecordBook, at int64) error {
+	if !n.valid() || b.Validate() != nil || b.Cluster != n.Cluster {
 		return ErrCertificate
 	}
+	recorded := map[[2]string]bool{}
+	for _, r := range b.Records {
+		recorded[[2]string{r.Creator, r.Request}] = true
+	}
 	return n.DB.Update(func(tx *bolt.Tx) error {
-		b := tx.Bucket(nativeBucket)
-		if b == nil {
+		bk := tx.Bucket(nativeBucket)
+		if bk == nil {
 			return nil
 		}
-		cursor := b.Cursor()
+		cursor := bk.Cursor()
 		for k, raw := cursor.First(); k != nil; k, raw = cursor.Next() {
 			var record nativeRecord
 			if json.Unmarshal(raw, &record) != nil || record.Schema != 1 || record.Cluster != n.Cluster || record.Owner != n.owner() {
@@ -142,8 +147,7 @@ func (n Native) Sweep(c Catalog, at int64) error {
 				continue
 			}
 			m := record.Version.Metadata
-			e, stored := c.Entry(m.ID)
-			stored = stored && e.Certificate.Digest() == record.Digest
+			stored := recorded[[2]string{record.User, record.Request}]
 			expired := at >= m.NotAfter
 			if !expired && (stored || at <= m.UploadedAt+commitWindow) {
 				continue
@@ -155,7 +159,7 @@ func (n Native) Sweep(c Catalog, at int64) error {
 			if err != nil {
 				return err
 			}
-			if err = b.Put(k, encoded); err != nil {
+			if err = bk.Put(k, encoded); err != nil {
 				return err
 			}
 		}

@@ -5,7 +5,6 @@ package control
 import (
 	"bytes"
 	"crypto/ed25519"
-	"encoding/json"
 	"fmt"
 	"testing"
 
@@ -16,11 +15,11 @@ import (
 // bookBytes is the apps book the next commit of s would write for a.
 func bookBytes(t *testing.T, f *backupCoreFixture, a Apps) []byte {
 	t.Helper()
-	_, raw, why := f.p.appsCheckpointBody(f.s, a, 0)
+	w, why := f.p.appsCheckpointBody(f.s, a, 0)
 	if why != "" {
 		t.Fatal(why)
 	}
-	return raw
+	return w.bytes()
 }
 
 // TestAppsRowReuseWritesTheSameBytes: over a sequence of observe commits on a
@@ -89,10 +88,10 @@ func TestAppsRowReuseGlobalInputs(t *testing.T) {
 	a, _ := f.p.Apps(f.s)
 	for _, at := range []uint64{0, 1, 1 << 40} {
 		appRowReuse = false
-		_, full, why := f.p.appsCheckpointBody(f.s, a, at)
+		fullBook, why := f.p.appsCheckpointBody(f.s, a, at)
 		appRowReuse = true
-		_, got, why2 := f.p.appsCheckpointBody(f.s, a, at)
-		if why != "" || why2 != "" || !bytes.Equal(full, got) {
+		gotBook, why2 := f.p.appsCheckpointBody(f.s, a, at)
+		if why != "" || why2 != "" || !bytes.Equal(fullBook.bytes(), gotBook.bytes()) {
 			t.Fatalf("at=%d: reuse changes the book (%q %q)", at, why, why2)
 		}
 	}
@@ -110,32 +109,5 @@ func TestAppsRowReuseGlobalInputs(t *testing.T) {
 	e.Origin.RequestID += "x"
 	if _, ok := previous.reusableRow(key, e); ok {
 		t.Fatal("changed origin was reused")
-	}
-}
-
-// TestAppsBookPrimedByItsWriter: the book a commit wrote is the one the next
-// reader takes from the writer instead of parsing it.
-func TestAppsBookPrimedByItsWriter(t *testing.T) {
-	f, _, _ := observedTaskFixture(t, "local")
-	managedDNSTaskCoreBegin(t, f, "extra-0", "10.80.1.3", "x0")
-	raw, _, err := readCheckpoint(f.s, AppsKey, f.p.Cluster, f.p.TrustRoot)
-	if err != nil {
-		t.Fatal(err)
-	}
-	pb := primedBooks.Load()
-	if pb == nil || !bytes.Equal(pb.raw, raw) {
-		t.Fatal("the last written book is not primed")
-	}
-	disk, rows, ok := decodeAppsBookByRow(raw)
-	fresh, freshRows, ok2 := parseAppsBookByRow(raw)
-	a, _ := json.Marshal(disk)
-	b, _ := json.Marshal(fresh)
-	if !ok || !ok2 || !bytes.Equal(a, b) || len(rows) != len(freshRows) || len(rows) != 2 {
-		t.Fatal("primed book differs from its parse")
-	}
-	// Other bytes are parsed, never taken from the primed book.
-	other := append(bytes.Clone(raw[:len(raw)-1]), ' ', raw[len(raw)-1])
-	if _, _, ok := decodeAppsBookByRow(other); ok {
-		t.Fatal("non-canonical bytes accepted")
 	}
 }

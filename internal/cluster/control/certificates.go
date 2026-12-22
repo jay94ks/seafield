@@ -3,10 +3,6 @@
 package control
 
 import (
-	"crypto/ed25519"
-	"encoding/hex"
-	"encoding/json"
-	"math"
 	"net/netip"
 	"net/url"
 	"slices"
@@ -20,16 +16,6 @@ import (
 	"github.com/jay94ks/seafield/internal/ingress"
 	"github.com/jay94ks/seafield/internal/ingress/tree"
 )
-
-const CertificatesKey = "control/certificates"
-
-// CertificateSelection is the payload of delete-certificate and
-// disable-certificate. Unlink (delete-certificate only) deletes a linked certificate too: its hosts move to
-// the next best certificate, or have none.
-type CertificateSelection struct {
-	ID     certstore.ID
-	Unlink bool `json:",omitempty"`
-}
 
 // CertificateQuery reads the store list in ID order, or one certificate with
 // its public chain when ID is set. After is "<revision>:<last ID>".
@@ -61,44 +47,11 @@ type CertificatePage struct {
 	// first page only.
 	ResponderRevision uint64 `json:",omitempty"`
 }
-type CertificatePut struct{ Certificate certstore.Certificate }
 
 // ACMEResponderChange is the payload of set-acme-responder: a canonical
 // IP:port (certstore.NormalizeResponder), or empty to clear it.
 type ACMEResponderChange struct{ Address string }
 
-func (p Policy) Certificates(s state.State) (certstore.Catalog, error) {
-	c := certstore.New(p.Cluster)
-
-	raw, revision, err := readCheckpoint(s, CertificatesKey, p.Cluster, p.TrustRoot)
-	if err != nil {
-		return c, err
-	}
-	if raw == nil {
-		return p.withTreeDomains(s, c)
-	}
-	if canonical(raw, &c) != nil || c.Cluster != p.Cluster || c.Revision != revision || c.Validate() != nil {
-		return c, ErrCatalog
-	}
-	return p.withTreeDomains(s, c)
-}
-
-// withTreeDomains gives the catalog the registered domains: the ingress
-// tree's domain points. Certificates link only to hosts inside one.
-func (p Policy) withTreeDomains(s state.State, c certstore.Catalog) (certstore.Catalog, error) {
-	book, err := p.IngressTree(s)
-	if err != nil {
-		return c, err
-	}
-	var names []string
-	for _, pt := range book.Tree.Points {
-		if pt.Domain {
-			names = append(names, pt.Address.Host)
-		}
-	}
-	slices.Sort(names)
-	return c.WithDomains(names), nil
-}
 func (p Policy) CertificateAllowed(s state.State, session access.Session, at int64, action string) error {
 	p, err := p.Current(s)
 	if err != nil {
@@ -225,68 +178,6 @@ func (p Policy) authorizeCertificate(c access.Catalog, op UserOperation) error {
 	}
 	return c.AuthorizeSession(op.Session, p.Cluster, p.Issuer(op.Session.Issuer), op.At, "", access.ManageCluster, "")
 }
-func (p Policy) reduceCertificates(s state.State, cmd state.Command) (map[string][]byte, state.Code) {
-	if cmd.Kind == state.ModuleReport {
-		return p.reduceCertificateExpiry(s, cmd)
-	}
-	if cmd.Key != CertificatesKey || cmd.Kind != state.Module {
-		return nil, state.Forbidden
-	}
-	p, err := p.Current(s)
-	if err != nil {
-		return nil, state.Invalid
-	}
-	users, err := p.Catalog(s)
-	if err != nil {
-		return nil, state.Invalid
-	}
-	op, err := p.Operation(users, cmd, false)
-	if err != nil || p.authorizeCertificate(users, op) != nil {
-		return nil, state.Forbidden
-	}
-	c, err := p.Certificates(s)
-	if err != nil {
-		return nil, state.Invalid
-	}
-	switch op.Change.Action {
-	case "put-certificate":
-		var q CertificatePut
-		if canonical(op.Change.Payload, &q) != nil || op.Change.Expected != 0 || q.Certificate.Cluster != p.Cluster || q.Certificate.Metadata.UploadedBy != op.Session.User || q.Certificate.Request != op.RequestID {
-			return nil, state.Invalid
-		}
-		members, err := p.Members(s)
-		if err != nil || !members.WorkKey(q.Certificate.Sealer) {
-			return nil, state.Forbidden
-		}
-		c, err = c.Put(q.Certificate, op.At)
-		if err != nil {
-			return refuseErr("the certificate cannot be stored", err)
-		}
-	case "delete-certificate", "disable-certificate":
-		var q CertificateSelection
-		if canonical(op.Change.Payload, &q) != nil || op.Change.Expected != 0 || q.ID == (certstore.ID{}) || (q.Unlink && op.Change.Action != "delete-certificate") {
-			return nil, state.Invalid
-		}
-		switch {
-		case q.Unlink:
-			c, err = c.DeleteLinked(q.ID)
-		case op.Change.Action == "delete-certificate":
-			c, err = c.Delete(q.ID, op.At)
-		default:
-			c, err = c.Disable(q.ID, op.Session.User, op.At)
-		}
-		if err != nil {
-			return nil, state.ConditionFailed
-		}
-	default:
-		return nil, state.Invalid
-	}
-	raw, err := json.Marshal(c)
-	if err != nil {
-		return nil, state.Invalid
-	}
-	return writeCheckpoint(s, CertificatesKey, p.Cluster, p.TrustRoot, c.Revision, raw)
-}
 
 // CertificateMaterialRead asks a holder for the key of one stored
 // certificate (ID, pinned by its digest) for a host the consumer serves.
@@ -326,34 +217,7 @@ func RegistryHost(authority string) string {
 	return host
 }
 
-func (p Policy) CertificateMaterial(s state.State, caller [32]byte, q CertificateMaterialRead, at int64) (certstore.Certificate, error) {
-	return p.CertificateMaterialWith(s, caller, q, at, false)
-}
-
-// CertificateMaterialWith is CertificateMaterial where domainCert (the
-// cluster has ingress-domain-cert-v1) lets a gateway node hold the key of a
-// registered domain's apex that no route names.
-func (p Policy) CertificateMaterialWith(s state.State, caller [32]byte, q CertificateMaterialRead, at int64, domainCert bool) (certstore.Certificate, error) {
-	if q.Schema != 2 || q.Cluster != p.Cluster || !p.ownsResource(s, caller, q.Consumer) || q.At > at || at-q.At > 60 {
-		return certstore.Certificate{}, access.ErrDenied
-	}
-	members, err := p.Members(s)
-	if err != nil || !members.WorkKey(caller) {
-		return certstore.Certificate{}, access.ErrDenied
-	}
-	c, err := p.Certificates(s)
-	if err != nil {
-		return certstore.Certificate{}, err
-	}
-	entry, ok := c.Entry(q.ID)
-	selected := entry.Certificate
-	if !ok || selected.Digest() != q.Certificate || !c.Serves(q.Host, q.ID, at) {
-		return certstore.Certificate{}, access.ErrDenied
-	}
-	return selected, p.certificateConsumerAllowed(s, q, func(host string) bool { return c.Serves(host, q.ID, at) }, domainCert)
-}
-
-// CertificateRecordAccess is the same check for a live certificate: the record
+// CertificateRecordAccess is the check a consumer passes before it may have the key of a live certificate: the record
 // q.Record must exist, be enabled and name the host, and the consumer must
 // serve it. It returns the record; the caller finds the body held for it.
 func (p Policy) CertificateRecordAccess(s state.State, caller [32]byte, q CertificateMaterialRead, at int64, domainCert bool) (certstore.CertRecord, error) {
@@ -444,88 +308,4 @@ func (p Policy) certificateConsumerAllowed(s state.State, q CertificateMaterialR
 		return access.ErrDenied
 	}
 	return nil
-}
-
-type CertificateExpiryReport struct {
-	Schema              uint8
-	Cluster, Reporter   [32]byte
-	RootRevision, Epoch uint64
-	At                  uint64
-	Signature           []byte
-}
-
-func CertificateExpiryBytes(r CertificateExpiryReport) []byte {
-	r.Signature = nil
-	raw, _ := json.Marshal(r)
-	return append([]byte("sfc-certificate-expiry-1\x00"), raw...)
-}
-func (r CertificateExpiryReport) Command() (state.Command, error) {
-	raw, err := json.Marshal(r)
-	if err != nil {
-		return state.Command{}, err
-	}
-	cmd := state.Command{Kind: state.ModuleReport, Actor: "node/" + hex.EncodeToString(r.Reporter[:]), Epoch: r.Epoch, Key: CertificatesKey, Expected: r.RootRevision, Value: string(raw)}
-	cmd.RequestID = state.ReportRequestID(cmd)
-	_, err = state.EncodeCommand(cmd)
-	return cmd, err
-}
-func (p Policy) certificateExpiry(s state.State, cmd state.Command) (CertificateExpiryReport, error) {
-	var r CertificateExpiryReport
-	if cmd.Key != CertificatesKey || cmd.Kind != state.ModuleReport || canonical([]byte(cmd.Value), &r) != nil || r.Schema != 1 || r.Cluster != p.Cluster || r.Epoch != s.ModuleEpoch() || r.RootRevision != s.Object(CertificatesKey).Revision || r.At == 0 || r.At > math.MaxInt64 || !ed25519.Verify(r.Reporter[:], CertificateExpiryBytes(r), r.Signature) {
-		return r, ErrCatalog
-	}
-	want, err := r.Command()
-	current, pe := p.Current(s)
-	if err != nil || want != cmd || pe != nil || !current.Issuer(r.Reporter).Enabled {
-		return r, ErrCatalog
-	}
-	return r, nil
-}
-func (p Policy) ResolveCertificateExpiry(s state.State, caller [32]byte, raw []byte) (state.Command, error) {
-	var r CertificateExpiryReport
-	if canonical(raw, &r) != nil || r.Reporter != caller {
-		return state.Command{}, ErrCatalog
-	}
-	cmd, err := r.Command()
-	if err == nil {
-		_, err = p.certificateExpiry(s, cmd)
-	}
-	return cmd, err
-}
-func (p Policy) reduceCertificateExpiry(s state.State, cmd state.Command) (map[string][]byte, state.Code) {
-	r, err := p.certificateExpiry(s, cmd)
-	if err != nil {
-		return nil, state.Forbidden
-	}
-	c, err := p.Certificates(s)
-	if err != nil {
-		return nil, state.Invalid
-	}
-	c, expired, err := c.Expire(int64(r.At))
-	if err != nil || len(expired) == 0 {
-		return state.Refuse("no certificate has expired")
-	}
-	raw, err := json.Marshal(c)
-	if err != nil {
-		return nil, state.Invalid
-	}
-	return writeCheckpoint(s, CertificatesKey, p.Cluster, p.TrustRoot, c.Revision, raw)
-}
-
-// certificatesBook is the CertificatesKey book (books.go).
-var certificatesBook = Book{
-	Key: CertificatesKey,
-	Actions: []string{
-		"put-certificate", "delete-certificate", "disable-certificate",
-	},
-	Authorize:   catalogScope(Policy.authorizeCertificate),
-	AdmitReport: Policy.admitCertificatesReport,
-	ReportOnly:  true,
-	Reduce:      Policy.reduceCertificates,
-}
-
-// admitCertificatesReport admits a node report on CertificatesKey before it is proposed.
-func (p Policy) admitCertificatesReport(s state.State, cmd state.Command) error {
-	_, err := p.certificateExpiry(s, cmd)
-	return err
 }

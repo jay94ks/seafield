@@ -49,6 +49,9 @@ type treeRouter struct {
 	inflight map[string]*atomic.Int64
 	// routables are the compiled Routable nodes by node ID.
 	routables map[string]compiledRoutable
+	// passPorts are the ports a TLS passthrough seat of the tree sits on: a
+	// gateway on one of them reads each connection's server name first.
+	passPorts map[uint16]bool
 }
 
 // SetTree installs revision of the tree for routing. The gate is not
@@ -56,6 +59,14 @@ type treeRouter struct {
 func (m *Manager) SetTree(revision uint64, t tree.Tree, appOf TreeTargetResolver) {
 	r := &treeRouter{revision: revision, view: tree.Build(t), appOf: appOf, next: map[string]*atomic.Uint64{}, inflight: map[string]*atomic.Int64{}}
 	r.routables = compileRoutables(r.view)
+	for _, p := range t.Points {
+		if p.IsPassthrough() && len(p.Address.Ports) == 1 {
+			if r.passPorts == nil {
+				r.passPorts = map[uint16]bool{}
+			}
+			r.passPorts[p.Address.Ports[0]] = true
+		}
+	}
 	for id, s := range t.Slots {
 		r.next[id] = new(atomic.Uint64)
 		for _, e := range s.Entries {

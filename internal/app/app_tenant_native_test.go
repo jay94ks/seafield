@@ -380,15 +380,11 @@ networks:
 		t.Fatal("primary actual Ingress")
 	}
 	// Trust the public chain the store serves for the host.
-	certificates, err := p.Certificates(read().State)
-	if err != nil {
-		t.Fatal(err)
+	plan, err := r.certificatePlan(read(), "app.test", time.Now().Unix())
+	if err != nil || len(plan.Picks) == 0 {
+		t.Fatal("no store certificate for app.test", err)
 	}
-	served := certificates.LookupHost("app.test", time.Now().Unix())
-	if len(served) == 0 {
-		t.Fatal("no store certificate for app.test")
-	}
-	pem := served[0].Chain
+	pem := plan.Picks[0].Body.Certificate.Chain
 	tlsConfig := &tls.Config{ServerName: "app.test", MinVersion: tls.VersionTLS13, RootCAs: x509.NewCertPool()}
 	if !tlsConfig.RootCAs.AppendCertsFromPEM(pem) {
 		t.Fatal("actual fixture CA")

@@ -536,3 +536,33 @@ func TestAFailedAskIsAskedAgainWhileTheOwnerIsAMember(t *testing.T) {
 		t.Fatal("the ask table still has the owner that left")
 	}
 }
+
+// Reports refused for the same reason are one log line, however many different
+// reports (tasks, generations) the owner sends again: the reason is the line,
+// the report is in the debug log only.
+func TestRefusedReportsOfOneReasonAreOneLogLine(t *testing.T) {
+	log := logtest.Start(t)
+	var pool ingress.LivePool
+	member := sfcp.Peer{Key: sfcp.Identity{4}, Member: true}
+	owner := [32]byte(member.Key)
+	act := ingress.ActionRef{7}
+	pool.SetOrder("k", "s", []ingress.Ordered{{Task: "a", Generation: 1, Owner: owner, Action: act}, {Task: "b", Generation: 3, Owner: owner, Action: act}})
+	for seq, r := range []ingress.BackendReport{
+		{Key: "k", Service: "s", Task: "a", Generation: 1},
+		{Key: "k", Service: "s", Task: "b", Generation: 3},
+		{Key: "k", Service: "s", Task: "a", Generation: 1},
+		{Key: "k", Service: "s", Task: "b", Generation: 3},
+	} {
+		r.Epoch, r.Seq = 1, uint64(seq+1)
+		raw, err := answerBackendSync(&pool, &syncStaging{}, true, member, syncBody(t, r))
+		if err != nil || syncReply(t, raw).Results[0].Verdict != ingress.Refused {
+			t.Fatalf("report %d: %v %s", seq, err, raw)
+		}
+	}
+	if n := log.Count("backend reports from"); n != 1 {
+		t.Fatalf("%d lines for one reason:\n%s", n, log.Text())
+	}
+	if log.Count("task a") != 0 || log.Count("task b") != 0 {
+		t.Fatal("a report's task is in the warn line")
+	}
+}

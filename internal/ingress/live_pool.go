@@ -159,6 +159,29 @@ func (p *LivePool) orderedLocked(k poolKey) bool {
 	})
 }
 
+// orderActionLocked is the action Raft's order records for k's generation.
+func (p *LivePool) orderActionLocked(k poolKey) ActionRef {
+	for _, o := range p.orders[serviceKey{k.key, k.service}] {
+		if o.Task == k.task && o.Generation == k.generation && o.Owner == k.owner {
+			return o.Action
+		}
+	}
+	return ActionRef{}
+}
+
+// olderThanOrderLocked says whether the order lists a newer generation of
+// k's task than k's: a generation Raft has moved past and no longer lists
+// is not waiting to be ordered, it is gone. A task the order does not know,
+// or a newer generation than any listed, may still be ordered: parked.
+func (p *LivePool) olderThanOrderLocked(k poolKey) bool {
+	for _, o := range p.orders[serviceKey{k.key, k.service}] {
+		if o.Task == k.task && o.Generation > k.generation {
+			return true
+		}
+	}
+	return false
+}
+
 // evictParkedLocked drops the oldest unordered report of owner (any owner
 // when all is true) and reports whether there was one.
 func (p *LivePool) evictParkedLocked(owner [32]byte, all bool) bool {
@@ -188,6 +211,10 @@ const (
 	// Stale: the pool already holds a report of this task generation from
 	// this owner that is as new or newer.
 	Stale Verdict = "stale"
+	// Superseded: the report is of a generation older than the newest one
+	// Raft's order lists for the task, and the order does not list it: it is
+	// not wanted, and not parked to be found out later. Final for the sender.
+	Superseded Verdict = "superseded"
 	// Refused: not stored; the reason says why.
 	Refused Verdict = "refused"
 )
@@ -215,6 +242,17 @@ func (p *LivePool) Offer(r BackendReport) (Verdict, string) {
 		return Stale, ""
 	}
 	ordered := p.orderedLocked(k)
+	if ordered {
+		// The generation is one Raft ordered, with the action that minted it:
+		// only a report naming that action is of it (an unrelated intent
+		// never changes the pair, so a healthy report stays valid).
+		if want := p.orderActionLocked(k); want != (ActionRef{}) && (r.Backend.Action == nil || *r.Backend.Action != want) {
+			return Refused, "the report does not name the action Raft recorded for this generation"
+		}
+	} else if p.olderThanOrderLocked(k) {
+		delete(p.reports, k)
+		return Superseded, ""
+	}
 	if !ok {
 		if !ordered {
 			parked := 0
@@ -276,6 +314,9 @@ type Ordered struct {
 	Task       string
 	Generation uint64
 	Owner      [32]byte
+	// Action is the action Raft records as the one that minted the
+	// generation; the zero value says the record has none.
+	Action ActionRef
 }
 
 // SetOrder records the Raft order of (key, service) and prunes its reports

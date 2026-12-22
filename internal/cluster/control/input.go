@@ -338,7 +338,7 @@ func InputChange(raw []byte, principal string) (Change, error) {
 		payload, err = normalizedPayload[TenantID](d.Payload)
 	case AdoptVolumeAction:
 		payload, err = normalizedPayload[VolumeAdopt](d.Payload)
-	case AdoptTenantAction, AdoptUserAction, AdoptStorageAction, AdoptRegistryAction, AdoptExternalRegistryAction, AdoptNodeAction, AdoptGroupAction, AdoptSecretAction:
+	case AdoptTenantAction, AdoptUserAction, AdoptStorageAction, AdoptNetworkAction, AdoptDomainAction, AdoptRegistryAction, AdoptExternalRegistryAction, AdoptNodeAction, AdoptGroupAction, AdoptSecretAction:
 		payload, err = normalizedPayload[exportbundle.Adoption](d.Payload)
 	case "begin-tenant-retirement", "finish-tenant-retirement":
 		payload, err = normalizedPayload[TenantRetirementSelection](d.Payload)

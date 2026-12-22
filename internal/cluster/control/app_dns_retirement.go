@@ -682,7 +682,7 @@ func (p Policy) checkpointDetail(s state.State, a Apps) string {
 			return "network groups: " + err.Error()
 		}
 	}
-	if _, _, body := p.appsCheckpointBody(s, a, 0); body != "" {
+	if _, body := p.appsCheckpointBody(s, a, 0); body != "" {
 		return body
 	}
 	return ""

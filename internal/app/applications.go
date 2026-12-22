@@ -296,8 +296,13 @@ func (r *Runtime) appCommand(method, caller string, input []byte, v cluster.View
 	if method == "certificate-expiry-report" {
 		cmd, err := r.controlPolicy.ResolveCertificateExpiry(v.State, key, input)
 		if err != nil {
+			var why control.ExpiryRefusal
+			if errors.As(err, &why) {
+				logsub.Changed(logsub.Engine, "certificate-expiry-report", "a certificate expiry report is refused: %s", why.Reason)
+			}
 			return cmd, err
 		}
+		logsub.ClearChanged(logsub.Engine, "certificate-expiry-report")
 		if _, found := v.State.LookupResult(cmd); !found {
 			report, e := schema.Decode[control.CertificateExpiryReport](input)
 			now := uint64(time.Now().Unix())

@@ -24,9 +24,6 @@ func legacyReduce(p Policy, s state.State, command state.Command) (map[string][]
 	if book, ok := bookFor(command.Key); ok && s1Book(command.Key) {
 		return book.Reduce(p, s, command)
 	}
-	if command.Key == CertificatesKey {
-		return p.reduceCertificates(s, command)
-	}
 	if command.Key == CredentialsKey {
 		return p.reduceCredentialStore(s, command)
 	}
@@ -135,6 +132,15 @@ func legacyReduce(p Policy, s state.State, command state.Command) (map[string][]
 	}
 	if command.Key == ACMEResponderKey {
 		return p.reduceACMEResponder(s, command)
+	}
+	if command.Key == PortPermitsKey {
+		return p.reducePortPermits(s, command)
+	}
+	if command.Key == VirtualAppsKey {
+		return p.reduceVirtualApps(s, command)
+	}
+	if command.Key == VPNAddressesKey {
+		return p.reduceVPNAddresses(s, command)
 	}
 	if command.Key == ImportKeyKey {
 		return p.reduceImportKey(s, command)

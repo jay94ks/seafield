@@ -32,7 +32,7 @@ func (d Delivery) StartRelocated(expected uint64, c access.Catalog, ctx Planning
 		return d, err
 	}
 	next.d.Inventory = inventory.d
-	next.d.Running = &deliverySelection{Candidate: candidate, Operation: id, Submitter: submitter, Epoch: epoch}
+	next.d.Running = &deliverySelection{Candidate: candidate, Operation: id, Submitter: submitter, Epoch: epoch, Action: actionOf(ctx)}
 	next.d.Approval = nil
 	next.floors(c, ctx)
 	if next.validate() != nil {

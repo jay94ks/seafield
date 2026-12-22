@@ -87,9 +87,9 @@ func actionCategory(action, key string) string {
 		return "shell"
 	case "certificates", "cert-records", "acme-responder":
 		return "certificates"
-	case "ingress-management", "ingress-tree", "dns-records":
+	case "ingress-management", "ingress-tree", "dns-records", "port-permits":
 		return "ingress"
-	case "dns-upstreams", "egress":
+	case "dns-upstreams", "egress", "vpn-addresses", "virtual-apps":
 		return "networks"
 	}
 	return "other"
@@ -137,6 +137,8 @@ var baseReaders = map[string]baseReader{
 	"put-user":           userBase("ID"),
 	"set-account-scope":  userBase("User"),
 	"disable-credential": userBase("User"),
+	"add-vpn-key":        userBase("User"),
+	"delete-vpn-key":     userBase("User"),
 	"add-credential":     userBase("User"), // a system administrator's addition: no proof
 	"revoke-session":     userBase("User"),
 	"delete-user":        userBase("User"),

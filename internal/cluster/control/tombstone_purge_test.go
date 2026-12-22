@@ -207,7 +207,7 @@ func TestTombstonePurgeLeavesRecreationAndSnapshotsEqual(t *testing.T) {
 // root, so its parts are purgeable (a key missing here would only keep its
 // tombstones).
 func TestEveryCheckpointBookIsARegisteredRoot(t *testing.T) {
-	for _, key := range []string{AppsKey, MembersKey, CatalogKey, RegistryMaintenanceKey, BackupStoresKey, CertificatesKey, ClusterBackupKey, ClusterFirewallKey, DNSRecordsKey, DNSUpstreamsKey, DiagnosticsReadKey, EgressKey, ExternalRegistriesKey, ImageMergeKey, IngressAppliedKey, IngressManagementKey, IngressTreeKey, LifecycleKey, NodeCleanupsKey, NodeShellKey, NodeStorageKey, OwnedVPSKey, ProviderAccountsKey, RegistriesKey, ResourcesKey, RootGrantsKey, TenantRegistrySourcesKey, VPSKey, VaultKey, VolumeSharesKey, VolumesKey} {
+	for _, key := range []string{AppsKey, MembersKey, CatalogKey, RegistryMaintenanceKey, BackupStoresKey, CertRecordsKey, ACMEResponderKey, ClusterBackupKey, ClusterFirewallKey, DNSRecordsKey, DNSUpstreamsKey, DiagnosticsReadKey, EgressKey, ExternalRegistriesKey, ImageMergeKey, IngressAppliedKey, IngressManagementKey, IngressTreeKey, LifecycleKey, NodeCleanupsKey, NodeShellKey, NodeStorageKey, OwnedVPSKey, ProviderAccountsKey, RegistriesKey, ResourcesKey, RootGrantsKey, TenantRegistrySourcesKey, VPSKey, VaultKey, VolumeSharesKey, VolumesKey} {
 		if _, ok := bookByKey[key]; !ok {
 			t.Errorf("%s writes a checkpoint but is not a registered book", key)
 		}
@@ -221,7 +221,6 @@ func TestTombstonePurgeV1RootsAreFrozen(t *testing.T) {
 		"control/access",
 		"control/apps",
 		"control/backup-stores",
-		"control/certificates",
 		"control/checker-lifecycle",
 		"control/cluster-backups",
 		"control/credentials",

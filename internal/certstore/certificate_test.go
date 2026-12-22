@@ -329,13 +329,13 @@ func TestNativeReceiptUsesDerivedKeyAndSweeps(t *testing.T) {
 	if _, err = peer.Master(); !errors.Is(err, storage.ErrMissing) {
 		t.Fatal("erased master survived", err)
 	}
-	if err = n.Sweep(New(n.Cluster), 200); err != nil {
+	if err = n.Sweep(NewRecordBook(n.Cluster), 200); err != nil {
 		t.Fatal(err)
 	}
 	if _, err = n.Recover("admin", "once"); err != nil {
 		t.Fatal("uncommitted receipt retired inside the commit window", err)
 	}
-	if err = n.Sweep(New(n.Cluster), 2000); err != nil {
+	if err = n.Sweep(NewRecordBook(n.Cluster), 2000); err != nil {
 		t.Fatal(err)
 	}
 	if _, err = n.Recover("admin", "once"); err == nil {

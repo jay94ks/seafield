@@ -144,6 +144,13 @@ func TestIdentityActivationPreservesLiveAppResourcesAndOriginalVaultIssuer(t *te
 					if backend.Suspended != suspended {
 						t.Fatal("original backend did not follow current physical-node work eligibility", backend)
 					}
+					// The backend names the action that minted its generation,
+					// as the apps book records it for the task.
+					apps, _ := f.p.Apps(f.s)
+					op, recorded := apps.TaskOp(goal.Goal.Tenant, goal.Goal.App, backend.Task)
+					if !recorded || backend.Action == nil || ActionID(*backend.Action) != op.ID || op.Revision != backend.Generation {
+						t.Fatal("the backend does not carry the action recorded for its generation", backend.Action, op, recorded, backend.Generation)
+					}
 				}
 			}
 		}

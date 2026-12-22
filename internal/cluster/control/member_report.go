@@ -39,11 +39,14 @@ type MemberReport struct {
 	Action, Node                        string
 	Expected, JobID, ConfigurationIndex uint64
 	Peer                                config.Peer
-	Ack                                 *membership.Ack `json:",omitempty"`
-	Epoch                               uint64
-	RequestID                           string
-	RootRevision                        uint64
-	Signature                           []byte
+	// Seal is the seal public key a "seal-key" report publishes for the
+	// reporter's current identity key.
+	Seal         *[32]byte       `json:",omitempty"`
+	Ack          *membership.Ack `json:",omitempty"`
+	Epoch        uint64
+	RequestID    string
+	RootRevision uint64
+	Signature    []byte
 }
 
 func MemberReportBytes(r MemberReport) []byte {
@@ -111,7 +114,7 @@ func (p Policy) memberReport(s state.State, cmd state.Command) (MemberReport, er
 	if r.Identity != nil && r.Action != "identity-prepared" {
 		return r, ErrCatalog
 	}
-	if r.Source != "" && r.Action != "vps-enroll" {
+	if r.Source != "" && r.Action != "vps-enroll" || r.Seal != nil && r.Action != "seal-key" {
 		return r, ErrCatalog
 	}
 	switch r.Action {
@@ -129,6 +132,13 @@ func (p Policy) memberReport(s state.State, cmd state.Command) (MemberReport, er
 			return r, ErrCatalog
 		}
 		if r.Action == "identity-prepared" && (row.Phase != "Preparing" || r.Identity == nil || r.Identity.Old != r.Reporter || r.Identity.Node != r.Node || r.Identity.Operation != r.Operation) || r.Action == "identity-activate" && row.Phase != "Prepared" || r.Action == "identity-installed" && (row.Phase != "Activated" || row.Proof == nil || row.Proof.New != r.Reporter) {
+			return r, ErrCatalog
+		}
+	case "seal-key":
+		// A full member publishes the seal key of its own current identity key,
+		// signed by that key (the report signature already verified).
+		entry, exists := d.Entry(r.Node)
+		if !exists || r.Seal == nil || *r.Seal == ([32]byte{}) || r.Operation != "" || r.Expected != d.Revision || r.JobID != 0 || r.Peer != (config.Peer{}) || r.Ack != nil || r.ConfigurationIndex != 0 || entry.CurrentPeer().Key != hex.EncodeToString(r.Reporter[:]) || !d.MemberKey(r.Reporter) {
 			return r, ErrCatalog
 		}
 	case "configuration":
@@ -238,6 +248,8 @@ func (p Policy) reduceMemberReport(s state.State, d membership.Directory, cmd st
 		case "identity-installed":
 			d, err = d.InstalledIdentityRotation(r.Node, r.Operation, s.Index()+1)
 		}
+	case "seal-key":
+		d, err = d.SetSeal(r.Node, r.Reporter, *r.Seal)
 	case "configuration":
 		d, err = d.InstallConfiguration(*r.Configuration)
 	case "recovered":

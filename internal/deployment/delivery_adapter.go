@@ -177,7 +177,7 @@ func newDelivery(b Blueprint, i Inventory, catalog access.Catalog, principal str
 	}
 	candidate.ID = candidateID(candidate)
 	d.d.Candidate = &candidate
-	d.d.Running = &deliverySelection{candidate, e.d.Operation, e.d.Submitter, e.d.Epoch}
+	d.d.Running = &deliverySelection{candidate, e.d.Operation, e.d.Submitter, e.d.Epoch, e.d.Action}
 	if e.Status() == "Succeeded" {
 		d.d.LastSuccess = d.d.Running
 	}

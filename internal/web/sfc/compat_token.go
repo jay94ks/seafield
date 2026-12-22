@@ -16,6 +16,10 @@ import (
 // shows it once and submits add-compat-token with only its digest.
 
 const (
+	// VPN access keys (the public half of a key the user made on their device).
+	ActionAddVPNKey    = control.AddVPNKeyAction
+	ActionDeleteVPNKey = control.DeleteVPNKeyAction
+
 	ActionAddCompatToken = control.AddCompatTokenAction
 	// External JWT exchange rules (account-compat-federation-v1).
 	ActionAddCompatFederation        = control.AddCompatFederationAction

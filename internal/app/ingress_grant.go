@@ -18,6 +18,7 @@ import (
 	"github.com/jay94ks/seafield/internal/identity"
 	"github.com/jay94ks/seafield/internal/ingress/tree"
 	"github.com/jay94ks/seafield/internal/logsub"
+	"github.com/jay94ks/seafield/internal/permit"
 	"github.com/jay94ks/seafield/internal/sfcp"
 )
 
@@ -48,6 +49,10 @@ type grantRequest struct {
 	Service    string
 	Task       string
 	Generation uint64
+	// Datagram asks for the backend's udp side: the owner dials udp to the
+	// same address and the stream carries length-framed datagrams
+	// (grant_datagram.go). The same check decides it as for a tcp connect.
+	Datagram bool `json:",omitempty"`
 }
 
 // grantReply is the answer; Code is empty when the stream carries the
@@ -87,7 +92,7 @@ type grantTable struct {
 	// placed is, per app, the key each placed node currently holds in the
 	// committed membership (entry.CurrentPeer()); a node whose entry is not a
 	// current member is absent.
-	placed   map[string]map[string]sfcp.Identity
+	placed   permit.Holders[sfcp.Identity]
 	backends map[grantBackendKey]grantBackend
 	at       time.Time
 }
@@ -135,14 +140,11 @@ func grantPlacement(t tree.Tree) map[string]map[string]bool {
 // buildGrantTable lists the live backends this node owns that a placed
 // gateway may reach, from the ingress goals the projection carries.
 func buildGrantTable(placed map[string]map[string]bool, nodeKey func(node string) (sfcp.Identity, bool), p control.ResourceProjection, self [32]byte, now time.Time) *grantTable {
-	t := &grantTable{placed: map[string]map[string]sfcp.Identity{}, backends: map[grantBackendKey]grantBackend{}, at: now}
+	t := &grantTable{placed: permit.Holders[sfcp.Identity]{}, backends: map[grantBackendKey]grantBackend{}, at: now}
 	for app, nodes := range placed {
 		for node := range nodes {
 			if k, ok := nodeKey(node); ok {
-				if t.placed[app] == nil {
-					t.placed[app] = map[string]sfcp.Identity{}
-				}
-				t.placed[app][node] = k
+				t.placed.Add(app, node, k)
 			}
 		}
 	}
@@ -172,8 +174,8 @@ func (t *grantTable) allows(node string, key sfcp.Identity, q grantRequest, now 
 
 // decide is allows with the reason for a refusal ("" when allowed).
 func (t *grantTable) decide(node string, key sfcp.Identity, q grantRequest, now time.Time) (netip.AddrPort, string) {
-	if now.Sub(t.at) > grantTableMaxAge {
-		return netip.AddrPort{}, "the grant table is older than " + grantTableMaxAge.String()
+	if why := permit.Fresh(t.at, now, grantTableMaxAge); why != "" {
+		return netip.AddrPort{}, why
 	}
 	b, ok := t.backends[grantBackendKey{q.Key, q.Service, q.Task, q.Generation}]
 	if !ok {
@@ -182,12 +184,8 @@ func (t *grantTable) decide(node string, key sfcp.Identity, q grantRequest, now 
 	if b.via != (sfcp.Identity{}) && key == b.via {
 		return b.to, ""
 	}
-	want, placed := t.placed[b.app][node]
-	if !placed {
-		return netip.AddrPort{}, "the node is not placed for the app " + b.app
-	}
-	if want != key {
-		return netip.AddrPort{}, "the session key is not the node's committed key"
+	if why := t.placed.Check(permit.BackendStream, b.app, node, key); why != "" {
+		return netip.AddrPort{}, why
 	}
 	return b.to, ""
 }
@@ -274,6 +272,15 @@ func (r *Runtime) ingressConnect(ctx context.Context, s *sfcp.Session, raw []byt
 		return refuse(grantDenied, why)
 	}
 	dialer := net.Dialer{Timeout: grantDialLimit, KeepAlive: -1}
+	if q.Datagram {
+		conn, err := dialer.DialContext(ctx, "udp", to.String())
+		if err != nil {
+			return refuse(grantDialFailed, "dial udp "+to.String()+": "+err.Error())
+		}
+		logsub.ClearChanged(logsub.Ingress, logKey)
+		ok2, _ := json.Marshal(grantReply{})
+		return newDatagramBridge(conn), ok2, nil
+	}
 	conn, err := dialer.DialContext(ctx, "tcp", to.String())
 	if err != nil {
 		return refuse(grantDialFailed, "dial "+to.String()+": "+err.Error())

@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/jay94ks/seafield/internal/rolebudget"
 	"github.com/jay94ks/seafield/internal/storage"
 	"net/http"
 	"net/netip"
@@ -70,6 +71,11 @@ type Manager struct {
 	gatewayRevision         uint64
 	gatewayError            string
 	mu                      sync.Mutex
+	l4Mu                    sync.Mutex
+	l4                      l4State
+	roles                   atomic.Pointer[rolebudget.Budget]
+	vpn                     vpnSeats // under l4Mu
+	vpnEntrances            atomic.Pointer[vpnEntrancesBox]
 	db                      *storage.DB
 	ctx                     context.Context
 	deps                    Dependencies
@@ -653,6 +659,7 @@ func (m *Manager) Held() int {
 
 func (m *Manager) Close() error {
 	m.DrainGateways()
+	m.closeL4()
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.closed {

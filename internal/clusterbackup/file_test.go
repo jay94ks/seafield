@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/sha256"
 	"errors"
 	"io"
 	"testing"
@@ -152,5 +153,77 @@ func TestSealedMasterOpensOnlyForItsRecipientAndOperation(t *testing.T) {
 		if _, err := open(); err == nil {
 			t.Fatal(name, "opened")
 		}
+	}
+}
+
+// The certificate section follows the snapshot: the file round-trips both,
+// Sections hands them back checked, and a section that is cut, changed or
+// not the one the manifest states is refused.
+func TestFileCarriesTheCertificateSection(t *testing.T) {
+	key, _ := KeyFromFile(bytes.Repeat([]byte{9}, 32))
+	snapshot := bytes.Repeat([]byte{5}, 3000)
+	section := bytes.Repeat([]byte{6}, 2*chunkSize+5)
+	c, priv := testContents(t, uint64(len(snapshot)))
+	c.Manifest.SnapshotDigest = sha256.Sum256(snapshot)
+	c.Manifest.CertificatesSize = uint64(len(section))
+	c.Manifest.CertificatesDigest = sha256.Sum256(section)
+	c.Manifest.CertificatesMissing = 2
+	var err error
+	if c.Signature, err = Sign(c.Manifest, priv); err != nil {
+		t.Fatal(err)
+	}
+	if !c.Manifest.Valid() {
+		t.Fatal("manifest with a certificate section is not valid")
+	}
+	var file bytes.Buffer
+	if err := Write(&file, key, c, io.MultiReader(bytes.NewReader(snapshot), bytes.NewReader(section))); err != nil {
+		t.Fatal(err)
+	}
+	opened, body, err := Open(bytes.NewReader(file.Bytes()), key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotSnapshot, gotSection, err := Sections(opened.Manifest, body)
+	if err != nil || !bytes.Equal(gotSnapshot, snapshot) || !bytes.Equal(gotSection, section) || opened.Manifest.CertificatesMissing != 2 {
+		t.Fatal("sections", err)
+	}
+	// A writer that supplies less or more than the manifest states fails.
+	for name, data := range map[string][]byte{"short": append(bytes.Clone(snapshot), section[:10]...), "long": append(append(bytes.Clone(snapshot), section...), 1)} {
+		if err := Write(io.Discard, key, c, bytes.NewReader(data)); !errors.Is(err, ErrBackup) {
+			t.Fatal(name, err)
+		}
+	}
+	// A manifest that states a section without its digest, or a digest without a section, is not valid.
+	bad := c.Manifest
+	bad.CertificatesDigest = [32]byte{}
+	if bad.Valid() {
+		t.Fatal("a section without a digest is valid")
+	}
+	bad = c.Manifest
+	bad.CertificatesSize = 0
+	if bad.Valid() {
+		t.Fatal("a digest without a section is valid")
+	}
+	// A section that is not the one stated is refused by Sections.
+	wrong := c.Manifest
+	wrong.CertificatesDigest[0] ^= 1
+	_, again, _ := Open(bytes.NewReader(file.Bytes()), key)
+	if _, _, err := Sections(wrong, again); !errors.Is(err, ErrBackup) {
+		t.Fatal("a section with another digest was accepted", err)
+	}
+	// A backup without certificates is still a backup.
+	plain, plainPriv := testContents(t, uint64(len(snapshot)))
+	plain.Manifest.SnapshotDigest = sha256.Sum256(snapshot)
+	plain.Signature, _ = Sign(plain.Manifest, plainPriv)
+	var file2 bytes.Buffer
+	if err := Write(&file2, key, plain, bytes.NewReader(snapshot)); err != nil {
+		t.Fatal(err)
+	}
+	opened2, body2, err := Open(bytes.NewReader(file2.Bytes()), key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s, sec, err := Sections(opened2.Manifest, body2); err != nil || !bytes.Equal(s, snapshot) || len(sec) != 0 {
+		t.Fatal("a backup without certificates", err)
 	}
 }

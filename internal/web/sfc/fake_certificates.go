@@ -95,7 +95,7 @@ func (w *world) seedCertificates(f Fixture) {
 	for _, d := range f.Domains {
 		raw, _ := json.Marshal(tree.DomainValue{Owner: tree.Owner{Kind: tree.OwnerCluster}})
 		book := w.ingressBook()
-		next, err := control.ApplyIngressBook(book, control.IngressTreeChangeAction, control.IngressTreeChange{Scope: control.IngressClusterScope, Ops: []tree.Op{{Op: tree.OpDomainAdd, Address: d, Value: raw}}}, book.Roots[control.IngressClusterScope], "admin", base.Add(-90*24*time.Hour).Unix())
+		next, err := control.ApplyIngressBook(book, control.IngressTreeChangeAction, control.IngressTreeChange{Scope: control.IngressClusterScope, Ops: []tree.Op{{Op: tree.OpDomainAdd, Address: d, Value: raw}}}, book.Roots[control.IngressClusterScope], "admin", base.Add(-90*24*time.Hour).Unix(), control.IngressEnv{})
 		if err != nil {
 			panic(err)
 		}

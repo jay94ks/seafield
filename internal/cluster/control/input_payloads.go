@@ -198,6 +198,8 @@ var inputPayloads = map[string]reflect.Type{
 	AdoptTenantAction:                reflect.TypeFor[exportbundle.Adoption](),
 	AdoptUserAction:                  reflect.TypeFor[exportbundle.Adoption](),
 	AdoptStorageAction:               reflect.TypeFor[exportbundle.Adoption](),
+	AdoptNetworkAction:               reflect.TypeFor[exportbundle.Adoption](),
+	AdoptDomainAction:                reflect.TypeFor[exportbundle.Adoption](),
 	AdoptVolumeAction:                reflect.TypeFor[VolumeAdopt](),
 	AdoptRegistryAction:              reflect.TypeFor[exportbundle.Adoption](),
 	AdoptExternalRegistryAction:      reflect.TypeFor[exportbundle.Adoption](),

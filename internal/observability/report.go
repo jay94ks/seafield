@@ -25,6 +25,12 @@ import (
 const MaxAge = uint64(120_000) // report timestamps/freshness use Unix milliseconds
 const MaxReportBytes = 60 << 10
 
+// The fixed transit lines of Host.Transit.
+const (
+	TransitOff = "transit off: no permit book"
+	TransitOn  = "transit on"
+)
+
 var ErrReport = errors.New("invalid node observation")
 
 type Host struct {
@@ -56,6 +62,10 @@ type Host struct {
 	// forwarded packets (containers, TUN networks), such as a forward policy
 	// drop Docker left behind. sfcd only warns (devel/design/node-firewall.md).
 	ForwardBlocks []ForwardBlock `json:",omitempty"`
+	// Transit is the node's transit state in one fixed line (the Transit*
+	// constants): "transit off: no permit book" while no permit source has
+	// turned transit on, so an unfinished feature is not read as broken.
+	Transit string `json:",omitempty"`
 	// RootTenants is this server's node.yaml containers.root: the tenants
 	// it lets run root-mode containers, or ["*"] for all. Empty: none.
 	RootTenants []string `json:",omitempty"`
@@ -390,6 +400,11 @@ type Link struct {
 	// Via is the member whose transit session carries the pair's traffic;
 	// empty when the link is direct (devel/design/sfcp-transit.md).
 	Via string `json:",omitempty"`
+	// Transit is why this node cannot open a transit session to the peer
+	// now (a fixed text such as "the outer DATAGRAM limit is under 1244
+	// bytes: the inner QUIC cannot start"); empty when it works or was not
+	// tried.
+	Transit string `json:",omitempty"`
 }
 
 type Consensus struct {
@@ -478,7 +493,7 @@ func (r Report) Valid() bool {
 		if len(h.TunnelWaits) > 32 || h.Build != nil && !h.Build.valid() || h.Unready != nil && (h.ModuleReady || !h.Unready.valid()) {
 			return false
 		}
-		if len(h.ForwardBlocks) > 16 || !validRootTenants(h.RootTenants) {
+		if len(h.ForwardBlocks) > 16 || !validRootTenants(h.RootTenants) || !validTransitLine(h.Transit) {
 			return false
 		}
 		for _, b := range h.ForwardBlocks {
@@ -636,6 +651,21 @@ func validFeatureNames(names []string) bool {
 			}
 		}
 		seen[n] = true
+	}
+	return true
+}
+
+// validTransitLine accepts the fixed lines and any other short printable
+// line: a newer node may send a line this build does not know, and the
+// whole report must not be dropped for it.
+func validTransitLine(s string) bool {
+	if len(s) > 64 {
+		return false
+	}
+	for _, r := range s {
+		if r < 0x20 || r == 0x7f {
+			return false
+		}
 	}
 	return true
 }
