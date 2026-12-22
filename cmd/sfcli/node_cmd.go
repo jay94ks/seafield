@@ -371,7 +371,7 @@ func nodeShowCommand(g *globals) *cli.Command {
 			if nodes, err := nodeSummaries(ctx, s, "", node); err == nil && len(nodes) == 1 {
 				out.Summary = &nodes[0]
 			}
-			return cli.Print(c.Out, g.output.Format(), out, nil)
+			return cli.Print(c.Out, g.output.Format(), out, func() cli.Rows { return nodeDetailRows(out) })
 		},
 	}
 }

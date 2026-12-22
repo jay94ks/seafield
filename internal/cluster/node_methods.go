@@ -78,7 +78,6 @@ var nodeMethods = map[string]nodeMethod{
 	"network-leave-report":               report(ReportWork),
 	"virtual-bridge-closed":              report(ReportWork),
 	"credential-store-report":            report(ReportWork),
-	"vault-holder-report":                report(ReportWork),
 	"vps-report":                         report(ReportWork),
 	"owned-vps-report":                   report(ReportWork),
 
@@ -86,6 +85,7 @@ var nodeMethods = map[string]nodeMethod{
 	"ingress-applied-report":             report(ReportFact),
 	"image-build-git-observation-report": report(ReportFact),
 	"network-dns-progress":               report(ReportFact),
+	"node-seal-report":                   report(ReportFact),
 	"node-storage-report":                report(ReportFact),
 	"registry-report":                    report(ReportFact),
 

@@ -298,6 +298,9 @@ const (
 	// answers (SFCP purpose 43): the owner sends one backend or its whole
 	// set, the gateway answers each item and says what it holds.
 	SetMemberBackendReportSync uint8 = 12
+	// SetMemberNodeSeal is the seal public key a node publishes in the
+	// control/node-seals object (the node-seal-report) for per-node sealing.
+	SetMemberNodeSeal uint8 = 13
 )
 
 var groupNames = map[uint8]string{
@@ -372,6 +375,7 @@ var setNames = map[[2]uint8]string{
 	{GroupMember, SetMemberIngressDomainCert}:       "ingress-domain-cert",
 	{GroupMember, SetMemberNodeDirs}:                "node-dirs",
 	{GroupMember, SetMemberBackendReportSync}:       "backend-report-sync",
+	{GroupMember, SetMemberNodeSeal}:                "node-seal",
 	{GroupMember, SetMemberNodeShellLive}:           "node-shell-live",
 	{GroupMember, SetMemberNodeShellReadyOnChange}:  "node-shell-ready-on-change",
 	{GroupMember, SetMemberVPSFailDelete}:           "vps-fail-delete",
@@ -650,6 +654,13 @@ var (
 	// zones from the cluster first, as <name>.<asking app>.<zone> and then
 	// <name>.<zone>, and forwards only what neither matches. Not baseline.
 	MemberDNSShortNameV1 = Feature{GroupMember, SetMemberDNSShortName, 1, ""}
+	// MemberNodeSealV1: a full member publishes its seal public key with a
+	// signed node-seal-report, and other nodes read it from the
+	// control/node-seals object to seal secrets to that node (devel
+	// next-version/per-node-sealing.md). A node sends the report only while
+	// every node announces it, since a build without it cannot apply the
+	// report. Not baseline.
+	MemberNodeSealV1 = Feature{GroupMember, SetMemberNodeSeal, 1, ""}
 	// MemberNodeDirsV1: a member may ask another node for the sub-directory
 	// names of one of its directories (SFCP NodeDirs); only nodes that
 	// announce it are asked. Not baseline.
@@ -728,6 +739,7 @@ var featureTable = []struct {
 	{MemberNodeShellLiveV1, "node shell session records are kept on the owner node, not in the cluster state"},
 	{MemberIngressLiveBackendsV1, "ingress backends are reported live by the nodes running the tasks; the cluster keeps only their generation order"},
 	{MemberBackendReportSyncV1, "an owner node's live ingress backends reach a gateway through an answered, snapshot-capable channel, so a report the gateway did not keep is noticed and sent again without restarting either node"},
+	{MemberNodeSealV1, "each node publishes the key other nodes seal its secrets to, so a certificate key or secret value is kept encrypted for every node that holds it and moves between nodes without any cluster-wide key"},
 	{MemberNodeDirsV1, "an administrator can browse a node's directories (names only, one level at a time) when choosing a storage root or backup store path"},
 	{MemberDNSShortNameV1, "a managed DNS answers a relative name from the cluster (the asking app's names, then the zone's) before forwarding it to an upstream"},
 	{MemberIngressDomainCertV1, "a registered domain with no route answers its own host with its certificate (then a 404) on the gateway nodes"},
@@ -803,6 +815,7 @@ var Own = mustFeatures(
 	MemberIngressLiveBackendsV1,
 	MemberLiveHoldsV1,
 	MemberNodeDirsV1,
+	MemberNodeSealV1,
 	MemberNodeShellActivityMemoryV1,
 	MemberNodeShellLiveV1,
 	MemberNodeShellReadyOnChangeV1,

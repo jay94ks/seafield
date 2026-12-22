@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -25,8 +26,8 @@ import (
 
 func controlVPSCredential(t *testing.T, f *nodeStorageFixture, account string, sealer ed25519.PrivateKey) *vps.SealedCredential {
 	t.Helper()
-	key, _ := vps.DeriveKey(bytes.Repeat([]byte{9}, 32), account)
-	s, err := vps.Seal(f.p.Cluster, account, fmt.Sprintf("user-%d", f.next+1), vps.Credential{AccessKey: "AK-0001", SecretKey: "SECRET"}, key, sealer)
+	key, _ := vpsTestKey(bytes.Repeat([]byte{9}, 32), account)
+	s, err := sealRemembered(f.p.Cluster, account, fmt.Sprintf("user-%d", f.next+1), vps.Credential{AccessKey: "AK-0001", SecretKey: "SECRET"}, key, sealer)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -76,8 +77,8 @@ func TestVPSAccountSettings(t *testing.T) {
 	}
 	l, _ := f.p.VPSAccounts(f.s)
 	a, _ := l.Account("main")
-	key, _ := vps.DeriveKey(bytes.Repeat([]byte{9}, 32), "main")
-	if cred, err := vps.Open(a.Credential, key); err != nil || cred.SecretKey != "SECRET" {
+	key, _ := vpsTestKey(bytes.Repeat([]byte{9}, 32), "main")
+	if cred, err := openStored(a.Credential, key); err != nil || cred.SecretKey != "SECRET" {
 		t.Fatal("stored credential does not open", err)
 	}
 	// Removing the account drops its VPS settings on the next VPS write.
@@ -108,8 +109,8 @@ func TestVPSAccountSSHKey(t *testing.T) {
 	f.vpsAccount("main", "iwinv", controlVPSCredential(t, f, "main", f.node))
 	// The test credential has no SSH key: nothing to register.
 	f.apply("admin", SetVPSAccountAction, 1, VPSAccountSet{Name: "main", SSHKeyID: "K9"}, state.Invalid)
-	key, _ := vps.DeriveKey(bytes.Repeat([]byte{9}, 32), "main")
-	sealed, err := vps.Seal(f.p.Cluster, "main", fmt.Sprintf("user-%d", f.next+1), vps.Credential{AccessKey: "AK-0002", SecretKey: "S", SSHSeed: strings.Repeat("cd", 32)}, key, f.node)
+	key, _ := vpsTestKey(bytes.Repeat([]byte{9}, 32), "main")
+	sealed, err := sealRemembered(f.p.Cluster, "main", fmt.Sprintf("user-%d", f.next+1), vps.Credential{AccessKey: "AK-0002", SecretKey: "S", SSHSeed: strings.Repeat("cd", 32)}, key, f.node)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -523,4 +524,30 @@ func TestVPSFailedCreateDeletes(t *testing.T) {
 	if c, _ := f.p.VPS(f.s); len(c.Servers) != 1 {
 		t.Fatalf("after deleted = %+v", c.Servers)
 	}
+}
+
+// vpsTestKey is the fixed data key the control tests seal provider
+// credentials with: the reducers never open a sealed credential.
+func vpsTestKey(_ []byte, _ string) ([]byte, error) { return bytes.Repeat([]byte{9}, 32), nil }
+
+// testBoxes stands for the voters' stores of the sealed provider payloads:
+// Raft keeps only the digest, so a test that opens a stored credential gets the
+// payload back here.
+var testBoxes sync.Map
+
+func sealRemembered(cluster [32]byte, account, request string, c vps.Credential, key []byte, sealer ed25519.PrivateKey) (vps.SealedCredential, error) {
+	s, err := vps.Seal(cluster, account, request, c, key, sealer)
+	if err == nil {
+		testBoxes.Store(s.Digest, bytes.Clone(s.Box))
+	}
+	return s, err
+}
+
+// openStored opens a provider credential as the voters would: payload from
+// the local store by its digest, key from its box.
+func openStored(s vps.SealedCredential, key []byte) (vps.Credential, error) {
+	if b, ok := testBoxes.Load(s.Digest); ok {
+		s.Box = b.([]byte)
+	}
+	return vps.Open(s, key)
 }

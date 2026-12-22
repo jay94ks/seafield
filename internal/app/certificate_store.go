@@ -4,9 +4,6 @@ package app
 
 import (
 	"context"
-	"crypto"
-	"crypto/sha256"
-	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -70,21 +67,6 @@ func (r *Runtime) certificateMaster() ([]byte, error) {
 		}
 	}
 	return nil, storage.ErrMissing
-}
-
-// voterKey derives the key of certificate id when this node is a current
-// voter holding the master key (storage.ErrMissing otherwise).
-func (r *Runtime) voterKey(s state.State, id certstore.ID) ([]byte, error) {
-	members, err := r.controlPolicy.Members(s)
-	if err != nil || !members.VoterKey(r.commandIdentity().Public) {
-		return nil, storage.ErrMissing
-	}
-	master, err := r.certificateMaster()
-	if err != nil {
-		return nil, err
-	}
-	defer clear(master)
-	return certstore.Derive(master, id)
 }
 
 func (r *Runtime) recoverCertificate(ctx context.Context, user, request string) (certstore.Certificate, error) {
@@ -182,7 +164,7 @@ func (r *Runtime) writeCertificate(ctx context.Context, session access.Session, 
 		return certstore.Certificate{}, certstore.ErrConflict
 	}
 	material := certificateMaterialInput(q)
-	key, err := r.uploadKey(ctx, view.State, in.Metadata.ID, material, at)
+	key, err := r.uploadCertKey(ctx, view, in.Metadata.ID, material, at)
 	if err != nil {
 		return certstore.Certificate{}, err
 	}
@@ -210,13 +192,15 @@ func certificateMaterialInput(q userauth.CertificateInput) certstore.Material {
 // ingress read of a stored certificate's key, a seal request for an upload
 // (by a member that is not a voter), or a voter asking for the master key.
 type certificateRequest struct {
-	Read   *control.CertificateMaterialRead `json:",omitempty"`
-	Seal   *certstore.SealRequest           `json:",omitempty"`
-	Master *certificateMasterRequest        `json:",omitempty"`
+	Master *certificateMasterRequest `json:",omitempty"`
 	// Pull and Push move live certificate bodies between members
 	// (certificate_sync.go).
 	Pull *certBodyRequest `json:",omitempty"`
 	Push *certBodyPush    `json:",omitempty"`
+	// KeyPull and KeyPush move per-node sealed certificate data keys
+	// (cert_keys.go).
+	KeyPull *certKeyPull `json:",omitempty"`
+	KeyPush *certKeyPush `json:",omitempty"`
 }
 type certificateMasterRequest struct {
 	Schema         uint8
@@ -235,35 +219,12 @@ type certificateKeyReply struct {
 
 func (q certificateRequest) one() bool {
 	n := 0
-	for _, set := range []bool{q.Read != nil, q.Seal != nil, q.Master != nil, q.Pull != nil, q.Push != nil} {
+	for _, set := range []bool{q.Master != nil, q.Pull != nil, q.Push != nil, q.KeyPull != nil, q.KeyPush != nil} {
 		if set {
 			n++
 		}
 	}
 	return n == 1
-}
-
-// uploadKey is the key that seals a new upload of certificate id: derived
-// here on a voter, otherwise asked of a voter with a proof that this node
-// holds the certificate's private key.
-func (r *Runtime) uploadKey(ctx context.Context, s state.State, id certstore.ID, material certstore.Material, at int64) ([]byte, error) {
-	key, err := r.voterKey(s, id)
-	if !errors.Is(err, storage.ErrMissing) {
-		return key, err
-	}
-	pair, err := tls.X509KeyPair(material.Chain, material.Key)
-	if err != nil || len(pair.Certificate) == 0 {
-		return nil, certstore.ErrCertificate
-	}
-	signer, ok := pair.PrivateKey.(crypto.Signer)
-	if !ok {
-		return nil, certstore.ErrCertificate
-	}
-	q, err := certstore.SignSealRequest(certstore.SealRequest{Schema: 1, Cluster: r.controlPolicy.Cluster, Member: r.commandIdentity().Public, ID: id, Leaf: pair.Certificate[0], At: at}, signer)
-	if err != nil {
-		return nil, err
-	}
-	return r.askVoters(ctx, s, certificateRequest{Seal: &q}, [32]byte(id))
 }
 
 // certificateVoterWait bounds the dial and the answer of one voter.
@@ -338,60 +299,32 @@ func (r *Runtime) serveCertificateMaterial() error {
 		if q.Pull != nil || q.Push != nil {
 			return r.serveCertificateBodies(view, caller, q)
 		}
-		now := time.Now().Unix()
-		var reply certificateKeyReply
-		switch {
-		case q.Read != nil:
-			if !r.resourceCaller(ctx, caller, q.Read.Consumer) {
-				return nil, sfcp.ErrAdmission
-			}
-			v, err := r.certificateBodyRead(view.State, caller, *q.Read, now)
-			if err != nil {
-				return nil, err
-			}
-			key, err := r.voterKey(view.State, v.Metadata.ID)
-			if err != nil || sha256.Sum256(key) != v.KeyID {
-				clear(key)
-				return nil, sfcp.ErrAdmission
-			}
-			reply = certificateKeyReply{1, v.Digest(), key}
-		case q.Seal != nil:
-			members, err := r.controlPolicy.Members(view.State)
-			if err != nil || !members.WorkKey(caller) || q.Seal.Member != caller || !access.Recent(q.Seal.At, now, 60) || q.Seal.Verify(r.controlPolicy.Cluster) != nil {
-				return nil, sfcp.ErrAdmission
-			}
-			key, err := r.voterKey(view.State, q.Seal.ID)
-			if err != nil {
-				return nil, sfcp.ErrAdmission
-			}
-			reply = certificateKeyReply{1, [32]byte(q.Seal.ID), key}
-		default:
-			members, err := r.controlPolicy.Members(view.State)
-			m := q.Master
-			if err != nil || m.Schema != 1 || m.Cluster != r.controlPolicy.Cluster || m.Voter != caller || !access.Recent(m.At, now, 60) || !members.VoterKey(caller) || !members.VoterKey(r.commandIdentity().Public) {
-				return nil, sfcp.ErrAdmission
-			}
-			key, err := r.certificateMaster()
-			if err != nil {
-				return nil, sfcp.ErrAdmission
-			}
-			reply = certificateKeyReply{Schema: 1, Key: key}
+		if q.KeyPull != nil || q.KeyPush != nil {
+			return r.serveCertificateKeys(view, caller, q)
 		}
+		// Only the master key is still asked of a voter here, until the other
+		// kinds that use it (secret values, verifiers, VPS secrets, volume
+		// archives) are sealed to node keys too; certificate keys are not.
+		now := time.Now().Unix()
+		members, err := r.controlPolicy.Members(view.State)
+		m := q.Master
+		if m == nil || err != nil || m.Schema != 1 || m.Cluster != r.controlPolicy.Cluster || m.Voter != caller || !access.Recent(m.At, now, 60) || !members.VoterKey(caller) || !members.VoterKey(r.commandIdentity().Public) {
+			return nil, sfcp.ErrAdmission
+		}
+		key, err := r.certificateMaster()
+		if err != nil {
+			return nil, sfcp.ErrAdmission
+		}
+		reply := certificateKeyReply{Schema: 1, Key: key}
 		defer clear(reply.Key)
 		// The answer stands only while this node is still a voter.
 		latest, err := r.physicalOwners()[0].currentView(ctx)
 		if err != nil || latest.Local {
 			return nil, sfcp.ErrAdmission
 		}
-		members, err := r.controlPolicy.Members(latest.State)
+		members, err = r.controlPolicy.Members(latest.State)
 		if err != nil || !members.VoterKey(r.commandIdentity().Public) {
 			return nil, sfcp.ErrAdmission
-		}
-		if q.Read != nil {
-			current, err := r.certificateBodyRead(latest.State, caller, *q.Read, time.Now().Unix())
-			if err != nil || current.Digest() != reply.Certificate {
-				return nil, sfcp.ErrAdmission
-			}
 		}
 		return json.Marshal(reply)
 	})
@@ -513,28 +446,25 @@ func (r *Runtime) certificateAccess(view cluster.View, pick certstore.Pick, host
 }
 
 // openLiveCertificate opens one picked certificate: the key comes from this
-// node when it is a voter, else from a voter, while the read stays allowed.
+// node's own box, else from a holder, while the read stays allowed.
 func (r *Runtime) openLiveCertificate(ctx context.Context, pick certstore.Pick, host string, registry *control.RegistryCertificateSource, previous []ingress.CertificateVersion) (ingress.CertificateVersion, error) {
 	c := pick.Body.Certificate
 	view, err := r.certificateView(ctx)
 	if err != nil || view.Local {
 		return ingress.CertificateVersion{}, sfcp.ErrAdmission
 	}
-	q, err := r.certificateAccess(view, pick, host, registry)
-	if err != nil {
+	if _, err := r.certificateAccess(view, pick, host, registry); err != nil {
 		return ingress.CertificateVersion{}, err
 	}
 	if cached, ok := reusableIngressCertificate(c, previous); ok {
 		return cached, nil
 	}
-	key, err := r.voterKey(view.State, c.Metadata.ID)
-	if errors.Is(err, storage.ErrMissing) {
-		if ctx.Value(localCertificateView{}) != nil {
-			// A handshake's own read never asks another node for the key
-			// (ingress loads it in the background instead).
-			return ingress.CertificateVersion{}, ingress.ErrCertificateKeyPending
-		}
-		key, err = r.askVoters(ctx, view.State, certificateRequest{Read: &q}, c.Digest())
+	// The key is this node's own box, or a holder's answer sealed to this node.
+	// A handshake's own read never asks another node for it (ingress loads it in
+	// the background instead).
+	key, err := r.openCertKey(ctx, view, c.Metadata.ID, c.KeyID, ctx.Value(localCertificateView{}) != nil)
+	if errors.Is(err, errCertKeyPending) {
+		return ingress.CertificateVersion{}, ingress.ErrCertificateKeyPending
 	}
 	defer clear(key)
 	if err != nil || len(key) != 32 {
@@ -716,25 +646,6 @@ func reusableIngressCertificate(v certstore.Certificate, previous []ingress.Cert
 		}
 	}
 	return ingress.CertificateVersion{}, false
-}
-
-// certificateBodyRead is the certificate a key read is for: the body held here of
-// the live record the read names, once the committed state lets the consumer
-// have its key.
-func (r *Runtime) certificateBodyRead(s state.State, caller [32]byte, q control.CertificateMaterialRead, at int64) (certstore.Certificate, error) {
-	rec, err := r.controlPolicy.CertificateRecordAccess(s, caller, q, at, r.Engine().ClusterFeatures().Has(buildinfo.MemberIngressDomainCertV1))
-	if err != nil {
-		return certstore.Certificate{}, err
-	}
-	body, err := r.certLive().Get(rec.ID)
-	if err != nil || body.Certificate.Digest() != q.Certificate || body.Certificate.Metadata.ID != q.ID {
-		return certstore.Certificate{}, access.ErrDenied
-	}
-	members, err := r.controlPolicy.Members(s)
-	if err != nil || body.Verify(rec, certTrust(members)) != nil {
-		return certstore.Certificate{}, access.ErrDenied
-	}
-	return body.Certificate, nil
 }
 
 // deriveImportKey makes the receiving key of an import epoch from this

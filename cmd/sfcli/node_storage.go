@@ -272,7 +272,7 @@ func nodeStorageSpaceCommand(g *globals) *cli.Command {
 			if err != nil {
 				return err
 			}
-			return cli.Print(c.Out, g.output.Format(), pools, nil)
+			return cli.Print(c.Out, g.output.Format(), pools, func() cli.Rows { return capacityRows(pools) })
 		},
 	}
 }

@@ -211,3 +211,58 @@ func TestSetNetworkPacketQueueInPlace(t *testing.T) {
 		}
 	}
 }
+
+// set-network-transit sets the relay setting of every member in place: no
+// native source is rewritten, an exit list that is not valid is refused, the
+// same setting again is a conflict, and clearing turns it off.
+func TestSetNetworkTransitInPlace(t *testing.T) {
+	f, _, _ := managedDNSProjectionFixture(t)
+	pool := func(prefix, gateway string) []tenancy.Subnet {
+		return []tenancy.Subnet{{ID: "pool", Prefix: netip.MustParsePrefix(prefix), Gateway: netip.MustParseAddr(gateway), MTU: 1280}}
+	}
+	edge := tenancy.TUNDefinition{Tenant: "tenant", Name: "edge", Members: []tenancy.TUNNode{{Node: "node-a", Pools: pool("10.82.1.0/24", "10.82.1.1")}, {Node: "node-b", Pools: pool("10.82.2.0/24", "10.82.2.1")}}}
+	r, _ := f.p.Resources(f.s)
+	managedDNSChange(t, f, "edge-create", "create-tun-network", r.Networks.Revision(), edge, state.Applied)
+	before := f.s.Objects(tenancy.ManagedNetworkSourcePrefix)
+	r, _ = f.p.Resources(f.s)
+	set := func(id string, v *tenancy.NetworkTransit, want state.Code) {
+		t.Helper()
+		r, _ = f.p.Resources(f.s)
+		managedDNSChange(t, f, id, "set-network-transit", r.Networks.Revision(), NetworkTransitSet{Tenant: "tenant", Name: "edge", Transit: v}, want)
+	}
+	// exit needs exits, auto takes none, an exit is named once
+	set("tr-no-exits", &tenancy.NetworkTransit{Mode: tenancy.TransitExit}, state.ConditionFailed)
+	set("tr-auto-exits", &tenancy.NetworkTransit{Mode: tenancy.TransitAuto, Exits: []string{"node-a"}}, state.ConditionFailed)
+	set("tr-twice", &tenancy.NetworkTransit{Mode: tenancy.TransitExit, Exits: []string{"node-a", "node-a"}}, state.ConditionFailed)
+	set("tr-mode", &tenancy.NetworkTransit{Mode: "always"}, state.ConditionFailed)
+	want := &tenancy.NetworkTransit{Mode: tenancy.TransitExit, Exits: []string{"node-b", "node-a"}}
+	set("tr-exit", want, state.Applied)
+	for key, old := range before {
+		if f.s.Object(key) != old {
+			t.Fatal("the relay setting rewrote a native source", key)
+		}
+	}
+	r, _ = f.p.Resources(f.s)
+	seen := 0
+	for _, v := range r.Networks.AllNetworks() {
+		if v.Logical != "edge" {
+			continue
+		}
+		seen++
+		if v.Transit == nil || v.Transit.Mode != tenancy.TransitExit || len(v.Transit.Exits) != 2 || v.Transit.Exits[0] != "node-b" {
+			t.Fatalf("%s holds %+v", v.Node, v.Transit)
+		}
+	}
+	if seen != 2 {
+		t.Fatal("members seen", seen)
+	}
+	// the same value again changes nothing and says so
+	set("tr-same", want, state.ConditionFailed)
+	set("tr-off", nil, state.Applied)
+	r, _ = f.p.Resources(f.s)
+	for _, v := range r.Networks.AllNetworks() {
+		if v.Logical == "edge" && v.Transit != nil {
+			t.Fatal("the setting was not turned off", v.Node)
+		}
+	}
+}

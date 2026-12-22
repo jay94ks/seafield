@@ -24,3 +24,14 @@ func (p Policy) NodeDirsRead(s state.State, session access.Session, at int64, no
 	}
 	return p.nodeOwner(s, node)
 }
+
+// NodeOwner is the key a member node is known by, without a session: it is for
+// asking that node something every reader of an app may see (its sfvd's public
+// key), never for an administrator's question.
+func (p Policy) NodeOwner(s state.State, node string) ([32]byte, error) {
+	p, err := p.Current(s)
+	if err != nil {
+		return [32]byte{}, err
+	}
+	return p.nodeOwner(s, node)
+}

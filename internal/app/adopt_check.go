@@ -23,6 +23,10 @@ type adoptCheckRequest struct {
 	Native       string
 	Owner        string
 	ExportDigest [32]byte
+	// OldRoot and OldSockets ask the stop question instead (Native and Owner
+	// are then empty).
+	OldRoot    string   `json:",omitempty"`
+	OldSockets []string `json:",omitempty"`
 }
 
 type adoptCheckReply struct {
@@ -41,7 +45,32 @@ func adoptCheckRefused(key, format string, args ...any) error {
 // signing what it found with its node key. It creates and changes nothing.
 func (r *Runtime) localAdoptCheck(ctx context.Context, q adoptCheckRequest) adopt.Check {
 	self := r.commandIdentity()
+	if q.OldRoot != "" {
+		probe := r.adoptProbe
+		if probe == nil {
+			probe = adopt.OSProbe{}
+		}
+		return adopt.ProveOldClusterStopped(probe, adopt.Old{Root: q.OldRoot, Sockets: q.OldSockets}, r.adoptSelf(), adopt.Binding{Cluster: q.Cluster, ExportDigest: q.ExportDigest}, time.Now(), self.Private, self.Public)
+	}
 	return r.nativeVolumes.AdoptCheckManaged(ctx, q.Native, q.Owner, adopt.Binding{Cluster: q.Cluster, ExportDigest: q.ExportDigest}, time.Now(), self.Private, self.Public)
+}
+
+// adoptSelf is this daemon as the stop proof must not count it: its state
+// root and the local sockets it listens on.
+func (r *Runtime) adoptSelf() adopt.Self {
+	if r.installation == nil {
+		return adopt.Self{}
+	}
+	c := r.installation.config
+	mgmt := c.Node.ManagementSocket
+	if mgmt == "" {
+		mgmt = sfcp.DefaultManagementSocket
+	}
+	engine := c.EngineSocket
+	if engine == "" {
+		engine = sfcp.DefaultEngineSocket
+	}
+	return adopt.Self{Root: c.Node.StateDir, Sockets: []string{mgmt, engine}}
 }
 
 // serveAdoptCheck answers purpose 44 for the voters of the cluster (the leader
@@ -54,7 +83,9 @@ func (r *Runtime) serveAdoptCheck() error {
 			return nil, adoptCheckRefused("request", "the request is not understood")
 		case q.Cluster != r.controlPolicy.Cluster:
 			return nil, adoptCheckRefused("cluster", "the question is for another cluster")
-		case q.Native == "" || len(q.Native) > 256 || q.Owner == "" || len(q.Owner) > 256:
+		case q.OldRoot != "" && (q.Native != "" || q.Owner != "" || len(q.OldRoot) > 1024 || len(q.OldSockets) > api.MaxOldSockets):
+			return nil, adoptCheckRefused("request", "a stop question names a root and sockets only")
+		case q.OldRoot == "" && (q.Native == "" || len(q.Native) > 256 || q.Owner == "" || len(q.Owner) > 256):
 			return nil, adoptCheckRefused("request", "the volume name or owner is empty or too long")
 		}
 		view, err := r.physicalOwners()[0].currentView(ctx)
@@ -78,7 +109,7 @@ func (r *Runtime) serveAdoptCheck() error {
 // other node is asked over SFCP. The check comes back exactly as the node
 // signed it.
 func (r *Runtime) requestAdoptCheck(ctx context.Context, q api.AdoptCheckQuery, owner [32]byte) (api.AdoptCheckReply, error) {
-	req := adoptCheckRequest{Schema: 1, Cluster: r.controlPolicy.Cluster, Native: q.Native, Owner: q.Owner, ExportDigest: q.ExportDigest}
+	req := adoptCheckRequest{Schema: 1, Cluster: r.controlPolicy.Cluster, Native: q.Native, Owner: q.Owner, ExportDigest: q.ExportDigest, OldRoot: q.OldRoot, OldSockets: q.OldSockets}
 	if owner == r.commandIdentity().Public || owner == r.Identity.Public {
 		return api.AdoptCheckReply{Check: r.localAdoptCheck(ctx, req)}, nil
 	}

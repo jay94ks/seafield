@@ -639,7 +639,7 @@ var vaultBook = Book{
 	},
 	Authorize:   Policy.authorizeVault,
 	AdmitReport: Policy.admitVaultReport,
-	Reduce:      byKind(map[state.CommandKind]reducer{state.ModuleReport: Policy.reduceVaultHolder, state.Module: reduceVaultModule}),
+	Reduce:      byKind(map[state.CommandKind]reducer{state.Module: reduceVaultModule}),
 }
 
 // reduceVaultModule sends a node's Module command (an approval) and a user's
@@ -653,10 +653,6 @@ func reduceVaultModule(p Policy, s state.State, cmd state.Command) (map[string][
 
 // admitVaultReport admits a node report on VaultKey before it is proposed.
 func (p Policy) admitVaultReport(s state.State, cmd state.Command) error {
-	if cmd.Kind == state.ModuleReport {
-		_, err := p.vaultHolderReport(s, cmd)
-		return err
-	}
 	_, err := p.vaultApprovalReport(s, cmd)
 	return err
 }

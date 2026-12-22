@@ -46,6 +46,8 @@ func networkCommand(g *globals) *cli.Command {
 			networkUsersCommand(g),
 			networkSystemCommand(g),
 			networkBridgeCommand(g),
+			networkTransitPermitCommand(g),
+			networkTransitCommand(g),
 		},
 	}
 }

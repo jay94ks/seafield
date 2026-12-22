@@ -27,6 +27,8 @@ type l4Fixture struct {
 	// config is the seat's Routable config; proto the seat's protocol.
 	config, proto string
 	backend       string
+	// tree is the last tree installVPN installed.
+	tree tree.Tree
 }
 
 func newL4Fixture(t *testing.T, extra ...tree.Op) *l4Fixture {

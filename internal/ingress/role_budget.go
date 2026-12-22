@@ -18,6 +18,9 @@ import (
 // under.
 func (m *Manager) SetRoleBudget(b *rolebudget.Budget) {
 	m.roles.Store(b)
+	if b != nil && m.RoleActive() {
+		b.Enable(rolebudget.Ingress)
+	}
 	m.l4Mu.Lock()
 	defer m.l4Mu.Unlock()
 	if m.l4.engine != nil {
@@ -40,4 +43,18 @@ func (c roleCharger) Use(bytes int64) error {
 }
 func (c roleCharger) Release(bytes int64) {
 	c.b.Release(rolebudget.Ingress, rolebudget.Cost{Conns: 1, Bytes: bytes})
+}
+
+// RoleActive says whether this node plays the ingress role now: it holds an
+// ingress instance or serves an L4 seat. A node that does neither takes no
+// share of the node budget for it.
+func (m *Manager) RoleActive() bool { return m.Held() > 0 || m.l4Active.Load() }
+
+// wakeRole switches the ingress role on before the first listener of an
+// instance or seat serves, so the first connection is never refused for want
+// of a switch the budget's owner has not flipped yet.
+func (m *Manager) wakeRole() {
+	if b := m.roles.Load(); b != nil {
+		b.Enable(rolebudget.Ingress)
+	}
 }

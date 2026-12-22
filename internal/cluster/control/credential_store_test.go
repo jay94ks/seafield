@@ -84,6 +84,7 @@ func TestBuiltinCredentialStoreIsVoterOnlyOnceAndBindsActivation(t *testing.T) {
 	if err != nil || !found || !credentials.SameBuiltin(stored, record) {
 		t.Fatal("snapshot lost builtin record", found, err)
 	}
+	stored.Sealed = record.Sealed // the payload is not in Raft
 	opened, err := credentials.OpenBuiltin(master, stored)
 	if err != nil || !bytes.Equal(opened, material) {
 		t.Fatal("sealed record does not open", err)

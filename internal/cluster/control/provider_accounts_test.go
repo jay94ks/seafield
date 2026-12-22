@@ -16,8 +16,8 @@ import (
 
 func providerCredential(t *testing.T, f *nodeStorageFixture, account string, c vps.Credential) *vps.SealedCredential {
 	t.Helper()
-	key, _ := vps.DeriveKey(bytes.Repeat([]byte{9}, 32), account)
-	s, err := vps.Seal(f.p.Cluster, account, fmt.Sprintf("user-%d", f.next+1), c, key, f.node)
+	key, _ := vpsTestKey(bytes.Repeat([]byte{9}, 32), account)
+	s, err := sealRemembered(f.p.Cluster, account, fmt.Sprintf("user-%d", f.next+1), c, key, f.node)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -39,8 +39,8 @@ func TestProviderAccountsFeaturesAndSealing(t *testing.T) {
 	put(0, ProviderAccountPut{Name: "hs", Vendor: "nope", Features: []string{ProviderDNS}, Credential: providerCredential(t, f, "hs", token)}, state.Invalid)
 	put(0, ProviderAccountPut{Name: "hs", Vendor: "hostinger", Features: []string{ProviderDNS}}, state.NotMet) // a new account needs a key
 	// A key sealed by a non-voter is refused.
-	key, _ := vps.DeriveKey(bytes.Repeat([]byte{9}, 32), "hs")
-	bySomeone, _ := vps.Seal(f.p.Cluster, "hs", fmt.Sprintf("user-%d", f.next+1), token, key, f.manager)
+	key, _ := vpsTestKey(bytes.Repeat([]byte{9}, 32), "hs")
+	bySomeone, _ := sealRemembered(f.p.Cluster, "hs", fmt.Sprintf("user-%d", f.next+1), token, key, f.manager)
 	put(0, ProviderAccountPut{Name: "hs", Vendor: "hostinger", Features: []string{ProviderDNS}, Credential: &bySomeone}, state.Forbidden)
 	// ACME details only on an ACME account.
 	put(0, ProviderAccountPut{Name: "hs", Vendor: "hostinger", Features: []string{ProviderDNS}, Credential: providerCredential(t, f, "hs", token), ACME: &ProviderACMEInfo{Email: "a@example.com"}}, state.Invalid)
@@ -73,8 +73,8 @@ func TestProviderAccountsFeaturesAndSealing(t *testing.T) {
 	put(3, ProviderAccountPut{Name: "le", Vendor: "letsencrypt-staging", Features: []string{ProviderACME}}, state.NotMet) // the vendor never changes
 	c, _ := f.p.ProviderAccounts(f.s)
 	a, _ := c.Account("le")
-	k, _ := vps.DeriveKey(bytes.Repeat([]byte{9}, 32), "le")
-	if cred, err := vps.Open(a.Credential, k); err != nil || cred.AccountKey != acme.AccountKey || a.ACME.AccountURL == "" {
+	k, _ := vpsTestKey(bytes.Repeat([]byte{9}, 32), "le")
+	if cred, err := openStored(a.Credential, k); err != nil || cred.AccountKey != acme.AccountKey || a.ACME.AccountURL == "" {
 		t.Fatal("acme account", a, err)
 	}
 }

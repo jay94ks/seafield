@@ -68,7 +68,7 @@ type WatchRecords map[WatchKey][32]byte
 
 // WatchBooks is every book a change watch follows, by its root key. Managed
 // DNS is one row per network under services.ManagedDNSPrefix.
-var WatchBooks = []string{AppsKey, VolumesKey, ResourcesKey, MembersKey, CatalogKey, RegistriesKey, RegistryMaintenanceKey, IngressManagementKey, IngressTreeKey, DNSRecordsKey, CertRecordsKey, ACMEResponderKey, PortPermitsKey, ProviderAccountsKey, VPSKey, NodeShellKey, CompactKey, BookRevisionsKey, ImageBuildCachePrunePrefix, ImageBuildCacheAutomaticPrefix, ImageBuildJobPrefix, ImageBuildContextPrefix, ImageBuildPolicyPrefix, ImageBuildUploadPrefix, services.ManagedDNSPrefix}
+var WatchBooks = []string{AppsKey, TransitPermitsKey, VolumesKey, ResourcesKey, MembersKey, CatalogKey, RegistriesKey, RegistryMaintenanceKey, IngressManagementKey, IngressTreeKey, DNSRecordsKey, CertRecordsKey, ACMEResponderKey, PortPermitsKey, ProviderAccountsKey, VPSKey, NodeShellKey, CompactKey, BookRevisionsKey, ImageBuildCachePrunePrefix, ImageBuildCacheAutomaticPrefix, ImageBuildJobPrefix, ImageBuildContextPrefix, ImageBuildPolicyPrefix, ImageBuildUploadPrefix, services.ManagedDNSPrefix}
 
 // BookRevisionsKey is a pseudo-book: one row per policy book in
 // WatchedBookRevisions, whose value is only that book's root revision. A
@@ -356,6 +356,16 @@ func (p Policy) WatchRecords(s state.State, book string) (WatchRecords, error) {
 		}
 		for _, r := range b.Permits {
 			if !out.add(WatchKey{Kind: "port-permit", Tenant: r.Tenant, Name: r.Node + "/" + r.String()}, r) {
+				return nil, ErrCatalog
+			}
+		}
+	case TransitPermitsKey:
+		b, err := p.TransitPermits(s)
+		if err != nil {
+			return nil, err
+		}
+		for _, r := range b.Permits {
+			if !out.add(WatchKey{Kind: "transit-permit", Tenant: "", Name: r.Relay}, r) {
 				return nil, ErrCatalog
 			}
 		}

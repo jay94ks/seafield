@@ -39,7 +39,7 @@ func TestBookActionsKeepCommandKeys(t *testing.T) {
 		IngressTreeChangeAction: IngressTreeKey, IngressSlotControlAction: IngressTreeKey, IngressACMEAction: IngressTreeKey, AdoptDomainAction: IngressTreeKey,
 		AddBackupStoreAction: BackupStoresKey, SetBackupStoreAction: BackupStoresKey, RemoveBackupStoreAction: BackupStoresKey,
 		DNSRecordAddAction: DNSRecordsKey, DNSRecordSetAction: DNSRecordsKey, DNSRecordRemoveAction: DNSRecordsKey, DNSSlotAddAction: DNSRecordsKey, DNSSlotSetAction: DNSRecordsKey, DNSSlotRemoveAction: DNSRecordsKey, DNSRecordsClearAction: DNSRecordsKey,
-		PutVirtualAppAction: VirtualAppsKey, DeleteVirtualAppAction: VirtualAppsKey, ReserveVPNAddressAction: VPNAddressesKey, ReleaseVPNAddressAction: VPNAddressesKey,
+		PutVirtualAppAction: VirtualAppsKey, DeleteVirtualAppAction: VirtualAppsKey, GrantTransitPermitAction: TransitPermitsKey, RevokeTransitPermitAction: TransitPermitsKey, ReserveVPNAddressAction: VPNAddressesKey, ReleaseVPNAddressAction: VPNAddressesKey,
 		PutProviderAccountAction: ProviderAccountsKey, RemoveProviderAccountAction: ProviderAccountsKey, MarkProviderUseAction: ProviderAccountsKey, UnmarkProviderUseAction: ProviderAccountsKey,
 	}
 	for action, key := range want {

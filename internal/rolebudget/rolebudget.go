@@ -8,9 +8,10 @@
 // total is IngressBufferBytes, the node's ingress memory budget). Each open
 // item charges a Cost of both: one connection and what its buffers hold (an
 // HTTP or L4 connection or udp flow for ingress, a transit flow for relay, a
-// VPN peer for VPN). The ingress side charges it today (internal/ingress
-// SetRoleBudget); the transit flow table and the VPN peer table charge it as
-// they land.
+// VPN peer for VPN). App startup (the role-budget
+// module step) makes the one budget and hands it to the ingress side
+// (internal/ingress SetRoleBudget) and the transit flow table (sfcp
+// SetFlowCharger); the VPN peer table charges it when sfvd lands.
 //
 // The rules:
 //   - A role's share is the node's total split among the roles that are on,

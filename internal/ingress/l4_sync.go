@@ -170,6 +170,11 @@ func (m *Manager) SyncL4(self string, grants tree.PortGrants) error {
 			delete(m.l4.noted, key)
 		}
 	}
+	active := len(specs)+len(udps)+len(hands) > 0
+	if active {
+		m.wakeRole()
+	}
+	m.l4Active.Store(active)
 	return errors.Join(m.l4.engine.Apply(specs), m.l4.engine.ApplyUDP(udps), m.l4.engine.ApplyHandoff(hands))
 }
 

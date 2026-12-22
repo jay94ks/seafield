@@ -34,20 +34,25 @@ const (
 	vpsCreateTimeout = 30 * time.Minute
 )
 
-// vpsCredential opens account's sealed key pair. Only a voter holding the
-// cluster master key can.
+// vpsCredential opens account's sealed key pair. Only a voter can: the data
+// key is in its own box, or comes from another voter.
 func (r *Runtime) vpsCredential(account control.VPSAccount) (vps.Credential, error) {
-	master, err := r.certificateMaster()
-	if err != nil {
-		return vps.Credential{}, err
+	base := r.ctx
+	if base == nil {
+		base = context.Background()
 	}
-	key, err := vps.DeriveKey(master, account.Name)
-	clear(master)
+	ctx, cancel := context.WithTimeout(base, 15*time.Second)
+	defer cancel()
+	key, err := r.openDataKey(ctx, providerKeyItem(account.Credential.KeyID), account.Credential.KeyID)
 	if err != nil {
 		return vps.Credential{}, err
 	}
 	defer clear(key)
-	return vps.Open(account.Credential, key)
+	sealed := account.Credential
+	if sealed.Box, err = r.dataPayload(ctx, providerKeyItem(sealed.KeyID), sealed.Digest); err != nil {
+		return vps.Credential{}, err
+	}
+	return vps.Open(sealed, key)
 }
 
 func (r *Runtime) vpsLoop() {

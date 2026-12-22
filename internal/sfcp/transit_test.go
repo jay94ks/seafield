@@ -76,9 +76,11 @@ func newThreeNodes(t *testing.T) *threeNodes {
 	if err := n.v.Listen("127.0.0.1:0"); err != nil {
 		t.Fatal(err)
 	}
-	// b listens too, but nobody knows where until a test says so.
-	if err := n.b.Listen("127.0.0.1:0"); err != nil {
-		t.Fatal(err)
+	// a and b listen too, but nobody knows where until a test says so.
+	for _, tr := range []*Transport{n.a, n.b} {
+		if err := tr.Listen("127.0.0.1:0"); err != nil {
+			t.Fatal(err)
+		}
 	}
 	mu.Lock()
 	pv := peers[Identity(ids[1].Public)]
@@ -413,4 +415,86 @@ func TestLinkObservationCarriesTheTransitReason(t *testing.T) {
 	if link, _ = n.a.LinkObservation("node-a", n.pv); link.Transit != "" {
 		t.Fatalf("a cleared reason stays: %q", link.Transit)
 	}
+}
+
+// The route to a member is set by the relay the policy accepts for it. A
+// datagram that names that member as origin but arrives through another
+// peer the policy does not accept as its relay changes nothing: the route
+// stays, and the refusal is counted.
+func TestTransitRouteIsNotChangedByAnotherRelaysDatagram(t *testing.T) {
+	n := newThreeNodes(t)
+	n.a.SetTransitPolicy(transitTestPolicy{accept: func(origin, via Identity) bool { return via == n.pv.Key }})
+	n.v.SetTransitPolicy(allowAll())
+	n.b.SetTransitPolicy(allowAll())
+	n.waitUsable(t, n.a)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	if _, err := n.a.DialVia(ctx, n.pb, n.pv); err != nil {
+		t.Fatal(err)
+	}
+	conn := func() *transitConn {
+		n.a.transit.mu.Lock()
+		defer n.a.transit.mu.Unlock()
+		return n.a.transit.conn
+	}
+	if via, ok := conn().route(n.pb.Key); !ok || via != n.pv.Key {
+		t.Fatal("no route through the relay", ok)
+	}
+	// b reaches a directly and plays a relay of its own: it names itself as
+	// the origin of a datagram it "relays", through a peer a does not accept.
+	n.setEndpoint(n.pa.Key, n.a.Addr().String())
+	pa := n.pa
+	pa.Endpoint = n.a.Addr().String()
+	if _, err := n.b.Dial(context.WithValue(ctx, directOnlyKey{}, true), pa); err != nil {
+		t.Fatal(err)
+	}
+	bs := n.b.directSession(pa.Key)
+	if bs == nil {
+		t.Fatal("no direct session from b to a")
+	}
+	before := n.a.TransitDropCount(TransitRelayDenied)
+	forged := encodeTransit(TransitFromRelay, n.pb.Key, []byte("x"))
+	if err := bs.conn.SendDatagram(forged); err != nil {
+		t.Fatal(err)
+	}
+	waitForMsg(t, "the refusal to be counted", func() bool { return n.a.TransitDropCount(TransitRelayDenied) > before })
+	if via, ok := conn().route(n.pb.Key); !ok || via != n.pv.Key {
+		t.Fatal("another peer's datagram changed the route", via == n.pb.Key)
+	}
+}
+
+// Withdrawing a permit closes the transit sessions it allowed, one log line
+// each; a node left with no policy at all closes them too.
+func TestTransitPolicyChangeClosesTheSessionsItNoLongerAllows(t *testing.T) {
+	n := newThreeNodes(t)
+	for _, tr := range []*Transport{n.a, n.v, n.b} {
+		tr.SetTransitPolicy(allowAll())
+	}
+	n.waitUsable(t, n.a)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	s, err := n.a.DialVia(ctx, n.pb, n.pv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !s.live() {
+		t.Fatal("not live")
+	}
+	// A policy that still allows the pair keeps the session.
+	n.a.SetTransitPolicy(allowAll())
+	time.Sleep(200 * time.Millisecond)
+	if !s.live() {
+		t.Fatal("a session the policy still allows was closed")
+	}
+	// The relay is no longer accepted for b: the session goes, with its reason.
+	n.a.SetTransitPolicy(transitTestPolicy{accept: func(origin, via Identity) bool { return false }})
+	waitForMsg(t, "the withdrawn session to close", func() bool { return !s.live() })
+	// No policy at all closes them as well.
+	n.a.SetTransitPolicy(allowAll())
+	s2, err := n.a.DialVia(ctx, n.pb, n.pv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	n.a.SetTransitPolicy(nil)
+	waitForMsg(t, "the session to close without a policy", func() bool { return !s2.live() })
 }

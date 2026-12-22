@@ -116,3 +116,5 @@ Label은 UTF-8 최대128바이트, NUL/CR/LF/TAB 금지다. 이 원문은 JSON p
 이는 정확한 issuer 서명·계정·proof key·scope·수명에만 위임하고 새 권한/수명을 만들지 않는다. 승인 key는 현재 같은 계정에 활성 등록되어 있어야 하고 설치 node key는 승인 key로 쓸 수 없다. 최초 key 등록의 소유 증명과 기존 등록 key의 관리 승인은 서로 다르다. node CLI 제한이 켜진 상태에서 등록 key가 전혀 없는 사용자가 새 key의 Proof만으로 기존 독립 승인 조건을 우회할 수 없다.
 
 User method `vpn`(Params `VPNQuery{Tenant}`, 응답 `VPNPage{Schema:1,AppRevision,AddressRevision,Apps,Pools,Addresses}`)은 두 책(`control/virtual-apps`, `control/vpn-addresses`)을 이 서버의 뷰에서 함께 읽는다. 시스템 관리자(ManageCluster)는 Tenant 없이 전체를, 그 밖에는 읽을 수 있는 Tenant를 주면 그 테넌트의 가상 앱과 **본인 주소만** 받고, Tenant 없이 부르면 본인 주소만(가상 앱·풀 없이) 받는다. 두 revision은 쓰기 action의 Expected다. 가상 앱의 사용자 목록에서 빠진 계정의 주소는 책이 따로 지우지 않고(한 명령은 자기 책만 쓴다) `release-vpn-address`로 돌려준다. 클라이언트는 키 철회 뒤 그 키의 주소를 이어서 돌려준다.
+
+User method `transit-permits`(Params `TransitPermitQuery{}`, 응답 `TransitPermitPage{Schema:1,Revision,Permits:[{Relay,RelayGone?,Members,Gone?}]}`)은 Raft 책 `control/transit-permits`를 이 서버의 뷰에서 읽는다. 시스템 관리자(ManageCluster)만 읽으며 그 밖에는 `denied`다. `Revision`은 `grant-transit-permit`·`revoke-transit-permit`의 Expected이고, 더는 구성원이 아닌 노드는 항목에 남은 채 `Gone`·`RelayGone`으로 표시된다(제거된 노드를 위해 쓰는 Raft 항목은 없다).

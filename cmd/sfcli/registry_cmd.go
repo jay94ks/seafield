@@ -279,7 +279,10 @@ func registryCreateCommand(g *globals) *cli.Command {
 tenant and serves them at --authority (host[:port]). TLS uses the cluster
 certificate store's certificate for the authority host, so that host must be
 inside a registered domain (sfcli domain) with a linked certificate. It runs on
-the Volume's node and starts right away.`,
+the Volume's node and starts right away.
+
+The Volume must already exist as a tenant volume (not an app's): register it
+on its node with 'sfcli volume register' before this command.`,
 		Flags: func(fs *flag.FlagSet) {
 			fs.Var(&id, "id", "operation `id` (default: a new one)")
 			fs.StringVar(&volume, "volume", "", "fixed Volume that stores the images (required)")

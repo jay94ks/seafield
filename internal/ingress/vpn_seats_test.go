@@ -30,6 +30,7 @@ func (f *l4Fixture) installVPN(app string) {
 	if err != nil {
 		f.t.Fatal(err)
 	}
+	f.tree = r.Tree
 	f.m.SetTree(2, r.Tree, treeTestResolver)
 	f.m.OpenTree()
 }
@@ -126,5 +127,38 @@ func TestVPNSeatsAreServedToTheDaemonByQuery(t *testing.T) {
 	}
 	if l, _ := f.m.VPNSeats(); len(l) != 0 {
 		t.Fatal(l)
+	}
+}
+
+// The anchor asks the same question the entrance's own daemon is served its
+// seats by: placement, port grant and entrance entry must all hold.
+func TestEntranceServesNeedsPlacementGrantAndEntrance(t *testing.T) {
+	f := newL4Fixture(t)
+	f.installVPN("vpn")
+	tr := f.tree
+	ent := &switchEntrances{answer: tree.VPNEntranceOK}
+	if !EntranceServes(tr, "node-a", f.book, ent, "team", "vpn") {
+		t.Fatal("a placed, granted entrance does not serve")
+	}
+	if EntranceServes(tr, "node-b", f.book, ent, "team", "vpn") {
+		t.Fatal("a node the seat is not placed on serves")
+	}
+	if EntranceServes(tr, "node-a", f.book, ent, "team", "other") || EntranceServes(tr, "node-a", f.book, ent, "other", "vpn") {
+		t.Fatal("another app or tenant is served")
+	}
+	ent.answer = tree.VPNNotEntrance
+	if EntranceServes(tr, "node-a", f.book, ent, "team", "vpn") {
+		t.Fatal("a node that left the entrance list serves")
+	}
+	ent.answer = tree.VPNNoApp
+	if EntranceServes(tr, "node-a", f.book, ent, "team", "vpn") {
+		t.Fatal("a deleted virtual app is served")
+	}
+	ent.answer = tree.VPNEntranceOK
+	if EntranceServes(tr, "node-a", permit.NewPortBook([32]byte{}), ent, "team", "vpn") {
+		t.Fatal("a seat without a port grant is served")
+	}
+	if EntranceServes(tr, "node-a", f.book, nil, "team", "vpn") {
+		t.Fatal("a seat is served before the virtual apps book is read")
 	}
 }

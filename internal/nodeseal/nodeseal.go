@@ -17,6 +17,7 @@ import (
 	"crypto/hkdf"
 	"crypto/sha256"
 	"encoding/binary"
+	"encoding/hex"
 	"errors"
 
 	"github.com/jay94ks/seafield/internal/exportseal"
@@ -160,6 +161,18 @@ func (n *Node) Offer(requester [32]byte, it Item) ([]byte, error) {
 	return exportseal.Seal(to, AAD(it, n.Key.public, to), plain)
 }
 
+// Send seals plaintext for target, whether or not this node holds the item
+// itself: the first writer of an item (an uploader that is no holder) uses it to
+// hand copies to the holders before the item is committed. target must have
+// published a seal key. The plaintext is not kept.
+func (n *Node) Send(target [32]byte, it Item, plaintext []byte) ([]byte, error) {
+	to, ok := n.View.SealKey(target)
+	if !ok {
+		return nil, ErrUnknown
+	}
+	return exportseal.Seal(to, AAD(it, n.Key.public, to), plaintext)
+}
+
 // Accept opens a box from sender, runs the kind's check, and only then stores
 // it under this node's own key.
 func (n *Node) Accept(sender [32]byte, it Item, box []byte, verify func(plain []byte) error) error {
@@ -226,4 +239,11 @@ func (n *Node) Rekey(ctx context.Context, peers map[[32]byte]Peer, verify func(I
 		return ErrIncomplete
 	}
 	return nil
+}
+
+// Fingerprint is the short name of a seal public key for logs and status:
+// the first eight bytes of its SHA-256, in hex. Key bytes are never logged.
+func Fingerprint(pub [32]byte) string {
+	h := sha256.Sum256(pub[:])
+	return hex.EncodeToString(h[:8])
 }

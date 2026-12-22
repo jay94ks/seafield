@@ -309,3 +309,34 @@ func (p Policy) certificateConsumerAllowed(s state.State, q CertificateMaterialR
 	}
 	return nil
 }
+
+// CertificateKeyHolder reports whether node holds the data key of rec's
+// certificates (per-node sealing, devel next-version/per-node-sealing.md): every
+// voter, an ingress node whose committed placement opens TLS for a host the
+// record covers, and the node that runs a hosted registry for such a host (the
+// same judgments that let a node read the key today). A record
+// that names no host has voters only. The answer is a function of the committed
+// state, so asking costs no Raft write.
+func (p Policy) CertificateKeyHolder(s state.State, node [32]byte, rec certstore.CertRecord, domainCert bool) bool {
+	members, err := p.Members(s)
+	if err != nil {
+		return false
+	}
+	if members.VoterKey(node) {
+		return true
+	}
+	if rec.Disabled() || len(rec.Names) == 0 || !members.WorkKey(node) {
+		return false
+	}
+	// A node that runs a hosted registry holds the key of the certificate for
+	// the registry's authority host.
+	if book, err := p.Registries(s); err == nil {
+		for _, e := range book.Entries() {
+			if !e.Deleted && e.Active != nil && e.Active.Owner == node && rec.Covers(RegistryHost(e.Active.Spec.Authority)) {
+				return true
+			}
+		}
+	}
+	q := CertificateMaterialRead{Schema: 2, Cluster: p.Cluster, Consumer: node, Record: rec.ID, Host: rec.Names[0]}
+	return p.certificateConsumerAllowed(s, q, rec.Covers, domainCert) == nil
+}

@@ -3,12 +3,15 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"github.com/jay94ks/seafield/internal/adopt"
 	"github.com/jay94ks/seafield/internal/certstore"
 	"github.com/jay94ks/seafield/internal/cluster/lifecycle"
+	"os"
 	"strings"
 	"testing"
 
@@ -27,6 +30,8 @@ type fakeNew struct {
 	certReqs, certPuts []string
 	checks             []api.AdoptCheckQuery
 	checkErr           error
+	oldRunning         bool            // the node answers the stop question with running
+	missingRoot        map[string]bool // roots that do not exist on the node
 	values             []string
 	valueErr           error
 	certCreated        uint64
@@ -84,11 +89,23 @@ func (f *fakeNew) Check(_ context.Context, q api.AdoptCheckQuery) (adopt.Check, 
 	if f.checkErr != nil {
 		return adopt.Check{}, f.checkErr
 	}
+	if q.Stop() {
+		if f.missingRoot[q.OldRoot] {
+			return adopt.Check{Kind: adopt.KindOldClusterStop, Subject: q.OldRoot, Verdict: adopt.VerdictRefused, Reason: "absent: " + q.OldRoot + " does not exist"}, nil
+		}
+		if f.oldRunning {
+			return adopt.Check{Kind: adopt.KindOldClusterStop, Subject: q.OldRoot, Verdict: adopt.VerdictRefused, Reason: "running: pid 1 holds the lock"}, nil
+		}
+		return adopt.Check{Kind: adopt.KindOldClusterStop, Subject: q.OldRoot, Verdict: adopt.VerdictOK}, nil
+	}
 	return adopt.Check{Node: [32]byte{1}, Subject: q.Native}, nil
 }
 
-func (f *fakeNew) Volume(a exportbundle.Adoption, ck adopt.Check) (string, string, error) {
+func (f *fakeNew) Volume(a exportbundle.Adoption, ck adopt.Check, stopped *adopt.Check) (string, string, error) {
 	f.calls = append(f.calls, "adopt-volume "+a.OldID+" check="+ck.Subject)
+	if stopped != nil {
+		f.calls[len(f.calls)-1] += " stopped=" + stopped.Subject
+	}
 	return "", "", nil
 }
 
@@ -366,11 +383,43 @@ func TestAVolumeIsAdoptedWithTheOwnerNodesCheck(t *testing.T) {
 	if _, err := exportbundle.Import(context.Background(), importTarget{send: f}, b); err != nil {
 		t.Fatal(err)
 	}
-	if len(f.checks) != 1 || f.checks[0].Node != "jay1" || f.checks[0].Native != "native-1" || f.checks[0].Owner != "owner-1" || f.checks[0].ExportDigest == [32]byte{} {
+	if len(f.checks) != 2 || f.checks[0].Node != "jay1" || f.checks[0].Native != "native-1" || f.checks[0].Owner != "owner-1" || f.checks[0].ExportDigest == [32]byte{} || !f.checks[1].Stop() {
 		t.Fatalf("checks=%+v", f.checks)
 	}
-	if len(f.calls) != 1 || f.calls[0] != "adopt-volume v1 check=native-1" {
+	if len(f.calls) != 1 || f.calls[0] != "adopt-volume v1 check=native-1 stopped=/var/lib/sfc" {
 		t.Fatalf("calls=%v", f.calls)
+	}
+}
+
+// A volume is adopted only with the node's proof that the old cluster is
+// stopped on it, asked for before the adopt is sent and carried in it. The
+// importer names where the old cluster lives (an exported item cannot), by
+// default the package install's root. A running old cluster stops the import
+// with the node's own word and the way out, and nothing is sent.
+func TestAVolumeNeedsTheOldClusterStopped(t *testing.T) {
+	it := exportbundle.Item{Kind: "volumes", OldID: "v1", OldRevision: 1,
+		Data: []byte(`{"Tenant":"shop","App":"web","ID":"data","Node":"jay1","Native":"native-1","Owner":"owner-1"}`)}
+	f := newFake()
+	if _, err := exportbundle.Import(context.Background(), importTarget{send: f}, importBundle(t, it)); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.checks) != 2 || !f.checks[1].Stop() || f.checks[1].OldRoot != "/var/lib/sfc" || len(f.checks[1].OldSockets) != 1 || f.checks[1].OldSockets[0] != "/run/sfc/mgmt.sock" || f.checks[1].Node != "jay1" || f.checks[1].ExportDigest == [32]byte{} {
+		t.Fatalf("checks=%+v", f.checks)
+	}
+	if len(f.calls) != 1 || f.calls[0] != "adopt-volume v1 check=native-1 stopped=/var/lib/sfc" {
+		t.Fatalf("calls=%v", f.calls)
+	}
+	// The operator moved the old state aside on jay1 and named it.
+	h := newFake()
+	old := oldCluster{Root: "/var/lib/sfc-x", Roots: map[string]string{"jay1": "/mnt/old/sfc"}, Sockets: []string{"/run/old.sock"}}
+	if _, err := exportbundle.Import(context.Background(), importTarget{send: h, old: old}, importBundle(t, it)); err != nil || h.checks[1].OldRoot != "/mnt/old/sfc" || h.checks[1].OldSockets[0] != "/run/old.sock" || h.calls[0] != "adopt-volume v1 check=native-1 stopped=/mnt/old/sfc" {
+		t.Fatalf("err=%v checks=%+v calls=%v", err, h.checks, h.calls)
+	}
+	g := newFake()
+	g.oldRunning = true
+	_, err := exportbundle.Import(context.Background(), importTarget{send: g}, importBundle(t, it))
+	if err == nil || !strings.Contains(err.Error(), "not confirmed stopped") || !strings.Contains(err.Error(), "running") || !strings.Contains(err.Error(), "stop it") || len(g.calls) != 0 {
+		t.Fatalf("err=%v calls=%v", err, g.calls)
 	}
 }
 
@@ -430,5 +479,42 @@ func TestTheSecretWriteIDIsFixedByTheItemAndValid(t *testing.T) {
 	a := exportbundle.Adoption{Digest: strings.Repeat("ab", 32)}
 	if id := secretWriteID(a); id != secretWriteID(a) || !lifecycle.ValidID(id) {
 		t.Fatalf("id=%q", id)
+	}
+}
+
+// A "volumes" item as the 0.1.2.x exporter writes it (testdata/volume-0.1.2.json,
+// every field of its VolumeData set) is read by this line's importer without a
+// field dropped, and adopted with the stop proof of the old root the operator
+// named for that node. A field that one line adds or renames breaks the build
+// here, not the migration.
+func TestAVolumeFromThe012LineKeepsEveryFieldAndNeedsTheNamedRootStopped(t *testing.T) {
+	raw, err := os.ReadFile("testdata/volume-0.1.2.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var d control.VolumeAdoptionData
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&d); err != nil {
+		t.Fatalf("the exporter's volume data has a field this line does not read: %v", err)
+	}
+	if d.Node != "jay1" || d.Native != "sfc-shop-web-data" || d.Owner != "c0ffee-aa11" || !d.Fixed || d.FixedRoot != "disk1" || d.FixedPath != "web/data" || !d.Retain || d.CapacityBytes != 1<<30 || d.UID != 1000 || d.GID != 1001 || d.Mode != 0o755 || d.Registry != "reg" || d.Images != "img" {
+		t.Fatalf("data = %+v", d)
+	}
+	it := exportbundle.Item{Kind: "volumes", OldID: "shop/web/data", OldRevision: 3, Data: raw}
+	old := oldCluster{Roots: map[string]string{"jay1": "/mnt/old/sfc"}, Sockets: []string{"/run/old.sock"}}
+	f := newFake()
+	if _, err := exportbundle.Import(context.Background(), importTarget{send: f, old: old}, importBundle(t, it)); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.checks) != 2 || f.checks[0].Native != "sfc-shop-web-data" || f.checks[0].Owner != "c0ffee-aa11" || f.checks[1].OldRoot != "/mnt/old/sfc" || f.checks[1].Node != "jay1" ||
+		len(f.calls) != 1 || f.calls[0] != "adopt-volume shop/web/data check=sfc-shop-web-data stopped=/mnt/old/sfc" {
+		t.Fatalf("checks=%+v calls=%v", f.checks, f.calls)
+	}
+	// The same item with the old cluster still running adopts nothing.
+	g := newFake()
+	g.oldRunning = true
+	if _, err := exportbundle.Import(context.Background(), importTarget{send: g, old: old}, importBundle(t, it)); err == nil || len(g.calls) != 0 {
+		t.Fatalf("err=%v calls=%v", err, g.calls)
 	}
 }

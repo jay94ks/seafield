@@ -296,7 +296,10 @@ func appCheckCommand(g *globals) *cli.Command {
 	return &cli.Command{
 		Name:  "check",
 		Short: "Check app.yaml without sending it",
-		Long:  `Parses the file as the server would. With -o json or yaml it prints the normalized app.`,
+		Long: `Parses the file as the server would, so it only checks the syntax and the
+values. It does not ask whether the nodes have room for the app: 'sfcli app diff'
+plans the file against the cluster and says so (NODE_CAPACITY and so on).
+With -o json or yaml it prints the normalized app.`,
 		Flags: func(fs *flag.FlagSet) { fs.StringVar(&file, "f", "", "app `FILE`") },
 		Run: func(c *cli.Context, args []string) error {
 			if len(args) != 0 {

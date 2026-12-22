@@ -178,6 +178,19 @@ func ingressTreeTarget(t tree.Target) (string, string, bool) {
 	return "", "", false
 }
 
+// vpnEntrancesOrNone reads the VPN entrances. A virtual apps book that cannot be
+// read takes down the VPN seats only (no entrance is known, so none is served),
+// says so once, and leaves the tcp, udp and passthrough seats to their own books.
+func vpnEntrancesOrNone(read func() (tree.VPNEntrances, error)) tree.VPNEntrances {
+	e, err := read()
+	if err != nil {
+		logsub.Changed(logsub.Ingress, "l4/vpn-apps", "ingress vpn seats are taken down: the virtual apps book does not read")
+		return nil
+	}
+	logsub.ClearChanged(logsub.Ingress, "l4/vpn-apps")
+	return e
+}
+
 // syncIngressL4 makes this node's tcp services the tree's seats placed on
 // it that the administrator's port grants cover. A grant book that cannot be
 // read leaves the running services as they are and says so once.
@@ -188,13 +201,7 @@ func (r *Runtime) syncIngressL4(v cluster.View) {
 		return
 	}
 	logsub.ClearChanged(logsub.Ingress, "l4/permits")
-	entrances, err := r.controlPolicy.VPNEntrances(v.State)
-	if err != nil {
-		logsub.Changed(logsub.Ingress, "l4/vpn-apps", "ingress tcp seats are left as they are: the virtual apps book does not read")
-		return
-	}
-	logsub.ClearChanged(logsub.Ingress, "l4/vpn-apps")
-	r.ingress.SetVPNEntrances(entrances)
+	r.ingress.SetVPNEntrances(vpnEntrancesOrNone(func() (tree.VPNEntrances, error) { return r.controlPolicy.VPNEntrances(v.State) }))
 	if err = r.ingress.SyncL4(r.Engine().ObservedNodeID(), book); err != nil {
 		logsub.Changed(logsub.Ingress, "l4/sync", "ingress tcp seats: %v", err)
 		return

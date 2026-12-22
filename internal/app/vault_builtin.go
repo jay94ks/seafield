@@ -16,6 +16,7 @@ import (
 	"github.com/jay94ks/seafield/internal/cluster/control"
 	"github.com/jay94ks/seafield/internal/cluster/membership"
 	"github.com/jay94ks/seafield/internal/identity"
+	"github.com/jay94ks/seafield/internal/nodeseal"
 	"github.com/jay94ks/seafield/internal/reconcile"
 	"github.com/jay94ks/seafield/internal/schema"
 	"github.com/jay94ks/seafield/internal/secrets"
@@ -32,6 +33,12 @@ type builtinValueRequest struct {
 	Schema    uint8
 	Replicate *secrets.BuiltinValue `json:",omitempty"`
 	Fetch     *builtinFetch         `json:",omitempty"`
+	// Box is the data key of Replicate sealed to the receiving voter.
+	Box []byte `json:",omitempty"`
+	// KeyPush and KeyPull move the data key of a credential record or a
+	// provider account between voters (data_keys.go).
+	KeyPush *dataKeyPush `json:",omitempty"`
+	KeyPull *dataKeyPull `json:",omitempty"`
 }
 type builtinFetch struct {
 	Realm  string
@@ -44,6 +51,10 @@ type builtinValueReply struct {
 	Schema uint8
 	Holder secrets.HolderReceipt
 	Value  *secrets.BuiltinValue `json:",omitempty"`
+	// Box is the data key of Value sealed to the voter that fetched it.
+	Box []byte `json:",omitempty"`
+	// Payload is a sealed credential or provider payload (ciphertext).
+	Payload []byte `json:",omitempty"`
 }
 
 // builtinWrite seals, stores and replicates one builtin write on this voter
@@ -102,20 +113,30 @@ func (r *Runtime) builtinWrite(ctx context.Context, permit control.VaultWritePer
 				return sign(secrets.ErrProvider)
 			}
 		}
-		master, err := r.certificateMaster()
+		key, err := secrets.NewBuiltinKey()
 		if err != nil {
-			logsub.Infof(logsub.Vault, "vault write %s/%s: this voter has no master key yet", q.Realm, q.ID)
 			return sign(secrets.ErrProvider)
 		}
-		v, err = secrets.SealBuiltinValue(master, permit.Cluster, q.Realm, w, self.Public, values)
-		clear(master)
+		v, err = secrets.SealBuiltinValue(key, permit.Cluster, q.Realm, w, self.Public, values)
 		if err != nil {
+			clear(key)
 			logsub.Infof(logsub.Vault, "vault write %s/%s: the values do not fit this write (keys or size)", q.Realm, q.ID)
 			// Refused before anything was stored: the write did not happen.
 			fact.Outcome = reconcile.EffectNotApplied
 			return sign(secrets.ErrProvider)
 		}
-		if err = r.vault.builtin.Put(writeKey, v); err != nil {
+		// The data key is kept only in this voter's own box, stored with the
+		// value in one write.
+		node, box, err := r.vaultKeyNode(nil)
+		if err == nil {
+			err = node.Put(vaultKeyItem(v.Digest()), key)
+		}
+		clear(key)
+		if err != nil {
+			logsub.Warnf(logsub.Vault, "vault write %s/%s: cannot seal the data key to this node", q.Realm, q.ID)
+			return sign(secrets.ErrProvider)
+		}
+		if err = r.vault.builtin.PutWithBox(writeKey, v, *box); err != nil {
 			logsub.Warnf(logsub.Vault, "vault write %s/%s: builtin store: %v", q.Realm, q.ID, err)
 			return sign(secrets.ErrProvider)
 		}
@@ -154,15 +175,34 @@ func (r *Runtime) replicateBuiltin(ctx context.Context, v secrets.BuiltinValue) 
 	}
 	voters := members.SessionIssuers()
 	holders := []secrets.HolderReceipt{{Voter: self.Public, Signature: ed25519.Sign(self.Private, v.HolderBytes(self.Public))}}
-	body, err := json.Marshal(builtinValueRequest{Schema: 1, Replicate: &v})
+	keys, err := r.vaultKeyView(view)
 	if err != nil {
-		return nil, err
+		return nil, sfcp.ErrAdmission
 	}
+	node, _, err := r.vaultKeyNode(&keys)
+	if err != nil {
+		return nil, sfcp.ErrAdmission
+	}
+	key, err := r.openBuiltinKey(v)
+	if err != nil {
+		return nil, sfcp.ErrAdmission
+	}
+	defer clear(key)
 	for _, peer := range r.voterPeers(members) {
 		if len(holders)*2 > len(voters) {
 			break
 		}
 		voter := [32]byte(peer.Key)
+		// Each voter gets the data key in a box sealed to its own published
+		// seal key; one without a key yet is skipped (it fills in later).
+		box, err := node.Send(voter, vaultKeyItem(v.Digest()), key)
+		if err != nil {
+			continue
+		}
+		body, err := json.Marshal(builtinValueRequest{Schema: 1, Replicate: &v, Box: box})
+		if err != nil {
+			return nil, err
+		}
 		call, cancel := context.WithTimeout(ctx, 10*time.Second)
 		raw, err := r.callVaultValue(call, peer, body)
 		cancel()
@@ -216,7 +256,24 @@ func (r *Runtime) serveVaultValue() error {
 		stop := context.AfterFunc(r.ctx, cancel)
 		defer stop()
 		q, err := schema.Decode[builtinValueRequest](body)
-		if err != nil || q.Schema != 1 || (q.Replicate == nil) == (q.Fetch == nil) {
+		if err != nil || q.Schema != 1 {
+			return nil, sfcp.ErrAdmission
+		}
+		if q.KeyPush != nil || q.KeyPull != nil {
+			if q.Replicate != nil || q.Fetch != nil || (q.KeyPush == nil) == (q.KeyPull == nil) {
+				return nil, sfcp.ErrAdmission
+			}
+			r.life.RLock()
+			defer r.life.RUnlock()
+			if r.closed || r.reports == nil {
+				return nil, sfcp.ErrAdmission
+			}
+			if q.KeyPush != nil {
+				return r.serveDataKeyPush(ctx, [32]byte(s.Peer().Key), *q.KeyPush)
+			}
+			return r.serveDataKeyPull(ctx, [32]byte(s.Peer().Key), *q.KeyPull)
+		}
+		if (q.Replicate == nil) == (q.Fetch == nil) {
 			return nil, sfcp.ErrAdmission
 		}
 		if q.Fetch != nil {
@@ -250,7 +307,19 @@ func (r *Runtime) serveVaultValue() error {
 		if !ok || w.Status() != "Dispatched" && w.Status() != "Unknown" || !v.Binds(r.controlPolicy.Cluster, v.Realm, w) {
 			return nil, sfcp.ErrAdmission
 		}
-		if err = r.vault.builtin.Put(secrets.BuiltinWriteKey(r.controlPolicy.Cluster, v.Realm, w), v); err != nil {
+		keys, err := r.vaultKeyView(view)
+		if err != nil {
+			return nil, sfcp.ErrAdmission
+		}
+		node, box, err := r.vaultKeyNode(&keys)
+		if err == nil {
+			err = node.Accept(caller, vaultKeyItem(v.Digest()), q.Box, builtinKeyCheck(v))
+		}
+		if err != nil {
+			logsub.Changed(logsub.Vault, "vault-value-box-refused", "a vault value from %s was refused: its data key box does not open here", nodeseal.Fingerprint(caller))
+			return nil, sfcp.ErrAdmission
+		}
+		if err = r.vault.builtin.PutWithBox(secrets.BuiltinWriteKey(r.controlPolicy.Cluster, v.Realm, w), v, *box); err != nil {
 			logsub.Warnf(logsub.Vault, "vault value %s/%s: refused to hold: %v", v.Realm, v.Write, err)
 			return nil, sfcp.ErrAdmission
 		}
@@ -269,12 +338,12 @@ func (r *Runtime) openBuiltinLeaf(permit control.AppInputFetchPermit) (secrets.F
 	if err != nil || v.Cluster != r.controlPolicy.Cluster || v.Realm != permit.Realm || v.Kind != secrets.ValueWrite || v.Object != h.Object || v.Revision != h.Revision || !slices.Equal(v.Keys, permit.Leaf.Reference.Keys) {
 		return secrets.Fetched{}, secrets.ErrProvider
 	}
-	master, err := r.certificateMaster()
+	key, err := r.openBuiltinKey(v)
 	if err != nil {
 		return secrets.Fetched{}, secrets.ErrProvider
 	}
-	defer clear(master)
-	values, err := secrets.OpenBuiltinValue(master, v)
+	defer clear(key)
+	values, err := secrets.OpenBuiltinValue(key, v)
 	if err != nil {
 		return secrets.Fetched{}, secrets.ErrProvider
 	}
@@ -282,10 +351,10 @@ func (r *Runtime) openBuiltinLeaf(permit control.AppInputFetchPermit) (secrets.F
 }
 
 // fetchBuiltinLeaf reads a builtin leaf here when this node is a voter that
-// holds it, else from the other current voters, holders first. Every voter
+// holds it, else from the other current voters. Every voter
 // asked checks its own permit for this consumer again.
 func (r *Runtime) fetchBuiltinLeaf(ctx context.Context, q control.AppInputFetch) (secrets.Fetched, error) {
-	view, members, err := r.members(ctx, false)
+	_, members, err := r.members(ctx, false)
 	if err != nil {
 		return secrets.Fetched{}, err
 	}
@@ -298,27 +367,9 @@ func (r *Runtime) fetchBuiltinLeaf(ctx context.Context, q control.AppInputFetch)
 		}
 		failures = append(failures, fmt.Errorf("local: %w", err))
 	}
-	var holders [][32]byte
-	// Holders of the current revision go first; a pinned older revision is
-	// still asked of every voter.
-	if v, err := r.controlPolicy.Vault(view.State); err == nil {
-		if o, ok := v.Trees[q.Realm].Object(q.Secret); ok {
-			if h, ok := v.Trees[q.Realm].BuiltinHolding(secrets.ValueWrite, o.Reference.Object, o.Reference.Revision); ok {
-				holders = h.Holders
-			}
-		}
-	}
+	// Every current voter holds every published revision, a pinned older
+	// one too, so any of them may answer.
 	peers := r.voterPeers(members)
-	slices.SortStableFunc(peers, func(a, b sfcp.Peer) int {
-		ha, hb := slices.Contains(holders, [32]byte(a.Key)), slices.Contains(holders, [32]byte(b.Key))
-		switch {
-		case ha && !hb:
-			return -1
-		case hb && !ha:
-			return 1
-		}
-		return 0
-	})
 	for _, peer := range peers {
 		call, cancel := context.WithTimeout(ctx, 10*time.Second)
 		value, err := r.fetchAppInputFrom(call, q, peer)
@@ -327,8 +378,8 @@ func (r *Runtime) fetchBuiltinLeaf(ctx context.Context, q control.AppInputFetch)
 			return value, nil
 		}
 		// Keep every voter's answer: the last one alone (often a voter that
-		// never held this revision) hides why the holders refused.
-		failures = append(failures, fmt.Errorf("voter %x (holder %t): %w", peer.Key[:4], slices.Contains(holders, [32]byte(peer.Key)), err))
+		// never held this revision) hides why the others refused.
+		failures = append(failures, fmt.Errorf("voter %x: %w", peer.Key[:4], err))
 	}
 	if len(failures) == 0 {
 		return secrets.Fetched{}, secrets.ErrProvider
@@ -358,12 +409,12 @@ func (r *Runtime) openBuiltinVerifier(ctx context.Context, realm string, binding
 	if err != nil || v.Cluster != r.controlPolicy.Cluster || v.Realm != realm || v.Kind != secrets.VerifierWrite || v.Object != h.Object || v.Revision != h.Revision || v.Receipt != binding.Receipt {
 		return secrets.Fetched{}, secrets.ErrProvider
 	}
-	master, err := r.certificateMaster()
+	key, err := r.openBuiltinKey(v)
 	if err != nil {
 		return secrets.Fetched{}, secrets.ErrProvider
 	}
-	defer clear(master)
-	values, err := secrets.OpenBuiltinValue(master, v)
+	defer clear(key)
+	values, err := secrets.OpenBuiltinValue(key, v)
 	if err != nil {
 		return secrets.Fetched{}, secrets.ErrProvider
 	}

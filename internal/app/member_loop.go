@@ -123,6 +123,11 @@ func (r *Runtime) memberStepLoop() *wait.Loop {
 			}
 			return follow(pending), err
 		}},
+		{name: "seal-key", run: func(ctx context.Context, view cluster.View, d membership.Directory) (wait.Result, error) {
+			ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+			defer cancel()
+			return wait.Result{}, r.advanceSealKey(ctx, view, d)
+		}},
 		{name: "node-jobs", run: func(ctx context.Context, view cluster.View, _ membership.Directory) (wait.Result, error) {
 			return follow(r.advanceNodeJobs(ctx, view)), nil
 		}},

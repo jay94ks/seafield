@@ -7,13 +7,11 @@ import (
 	"context"
 	"encoding/json"
 	"testing"
-	"time"
 
 	"github.com/jay94ks/seafield/internal/access"
 	"github.com/jay94ks/seafield/internal/certstore"
 	"github.com/jay94ks/seafield/internal/cluster"
 	"github.com/jay94ks/seafield/internal/cluster/control"
-	"github.com/jay94ks/seafield/internal/schema"
 	"github.com/jay94ks/seafield/internal/sfcp"
 	"github.com/jay94ks/seafield/internal/userauth"
 )
@@ -87,74 +85,52 @@ func rq7FollowerCertificateMaterialBoundary(t *testing.T, ctx context.Context, a
 	if v.Sealer != b.Identity.Public {
 		t.Fatal("original non-voter certificate missing")
 	}
-	q := certificateReadFor(t, a, p, st, v, "metrics.example")
-	if q.Consumer != a.Identity.Public || q.Record == 0 {
-		t.Fatal("original installed consumer selection missing")
+	item := certKeyItem(v.Metadata.ID)
+	// The voter holds the key: it opens from its own box and opens the certificate.
+	view := read()
+	key, err := a.openCertKey(ctx, view, v.Metadata.ID, v.KeyID, true)
+	if err != nil {
+		t.Fatal("the voter does not hold the key of the original certificate", err)
 	}
-	// Only voters answer: node-b sealed the upload but holds no master key.
-	follower, ok := a.Mesh.Peer(sfcp.Identity(b.Identity.Public))
+	if _, err := certstore.Open(v, key); err != nil {
+		clear(key)
+		t.Fatal("the voter's key cannot open the original certificate", err)
+	}
+	clear(key)
+	// node-b sealed the upload and is no holder (no voter, no placement): a
+	// voter refuses its request, and its own transient box does not make it one.
+	voter, ok := b.Mesh.Peer(sfcp.Identity(a.Identity.Public))
 	if !ok {
-		t.Fatal("follower is not pinned")
+		t.Fatal("voter is not pinned by the follower")
 	}
-	followerConn, err := a.Mesh.Dial(ctx, follower)
+	conn, err := b.Mesh.Dial(ctx, voter)
 	if err != nil {
 		t.Fatal(err)
 	}
-	raw, _ := json.Marshal(certificateRequest{Read: &q})
-	if body, err := followerConn.FetchCertificateMaterial(ctx, raw); err == nil {
-		clear(body)
-		t.Fatal("non-voter answered a certificate key read")
-	}
-	// The consumer's own identity asks the voter (node-a) over real TLS.
-	voter, ok := a.Mesh.Peer(sfcp.Identity(a.Identity.Public))
-	if !ok {
-		t.Fatal("voter is not pinned")
-	}
-	client, err := sfcp.NewTransport(a.Identity, p.Cluster, func(key sfcp.Identity) (sfcp.Peer, bool) { return a.Mesh.Peer(key) })
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer client.Close()
-	conn, err := client.Dial(ctx, voter)
-	if err != nil {
-		t.Fatal(err)
-	}
-	body, err := conn.FetchCertificateMaterial(ctx, raw)
-	if err != nil {
-		t.Fatal("voter rejected current exact source", err)
-	}
-	reply, err := schema.Decode[certificateKeyReply](body)
-	clear(body)
-	defer clear(reply.Key)
-	if err != nil || reply.Schema != 1 || reply.Certificate != v.Digest() || len(reply.Key) != 32 {
-		t.Fatal("voter reply changed original certificate", err)
-	}
-	if _, err := certstore.Open(v, reply.Key); err != nil {
-		t.Fatal("material fetched from the voter cannot open original certificate", err)
-	}
-	for _, mode := range []string{"source-revision", "source-generation", "source-key", "consumer", "certificate", "host", "expired-request"} {
-		bad := q
-		switch mode {
-		case "source-revision":
-			bad.Source.Revision++
-		case "source-generation":
-			bad.Source.Generation++
-		case "source-key":
-			bad.Source.Key += "/different"
-		case "consumer":
-			bad.Consumer = b.Identity.Public
-		case "certificate":
-			bad.Certificate[0] ^= 1
-		case "host":
-			bad.Host = "shop.example"
-		case "expired-request":
-			bad.At = time.Now().Add(-61 * time.Second).Unix()
-		}
-		raw, _ := json.Marshal(certificateRequest{Read: &bad})
+	pull := func(q certKeyPull) error {
+		raw, _ := json.Marshal(certificateRequest{KeyPull: &q})
 		body, err := conn.FetchCertificateMaterial(ctx, raw)
 		clear(body)
-		if err == nil {
-			t.Fatal("voter material handler admitted changed original selection", mode)
+		return err
+	}
+	good := certKeyPull{Schema: 1, Cluster: p.Cluster, Item: item}
+	if pull(good) == nil {
+		t.Fatal("a node that is not a holder obtained a certificate key")
+	}
+	for _, mode := range []string{"cluster", "schema", "kind", "unknown-certificate"} {
+		bad := good
+		switch mode {
+		case "cluster":
+			bad.Cluster[0] ^= 1
+		case "schema":
+			bad.Schema = 2
+		case "kind":
+			bad.Item.Kind = "vault-value"
+		case "unknown-certificate":
+			bad.Item = certKeyItem(certstore.ID{1, 2, 3})
+		}
+		if pull(bad) == nil {
+			t.Fatal("a changed key request was admitted", mode)
 		}
 	}
 }

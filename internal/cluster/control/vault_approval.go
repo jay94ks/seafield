@@ -9,7 +9,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"slices"
 	"strings"
 
 	"github.com/jay94ks/seafield/internal/access"
@@ -366,7 +365,7 @@ func builtinVerifierHolder(members membership.Directory, approvals secrets.Appro
 	for _, e := range members.Entries {
 		peer := e.CurrentPeer()
 		key, err := identity.ParseKey(peer.Key)
-		if err != nil || !members.VoterKey(key) || !slices.Contains(h.Holders, key) {
+		if err != nil || !members.VoterKey(key) || h.Digest == ([32]byte{}) {
 			continue
 		}
 		if issuer, registered := approvals.Issuer(key); registered && issuer.Enabled {

@@ -22,12 +22,12 @@ import (
 
 func ownedVPSCredential(t *testing.T, f *nodeStorageFixture, account string, ssh bool) *vps.SealedCredential {
 	t.Helper()
-	key, _ := vps.DeriveKey(bytes.Repeat([]byte{9}, 32), account)
+	key, _ := vpsTestKey(bytes.Repeat([]byte{9}, 32), account)
 	c := vps.Credential{AccessKey: "TOKEN-0001"}
 	if ssh {
 		c.SSHSeed = strings.Repeat("cd", 32)
 	}
-	s, err := vps.Seal(f.p.Cluster, account, fmt.Sprintf("user-%d", f.next+1), c, key, f.node)
+	s, err := sealRemembered(f.p.Cluster, account, fmt.Sprintf("user-%d", f.next+1), c, key, f.node)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -136,11 +136,11 @@ func readWalletPassword(fd walletFD, noInput bool, label string, diagnostic io.W
 		return value, nil
 	}
 	if noInput || nonInteractiveEnv() {
-		return nil, errors.New("wallet password requires an explicit protected descriptor")
+		return nil, errors.New("wallet password: prompts are off (no terminal, or SFC_NONINTERACTIVE is set); put the password in a mode 0600 file and set SFC_WALLET_PASSWORD_FILE to its path")
 	}
 	tty, e := openPromptTerminal()
 	if e != nil {
-		return nil, errors.New("wallet password requires a hidden terminal or explicit protected descriptor")
+		return nil, errors.New("wallet password needs a hidden terminal; without one, put the password in a mode 0600 file and set SFC_WALLET_PASSWORD_FILE to its path")
 	}
 	defer tty.Close()
 	_, _ = fmt.Fprint(diagnostic, label+": ")

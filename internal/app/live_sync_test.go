@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -562,7 +563,12 @@ func TestRefusedReportsOfOneReasonAreOneLogLine(t *testing.T) {
 	if n := log.Count("backend reports from"); n != 1 {
 		t.Fatalf("%d lines for one reason:\n%s", n, log.Text())
 	}
-	if log.Count("task a") != 0 || log.Count("task b") != 0 {
-		t.Fatal("a report's task is in the warn line")
+	// Only the warn line is judged: the capture replaces the process log, so a
+	// node of an earlier test that is still shutting down can write other lines
+	// into it (one of them said "task a" and failed this test once).
+	for _, line := range strings.Split(log.Text(), "\n") {
+		if strings.Contains(line, "backend reports from") && (strings.Contains(line, "task a") || strings.Contains(line, "task b")) {
+			t.Fatal("a report's task is in the warn line:", line)
+		}
 	}
 }

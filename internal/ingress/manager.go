@@ -74,7 +74,8 @@ type Manager struct {
 	l4Mu                    sync.Mutex
 	l4                      l4State
 	roles                   atomic.Pointer[rolebudget.Budget]
-	vpn                     vpnSeats // under l4Mu
+	l4Active                atomic.Bool // an L4 seat is served (RoleActive)
+	vpn                     vpnSeats    // under l4Mu
 	vpnEntrances            atomic.Pointer[vpnEntrancesBox]
 	db                      *storage.DB
 	ctx                     context.Context
@@ -361,6 +362,9 @@ func (m *Manager) Reconcile(ctx context.Context, key string, revision, generatio
 	defer m.refreshTreeAppsLocked()
 	if m.closed || key == "" || len(key) > 512 || revision == 0 || generation == 0 {
 		return refuse("reconcile %q: manager closed=%v, key length %d (1..512), revision %d, generation %d (both must be set)", key, m.closed, len(key), revision, generation)
+	}
+	if s != nil {
+		m.wakeRole()
 	}
 	i := m.instances[key]
 	fresh := false

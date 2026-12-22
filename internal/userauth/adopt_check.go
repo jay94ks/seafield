@@ -4,6 +4,8 @@ package userauth
 
 import (
 	"context"
+	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/jay94ks/seafield/internal/access"
@@ -15,7 +17,26 @@ import (
 )
 
 func validAdoptCheck(q api.AdoptCheckQuery) bool {
-	return lifecycle.ValidID(q.Node) && q.Native != "" && len(q.Native) <= 256 && q.Owner != "" && len(q.Owner) <= 256 && q.ExportDigest != [32]byte{}
+	if q.Stop() {
+		return lifecycle.ValidID(q.Node) && q.Native == "" && q.Owner == "" && q.ExportDigest != [32]byte{} && validOldRoot(q.OldRoot, q.OldSockets)
+	}
+	return len(q.OldSockets) == 0 && lifecycle.ValidID(q.Node) && q.Native != "" && len(q.Native) <= 256 && q.Owner != "" && len(q.Owner) <= 256 && q.ExportDigest != [32]byte{}
+}
+
+// validOldRoot bounds a stop question: absolute, clean paths and a few sockets.
+func validOldRoot(root string, sockets []string) bool {
+	ok := func(p string, max int) bool {
+		return p != "" && len(p) <= max && filepath.IsAbs(p) && filepath.Clean(p) == p && !strings.ContainsAny(p, "\x00\r\n")
+	}
+	if !ok(root, 1024) || len(sockets) > api.MaxOldSockets {
+		return false
+	}
+	for _, s := range sockets {
+		if !ok(s, 107) {
+			return false
+		}
+	}
+	return true
 }
 
 // AdoptCheckMethod: a system administrator asks the node that holds an old

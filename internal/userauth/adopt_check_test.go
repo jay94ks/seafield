@@ -30,3 +30,32 @@ func TestValidAdoptCheck(t *testing.T) {
 		}
 	}
 }
+
+func TestValidAdoptCheckStopQuestion(t *testing.T) {
+	ok := api.AdoptCheckQuery{Node: "node-a", ExportDigest: [32]byte{1}, OldRoot: "/var/lib/sfc", OldSockets: []string{"/run/sfc/mgmt.sock"}}
+	if !validAdoptCheck(ok) {
+		t.Fatal("a good stop question was refused")
+	}
+	for name, mut := range map[string]func(*api.AdoptCheckQuery){
+		"relative root":    func(q *api.AdoptCheckQuery) { q.OldRoot = "var/lib/sfc" },
+		"unclean root":     func(q *api.AdoptCheckQuery) { q.OldRoot = "/var/lib/../sfc" },
+		"long root":        func(q *api.AdoptCheckQuery) { q.OldRoot = "/" + strings.Repeat("r", 1030) },
+		"control char":     func(q *api.AdoptCheckQuery) { q.OldRoot = "/var/lib/sfc\n" },
+		"relative socket":  func(q *api.AdoptCheckQuery) { q.OldSockets = []string{"run/x.sock"} },
+		"long socket":      func(q *api.AdoptCheckQuery) { q.OldSockets = []string{"/" + strings.Repeat("s", 110)} },
+		"too many sockets": func(q *api.AdoptCheckQuery) { q.OldSockets = make([]string, api.MaxOldSockets+1) },
+		"also a volume":    func(q *api.AdoptCheckQuery) { q.Native = "sfc-volume-old" },
+		"no digest":        func(q *api.AdoptCheckQuery) { q.ExportDigest = [32]byte{} },
+	} {
+		q := ok
+		mut(&q)
+		if validAdoptCheck(q) {
+			t.Errorf("%s was accepted", name)
+		}
+	}
+	// A volume question names no sockets.
+	v := api.AdoptCheckQuery{Node: "node-a", Native: "sfc-volume-old", Owner: "old/key", ExportDigest: [32]byte{1}, OldSockets: []string{"/run/x.sock"}}
+	if validAdoptCheck(v) {
+		t.Error("a volume question with sockets was accepted")
+	}
+}

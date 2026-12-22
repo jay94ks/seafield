@@ -84,7 +84,7 @@ and delete it, or keep it only where the backup key is kept.`,
 			if err != nil {
 				return fmt.Errorf("the backup's state does not read: %w", err)
 			}
-			bodies, err := certstore.DecodeBackupBodies(m.Cluster, section)
+			bodies, backupKeys, err := certstore.DecodeBackup(m.Cluster, section)
 			if err != nil {
 				return err
 			}
@@ -115,12 +115,22 @@ and delete it, or keep it only where the backup key is kept.`,
 				return fmt.Errorf("%s matches %d certificates; give more digits", prefix, len(found))
 			}
 			v := found[0].Certificate
-			derived, err := certstore.Derive(contents.Master, v.Metadata.ID)
-			if err != nil {
-				return err
+			// The certificate's data key is in the backup, sealed under the
+			// backup's master key; the body opens with it.
+			var data []byte
+			for _, k := range backupKeys {
+				if k.ID == v.Metadata.ID {
+					if data, err = certstore.OpenBackupKey(contents.Master, k.ID, k.Sealed); err != nil {
+						data = nil
+					}
+					break
+				}
 			}
-			defer clear(derived)
-			material, err := certstore.OpenMaterial(v, derived)
+			if data == nil {
+				return errors.New("the certificate's key does not open with the backup's master key")
+			}
+			defer clear(data)
+			material, err := certstore.OpenMaterial(v, data)
 			if err != nil {
 				return errors.New("the certificate's key does not open with the backup's master key")
 			}

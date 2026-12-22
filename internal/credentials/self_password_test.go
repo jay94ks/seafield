@@ -3,7 +3,6 @@
 package credentials
 
 import (
-	"bytes"
 	"context"
 	"crypto/ed25519"
 	"errors"
@@ -14,7 +13,7 @@ import (
 )
 
 func TestSelfPasswordOwnerChecksCurrentAndWritesNew(t *testing.T) {
-	ledger := &fakeLedger{ready: true, master: bytes.Repeat([]byte{7}, 32), records: map[string]BuiltinRecord{}}
+	ledger := &fakeLedger{ready: true, records: map[string]BuiltinRecord{}}
 	b, err := NewBackends(ledger, nil)
 	if err != nil {
 		t.Fatal(err)

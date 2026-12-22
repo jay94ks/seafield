@@ -51,9 +51,6 @@ func legacyReduce(p Policy, s state.State, command state.Command) (map[string][]
 	if (command.Kind == state.Module || command.Kind == state.ModuleReport) && command.Key == NodeStorageKey {
 		return p.reduceNodeStorage(s, command)
 	}
-	if command.Kind == state.ModuleReport && command.Key == VaultKey {
-		return p.reduceVaultHolder(s, command)
-	}
 	if command.Kind == state.Module && command.Key == VaultKey {
 		if strings.HasPrefix(command.Actor, "node/") {
 			return p.reduceVaultApproval(s, command)
@@ -136,11 +133,17 @@ func legacyReduce(p Policy, s state.State, command state.Command) (map[string][]
 	if command.Key == PortPermitsKey {
 		return p.reducePortPermits(s, command)
 	}
+	if command.Key == TransitPermitsKey {
+		return p.reduceTransitPermits(s, command)
+	}
 	if command.Key == VirtualAppsKey {
 		return p.reduceVirtualApps(s, command)
 	}
 	if command.Key == VPNAddressesKey {
 		return p.reduceVPNAddresses(s, command)
+	}
+	if command.Key == NodeSealsKey {
+		return p.reduceNodeSeals(s, command)
 	}
 	if command.Key == ImportKeyKey {
 		return p.reduceImportKey(s, command)

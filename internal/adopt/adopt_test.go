@@ -8,6 +8,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -273,5 +274,41 @@ func TestAnOldRootThatIsASymlinkToTheNewRootIsRefused(t *testing.T) {
 	got := ProveOldClusterStopped(OSProbe{}, Old{link, nil}, Self{Root: newRoot}, bind, time.Unix(1, 0), priv, node)
 	if got.Verdict != VerdictRefused || !strings.HasPrefix(got.Reason, ReasonUnsupported) {
 		t.Fatalf("a symlinked root passed: %+v", got)
+	}
+}
+
+// A stop proof carries the sockets it asked about, sorted and without
+// duplicates, signed with the verdict and bound into what it expects, so a
+// proof for one list is not a proof for another and the list cannot be swapped.
+func TestStopProofSignsTheSocketsItAskedAbout(t *testing.T) {
+	priv, node := key(t)
+	prove := func(socks ...string) Check {
+		return ProveOldClusterStopped(fakeProbe{exists: true}, Old{"/var/lib/old", socks}, self, bind, time.Unix(100, 0), priv, node)
+	}
+	got := prove("/run/b.sock", "/run/a.sock", "/run/b.sock")
+	if got.Verdict != VerdictOK || Verify(got) != nil {
+		t.Fatalf("%+v", got)
+	}
+	if want := []string{"/run/a.sock", "/run/b.sock"}; !slices.Equal(got.Sockets, want) {
+		t.Fatalf("sockets %v, want %v", got.Sockets, want)
+	}
+	if got.Expect != StoppedValue("/var/lib/old", "/run/b.sock", "/run/a.sock") || got.Expect == StoppedValue("/var/lib/old") {
+		t.Fatal("the expectation does not follow the sockets asked about")
+	}
+	// Swapping the list after signing breaks the signature.
+	swapped := got
+	swapped.Sockets = []string{"/run/other.sock"}
+	if Verify(swapped) == nil {
+		t.Fatal("a proof with swapped sockets verifies")
+	}
+	// A proof asked about no sockets is a different statement.
+	none := prove()
+	if none.Expect == got.Expect || len(none.Sockets) != 0 {
+		t.Fatal("a proof for no sockets equals one for two")
+	}
+	// A socket that answers refuses it, whatever else was asked.
+	live := ProveOldClusterStopped(fakeProbe{exists: true, live: map[string]bool{"/run/a.sock": true}}, Old{"/var/lib/old", []string{"/run/a.sock"}}, self, bind, time.Unix(100, 0), priv, node)
+	if live.Verdict != VerdictRefused || !strings.HasPrefix(live.Reason, ReasonRunning) {
+		t.Fatalf("%+v", live)
 	}
 }

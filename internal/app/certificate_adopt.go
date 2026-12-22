@@ -142,7 +142,7 @@ func (r *Runtime) adoptCertificate(ctx context.Context, view cluster.View, sessi
 }
 
 // prepareAdoption opens the item with the import key and seals it for this
-// cluster under the key derived for its fingerprint.
+// cluster under a new data key that is handed to the voters.
 func (r *Runtime) prepareAdoption(ctx context.Context, view cluster.View, a exportbundle.Adoption, id certstore.CertID, user, request string, at int64) (certstore.CertRecord, certstore.CertBody, error) {
 	open, err := r.controlPolicy.ImportKey(view.State)
 	if err != nil || !open.Open {
@@ -154,10 +154,8 @@ func (r *Runtime) prepareAdoption(ctx context.Context, view cluster.View, a expo
 	}
 	defer private.Destroy()
 	old, _ := certstore.ParseID(a.OldID)
-	key, err := r.voterKey(view.State, old)
-	if err != nil {
-		return certstore.CertRecord{}, certstore.CertBody{}, err
-	}
-	defer clear(key)
-	return certstore.PrepareAdoption(a, private, private.Public(), id, r.controlPolicy.Cluster, user, request, at, key, ed25519.PrivateKey(r.commandIdentity().Private))
+	return certstore.PrepareAdoption(a, private, private.Public(), id, r.controlPolicy.Cluster, user, request, at, func(m certstore.Material) ([]byte, error) {
+		// A retry of the same adoption finds the key it drew the first time.
+		return r.uploadCertKey(ctx, view, old, m, at)
+	}, ed25519.PrivateKey(r.commandIdentity().Private))
 }

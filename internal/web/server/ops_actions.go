@@ -87,7 +87,7 @@ func actionCategory(action, key string) string {
 		return "shell"
 	case "certificates", "cert-records", "acme-responder":
 		return "certificates"
-	case "ingress-management", "ingress-tree", "dns-records", "port-permits":
+	case "ingress-management", "ingress-tree", "dns-records", "port-permits", "transit-permits":
 		return "ingress"
 	case "dns-upstreams", "egress", "vpn-addresses", "virtual-apps":
 		return "networks"
@@ -188,6 +188,7 @@ var baseReaders = map[string]baseReader{
 	"join-tun-network":         networksBase,
 	"set-network-toggle":       networksBase,
 	"set-network-packet-queue": networksBase,
+	"set-network-transit":      networksBase,
 	"drain-network": func(ctx context.Context, c sfc.Conn, p basePayload) (opBase, error) {
 		tenant, id := p.str("Tenant"), p.str("ID")
 		return findBase(resourcePages(ctx, c, tenant, nil), func(e sfc.ResourceEntry) (bool, uint64) {

@@ -90,7 +90,8 @@ type Transport struct {
 	packetsDropped    atomic.Uint64
 	packetDropReasons [6]atomic.Uint64
 	// transit is the transit side (transit.go), started on first use.
-	transit transitState
+	transit    transitState
+	ingressVPN ingressVPNState
 	// reach is the live table of who reaches whom (reach.go).
 	reach reachState
 }
@@ -111,6 +112,8 @@ type Session struct {
 	// 0.1.1 (devel/design/sfcp-transit.md). Nothing else about a session
 	// depends on it: the peer is still authenticated end to end.
 	via string
+	// viaKey is the relay's key of a transit session (zero for a direct one).
+	viaKey Identity
 	// memberSeen is set once this session was counted as a member's
 	// (memberSession), so later admissions skip the lock.
 	memberSeen atomic.Bool
@@ -237,6 +240,7 @@ func (t *Transport) acceptLoop(ln *quic.Listener, viaOf func(*quic.Conn) string)
 			}
 			if viaOf != nil {
 				session.via = viaOf(conn)
+				session.viaKey = t.viaKeyOf(conn)
 				if session.via == "" {
 					// A connection that arrived through the inner
 					// transport without a known relay is not served.
@@ -285,7 +289,16 @@ func (t *Transport) Dial(ctx context.Context, peer Peer) (s *Session, err error)
 }
 
 func (t *Transport) dial(ctx context.Context, peer Peer) (*Session, error) {
-	s, err := t.dialPath(ctx, peer, nil)
+	// When a relay is known for the peer, the direct attempt gets half of
+	// what the caller allows, so a path that is cut cannot use up the time
+	// the relay needs.
+	direct := ctx
+	if dl, ok := ctx.Deadline(); ok && t.transitPolicy() != nil && len(t.relayCandidates(peer.Key)) > 0 {
+		var cancel context.CancelFunc
+		direct, cancel = context.WithTimeout(ctx, time.Until(dl)/2)
+		defer cancel()
+	}
+	s, err := t.dialPath(direct, peer, nil)
 	if err == nil {
 		t.directRestored(peer, s)
 		return s, nil
@@ -437,6 +450,7 @@ func (t *Transport) dialPath(ctx context.Context, peer Peer, via *Peer) (*Sessio
 			s.outbound = true
 			if via != nil {
 				s.via = via.ID
+				s.viaKey = via.Key
 			}
 			t.mu.Lock()
 			if !t.closed {

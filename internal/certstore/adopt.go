@@ -59,10 +59,12 @@ type AdoptData struct {
 }
 
 // PrepareAdoption turns one exported certificate into the record and the first
-// body of its adoption. newID is the 64-bit id the new cluster gives it; key is
-// the 32-byte key derived for the certificate's fingerprint (Derive); recipient
-// is the public key of private; sealer is the leader's identity key.
-func PrepareAdoption(a exportbundle.Adoption, private *exportseal.PrivateKey, recipient [32]byte, newID CertID, cluster [32]byte, user, request string, at int64, key []byte, sealer ed25519.PrivateKey) (CertRecord, CertBody, error) {
+// body of its adoption. newID is the 64-bit id the new cluster gives it; keyFor
+// returns the 32-byte data key that seals it, given the opened material (the app
+// draws it and hands it to the holders, proving it holds the private key, which
+// only the material can show); recipient is the public key of private; sealer is
+// the leader's identity key.
+func PrepareAdoption(a exportbundle.Adoption, private *exportseal.PrivateKey, recipient [32]byte, newID CertID, cluster [32]byte, user, request string, at int64, keyFor func(Material) ([]byte, error), sealer ed25519.PrivateKey) (CertRecord, CertBody, error) {
 	if a.Kind != AdoptKind {
 		return CertRecord{}, CertBody{}, adoptRefuse(AdoptKindMismatch)
 	}
@@ -110,6 +112,11 @@ func PrepareAdoption(a exportbundle.Adoption, private *exportseal.PrivateKey, re
 	if _, err := tls.X509KeyPair(m.Chain, m.Key); err != nil {
 		return CertRecord{}, CertBody{}, adoptRefuse(AdoptKeyMismatch)
 	}
+	key, err := keyFor(m)
+	if err != nil {
+		return CertRecord{}, CertBody{}, err
+	}
+	defer clear(key)
 	c, err := Seal(cluster, user, request, at, m, key, sealer)
 	if err != nil {
 		if errors.Is(err, ErrCertificate) {

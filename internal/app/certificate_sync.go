@@ -373,6 +373,10 @@ func (r *Runtime) reconcileCertificateBodies(ctx context.Context, view cluster.V
 	if err == errCertNoPeer && len(r.certPeers(members, false)) == 0 {
 		err = nil // alone in the cluster: nothing to ask
 	}
+	// The keys of the bodies this node holds follow the bodies.
+	if keyErr := r.reconcileCertKeys(ctx, view); err == nil {
+		err = keyErr
+	}
 	return err
 }
 
@@ -454,10 +458,12 @@ func (r *Runtime) adoptPrepared(view cluster.View, caller [32]byte, members memb
 }
 
 // resignBody is b under the leader's signature, one version newer. The key is
-// opened with the voters' key and sealed again; it never leaves this call.
+// opened from this node's own box and sealed again; it never leaves this call.
 func (r *Runtime) resignBody(view cluster.View, b certstore.CertBody) (certstore.CertBody, error) {
 	old := b.Certificate
-	key, err := r.voterKey(view.State, old.Metadata.ID)
+	// Only a node that holds the key's box here resigns: the leader is a voter and
+	// got it when the upload was handed over (or pulled it since).
+	key, err := r.openCertKey(context.Background(), view, old.Metadata.ID, old.KeyID, true)
 	if err != nil {
 		return certstore.CertBody{}, err
 	}

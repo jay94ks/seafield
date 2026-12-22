@@ -20,6 +20,7 @@ type fake struct {
 	changed chan struct{}
 	occ     []string
 	silent  bool // stop answering Keys
+	report  Request
 }
 
 func newFake() *fake { return &fake{changed: make(chan struct{})} }
@@ -230,5 +231,76 @@ func TestAllowCacheIsBoundToTheKeysVersion(t *testing.T) {
 	}
 	if got := Dropped([]string{"k1", "k2", "k3"}, []string{"k2"}); len(got) != 2 || got[0] != "k1" || got[1] != "k3" {
 		t.Fatalf("dropped = %v", got)
+	}
+}
+
+// A real error is an error even when the wait ended at the same moment: it
+// is never turned into an (empty) answer.
+type failing struct{ *fake }
+
+func (failing) Keys(ctx context.Context, tenant, app string, after uint64) (KeysAnswer, error) {
+	<-ctx.Done()                                                       // the wait is over ...
+	return KeysAnswer{}, errors.New("the committed books do not read") // ... and the read failed
+}
+
+func TestARealErrorAtTheEndOfAWaitIsNotAnEmptyAnswer(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	rs := answer(ctx, failing{newFake()}, Request{Version: Version, Op: OpKeys, Tenant: "lab", App: "vpn"})
+	if rs.Keys != nil || rs.Error == "" {
+		t.Fatalf("an empty answer was made out of a failed read: %+v", rs)
+	}
+	// The plain end of a wait is still an answer with the current state.
+	f := newFake()
+	f.keys = KeysAnswer{Version: 4, Keys: []string{"k"}}
+	ctx2, cancel2 := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel2()
+	if rs = answer(ctx2, f, Request{Version: Version, Op: OpKeys, After: 4}); rs.Keys == nil || rs.Keys.Version != 4 || rs.Error != "" {
+		t.Fatalf("the end of a wait: %+v", rs)
+	}
+}
+
+func (f *fake) Command(ctx context.Context, after uint64) (CommandAnswer, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if after != 7 {
+		return CommandAnswer{Seq: 7, Request: "r1", Command: CmdRecreate}, nil
+	}
+	return CommandAnswer{}, context.DeadlineExceeded
+}
+
+func (f *fake) Report(ctx context.Context, r Request) error {
+	if r.Request == "bad" {
+		return errors.New("not accepted")
+	}
+	f.mu.Lock()
+	f.report = r
+	f.mu.Unlock()
+	return nil
+}
+
+func TestServerKeyOpsRoundTrip(t *testing.T) {
+	f := newFake()
+	c := pair(t, f)
+	ctx := context.Background()
+	a, err := c.Command(ctx, 0)
+	if err != nil || a.Seq != 7 || a.Request != "r1" || a.Command != CmdRecreate {
+		t.Fatalf("command = %+v, %v", a, err)
+	}
+	// The end of a long wait is the current state, not an error.
+	if a, err = c.Command(ctx, 7); err != nil || a.Seq != 0 {
+		t.Fatalf("the end of a wait = %+v, %v", a, err)
+	}
+	if err := c.Report(ctx, Request{Request: "r1", KeyID: "0011223344556677", Key: "a2V5", SFVD: "0.2.0", Protocols: []string{"wireguard"}}); err != nil {
+		t.Fatal(err)
+	}
+	f.mu.Lock()
+	got := f.report
+	f.mu.Unlock()
+	if got.Request != "r1" || got.KeyID != "0011223344556677" || got.Key != "a2V5" || got.SFVD != "0.2.0" || len(got.Protocols) != 1 || got.Protocols[0] != "wireguard" {
+		t.Fatalf("sfcd got %+v", got)
+	}
+	if err := c.Report(ctx, Request{Request: "bad"}); err == nil {
+		t.Fatal("a refusal of sfcd must come back")
 	}
 }

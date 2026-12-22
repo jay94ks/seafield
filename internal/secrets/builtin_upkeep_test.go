@@ -20,7 +20,7 @@ func publishBuiltin(t *testing.T, f fixture, id string) fixture {
 	return f
 }
 
-func TestBuiltinHoldingsArePrunedAndRefilled(t *testing.T) {
+func TestBuiltinHoldingsArePruned(t *testing.T) {
 	f := writable(t)
 	n, err := f.t.Create(f.c, "alice", f.t.Revision(), Object{ID: "token", Parent: "common", Kind: Secret, Reference: Reference{Profile: BuiltinProfile, Keys: []string{"TOKEN"}}})
 	f.t = mustTree(t, n, err)
@@ -39,23 +39,6 @@ func TestBuiltinHoldingsArePrunedAndRefilled(t *testing.T) {
 	a.usages["pin"] = Usage{Grant: Grant{Realm: f.t.tenant}, Plan: UsePlan{Leaves: []Leaf{{Secret: "token", Reference: Reference{Profile: BuiltinProfile, Object: "token", Revision: 1, Keys: []string{"TOKEN"}}}}}}
 	if len(f.t.PruneBuiltin(a).BuiltinHoldings()) != 2 {
 		t.Fatal("pinned revision pruned")
-	}
-
-	h := hs[0]
-	voter, gone := public(f.nb), public(f.na)
-	current := func(k [32]byte) bool { return k == voter }
-	added, err := pruned.AddBuiltinHolder(h.Kind, h.Object, h.Revision, h.Digest, voter, current)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got, _ := added.BuiltinHolding(h.Kind, h.Object, h.Revision); len(got.Holders) != 1 || got.Holders[0] != voter {
-		t.Fatal("holder that left was kept, or the new holder missing", got.Holders, gone)
-	}
-	if _, err = pruned.AddBuiltinHolder(h.Kind, h.Object, h.Revision, [32]byte{9}, voter, current); err == nil {
-		t.Fatal("holder for another digest")
-	}
-	if _, err = pruned.AddBuiltinHolder(h.Kind, h.Object, h.Revision, h.Digest, gone, current); err == nil {
-		t.Fatal("non-voter holder")
 	}
 }
 
@@ -92,5 +75,73 @@ func TestBuiltinStoreRetainDeletesUnreadValues(t *testing.T) {
 	}
 	if n, err := s.Retain(nil, s.Mark()); err != nil || n != 1 || s.Has(v.Digest()) {
 		t.Fatal("wipe", n, err)
+	}
+}
+
+// The data key's box is stored in the same write as its value and dropped
+// with it, so a value never lacks the box it was stored with and no box
+// outlives its value.
+func TestBuiltinBoxLivesAndDiesWithItsValue(t *testing.T) {
+	f, w := builtinWrite(t)
+	key, err := NewBuiltinKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := OpenBuiltinStore(filepath.Join(t.TempDir(), "b.db"), 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	v, err := SealBuiltinValue(key, f.t.cluster, f.t.tenant, w, public(f.na), map[string][]byte{"TOKEN": []byte("x")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v.KeyID != BuiltinKeyID(key) {
+		t.Fatal("the value does not name its data key")
+	}
+	writeKey := BuiltinWriteKey(f.t.cluster, f.t.tenant, w)
+	if err = s.PutWithBox(writeKey, v, []byte("box")); err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := s.Box(v.Digest()); !ok || string(got) != "box" {
+		t.Fatal("box not stored with the value")
+	}
+	// The same value again changes nothing; a value stored before it had a
+	// box gets one.
+	if err = s.PutWithBox(writeKey, v, []byte("other")); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := s.Box(v.Digest()); string(got) != "box" {
+		t.Fatal("a held box was replaced")
+	}
+	if n, err := s.Retain(nil, s.Mark()); err != nil || n != 1 {
+		t.Fatal("wipe", n, err)
+	}
+	if _, ok := s.Box(v.Digest()); ok {
+		t.Fatal("the box outlived its value")
+	}
+}
+
+// A value opens only with the key it names: a wrong key, or one of another
+// value, is refused before any decryption is tried.
+func TestBuiltinValueOpensOnlyWithItsOwnKey(t *testing.T) {
+	f, w := builtinWrite(t)
+	a, _ := NewBuiltinKey()
+	b, _ := NewBuiltinKey()
+	v, err := SealBuiltinValue(a, f.t.cluster, f.t.tenant, w, public(f.na), map[string][]byte{"TOKEN": []byte("x")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = OpenBuiltinValue(b, v); err == nil {
+		t.Fatal("opened with another value's key")
+	}
+	if _, err = OpenBuiltinValue(a[:16], v); err == nil {
+		t.Fatal("opened with a short key")
+	}
+	if got, err := OpenBuiltinValue(a, v); err != nil || string(got["TOKEN"]) != "x" {
+		t.Fatal("did not open with its own key", err)
+	}
+	if _, err = SealBuiltinValue(a[:31], f.t.cluster, f.t.tenant, w, public(f.na), map[string][]byte{"TOKEN": []byte("x")}); err == nil {
+		t.Fatal("sealed with a key that is not 32 bytes")
 	}
 }

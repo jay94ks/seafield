@@ -124,3 +124,37 @@ func TestBackupBodiesDecodeIsStrict(t *testing.T) {
 		t.Fatal("more bodies than a store holds were encoded")
 	}
 }
+
+// A data key sealed for the backup opens only with the same master and id, and
+// the sealed keys survive the section codec.
+func TestBackupKeysSealAndRoundTrip(t *testing.T) {
+	master := bytes.Repeat([]byte{4}, 32)
+	id := ID{9}
+	key := bytes.Repeat([]byte{7}, 32)
+	sealed, err := SealBackupKey(master, id, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := OpenBackupKey(master, id, sealed); err != nil || !bytes.Equal(got, key) {
+		t.Fatalf("round trip: %x %v", got, err)
+	}
+	if _, err := OpenBackupKey(master, ID{8}, sealed); err == nil {
+		t.Fatal("a key opened for another certificate")
+	}
+	if _, err := OpenBackupKey(bytes.Repeat([]byte{5}, 32), id, sealed); err == nil {
+		t.Fatal("a key opened under another master")
+	}
+	s, r, c := liveFixture(t, "shop.example")
+	body, err := SignBody(r.ID, 3, c, testSigner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	section, err := EncodeBackup(s.Cluster, []CertBody{body}, []BackupKey{{ID: id, Sealed: sealed}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	bodies, keys, err := DecodeBackup(s.Cluster, section)
+	if err != nil || len(bodies) != 1 || len(keys) != 1 || keys[0].ID != id || !bytes.Equal(keys[0].Sealed, sealed) {
+		t.Fatalf("section round trip: %d bodies %d keys %v", len(bodies), len(keys), err)
+	}
+}

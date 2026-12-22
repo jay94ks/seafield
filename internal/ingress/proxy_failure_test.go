@@ -149,8 +149,12 @@ func TestIngressProxyFailureObservationSettlesOriginalRequest(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if o.LastHealthFailure == "http-503" {
-			if o.Ready || o.LastHealthFailure != "http-503" || o.Error != "" {
+		// The check names its failure first and records the backend's verdict
+		// in the balancer right after (two steps, each under its own lock), so
+		// an observation between them has the reason and still the old
+		// verdict. Wait for the verdict too: the reason alone is not settled.
+		if o.LastHealthFailure == "http-503" && !o.Ready {
+			if o.Error != "" {
 				t.Fatal("health rejection not distinguished", o)
 			}
 			break

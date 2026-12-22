@@ -16,7 +16,6 @@ import (
 	"github.com/jay94ks/seafield/internal/cluster/control"
 	"github.com/jay94ks/seafield/internal/cluster/state"
 	"github.com/jay94ks/seafield/internal/ingress/tree"
-	"github.com/jay94ks/seafield/internal/schema"
 	"github.com/jay94ks/seafield/internal/sfcp"
 	"github.com/jay94ks/seafield/internal/storage"
 	"github.com/jay94ks/seafield/internal/userauth"
@@ -233,7 +232,9 @@ func captureIdentityCertificate(t *testing.T, ctx context.Context, runtime **Run
 		if err != nil {
 			t.Fatal(err)
 		}
-		key, err := current.voterKey(currentView.State, version.Metadata.ID)
+		// The identity was rotated, so the box was sealed to the old seal key; the
+		// current runtime re-seals it to its own from the retained owner.
+		key, err := current.openCertKey(ctx, currentView, version.Metadata.ID, version.KeyID, true)
 		if err != nil {
 			t.Fatal("current runtime cannot open original envelope", err)
 		}
@@ -255,50 +256,9 @@ func captureIdentityCertificate(t *testing.T, ctx context.Context, runtime **Run
 		if replayErr == nil {
 			t.Fatal("original certificate request allocated again under current identity")
 		}
-		// The retained Source/Consumer identifies the original ingress. The wire
-		// authenticates the current key and the common quorum view rechecks it.
-		q := certificateReadFor(t, retained, policy, currentView.State, version, "app.test")
-		if q.Consumer != old {
-			t.Fatal("original ingress source not retained")
-		}
 		target, ok := current.resourcePeerForKey(ctx, version.Sealer)
 		if !ok || [32]byte(target.Key) != current.Identity.Public {
 			t.Fatal("original sealer did not resolve to current peer")
-		}
-		client, err := sfcp.NewTransport(current.Identity, policy.Cluster, func(key sfcp.Identity) (sfcp.Peer, bool) { return current.Mesh.Peer(key) })
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer client.Close()
-		conn, err := client.Dial(ctx, target)
-		if err != nil {
-			t.Fatal("current actual TLS material connection", err)
-		}
-		raw, _ := json.Marshal(certificateRequest{Read: &q})
-		body, err := conn.FetchCertificateMaterial(ctx, raw)
-		if err != nil {
-			t.Fatal("current TLS fetch of original certificate", err)
-		}
-		reply, decodeErr := schema.Decode[certificateKeyReply](body)
-		clear(body)
-		if decodeErr != nil || reply.Schema != 1 || reply.Certificate != version.Digest() {
-			clear(reply.Key)
-			t.Fatal("material changed original digest", decodeErr)
-		}
-		_, openErr := certstore.Open(version, reply.Key)
-		clear(reply.Key)
-		if openErr != nil {
-			t.Fatal("current wire cannot unwrap original version", openErr)
-		}
-		for _, mutate := range []func(*control.CertificateMaterialRead){func(q *control.CertificateMaterialRead) { q.Source.Revision++ }, func(q *control.CertificateMaterialRead) { q.Certificate[0] ^= 1 }, func(q *control.CertificateMaterialRead) { q.Consumer[0] ^= 1 }} {
-			bad := q
-			mutate(&bad)
-			raw, _ = json.Marshal(certificateRequest{Read: &bad})
-			body, err = conn.FetchCertificateMaterial(ctx, raw)
-			clear(body)
-			if err == nil {
-				t.Fatal("changed original certificate/source accepted")
-			}
 		}
 		oldClient, err := sfcp.NewTransport(retained.Identity, policy.Cluster, func(key sfcp.Identity) (sfcp.Peer, bool) { return current.Mesh.Peer(key) })
 		if err != nil {

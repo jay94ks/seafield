@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"sort"
 	"strings"
 
 	"github.com/jay94ks/seafield/internal/adopt"
@@ -37,7 +38,7 @@ type adoptSender interface {
 	Check(ctx context.Context, q api.AdoptCheckQuery) (adopt.Check, error)
 	// Volume sends adopt-volume with the owner node's check. A refusal comes
 	// back as its code and reason, like Change.
-	Volume(a exportbundle.Adoption, ck adopt.Check) (reasonCode, reason string, err error)
+	Volume(a exportbundle.Adoption, ck adopt.Check, stopped *adopt.Check) (reasonCode, reason string, err error)
 	// SecretValue gives an adopted builtin secret its value: the sealed box goes
 	// through the ordinary value write, never opened here.
 	SecretValue(a exportbundle.Adoption, realm, object string, keys []string) error
@@ -81,6 +82,106 @@ type importTarget struct {
 	send adoptSender
 	only []string
 	warn func(string)
+	old  oldCluster
+}
+
+// oldCluster says where the old cluster's daemon keeps its state on the nodes:
+// the importer knows it (the operator may have moved it aside), an exported
+// item does not. The zero value is the defaults of a package install.
+type oldCluster struct {
+	Root    string            // the state root on every node, "" for /var/lib/sfc
+	Roots   map[string]string // per node, over Root
+	Sockets []string          // the local sockets of the old daemon, none for /run/sfc/mgmt.sock
+}
+
+func (o oldCluster) root(node string) string {
+	if r := o.Roots[node]; r != "" {
+		return r
+	}
+	if o.Root != "" {
+		return o.Root
+	}
+	return "/var/lib/sfc"
+}
+
+func (o oldCluster) sockets() []string {
+	if len(o.Sockets) > 0 {
+		return o.Sockets
+	}
+	return []string{"/run/sfc/mgmt.sock"}
+}
+
+// stopAnswer is one node's answer to "is the old cluster stopped here".
+type stopAnswer struct {
+	Node, Root string
+	OK         bool
+	Reason     string
+}
+
+// StopQuestions asks, for a dry run, every node that holds a volume the import
+// would adopt whether the old cluster is stopped on it. It is the same
+// read-only question the real import asks before each adopt-volume (nothing is
+// written, nothing is kept). A node that cannot be asked, an absent state root
+// and a running old sfcd are all answers that say "not stopped": silence is
+// never read as stopped.
+func (t importTarget) StopQuestions(ctx context.Context, b exportbundle.Bundle, steps []exportbundle.Step) ([]stopAnswer, error) {
+	m, err := b.Manifest()
+	if err != nil {
+		return nil, err
+	}
+	digests := map[string]string{}
+	for _, e := range m.Entries {
+		if e.Kind == "volumes" {
+			digests[e.OldID] = e.Digest
+		}
+	}
+	data := map[string][]byte{}
+	for _, it := range b.Items {
+		if it.Kind == "volumes" {
+			data[it.OldID] = it.Data
+		}
+	}
+	first := map[string][32]byte{} // node -> digest of its first volume, which binds the question
+	for _, s := range steps {
+		if s.Kind != "volumes" || s.Action != "adopt" {
+			continue
+		}
+		var d control.VolumeAdoptionData
+		if err := json.Unmarshal(data[s.OldID], &d); err != nil || d.Node == "" {
+			return nil, fmt.Errorf("the volume %s: its data does not name the node", s.OldID)
+		}
+		if _, ok := first[d.Node]; ok {
+			continue
+		}
+		raw, err := hex.DecodeString(digests[s.OldID])
+		var digest [32]byte
+		if err != nil || len(raw) != len(digest) {
+			return nil, fmt.Errorf("the volume %s: its export digest is not 32 bytes of hex", s.OldID)
+		}
+		copy(digest[:], raw)
+		first[d.Node] = digest
+	}
+	nodes := make([]string, 0, len(first))
+	for n := range first {
+		nodes = append(nodes, n)
+	}
+	sort.Strings(nodes)
+	out := make([]stopAnswer, 0, len(nodes))
+	for _, n := range nodes {
+		root := t.old.root(n)
+		a := stopAnswer{Node: n, Root: root}
+		sc, err := t.send.Check(ctx, api.AdoptCheckQuery{Node: n, ExportDigest: first[n], OldRoot: root, OldSockets: t.old.sockets()})
+		switch {
+		case err != nil:
+			a.Reason = "the node could not be asked: " + err.Error()
+		case sc.Verdict != adopt.VerdictOK:
+			a.Reason = sc.Reason
+		default:
+			a.OK = true
+		}
+		out = append(out, a)
+	}
+	return out, nil
 }
 
 func (t importTarget) selected(kind string) bool {
@@ -212,8 +313,8 @@ func (x clusterSender) Check(ctx context.Context, q api.AdoptCheckQuery) (adopt.
 	return r.Check, err
 }
 
-func (x clusterSender) Volume(a exportbundle.Adoption, ck adopt.Check) (string, string, error) {
-	res, err := x.g.send(x.c, x.s, change{ID: adoptRequestID(a), Summary: "cluster import volumes/" + a.OldID, Action: control.AdoptVolumeAction, Payload: control.VolumeAdopt{Adoption: a, Check: ck}})
+func (x clusterSender) Volume(a exportbundle.Adoption, ck adopt.Check, stopped *adopt.Check) (string, string, error) {
+	res, err := x.g.send(x.c, x.s, change{ID: adoptRequestID(a), Summary: "cluster import volumes/" + a.OldID, Action: control.AdoptVolumeAction, Payload: control.VolumeAdopt{Adoption: a, Check: ck, Stopped: stopped}})
 	if res != nil && res.ReasonCode != "" {
 		return res.ReasonCode, res.Reason, nil
 	}
@@ -321,7 +422,19 @@ func (t importTarget) adoptVolume(ctx context.Context, a exportbundle.Adoption) 
 	if err != nil {
 		return "", "", fmt.Errorf("the volume %s: the node %s could not be asked for its check (is it a member of the new cluster and reachable?): %w", a.OldID, d.Node, err)
 	}
-	return t.send.Volume(a, ck)
+	// The node also proves that the old cluster is stopped on it: two clusters
+	// never write one disk. Anything but a stopped old cluster stops the import
+	// here, with the node's own word for it, so a missing or unreadable state
+	// root is never read as "stopped".
+	root := t.old.root(d.Node)
+	sc, err := t.send.Check(ctx, api.AdoptCheckQuery{Node: d.Node, ExportDigest: digest, OldRoot: root, OldSockets: t.old.sockets()})
+	if err != nil {
+		return "", "", fmt.Errorf("the volume %s: the node %s could not be asked whether the old cluster is stopped: %w", a.OldID, d.Node, err)
+	}
+	if sc.Verdict != adopt.VerdictOK {
+		return "", "", fmt.Errorf("the volume %s: the old cluster is not confirmed stopped on node %s at %s (%s); stop it (or name its state root), then run the import again", a.OldID, d.Node, root, sc.Reason)
+	}
+	return t.send.Volume(a, ck, &sc)
 }
 
 // adoptRequestID is the operation ID of one item's adoption: the same item

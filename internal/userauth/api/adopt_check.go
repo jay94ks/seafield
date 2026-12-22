@@ -14,7 +14,18 @@ type AdoptCheckQuery struct {
 	Native       string
 	Owner        string
 	ExportDigest [32]byte
+	// OldRoot (with OldSockets) asks the other question: is the old cluster
+	// that owns this state root stopped on the node. Native and Owner are
+	// then empty. The answer is a Check of kind old-cluster-stopped.
+	OldRoot    string   `json:",omitempty"`
+	OldSockets []string `json:",omitempty"`
 }
+
+// Stop says whether q asks for the stop proof.
+func (q AdoptCheckQuery) Stop() bool { return q.OldRoot != "" }
+
+// MaxOldSockets bounds the sockets a stop question names.
+const MaxOldSockets = 8
 
 // AdoptCheckReply is the node's own signed answer, unchanged. The leader fills
 // the new cluster into the question; it never signs or alters the answer.

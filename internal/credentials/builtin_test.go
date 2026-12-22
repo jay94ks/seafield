@@ -5,6 +5,7 @@ package credentials
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"sync"
 	"sync/atomic"
@@ -19,15 +20,44 @@ import (
 type fakeLedger struct {
 	mu      sync.Mutex
 	ready   bool
-	master  []byte
+	keys    map[string][]byte   // the data key of each record, as the voters' boxes hold it
+	blobs   map[[32]byte][]byte // the sealed payloads, as the voters' stores hold them
 	records map[string]BuiltinRecord
 }
 
 func (l *fakeLedger) Cluster() [32]byte { return [32]byte{41} }
 func (l *fakeLedger) Self() [32]byte    { return [32]byte{42} }
 func (l *fakeLedger) Ready() bool       { return l.ready }
-func (l *fakeLedger) Master() ([]byte, error) {
-	return bytes.Clone(l.master), nil
+func (l *fakeLedger) HandOver(_ context.Context, r BuiltinRecord, key []byte) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.keys == nil {
+		l.keys, l.blobs = map[string][]byte{}, map[[32]byte][]byte{}
+	}
+	if !r.ValidPayload() {
+		return ErrDenied
+	}
+	l.keys[r.ID] = bytes.Clone(key)
+	l.blobs[r.Digest] = bytes.Clone(r.Sealed)
+	return nil
+}
+func (l *fakeLedger) Payload(_ context.Context, r BuiltinRecord) ([]byte, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	b, ok := l.blobs[r.Digest]
+	if !ok {
+		return nil, ErrDenied
+	}
+	return bytes.Clone(b), nil
+}
+func (l *fakeLedger) OpenKey(_ context.Context, r BuiltinRecord) ([]byte, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	k, ok := l.keys[r.ID]
+	if !ok {
+		return nil, ErrDenied
+	}
+	return bytes.Clone(k), nil
 }
 func (l *fakeLedger) Record(_ context.Context, id string) (BuiltinRecord, bool, error) {
 	l.mu.Lock()
@@ -41,6 +71,7 @@ func (l *fakeLedger) Put(_ context.Context, r BuiltinRecord) error {
 	if _, ok := l.records[r.ID]; ok || !r.Valid(l.Cluster()) || r.Sealer != l.Self() {
 		return ErrDenied
 	}
+	r.Sealed = nil // Raft holds the digest, not the payload
 	l.records[r.ID] = r
 	return nil
 }
@@ -57,7 +88,7 @@ func (l *fakeLedger) Consume(_ context.Context, id string) error {
 }
 
 func TestBuiltinStoreIssuesVerifiesAndConsumesOnceWithoutVault(t *testing.T) {
-	ledger := &fakeLedger{ready: true, master: bytes.Repeat([]byte{7}, 32), records: map[string]BuiltinRecord{}}
+	ledger := &fakeLedger{ready: true, records: map[string]BuiltinRecord{}}
 	b, err := NewBackends(ledger, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -83,6 +114,11 @@ func TestBuiltinStoreIssuesVerifiesAndConsumesOnceWithoutVault(t *testing.T) {
 	stored, _ := json.Marshal(ledger.records)
 	if bytes.Contains(stored, issued.Token) {
 		t.Fatal("token in the store")
+	}
+	for _, blob := range ledger.blobs {
+		if bytes.Contains(stored, blob[:16]) || bytes.Contains(stored, []byte(base64.StdEncoding.EncodeToString(blob[:12]))) {
+			t.Fatal("the sealed payload is in the Raft record")
+		}
 	}
 	credential := r.CredentialRecord()
 	u := access.User{ID: r.User, Username: r.Username, Enabled: true, Credentials: []access.Credential{credential}}
@@ -110,21 +146,21 @@ func TestBuiltinStoreIssuesVerifiesAndConsumesOnceWithoutVault(t *testing.T) {
 	}
 	ledger.ready = true
 
-	// A record opened with another master, or with changed public binding,
+	// A record opened with another key, or with changed public binding,
 	// fails closed.
 	for id, rec := range ledger.records {
 		rec.User = "someone-else"
-		if _, err := OpenBuiltin(ledger.master, rec); err == nil {
+		if _, err := OpenBuiltin(ledger.keys[id], rec); err == nil {
 			t.Fatal("rebound record opened")
 		}
 		if _, err := OpenBuiltin(bytes.Repeat([]byte{6}, 32), ledger.records[id]); err == nil {
-			t.Fatal("foreign master opened record")
+			t.Fatal("foreign key opened record")
 		}
 	}
 }
 
 func TestBuiltinProfileNameIsReservedForTheClusterStore(t *testing.T) {
-	ledger := &fakeLedger{ready: true, master: bytes.Repeat([]byte{7}, 32), records: map[string]BuiltinRecord{}}
+	ledger := &fakeLedger{ready: true, records: map[string]BuiltinRecord{}}
 	external := &Backend{stores: map[string]Store{BuiltinProfile: builtinStore{ledger}}, budget: NewBudget()}
 	if _, err := NewBackends(ledger, external); err == nil {
 		t.Fatal("external store took the builtin name")

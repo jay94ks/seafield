@@ -298,6 +298,19 @@ var purposes = map[Purpose]purposeSpec{
 		KindRequest:  envelope(adoptCheckBudget, byMember),
 		KindResponse: envelope(adoptCheckBudget, byMember),
 	}, limit: 16, perPeer: 4},
+	// VPNKey: the leader asks the node that serves a VPN entrance to start,
+	// look at or cancel the command of its sfvd server key (kind 1 asks, kind 2
+	// answers).
+	VPNKey: {name: "vpn-key", shape: ShapeUnary, kinds: map[uint8]kindSpec{
+		KindRequest:  envelope(vpnKeyBudget, byMember),
+		KindResponse: envelope(vpnKeyBudget, byMember),
+	}, limit: 8, perPeer: 4},
+	// IngressVPN: IP packets of a VPN user between the entrance node and the
+	// anchor (kind 1 up, kind 2 down). DATAGRAM only.
+	IngressVPN: {name: "ingress-vpn", shape: ShapeDatagram, kinds: map[uint8]kindSpec{
+		IngressVPNUp:   {fields: []int{32, -1}, budget: ingressVPNHeadSize + MaxIngressVPNPacket + 128, allow: byMember},
+		IngressVPNDown: {fields: []int{32, -1}, budget: ingressVPNHeadSize + MaxIngressVPNPacket + 128, allow: byMember},
+	}, needs: []buildinfo.Range{buildinfo.From(buildinfo.IngressVPNV1)}},
 	// IngressConnect: a placed gateway's ingress asks the node running a task
 	// for one backend connection (kind 1 asks, kind 2 answers; raw bytes
 	// follow an accepted answer on the same stream). Needs the feature so no

@@ -34,7 +34,8 @@ type RestoreBackup struct {
 	Generation uint64             // the restore generation this restore makes
 	master     []byte
 	snapshot   []byte
-	bodies     []certstore.CertBody // the sealed certificate bodies the backup carries
+	bodies     []certstore.CertBody  // the sealed certificate bodies the backup carries
+	keys       []certstore.BackupKey // their data keys, sealed under the master key
 	state      state.State
 	directory  membership.Directory
 }
@@ -65,7 +66,7 @@ func ReadRestoreBackup(r io.Reader, key clusterbackup.Key) (*RestoreBackup, erro
 		return nil, clusterbackup.ErrBackup
 	}
 	b := &RestoreBackup{Manifest: c.Manifest, master: c.Master, snapshot: snapshot}
-	if b.bodies, err = certstore.DecodeBackupBodies(m.Cluster, section); err != nil {
+	if b.bodies, b.keys, err = certstore.DecodeBackup(m.Cluster, section); err != nil {
 		b.Clear()
 		return nil, clusterbackup.ErrBackup
 	}

@@ -711,3 +711,6 @@ func (p Policy) ExplainIngressTree(s state.State, cmd state.Command) string {
 	}
 	return fmt.Sprintf("code=%d (no reason from the reducer)", code)
 }
+
+// VPNEntrancesOf is a read virtual apps book as the entrances of VPN seats.
+func VPNEntrancesOf(b VirtualApps) tree.VPNEntrances { return vpnBook{b} }

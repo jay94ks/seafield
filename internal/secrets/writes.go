@@ -467,9 +467,6 @@ func (t Tree) PublishStored(c access.Catalog, actor, id string, epoch, expectedO
 	}
 	if w.Writer.Builtin() {
 		h := BuiltinHolding{Kind: w.Request.Kind, Object: w.Request.ProviderObject, Revision: w.Observation.ProviderRevision, Digest: w.Observation.Digest}
-		for _, r := range w.Observation.Holders {
-			h.Holders = append(h.Holders, r.Voter)
-		}
 		if _, exists := result.builtin[h.key()]; exists || len(result.builtin) >= maxBuiltinHoldings || !h.valid() {
 			return t, ErrPolicy
 		}

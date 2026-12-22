@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"testing"
 )
@@ -268,5 +269,90 @@ func TestRekeyReplacesBoxesSealedToTheOldKey(t *testing.T) {
 	}
 	if got, err := nb.Open(item); err != nil || string(got) != "secret-one" {
 		t.Fatalf("got %q %v", got, err)
+	}
+}
+
+func TestFingerprintNamesAKeyWithoutRevealingIt(t *testing.T) {
+	a, b := idOf("fp-a"), idOf("fp-b")
+	fa, fb := Fingerprint(a), Fingerprint(b)
+	if len(fa) != 16 || fa == fb || fa != Fingerprint(a) || bytes.Contains([]byte(fa), []byte(hex.EncodeToString(a[:4]))) {
+		t.Fatalf("fingerprint %s %s", fa, fb)
+	}
+}
+
+func TestHoldersSkipNodesWithoutASealKey(t *testing.T) {
+	a, b, c := idOf("h-a"), idOf("h-b"), idOf("h-c")
+	holders, skipped := Holders([]Candidate{{b, true}, {c, false}, {a, true}, {b, true}})
+	if len(holders) != 2 || len(skipped) != 1 || skipped[0] != c {
+		t.Fatalf("holders %v skipped %v", holders, skipped)
+	}
+	if bytes.Compare(holders[0][:], holders[1][:]) >= 0 {
+		t.Fatal("holders are not in key order")
+	}
+	for _, n := range []struct{ cands, floor int }{{0, 0}, {1, 1}, {2, 2}, {3, 3}, {7, 3}} {
+		if Floor(n.cands) != n.floor {
+			t.Fatalf("Floor(%d) = %d, want %d", n.cands, Floor(n.cands), n.floor)
+		}
+	}
+	// A holder leaves only while the rest stay at the floor of the rest.
+	for _, n := range []struct {
+		have, cands int
+		ok          bool
+	}{{3, 3, true}, {3, 5, false}, {4, 5, true}, {2, 2, true}, {1, 1, true}, {2, 3, false}} {
+		if CanRemove(n.have, n.cands) != n.ok {
+			t.Fatalf("CanRemove(%d of %d) = %v, want %v", n.have, n.cands, !n.ok, n.ok)
+		}
+	}
+}
+
+// A writer that is no holder hands the first copies to holders before the item
+// is committed; only the named target opens the box, and a target that
+// published no seal key cannot be sent to.
+func TestSendFromANonHolderReachesOnlyTheTarget(t *testing.T) {
+	v, _, b, c := setup(t) // c is no holder and holds nothing
+	d := newNode(t, v, "d")
+	box, err := c.Send(b.Self, item, []byte("fresh-key"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := d.Accept(c.Self, item, box, nil); err == nil {
+		t.Fatal("a node that was not the target opened the box")
+	}
+	if err := b.Accept(c.Self, item, box, func(p []byte) error {
+		if string(p) != "fresh-key" {
+			return ErrRejected
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := b.Open(item); err != nil || string(got) != "fresh-key" {
+		t.Fatalf("the target did not keep it: %q %v", got, err)
+	}
+	delete(v.seal, b.Self)
+	if _, err := c.Send(b.Self, item, []byte("x")); err != ErrUnknown {
+		t.Fatalf("send to a node without a seal key = %v, want ErrUnknown", err)
+	}
+}
+
+// A holder that pulled its box once opens it on its own: with every other
+// holder gone it still reads the key (a gateway serving TLS with all voters
+// down), and a node that was never a holder gets nothing from them either way.
+func TestAHolderOpensItsOwnBoxWithEveryOtherHolderGone(t *testing.T) {
+	v, a, b, c := setup(t)
+	gateway := newNode(t, v, "gateway")
+	v.holders["c1"][gateway.Self] = true
+	if err := gateway.Pull(context.Background(), item, peersFor(gateway, a, b), nil); err != nil {
+		t.Fatal(err)
+	}
+	// All voters are down: nothing to ask, nothing needed.
+	if got, err := gateway.Open(item); err != nil || string(got) != "secret-one" {
+		t.Fatalf("the gateway's own box did not open: %q %v", got, err)
+	}
+	if err := c.Pull(context.Background(), item, peersFor(c, a, b), nil); err == nil {
+		t.Fatal("a node that is no holder got the key")
+	}
+	if _, err := c.Open(item); err == nil {
+		t.Fatal("a node that is no holder has a box")
 	}
 }

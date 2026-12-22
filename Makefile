@@ -78,8 +78,10 @@ test:
 	go test -p 2 ./...
 	cd $(WEB) && npm ci && npm test
 
+# The gofmt of the toolchain go.mod selects; the one on PATH can be older.
+lint: GOFMT = $(shell go env GOROOT)/bin/gofmt
 lint:
-	@test -z "$$(gofmt -l cmd internal lifecycle tests apps)" || (gofmt -l cmd internal lifecycle tests apps; exit 1)
+	@test -z "$$($(GOFMT) -l cmd internal lifecycle tests apps)" || ($(GOFMT) -l cmd internal lifecycle tests apps; exit 1)
 	go vet ./...
 	python3 -I tools/check-spdx.py
 	python3 -I tools/check-links.py

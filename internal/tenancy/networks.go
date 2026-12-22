@@ -66,6 +66,9 @@ type Network struct {
 	// PacketQueue is the network's own packet queue setting (nil: none),
 	// the same on every member; SetPacketQueue changes it in place.
 	PacketQueue *PacketQueue `json:",omitempty"`
+	// Transit is the network's relay setting (nil: off), the same on every
+	// member; SetTransit changes it in place.
+	Transit *NetworkTransit `json:",omitempty"`
 	// Adopted is where the network came from when it was re-registered from
 	// an export of an older cluster (AdoptTUN); nil for any other network.
 	Adopted *Adopted `json:",omitempty"`
@@ -137,6 +140,7 @@ func ownNetwork(n Network) Network {
 	n.TunnelAddresses = slices.Clone(n.TunnelAddresses)
 	n.Toggles = slices.Clone(n.Toggles)
 	n.PacketQueue = clonePacketQueue(n.PacketQueue)
+	n.Transit = cloneNetworkTransit(n.Transit)
 	if n.Adopted != nil {
 		a := *n.Adopted
 		n.Adopted = &a
@@ -238,7 +242,7 @@ func (n Networks) AddressPlan(capacity int) (network.Book, error) {
 	return b, nil
 }
 func validNetwork(v Network) bool {
-	if !validScope(v) || !validID(v.ID) || !validID(v.Node) || v.Owner == ([32]byte{}) || v.Generation == 0 || v.Revision < v.Generation || len(v.Pools) < 1 || len(v.Pools) > maxPools || v.GatewayMode != "" && (v.GatewayMode != network.ManagedGatewayMode || v.Logical == "") || !v.PacketQueue.valid() || v.PacketQueue != nil && (v.Logical == "" || v.System) || v.Adopted != nil && (v.Logical == "" || v.System || !v.Adopted.valid()) {
+	if !validScope(v) || !validID(v.ID) || !validID(v.Node) || v.Owner == ([32]byte{}) || v.Generation == 0 || v.Revision < v.Generation || len(v.Pools) < 1 || len(v.Pools) > maxPools || v.GatewayMode != "" && (v.GatewayMode != network.ManagedGatewayMode || v.Logical == "") || !v.PacketQueue.valid() || v.PacketQueue != nil && (v.Logical == "" || v.System) || !v.Transit.valid() || v.Transit != nil && (v.Logical == "" || v.System) || v.Adopted != nil && (v.Logical == "" || v.System || !v.Adopted.valid()) {
 		return false
 	}
 	for i, p := range v.Pools {

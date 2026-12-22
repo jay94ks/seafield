@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -33,10 +34,32 @@ type engineLedger struct {
 	self   *identity.Identity
 }
 
-func (l engineLedger) Cluster() [32]byte       { return l.policy.Cluster }
-func (l engineLedger) Self() [32]byte          { return l.self.Public }
-func (l engineLedger) Ready() bool             { return true }
-func (l engineLedger) Master() ([]byte, error) { return bytes.Repeat([]byte{5}, 32), nil }
+func (l engineLedger) Cluster() [32]byte { return l.policy.Cluster }
+func (l engineLedger) Self() [32]byte    { return l.self.Public }
+func (l engineLedger) Ready() bool       { return true }
+func (l engineLedger) HandOver(_ context.Context, r credentials.BuiltinRecord, key []byte) error {
+	engineLedgerKeys.Store(r.ID, bytes.Clone(key))
+	engineLedgerPayloads.Store(r.Digest, bytes.Clone(r.Sealed))
+	return nil
+}
+func (l engineLedger) Payload(_ context.Context, r credentials.BuiltinRecord) ([]byte, error) {
+	b, ok := engineLedgerPayloads.Load(r.Digest)
+	if !ok {
+		return nil, credentials.ErrDenied
+	}
+	return bytes.Clone(b.([]byte)), nil
+}
+func (l engineLedger) OpenKey(_ context.Context, r credentials.BuiltinRecord) ([]byte, error) {
+	k, ok := engineLedgerKeys.Load(r.ID)
+	if !ok {
+		return nil, credentials.ErrDenied
+	}
+	return bytes.Clone(k.([]byte)), nil
+}
+
+// engineLedgerKeys stands for the voters' boxes of the records' data keys.
+var engineLedgerKeys, engineLedgerPayloads sync.Map
+
 func (l engineLedger) Record(ctx context.Context, id string) (credentials.BuiltinRecord, bool, error) {
 	view, err := l.e.Read(ctx, true)
 	if err != nil {

@@ -3,8 +3,10 @@
 package ingress
 
 import (
+	"context"
 	"github.com/jay94ks/seafield/internal/ingress/l4"
 	"net"
+	"path/filepath"
 	"strconv"
 	"testing"
 	"time"
@@ -98,5 +100,47 @@ func TestIngressHTTPAndL4ConnectionsShareTheNodeQuotaWithRelay(t *testing.T) {
 	f.m.SetRoleBudget(nil)
 	for _, c := range held {
 		c.Close()
+	}
+}
+
+// The ingress role switches itself on with the first instance or seat, before
+// anything is served, so a budget whose owner has not flipped the switch yet
+// never refuses the first connection; a manager with nothing is not active.
+func TestIngressRoleWakesWithTheFirstInstanceAndSeat(t *testing.T) {
+	empty, err := Open(context.Background(), filepath.Join(t.TempDir(), "ingress.db"), boundaryDependencies{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer empty.Close()
+	eb := rolebudget.New(8, 1<<20)
+	empty.SetRoleBudget(eb)
+	if empty.RoleActive() || eb.Share(rolebudget.Ingress) != (rolebudget.Cost{}) {
+		t.Fatal("an empty manager is active or holds a share")
+	}
+
+	f := newL4Fixture(t) // holds an instance already
+	b := rolebudget.New(8, 1<<20)
+	f.m.SetRoleBudget(b)
+	if !f.m.RoleActive() || b.Share(rolebudget.Ingress) != (rolebudget.Cost{Conns: 8, Bytes: 1 << 20}) {
+		t.Fatalf("a budget given to a manager with an instance did not wake its role: %+v", b.Share(rolebudget.Ingress))
+	}
+	// A manager that gets its first instance after the budget wakes the role
+	// in the same call, before the instance serves.
+	spec := sharedTestSpec("team", "app-c", "c.test", "http://127.0.0.1:1")
+	spec.Services[0].Source = &ServiceSource{Service: "web", Port: 8080}
+	if err := empty.Reconcile(context.Background(), "app-c", 1, 1, &spec); err != nil {
+		t.Fatal(err)
+	}
+	if !empty.RoleActive() || eb.Share(rolebudget.Ingress) != (rolebudget.Cost{Conns: 8, Bytes: 1 << 20}) {
+		t.Fatalf("the first instance did not wake the role: %+v", eb.Share(rolebudget.Ingress))
+	}
+	f.install(false)
+	f.sync()
+	if !f.m.l4Active.Load() {
+		t.Fatal("a served seat does not count as the role")
+	}
+	inst := f.m.instances["app-b"]
+	if inst == nil || !(&gatewayConn{}).assign(inst, 100) {
+		t.Fatal("the first HTTP connection was refused")
 	}
 }

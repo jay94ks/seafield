@@ -8,6 +8,7 @@
 - `Sealer`가 보낸 쪽이다.
 - Raft의 그 write가 Dispatched나 Unknown이다.
 - 공개 칸이 그 write의 원 요청·receipt와 같다.
+- 요청의 `Box`가 받는 쪽의 봉인 키로 열리고, 안의 데이터 키의 ID(sha256)가 값의 `KeyID`와 같다. 값과 상자는 한 번에 저장한다.
 
 같은 write에 이미 다른 값이 있으면 거부한다. 받는 쪽은 값을 열지 않는다. 응답은 `{Schema:1, Holder:{Voter, Signature}}`다. 서명 대상은 `HolderBytes`, 곧 `"sfc-secret-builtin-holder-1\0"`에 `{Cluster, Tenant, ID, Epoch, Revision, Object, Digest, Voter}`의 JSON을 붙인 바이트다. `Digest`는 BuiltinValue 전체 JSON의 SHA-256이다.
 
@@ -15,7 +16,7 @@
 
 ### 채워 받기
 
-요청 `{Schema:1, Fetch:{Realm, Digest}}`는 현재 voter가 게시된 builtin revision의 봉인 값을 보유 voter에게 받아 갈 때 쓴다. 답하는 쪽은 자기와 묻는 쪽이 모두 현재 voter이고, 그 realm 트리의 보유 기록에 그 digest가 있을 때만 `{Schema:1, Value: BuiltinValue}`를 돌려준다. 받는 쪽은 digest와 공개 칸이 보유 기록과 같은지 확인하고 저장한다. 그다음 node 보고 `vault-holder-report`(`Realm, Kind, Object, Revision, Digest`에 서명)로 자기를 보유 voter에 더한다. reducer는 보고한 voter가 현재 voter인지 확인하고, 더는 voter가 아닌 보유자를 목록에서 뺀다.
+요청 `{Schema:1, Fetch:{Realm, Digest}}`는 현재 voter가 게시된 builtin revision의 봉인 값을 보유 voter에게 받아 갈 때 쓴다. 답하는 쪽은 자기와 묻는 쪽이 모두 현재 voter이고, 그 realm 트리의 보유 기록에 그 digest가 있을 때만 `{Schema:1, Value: BuiltinValue}`를 돌려준다. 답에는 요청한 voter의 공개된 봉인 키로 봉인한 데이터 키 상자(`Box`)가 함께 들어간다. 받는 쪽은 digest와 공개 칸이 보유 기록과 같은지, 상자가 열려 그 키의 ID가 값의 `KeyID`와 같은지 확인하고 값과 상자를 한 번에 저장한다. 보유 voter는 현재 voter 전원이라 보유 기록에 voter 목록은 없고, 따로 보고하지 않는다.
 
 voter마다 30초에 한 번 다음을 정리한다.
 

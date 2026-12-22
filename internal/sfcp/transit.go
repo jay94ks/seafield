@@ -300,9 +300,11 @@ type transitState struct {
 func (t *Transport) SetTransitPolicy(p TransitPolicy) {
 	if p == nil {
 		t.transit.policy.Store(nil)
+		t.recheckTransit()
 		return
 	}
 	t.transit.policy.Store(&p)
+	t.recheckTransit()
 	t.startReach()
 	t.wakeReach()
 }
@@ -610,6 +612,47 @@ func (t *Transport) startTransit() error {
 		})
 	}()
 	return nil
+}
+
+// viaKeyOf is the relay key an inner connection arrived through (zero when
+// it is not one).
+func (t *Transport) viaKeyOf(c *quic.Conn) Identity {
+	a, ok := c.RemoteAddr().(transitAddr)
+	t.transit.mu.Lock()
+	conn := t.transit.conn
+	t.transit.mu.Unlock()
+	if !ok || conn == nil {
+		return Identity{}
+	}
+	via, _ := conn.route(a.Node)
+	return via
+}
+
+// transitClosed is the reason a transit session was closed after the
+// permits changed.
+const transitClosed = "transit permit withdrawn"
+
+// recheckTransit closes the transit sessions the policy does not allow any
+// more (a withdrawn permit, or no policy at all), with one log line each,
+// and wakes the reach loop. A node's own sessions are judged by Accept: the
+// origin is the peer and the relay is the session's relay.
+func (t *Transport) recheckTransit() {
+	policy := t.transitPolicy()
+	var drop []*Session
+	t.mu.Lock()
+	for _, p := range t.peers {
+		for s := range p.sessions {
+			if s.via != "" && s.local == nil && s.live() && (policy == nil || !policy.Accept(s.peer.Key, s.viaKey)) {
+				drop = append(drop, s)
+			}
+		}
+	}
+	t.mu.Unlock()
+	for _, s := range drop {
+		logsub.Warnf(logsub.SFCP, "sfcp transit session of %x through %x closed: %s", s.peer.Key[:4], s.viaKey[:4], transitClosed)
+		_ = s.conn.CloseWithError(0, transitClosed)
+		t.noteTransit(s.peer.Key, TransitRelayDenied)
+	}
 }
 
 // transitAccept gives an inner connection its path record: no kernel route,

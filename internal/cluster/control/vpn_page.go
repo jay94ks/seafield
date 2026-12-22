@@ -7,10 +7,15 @@ package control
 // sees every tenant; anyone else names a tenant they may read.
 type VPNQuery struct {
 	Tenant string `json:",omitempty"`
+	// App asks for the entrances of that virtual app of Tenant as well (what a
+	// client's settings are made of).
+	App string `json:",omitempty"`
 }
 
 // Valid is the bound the client checks before sending.
-func (q VPNQuery) Valid() bool { return q.Tenant == "" || validID(q.Tenant) }
+func (q VPNQuery) Valid() bool {
+	return (q.Tenant == "" || validID(q.Tenant)) && (q.App == "" || q.Tenant != "" && validID(q.App))
+}
 
 // VPNPage is the answer: both books' revisions (the Expected of the write
 // actions) and the rows the reader may see. A reader who is not a system
@@ -23,6 +28,8 @@ type VPNPage struct {
 	Apps            []VirtualApp
 	Pools           []VPNPool
 	Addresses       []VPNAddress
+	// Config is set when the query named an app that the reader may see.
+	Config *VPNConfigView `json:",omitempty"`
 }
 
 // VPNPageOf selects the rows of the two books for a reader. all is a system

@@ -11,10 +11,9 @@ import (
 )
 
 func TestSealOpen(t *testing.T) {
-	master := bytes.Repeat([]byte{7}, 32)
 	_, sealer, _ := ed25519.GenerateKey(rand.Reader)
 	cluster := [32]byte{1}
-	key, err := DeriveKey(master, "iwinv-main")
+	key, err := NewKey()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -30,9 +29,9 @@ func TestSealOpen(t *testing.T) {
 	if err != nil || got != c {
 		t.Fatalf("open = %v", err)
 	}
-	other, _ := DeriveKey(master, "iwinv-b")
+	other, _ := NewKey()
 	if _, err := Open(s, other); err == nil {
-		t.Fatal("opened with another account's key")
+		t.Fatal("opened with another credential's key")
 	}
 	if _, ok := got.SSHSigner(); !ok {
 		t.Fatal("ssh key lost")
@@ -50,7 +49,11 @@ func TestSealOpen(t *testing.T) {
 	if moved.Validate() == nil {
 		t.Fatal("signature did not bind the account")
 	}
-	if _, err := DeriveKey(master, "Bad_Name"); err == nil {
+	if ValidAccountName("Bad_Name") {
 		t.Fatal("bad account name accepted")
+	}
+	again, _ := NewKey()
+	if bytes.Equal(key, again) {
+		t.Fatal("two keys alike")
 	}
 }

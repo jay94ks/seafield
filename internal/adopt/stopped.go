@@ -113,10 +113,31 @@ func (OSProbe) SocketLive(path string) (bool, error) {
 // Binding says which new cluster and which bundle a check is for.
 type Binding struct{ Cluster, ExportDigest [32]byte }
 
+// StoppedValue is the value a stopped old cluster of root is expected to be
+// seen as: what an ok old-cluster-stopped Check carries as Expect and Observed.
+// The sockets the proof asked about are part of it (see Sockets of Check).
+func StoppedValue(root string, sockets ...string) [32]byte {
+	return stoppedValue(root, NormalSockets(sockets))
+}
+
+// NormalSockets is sockets sorted, without duplicates: the form a proof signs.
+func NormalSockets(sockets []string) []string {
+	out := slices.Clone(sockets)
+	slices.Sort(out)
+	return slices.Compact(out)
+}
+
 // stoppedValue is the one value a stopped old cluster is expected and seen
-// as; it binds the claim to the root.
-func stoppedValue(root string) [32]byte {
-	return sha256.Sum256([]byte("old-cluster-stopped\x00" + root))
+// as; it binds the claim to the root and to the sockets asked about.
+func stoppedValue(root string, sockets []string) [32]byte {
+	h := sha256.New()
+	h.Write([]byte("old-cluster-stopped\x00" + root))
+	for _, s := range sockets {
+		h.Write([]byte("\x00" + s))
+	}
+	var out [32]byte
+	copy(out[:], h.Sum(nil))
+	return out
 }
 
 // Old names the old cluster on this node as the bundle does: its state root
@@ -140,8 +161,8 @@ type Self struct {
 // of its sockets answers. Two clusters must never write one disk, so anything
 // else is refused with the reason: absent (no such root), running, unreadable.
 func ProveOldClusterStopped(p Probe, old Old, self Self, bind Binding, now time.Time, key ed25519.PrivateKey, node [32]byte) Check {
-	root, sockets := old.Root, old.Sockets
-	c := Check{Kind: KindOldClusterStop, Subject: root, Cluster: bind.Cluster, ExportDigest: bind.ExportDigest, Expect: stoppedValue(root), At: now.Unix()}
+	root, sockets := old.Root, NormalSockets(old.Sockets)
+	c := Check{Kind: KindOldClusterStop, Subject: root, Sockets: sockets, Cluster: bind.Cluster, ExportDigest: bind.ExportDigest, Expect: stoppedValue(root, sockets), At: now.Unix()}
 	refuse := func(reason, format string, args ...any) Check {
 		c.Verdict, c.Reason = VerdictRefused, reason+": "+fmt.Sprintf(format, args...)
 		return Sign(c, key, node)
@@ -177,7 +198,7 @@ func ProveOldClusterStopped(p Probe, old Old, self Self, bind Binding, now time.
 			return refuse(ReasonRunning, "something answers on %s", s)
 		}
 	}
-	c.Observed = stoppedValue(root)
+	c.Observed = stoppedValue(root, sockets)
 	return Sign(c, key, node)
 }
 

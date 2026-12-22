@@ -62,13 +62,19 @@ func TestCertificateMasterFollowsVotersAndSealsOnNonVoter(t *testing.T) {
 	if v.Sealer != second.Identity.Public {
 		t.Fatal("upload not sealed by the non-voter input node")
 	}
-	key, err := certstore.Derive(master, v.Metadata.ID)
+	// The non-voter drew the key and handed it to the voters before the record
+	// committed: a voter holds it and it opens the non-voter's receipt.
+	view, err := first.currentView(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
+	key, err := first.openCertKey(ctx, view, v.Metadata.ID, v.KeyID, true)
+	if err != nil {
+		t.Fatal("no voter holds the key of the non-voter's upload", err)
+	}
 	defer clear(key)
 	if _, err = certstore.Open(v, key); err != nil {
-		t.Fatal("voter-derived key does not open the non-voter's receipt", err)
+		t.Fatal("the voters' key does not open the non-voter's receipt", err)
 	}
 }
 

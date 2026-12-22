@@ -236,6 +236,7 @@ var inputPayloads = map[string]reflect.Type{
 	"join-tun-network":               reflect.TypeFor[NetworkJoin](),
 	"set-network-toggle":             reflect.TypeFor[NetworkToggleSet](),
 	"set-network-packet-queue":       reflect.TypeFor[NetworkPacketQueueSet](),
+	"set-network-transit":            reflect.TypeFor[NetworkTransitSet](),
 	"plan-network-change":            reflect.TypeFor[NetworkChangePlan](),
 	"propose-route":                  reflect.TypeFor[RouteProposal](),
 	"approve-route":                  reflect.TypeFor[RouteSelection](),

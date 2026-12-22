@@ -368,7 +368,7 @@ func (n Networks) joinTUN(quotas Quotas, expected uint64, tenant, name string, m
 	if member.Addresses, filled = q.fillTunnel(member); !filled {
 		return n, ErrPolicy
 	}
-	v := Network{Tenant: tenant, ID: logicalMemberID(tenant, name, member.Node), Node: member.Node, Owner: member.Owner, Logical: name, Pools: slices.Clone(member.Pools), TunnelAddresses: slices.Clone(member.Addresses), Generation: q.revision, Revision: q.revision, GatewayMode: first.GatewayMode, System: first.System, Toggles: slices.Clone(first.Toggles), PacketQueue: clonePacketQueue(first.PacketQueue)}
+	v := Network{Tenant: tenant, ID: logicalMemberID(tenant, name, member.Node), Node: member.Node, Owner: member.Owner, Logical: name, Pools: slices.Clone(member.Pools), TunnelAddresses: slices.Clone(member.Addresses), Generation: q.revision, Revision: q.revision, GatewayMode: first.GatewayMode, System: first.System, Toggles: slices.Clone(first.Toggles), PacketQueue: clonePacketQueue(first.PacketQueue), Transit: cloneNetworkTransit(first.Transit)}
 	slices.SortFunc(v.Pools, func(a, b Subnet) int { return strings.Compare(a.ID, b.ID) })
 	slices.SortFunc(v.TunnelAddresses, func(a, b netip.Prefix) int { return strings.Compare(a.String(), b.String()) })
 	if !validNetwork(v) || v.Pools[0].MTU != first.Pools[0].MTU || q.reservedOverlap(v, "") {

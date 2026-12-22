@@ -43,7 +43,20 @@ func (l builtinLedger) Ready() bool {
 	return false
 }
 
-func (l builtinLedger) Master() ([]byte, error) { return l.r.certificateMaster() }
+func (l builtinLedger) HandOver(ctx context.Context, rec credentials.BuiltinRecord, key []byte) error {
+	if !rec.ValidPayload() {
+		return credentials.ErrDenied
+	}
+	return l.r.handOverDataKey(ctx, credentialKeyItem(rec.ID), key, rec.Sealed)
+}
+
+func (l builtinLedger) Payload(ctx context.Context, rec credentials.BuiltinRecord) ([]byte, error) {
+	return l.r.dataPayload(ctx, credentialKeyItem(rec.ID), rec.Digest)
+}
+
+func (l builtinLedger) OpenKey(ctx context.Context, rec credentials.BuiltinRecord) ([]byte, error) {
+	return l.r.openDataKey(ctx, credentialKeyItem(rec.ID), rec.KeyID)
+}
 
 func (l builtinLedger) Record(ctx context.Context, id string) (credentials.BuiltinRecord, bool, error) {
 	view, err := l.r.physicalOwners()[0].currentView(ctx)

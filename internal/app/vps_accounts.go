@@ -40,12 +40,10 @@ func (r *Runtime) sealProviderCredential(ctx context.Context, session access.Ses
 	if err != nil || !members.VoterKey(r.commandIdentity().Public) {
 		return vps.SealedCredential{}, sfcp.ErrAdmission
 	}
-	master, err := r.certificateMaster()
-	if err != nil {
+	if !vps.ValidAccountName(q.Account) {
 		return vps.SealedCredential{}, sfcp.ErrAdmission
 	}
-	key, err := vps.DeriveKey(master, q.Account)
-	clear(master)
+	key, err := vps.NewKey()
 	if err != nil {
 		return vps.SealedCredential{}, sfcp.ErrAdmission
 	}
@@ -76,7 +74,16 @@ func (r *Runtime) sealProviderCredential(ctx context.Context, session access.Ses
 		c.AccountKey = hex.EncodeToString(der)
 		clear(der)
 	}
-	return vps.Seal(r.controlPolicy.Cluster, q.Account, q.Request, c, key, r.commandIdentity().Private)
+	sealed, err := vps.Seal(r.controlPolicy.Cluster, q.Account, q.Request, c, key, r.commandIdentity().Private)
+	if err != nil {
+		return vps.SealedCredential{}, err
+	}
+	// The data key goes to the voters before the account that names it is
+	// written, so no voter is left unable to open it.
+	if err = r.handOverDataKey(ctx, providerKeyItem(sealed.KeyID), key, sealed.Box); err != nil {
+		return vps.SealedCredential{}, sfcp.ErrAdmission
+	}
+	return sealed, nil
 }
 
 // lendProviderKey opens a DNS or ACME key for the web (§4): a voter, a

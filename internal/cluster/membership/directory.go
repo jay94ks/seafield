@@ -57,8 +57,6 @@ func AckBytes(a Ack) []byte {
 }
 
 type Entry struct {
-	// Seal is the node's published seal public key (seal.go).
-	Seal                   *SealRecord                    `json:",omitempty"`
 	Keys                   []lifecycle.IdentityTransition `json:",omitempty"`
 	Voting                 *VotingChange                  `json:",omitempty"`
 	Peer                   config.Peer
@@ -216,10 +214,6 @@ func clone(d Directory) Directory {
 			copied := *a
 			copied.Signature = bytes.Clone(a.Signature)
 			n.Entries[i].Ack = &copied
-		}
-		if s := n.Entries[i].Seal; s != nil {
-			copied := *s
-			n.Entries[i].Seal = &copied
 		}
 		if r := n.Entries[i].Restore; r != nil {
 			copied := *r
@@ -643,9 +637,6 @@ func (d Directory) Validate() error {
 				return ErrMember
 			}
 			keys[identityHex(transition.Proof.New)] = true
-		}
-		if e.Seal != nil && !e.Seal.valid() {
-			return ErrMember
 		}
 		ids[e.Peer.ID], keys[e.Peer.Key], joins[e.JoinID] = true, true, true
 		if present {

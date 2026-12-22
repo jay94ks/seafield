@@ -16,8 +16,8 @@ import (
 // cleanup first (devel/design/node-internal-id.md).
 func TestVPSCreateTakesARemovedName(t *testing.T) {
 	f, b, _ := managedDNSProjectionFixture(t)
-	key, _ := vps.DeriveKey(bytes.Repeat([]byte{9}, 32), "main")
-	cred, err := vps.Seal(f.p.Cluster, "main", "put-main", vps.Credential{AccessKey: "AK-0001", SecretKey: "SECRET"}, key, f.node)
+	key, _ := vpsTestKey(bytes.Repeat([]byte{9}, 32), "main")
+	cred, err := sealRemembered(f.p.Cluster, "main", "put-main", vps.Credential{AccessKey: "AK-0001", SecretKey: "SECRET"}, key, f.node)
 	if err != nil {
 		t.Fatal(err)
 	}

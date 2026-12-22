@@ -121,6 +121,7 @@ Sfc의 로컬 관리 끝점은 **`unix:///run/sfcdp.sock`**이다. `sfcd`가 생
 | Reply와 오류 포맷 | [unix-sockets/13-reply.md](unix-sockets/13-reply.md) |
 | 메시지 교환 순서 | [unix-sockets/14-section.md](unix-sockets/14-section.md) |
 | 사용자 인증·관리 권한·원 결과 | [unix-sockets/15-section.md](unix-sockets/15-section.md) |
+| sfvd(VPN 데몬) 소켓 | [unix-sockets/30-vpnd.md](unix-sockets/30-vpnd.md) |
 | 예산과 종료 | [unix-sockets/16-section.md](unix-sockets/16-section.md) |
 | 노드 실패 진단 로그 | [unix-sockets/17-section.md](unix-sockets/17-section.md) |
 | 구현 위치 | [unix-sockets/18-section.md](unix-sockets/18-section.md) |

@@ -40,7 +40,7 @@ func TestModuleStepTableOrderAndBounds(t *testing.T) {
 			t.Errorf("%s wakes on raft-objects=%v books=%v modules=%v", s.Name, objects, books, modules)
 		}
 	}
-	want := []string{"clock-skew", "certificates", "certificate-bodies", "ingress-blocks", "checker-preparation", "route-gates", "image-build-artifacts", "image-build-drafts", "node-disks", "node-firewall", "dns-upstream-log", "root-containers", "node-storage", "ingress-grants", "managed", "system-network", "bridge-closures", "network-leaves", "cluster-apps", "cluster-app-ingress", "cluster-images", "registries", "registry-routes", "ingress-tree", "ingress-tree-auto", "ingress-routable-advance", "external-registry-readers", "checker-cache", "node-lifecycle", "tenant-retirements"}
+	want := []string{"clock-skew", "certificates", "certificate-bodies", "ingress-blocks", "checker-preparation", "route-gates", "image-build-artifacts", "image-build-drafts", "node-disks", "node-firewall", "dns-upstream-log", "root-containers", "node-storage", "ingress-grants", "managed", "system-network", "bridge-closures", "network-leaves", "cluster-apps", "cluster-app-ingress", "transit-policy", "role-budget", "cluster-images", "registries", "registry-routes", "ingress-tree", "ingress-tree-auto", "ingress-routable-advance", "external-registry-readers", "checker-cache", "node-lifecycle", "tenant-retirements"}
 	if !slices.Equal(names, want) {
 		t.Fatalf("steps %v", names)
 	}

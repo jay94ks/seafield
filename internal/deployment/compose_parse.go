@@ -26,7 +26,13 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-type InputError struct{ Code, Path string }
+type InputError struct {
+	Code, Path string
+	// Detail says where in the file and what to write instead (line, cause,
+	// fix). It never holds a value from the file. It is for the person who
+	// ran the parse locally; only Code crosses the plan boundary.
+	Detail string
+}
 
 // Is makes a PLAN_CONFLICT (the state moved after the plan was made from
 // it) or a REVISION_CONFLICT (an expected revision is not the current one)
@@ -71,8 +77,17 @@ func netPolicyError(field string, err error) error {
 	return inputError("INVALID_FIELD", field)
 }
 
+// Error stays "CODE: path" on purpose: a parse refusal inside a reducer can
+// become a committed refusal reason, and its text must not change. Detail is
+// read apart, by the CLI showing the result of its own local parse.
 func (e *InputError) Error() string   { return e.Code + ": " + e.Path }
-func inputError(code, p string) error { return &InputError{code, p} }
+func inputError(code, p string) error { return &InputError{Code: code, Path: p} }
+
+// documentError is a refusal of the YAML document itself, with the line it
+// is on, why, and what to write instead.
+func documentError(code string, n *yaml.Node, detail string) error {
+	return &InputError{Code: code, Path: "document", Detail: fmt.Sprintf("line %d: %s", n.Line, detail)}
+}
 
 // strictNode preserves KnownFields inside the few Compose union forms.
 func strictNode(n *yaml.Node, target any) error {
@@ -117,21 +132,35 @@ func parseCompose(raw []byte, app bool, standalone ...bool) (Compose, error) {
 	var check func(*yaml.Node, int) error
 	check = func(n *yaml.Node, depth int) error {
 		remaining--
-		if remaining < 0 || depth > 32 || n.Kind == yaml.AliasNode {
-			return inputError("TREE_BUDGET_OR_ALIAS", "document")
+		if n.Kind == yaml.AliasNode {
+			return documentError("TREE_BUDGET_OR_ALIAS", n, "an alias (*name) is not allowed (and so is a merge key); write the value out in full where it is used")
+		}
+		if remaining < 0 {
+			return documentError("TREE_BUDGET_OR_ALIAS", n, "the document has too many nodes; split the app or remove unused entries")
+		}
+		if depth > 32 {
+			return documentError("TREE_BUDGET_OR_ALIAS", n, "nesting is deeper than 32 levels; flatten it")
 		}
 		if n.Kind == yaml.MappingNode {
 			seen := map[string]bool{}
 			for i := 0; i < len(n.Content); i += 2 {
 				k := n.Content[i]
-				if k.Kind != yaml.ScalarNode || k.Tag != "!!str" || k.Value == "<<" || seen[k.Value] {
-					return inputError("DUPLICATE_OR_NONSTRING_KEY", "document")
+				switch {
+				case k.Kind == yaml.ScalarNode && (k.Tag == "!!merge" || k.Value == "<<"):
+					return documentError("DUPLICATE_OR_NONSTRING_KEY", k, "a merge key (<<) is not allowed; write the merged entries out in full")
+				case k.Kind != yaml.ScalarNode || k.Tag != "!!str":
+					return documentError("DUPLICATE_OR_NONSTRING_KEY", k, "a key must be a plain string; put it in quotes (for example \"on\" or \"1\")")
+				case seen[k.Value]:
+					return documentError("DUPLICATE_OR_NONSTRING_KEY", k, "this key is already set in the same mapping; keep one")
 				}
 				seen[k.Value] = true
 			}
 		}
-		if n.Kind == yaml.ScalarNode && (strings.Contains(n.Value, "$") && !literalSources[n] || strings.ContainsRune(n.Value, 0)) {
-			return inputError("INTERPOLATION_OR_NUL_FORBIDDEN", "document")
+		if n.Kind == yaml.ScalarNode && strings.ContainsRune(n.Value, 0) {
+			return documentError("INTERPOLATION_OR_NUL_FORBIDDEN", n, "the value holds a NUL character; remove it")
+		}
+		if n.Kind == yaml.ScalarNode && strings.Contains(n.Value, "$") && !literalSources[n] {
+			return documentError("INTERPOLATION_OR_NUL_FORBIDDEN", n, "a value may not contain $ (no variable substitution); write the final value, use a secret for private ones, and keep shell code under x-sfc.lifecycle.scripts.NAME.source, where $ is literal")
 		}
 		for _, child := range n.Content {
 			if e := check(child, depth+1); e != nil {

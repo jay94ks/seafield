@@ -1,0 +1,78 @@
+--- a/device/device.go
++++ b/device/device.go
+@@ -18,6 +18,8 @@
+ )
+ 
+ type Device struct {
++	unknownPeerHook atomic.Pointer[func(pk NoisePublicKey, endpoint string)]
++
+ 	state struct {
+ 		// state holds the device's state. It is accessed atomically.
+ 		// Use the device.deviceState method to read it.
+@@ -338,6 +340,18 @@
+ 	return size
+ }
+ 
++// SetUnknownPeerHook sets the function that is told of a handshake initiation
++// that claims a static key that is no peer of this device, ownership of the
++// key not proven yet (nil removes it). The hook runs in the handshake routine and must not block: it should
++// note the key and return, and add the peer later with the usual interface.
++func (device *Device) SetUnknownPeerHook(hook func(pk NoisePublicKey, endpoint string)) {
++	if hook == nil {
++		device.unknownPeerHook.Store(nil)
++		return
++	}
++	device.unknownPeerHook.Store(&hook)
++}
++
+ func (device *Device) LookupPeer(pk NoisePublicKey) *Peer {
+ 	device.peers.RLock()
+ 	defer device.peers.RUnlock()
+--- a/device/noise-protocol.go
++++ b/device/noise-protocol.go
+@@ -338,6 +338,19 @@
+ }
+ 
+ func (device *Device) ConsumeMessageInitiation(msg *MessageInitiation) *Peer {
++	return device.ConsumeMessageInitiationFrom(msg, "")
++}
++
++// ConsumeMessageInitiationFrom is ConsumeMessageInitiation that also knows
++// where the message came from (the text of the endpoint). When the initiation
++// claims a static key that is no peer of this device, the unknown peer hook is
++// told the key and the endpoint. The claim is NOT proven: the static key is
++// public, so anyone can name it, and only a handshake with the peer added
++// proves the sender owns it (the timestamp is decrypted with the static-static
++// secret, which needs a peer). The hook is only told: the initiation is still
++// dropped, and a client that retries finds the peer added if the hook's owner
++// admitted it.
++func (device *Device) ConsumeMessageInitiationFrom(msg *MessageInitiation, from string) *Peer {
+ 	var (
+ 		hash     [blake2s.Size]byte
+ 		chainKey [blake2s.Size]byte
+@@ -372,7 +385,13 @@
+ 	// lookup peer
+ 
+ 	peer := device.LookupPeer(peerPK)
+-	if peer == nil || !peer.isRunning.Load() {
++	if peer == nil {
++		if hook := device.unknownPeerHook.Load(); hook != nil {
++			(*hook)(peerPK, from)
++		}
++		return nil
++	}
++	if !peer.isRunning.Load() {
+ 		return nil
+ 	}
+ 
+--- a/device/receive.go
++++ b/device/receive.go
+@@ -359,7 +359,7 @@
+ 
+ 			// consume initiation
+ 
+-			peer := device.ConsumeMessageInitiation(&msg)
++			peer := device.ConsumeMessageInitiationFrom(&msg, elem.endpoint.DstToString())
+ 			if peer == nil {
+ 				device.log.Verbosef("Received invalid initiation message from %s", elem.endpoint.DstToString())
+ 				goto skip

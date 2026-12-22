@@ -172,6 +172,10 @@ func (t *Transport) receivePackets(s *Session) {
 			t.transitDatagram(s, b)
 			continue
 		}
+		if len(b) > 7 && Purpose(b[6]) == IngressVPN {
+			t.ingressVPNDatagram(s, b)
+			continue
+		}
 		f, err := decodePacket(b, s.peer.Key)
 		if err != nil {
 			t.dropPacket(0)

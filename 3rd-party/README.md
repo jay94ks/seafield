@@ -19,6 +19,14 @@ follower에게 필요 없는 빈 AppendEntries를 보내지 않는다. heartbeat
 lease를 바로 다시 확인한다. `PeerConnected`로 연결이 다시 생기면 leader는 그 follower에게 바로 heartbeat를 보낸다(재시작한 follower가 HeartbeatInterval을 기다리지 않고 leader를 안다). `Config.PeerContact`를 주면 transport가 본 그 서버의 마지막 수신 시각(패킷 종류 불문)을 연락으로 센다. leader는 그 follower에게서 heartbeat 간격 안에 무엇이든 받았으면 주기 heartbeat를 보내지 않고 lease 확인에도 그 시각을 쓰며, follower는 leader에게서 온 아무 패킷이나 leader 연락으로 센다(Jay 2026-11-28). 요청 종류별로 보낸 쪽 역할도 본다: 받는 서버가 다른 leader를 따르는(또는 자신이 leader인) 동안 non-voter로 아는 서버의 AppendEntries·InstallSnapshot은 (요청이 그 서버를 voter로 만드는 구성을 싣지 않는 한) term·leader를 바꾸기 전에 로그 불일치처럼 거절하고, non-voter의 RequestVote는 term을 올리기 전에 거절하며, TimeoutNow는 지금 따르는 leader의 것만 받는다(NK3, [보안](../docs/mechanisms/security.md#raft-요청을-보낼-수-있는-역할)). 이 밖의 term·투표·lease 규칙과 로그 일치 규칙은 바꾸지 않는다.
 root go.mod의 명시 replace를 사용한다.
 
+`wireguard`는 `golang.zx2c4.com/wireguard`(wireguard-go, MIT)의 Go module 다운로드
+`v0.0.0-20261024220952-b3bc704ef0ee`(go.sum 검증)를 보존한 local fork다. 원 LICENSE와 파일별
+원본·수정 SHA-256은 [pin](wireguard.pin.json)에, 유일한 제품 수정은 [patch](wireguard.patch)에 둔다.
+handshake 개시가 이 장치의 peer가 아닌 정적 키를 내세우면 `Device.SetUnknownPeerHook`의 훅이
+(키, endpoint)를 받는다(`ConsumeMessageInitiationFrom`). 정적 공개키는 공개 정보라 이 주장은
+소유가 증명된 것이 아니다(peer를 추가한 뒤의 handshake만 증명한다). 훅은 막지 않고 알리기만 하며
+그 개시는 여전히 버려진다. sfvd만 쓴다. root go.mod의 명시 replace를 사용한다.
+
 `go-containerregistry`는 upstream `v0.22.1`, commit
 `8a72a424fdecb4caa14f2d525e5d2503331442b5`의 submodule이다.
 MyDC가 사용하는 manifest/tag와 upload 저장 훅의 최소 수정은

@@ -216,16 +216,16 @@ func TestAdoptCertificate(t *testing.T) {
 	}
 }
 
+// mustVoterKey is the data key of certificate id from this voter's own box.
 func mustVoterKey(t *testing.T, r *Runtime, id certstore.ID) []byte {
 	t.Helper()
-	master, err := r.certificateMaster()
+	node, err := r.certKeyOwnNode()
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer clear(master)
-	k, err := certstore.Derive(master, id)
+	k, err := node.Open(certKeyItem(id))
 	if err != nil {
-		t.Fatal(err)
+		t.Fatal("this voter holds no key for the certificate:", err)
 	}
 	return k
 }

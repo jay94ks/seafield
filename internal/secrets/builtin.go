@@ -79,28 +79,24 @@ func validBuiltinObservation(w WriteRecord, p WriteObservation) bool {
 const maxBuiltinHoldings = 2 * maxObjects
 
 // BuiltinHolding is the Raft record of one published builtin revision: the
-// digest of its sealed value and the voters that hold it. The value itself
-// stays in those voters' local stores.
+// digest of its sealed value, which also commits to the value's data key
+// (BuiltinValue.KeyID). Who holds it is not recorded: every current voter
+// does, a function of the membership, and a voter that lacks it pulls it.
+// The value itself stays in those voters' local stores.
 type BuiltinHolding struct {
 	Kind     WriteKind
 	Object   string
 	Revision uint64
 	Digest   [32]byte
-	Holders  [][32]byte
 }
 
 func (h BuiltinHolding) key() string {
 	return string(h.Kind) + "/" + h.Object + "/" + strconv.FormatUint(h.Revision, 10)
 }
-func (h BuiltinHolding) own() BuiltinHolding { h.Holders = slices.Clone(h.Holders); return h }
+func (h BuiltinHolding) own() BuiltinHolding { return h }
 func (h BuiltinHolding) valid() bool {
-	if h.Kind != ValueWrite && h.Kind != VerifierWrite || !cleanText(h.Object) || h.Revision == 0 || h.Revision >= 1<<31 || h.Digest == ([32]byte{}) || len(h.Holders) == 0 || len(h.Holders) > 64 {
+	if h.Kind != ValueWrite && h.Kind != VerifierWrite || !cleanText(h.Object) || h.Revision == 0 || h.Revision >= 1<<31 || h.Digest == ([32]byte{}) {
 		return false
-	}
-	for i, v := range h.Holders {
-		if v == ([32]byte{}) || i > 0 && slices.Compare(h.Holders[i-1][:], v[:]) >= 0 {
-			return false
-		}
 	}
 	return true
 }
@@ -184,36 +180,4 @@ func (t Tree) PruneBuiltin(a Approvals) Tree {
 		}
 	}
 	return n
-}
-
-// AddBuiltinHolder records that voter now holds the published revision with
-// digest d, and keeps only holders for which current is true. Like pruning,
-// it leaves the tree revision unchanged.
-func (t Tree) AddBuiltinHolder(kind WriteKind, object string, revision uint64, d [32]byte, voter [32]byte, current func([32]byte) bool) (Tree, error) {
-	key := BuiltinHolding{Kind: kind, Object: object, Revision: revision}.key()
-	h, ok := t.builtin[key]
-	if !ok || h.Digest != d || voter == ([32]byte{}) || !current(voter) {
-		return t, ErrPolicy
-	}
-	holders := [][32]byte{voter}
-	for _, v := range h.Holders {
-		if v != voter && current(v) {
-			holders = append(holders, v)
-		}
-	}
-	slices.SortFunc(holders, func(a, b [32]byte) int { return slices.Compare(a[:], b[:]) })
-	if slices.Equal(holders, h.Holders) {
-		return t, nil
-	}
-	h.Holders = holders
-	if !h.valid() {
-		return t, ErrPolicy
-	}
-	n := t
-	n.builtin = map[string]BuiltinHolding{}
-	for k, v := range t.builtin {
-		n.builtin[k] = v.own()
-	}
-	n.builtin[key] = h
-	return n, nil
 }

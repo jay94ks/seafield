@@ -51,12 +51,13 @@ func ingressTreeCommand(g *globals) *cli.Command {
 		Name:  "tree",
 		Args:  "[ADDR]",
 		Short: "Show the ingress tree: domains, hosts, paths and their slots",
-		Long: `Shows the tenant's ingress tree (--cluster: the cluster's, system
-administrators). Each slot line has its address, kind, state, who built it
+		Long: `Shows the tenant's ingress tree. --cluster (system administrators) shows
+the tree from the cluster's side instead: the domains the cluster owns and
+everything delegated under them, every tenant's hosts included. Each slot line has its address, kind, state, who built it
 (auto: an app.yaml) and its entries; ADDR shows only that address and
 what is under it.`,
 		Flags: func(fs *flag.FlagSet) {
-			fs.BoolVar(&cluster, "cluster", false, "the cluster's tree (system administrators)")
+			fs.BoolVar(&cluster, "cluster", false, "the whole tree from the cluster's side, every tenant's hosts included (system administrators)")
 		},
 		Run: g.withSession(func(c *cli.Context, s *session, args []string) error {
 			if len(args) > 1 {

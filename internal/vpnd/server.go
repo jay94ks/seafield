@@ -5,6 +5,7 @@ package vpnd
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"time"
@@ -17,6 +18,12 @@ type Service interface {
 	Allowed(ctx context.Context, tenant, app, key, source string) (AllowedAnswer, error)
 	Keys(ctx context.Context, tenant, app string, after uint64) (KeysAnswer, error)
 	Occupy(ctx context.Context, tenant, app, key, address string, up bool) error
+	// Command waits until the command of this node differs from the one the
+	// caller holds (after is its Seq).
+	Command(ctx context.Context, after uint64) (CommandAnswer, error)
+	// Report is what sfvd holds: its public key, version and protocols, and
+	// the command it answers ("" if none).
+	Report(ctx context.Context, r Request) error
 }
 
 // MaxWait bounds one long wait on the sfcd side. The answer after it is the
@@ -51,6 +58,15 @@ func serveOne(ctx context.Context, c net.Conn, s Service) {
 	json.NewEncoder(c).Encode(answer(ctx, s, rq))
 }
 
+// waited says the error is the end of a long wait (the deadline of MaxWait or
+// a cancelled request), whose answer is the current state with its version. A
+// real error (the books do not read) is never turned into an answer, even when
+// the wait ended at the same moment: an empty key set would make sfvd drop
+// every peer.
+func waited(err error) bool {
+	return errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled)
+}
+
 func answer(ctx context.Context, s Service, rq Request) (r Response) {
 	if rq.Version != Version {
 		return Response{Error: fmt.Sprintf("contract version %d is not supported (this side speaks %d)", rq.Version, Version)}
@@ -61,20 +77,31 @@ func answer(ctx context.Context, s Service, rq Request) (r Response) {
 		wctx, cancel := context.WithTimeout(ctx, MaxWait)
 		defer cancel()
 		var a SeatsAnswer
-		if a, err = s.Seats(wctx, rq.After); err == nil || wctx.Err() != nil {
+		if a, err = s.Seats(wctx, rq.After); err == nil || waited(err) {
 			return Response{Seats: &a}
 		}
 	case OpKeys:
 		wctx, cancel := context.WithTimeout(ctx, MaxWait)
 		defer cancel()
 		var a KeysAnswer
-		if a, err = s.Keys(wctx, rq.Tenant, rq.App, rq.After); err == nil || wctx.Err() != nil {
+		if a, err = s.Keys(wctx, rq.Tenant, rq.App, rq.After); err == nil || waited(err) {
 			return Response{Keys: &a}
 		}
 	case OpAllow:
 		var a AllowedAnswer
 		if a, err = s.Allowed(ctx, rq.Tenant, rq.App, rq.Key, rq.Source); err == nil {
 			return Response{Allowed: &a}
+		}
+	case OpCommand:
+		wctx, cancel := context.WithTimeout(ctx, MaxWait)
+		defer cancel()
+		var a CommandAnswer
+		if a, err = s.Command(wctx, rq.After); err == nil || waited(err) {
+			return Response{Command: &a}
+		}
+	case OpReport:
+		if err = s.Report(ctx, rq); err == nil {
+			return Response{}
 		}
 	case OpOccupy:
 		if err = s.Occupy(ctx, rq.Tenant, rq.App, rq.Key, rq.Address, rq.Up); err == nil {

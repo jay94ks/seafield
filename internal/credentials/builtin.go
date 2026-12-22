@@ -5,6 +5,7 @@ package credentials
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -16,13 +17,12 @@ import (
 )
 
 // BuiltinProfile is the credential provider every cluster has. Its records
-// live in replicated Raft state, sealed with a key derived from the cluster
-// master key that only current voters hold. An installed external provider
-// cannot use this name.
+// live in replicated Raft state, sealed with a random data key per record
+// that only the voters hold, each in a box sealed to its own node key
+// (internal/nodeseal). An installed external provider cannot use this name.
 const BuiltinProfile = "builtin"
 
-// BuiltinInfo separates credential keys from certificate keys derived from
-// the same master key.
+// BuiltinInfo separates credential keys from the other keys of the cluster.
 const BuiltinInfo = "sfc/credential/v1"
 
 // MaxBuiltinSealed bounds one sealed record (nonce, material, tag).
@@ -32,10 +32,12 @@ const MaxBuiltinSealed = MaxMaterial + secrets.SealOverhead
 // not a current voter holding the master key.
 var ErrBuiltinUnavailable = errors.New("builtin credential store needs a voter")
 
-// BuiltinRecord is one builtin credential as stored in Raft. Everything but
-// Sealed is public binding data; Sealed is AES-256-GCM over the protected
-// material, so a Raft log, snapshot or non-voter replica reveals no
-// verifier. Consumed is set once by a single-use login.
+// BuiltinRecord is one builtin credential as stored in Raft. It is public
+// binding data plus Digest, the sha256 of the sealed payload. Sealed is
+// AES-256-GCM over the protected material; it is never serialized, so no Raft
+// log, snapshot or non-voter replica holds it: the voters keep it in their own
+// stores next to the box of its data key. Consumed is set once by a
+// single-use login.
 type BuiltinRecord struct {
 	Schema     uint8
 	Cluster    [32]byte
@@ -47,8 +49,12 @@ type BuiltinRecord struct {
 	Method     access.Method
 	At         int64
 	Sealer     [32]byte
-	Sealed     []byte
-	Consumed   bool `json:",omitempty"`
+	// KeyID is the sha256 of the record's data key, which no Raft record holds.
+	KeyID  [32]byte
+	Digest [32]byte
+	// Sealed is carried in memory by the writer and by a reader that loaded it.
+	Sealed   []byte `json:"-"`
+	Consumed bool   `json:",omitempty"`
 }
 
 // BuiltinID names the record of a verifier reference.
@@ -67,12 +73,16 @@ func (r BuiltinRecord) Valid(cluster [32]byte) bool {
 	ref, err := Reference(r.Reference)
 	return err == nil && r.Schema == 1 && r.Cluster == cluster && cluster != ([32]byte{}) && ref.Profile == BuiltinProfile && strings.HasPrefix(ref.Object, "system/credentials/") && ref.Revision == 1 &&
 		r.ID == BuiltinID(r.Reference) && validHex32(r.Receipt) && identifier(r.User) && identifier(r.Credential) &&
-		(r.Method == access.Password || r.Method == access.Token || r.Method == access.RecoveryCard) && r.At > 0 && r.At <= 1<<62 && r.Sealer != ([32]byte{}) &&
-		len(r.Sealed) > secrets.SealOverhead && len(r.Sealed) <= MaxBuiltinSealed
+		(r.Method == access.Password || r.Method == access.Token || r.Method == access.RecoveryCard) && r.At > 0 && r.At <= 1<<62 && r.Sealer != ([32]byte{}) && r.KeyID != ([32]byte{}) && r.Digest != ([32]byte{})
+}
+
+// ValidPayload checks that Sealed is the payload Digest names.
+func (r BuiltinRecord) ValidPayload() bool {
+	return len(r.Sealed) > secrets.SealOverhead && len(r.Sealed) <= MaxBuiltinSealed && sha256.Sum256(r.Sealed) == r.Digest
 }
 
 func builtinAAD(r BuiltinRecord) []byte {
-	r.Sealed, r.Consumed = nil, false
+	r.Sealed, r.Digest, r.Consumed = nil, [32]byte{}, false
 	raw, _ := json.Marshal(r)
 	return append([]byte("sfc-builtin-credential-1\x00"), raw...)
 }
@@ -85,8 +95,8 @@ func builtinSalt(id string) ([]byte, error) {
 }
 
 // SealBuiltin encrypts material for record r (Sealed is replaced).
-func SealBuiltin(master []byte, r BuiltinRecord, material []byte) (BuiltinRecord, error) {
-	if len(material) == 0 || len(material) > MaxMaterial {
+func SealBuiltin(key []byte, r BuiltinRecord, material []byte) (BuiltinRecord, error) {
+	if len(key) != 32 || len(material) == 0 || len(material) > MaxMaterial {
 		return BuiltinRecord{}, ErrDenied
 	}
 	salt, err := builtinSalt(r.ID)
@@ -94,25 +104,27 @@ func SealBuiltin(master []byte, r BuiltinRecord, material []byte) (BuiltinRecord
 		return BuiltinRecord{}, err
 	}
 	r.Consumed = false
-	if r.Sealed, err = secrets.SealRecord(master, salt, BuiltinInfo, material, builtinAAD(r)); err != nil {
+	r.KeyID = sha256.Sum256(key)
+	if r.Sealed, err = secrets.SealRecord(key, salt, BuiltinInfo, material, builtinAAD(r)); err != nil {
 		return BuiltinRecord{}, ErrDenied
 	}
-	if !r.Valid(r.Cluster) {
+	r.Digest = sha256.Sum256(r.Sealed)
+	if !r.Valid(r.Cluster) || !r.ValidPayload() {
 		return BuiltinRecord{}, ErrDenied
 	}
 	return r, nil
 }
 
 // OpenBuiltin returns the protected material of r. The caller clears it.
-func OpenBuiltin(master []byte, r BuiltinRecord) ([]byte, error) {
-	if !r.Valid(r.Cluster) {
+func OpenBuiltin(key []byte, r BuiltinRecord) ([]byte, error) {
+	if len(key) != 32 || sha256.Sum256(key) != r.KeyID || !r.Valid(r.Cluster) || !r.ValidPayload() {
 		return nil, ErrDenied
 	}
 	salt, err := builtinSalt(r.ID)
 	if err != nil {
 		return nil, err
 	}
-	out, err := secrets.OpenRecord(master, salt, BuiltinInfo, r.Sealed, builtinAAD(r))
+	out, err := secrets.OpenRecord(key, salt, BuiltinInfo, r.Sealed, builtinAAD(r))
 	if err != nil {
 		return nil, ErrDenied
 	}
@@ -126,9 +138,17 @@ func OpenBuiltin(master []byte, r BuiltinRecord) ([]byte, error) {
 type BuiltinLedger interface {
 	Cluster() [32]byte
 	Self() [32]byte
-	// Ready reports whether this node is a voter holding the master key.
+	// Ready reports whether this node is a current voter.
 	Ready() bool
-	Master() ([]byte, error)
+	// HandOver gives the data key of record r and its sealed payload to the
+	// voters, the key sealed to each voter's own node key, before the record
+	// is written.
+	HandOver(ctx context.Context, r BuiltinRecord, key []byte) error
+	// Payload is the sealed payload that r.Digest names: this node's own copy,
+	// or a voter's.
+	Payload(ctx context.Context, r BuiltinRecord) ([]byte, error)
+	// OpenKey is the data key of r: this node's own box, or a holder's.
+	OpenKey(ctx context.Context, r BuiltinRecord) ([]byte, error)
 	Record(ctx context.Context, id string) (BuiltinRecord, bool, error)
 	Put(ctx context.Context, r BuiltinRecord) error
 	Consume(ctx context.Context, id string) error
@@ -143,42 +163,52 @@ func NewBuiltinStore(ledger BuiltinLedger) Store {
 
 func (s builtinStore) Ready() bool { return s.ledger != nil && s.ledger.Ready() }
 
-func (s builtinStore) master() ([]byte, error) {
-	if !s.Ready() {
-		return nil, ErrBuiltinUnavailable
-	}
-	return s.ledger.Master()
-}
-
 func (s builtinStore) Put(ctx context.Context, ref secrets.Reference, receipt string, material []byte, binding Binding) error {
-	master, err := s.master()
-	if err != nil {
-		return err
+	if !s.Ready() {
+		return ErrBuiltinUnavailable
 	}
-	defer clear(master)
 	reference := binding.Reference
 	r := BuiltinRecord{Schema: 1, Cluster: s.ledger.Cluster(), ID: BuiltinID(reference), Reference: reference, Receipt: receipt, User: binding.User, Credential: binding.Credential, Method: binding.Method, At: binding.At, Sealer: s.ledger.Self()}
 	if ref.Profile != BuiltinProfile || reference != "vault/"+ref.Profile+"/"+ref.Object+"@1" {
 		return ErrDenied
 	}
-	if r, err = SealBuiltin(master, r, material); err != nil {
+	// A record that exists keeps its data key: nothing is handed over for it.
+	if _, found, err := s.ledger.Record(ctx, r.ID); err != nil || found {
+		return ErrDenied
+	}
+	key := make([]byte, 32)
+	if _, err := rand.Read(key); err != nil {
+		return ErrDenied
+	}
+	defer clear(key)
+	sealed, err := SealBuiltin(key, r, material)
+	if err != nil {
 		return err
 	}
-	return s.ledger.Put(ctx, r)
+	if err = s.ledger.HandOver(ctx, sealed, key); err != nil {
+		return err
+	}
+	return s.ledger.Put(ctx, sealed)
 }
 
 func (s builtinStore) read(ctx context.Context, ref secrets.Reference, receipt string) ([]byte, error) {
-	master, err := s.master()
-	if err != nil {
-		return nil, err
+	if !s.Ready() {
+		return nil, ErrBuiltinUnavailable
 	}
-	defer clear(master)
 	reference := "vault/" + ref.Profile + "/" + ref.Object + "@1"
 	r, found, err := s.ledger.Record(ctx, BuiltinID(reference))
 	if err != nil || !found || r.Reference != reference || receipt != "" && r.Receipt != receipt {
 		return nil, ErrDenied
 	}
-	return OpenBuiltin(master, r)
+	key, err := s.ledger.OpenKey(ctx, r)
+	if err != nil {
+		return nil, ErrDenied
+	}
+	defer clear(key)
+	if r.Sealed, err = s.ledger.Payload(ctx, r); err != nil {
+		return nil, ErrDenied
+	}
+	return OpenBuiltin(key, r)
 }
 
 func (s builtinStore) Read(ctx context.Context, ref secrets.Reference, receipt string) ([]byte, error) {

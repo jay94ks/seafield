@@ -7,7 +7,6 @@ import (
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/ed25519"
-	"crypto/hkdf"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/json"
@@ -18,8 +17,7 @@ import (
 	"golang.org/x/crypto/ssh"
 )
 
-// SealInfo separates external provider keys from every other key derived
-// from the cluster master key (devel/design/vps-nodes.md §2,
+// SealInfo names the provider credential seal (devel/design/vps-nodes.md §2,
 // devel/design/provider-accounts.md §2). One account's key serves every
 // feature it has (DNS, VPS, ACME).
 const SealInfo = "sfc/provider/v1"
@@ -33,7 +31,7 @@ var accountName = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,30}[a-z0-9])?$`)
 func ValidAccountName(name string) bool { return accountName.MatchString(name) }
 
 // SealedCredential is a provider credential encrypted with a key only
-// current voters can derive, signed by the voter that sealed it. It is what
+// a data key only the voters hold, signed by the voter that sealed it. It is what
 // Raft stores; the plain key pair never is.
 type SealedCredential struct {
 	Schema  uint8
@@ -42,8 +40,11 @@ type SealedCredential struct {
 	Request string // the write ID that produced it
 	KeyID   [32]byte
 	Sealer  [32]byte
-	Box     []byte // nonce || AES-256-GCM(credential JSON)
-	Hint    string // last four characters of the access key, for display
+	// Digest is the sha256 of Box. Box (nonce || AES-256-GCM(credential JSON))
+	// is never serialized: Raft holds the digest and the voters hold the box.
+	Digest [32]byte
+	Box    []byte `json:"-"`
+	Hint   string // last four characters of the access key, for display
 	// SSHPublic is the account SSH key in authorized_keys form, for the
 	// user to register with the vendor; "" without one.
 	SSHPublic string `json:",omitempty"`
@@ -56,7 +57,7 @@ func (s SealedCredential) signed() []byte {
 	b.WriteString(s.Account + "\x00" + s.Request + "\x00" + s.Hint + "\x00" + s.SSHPublic + "\x00")
 	b.Write(s.KeyID[:])
 	b.Write(s.Sealer[:])
-	b.Write(s.Box)
+	b.Write(s.Digest[:])
 	return b.Bytes()
 }
 
@@ -64,22 +65,29 @@ func aad(cluster [32]byte, account string) []byte {
 	return append(append([]byte("sfc/vps-credential\x00"), cluster[:]...), account...)
 }
 
-// DeriveKey is the AES key of account's credential.
-func DeriveKey(master []byte, account string) ([]byte, error) {
-	if len(master) != 32 || !ValidAccountName(account) {
+// NewKey draws the random AES key of one sealed credential. No Raft record
+// holds it: the voters keep it in boxes sealed to their own node keys.
+func NewKey() ([]byte, error) {
+	k := make([]byte, 32)
+	if _, err := rand.Read(k); err != nil {
 		return nil, ErrSeal
 	}
-	return hkdf.Key(sha256.New, master, []byte(account), SealInfo, 32)
+	return k, nil
 }
 
 // Validate checks the shape and the sealer's signature. Whether the sealer
 // may seal (a current voter) is the caller's check.
 func (s SealedCredential) Validate() error {
 	if s.Schema != 1 || s.Cluster == ([32]byte{}) || !ValidAccountName(s.Account) || s.Request == "" || len(s.Request) > 128 || len(s.Hint) > 4 || len(s.SSHPublic) > 256 || strings.ContainsAny(s.SSHPublic, "\r\n") ||
-		s.KeyID == ([32]byte{}) || s.Sealer == ([32]byte{}) || len(s.Box) < 12+16+1 || len(s.Box) > 4<<10 || !ed25519.Verify(s.Sealer[:], s.signed(), s.Sig) {
+		s.KeyID == ([32]byte{}) || s.Sealer == ([32]byte{}) || s.Digest == ([32]byte{}) || !ed25519.Verify(s.Sealer[:], s.signed(), s.Sig) {
 		return ErrSeal
 	}
 	return nil
+}
+
+// ValidPayload checks that Box is the payload Digest names.
+func (s SealedCredential) ValidPayload() bool {
+	return len(s.Box) >= 12+16+1 && len(s.Box) <= 4<<10 && sha256.Sum256(s.Box) == s.Digest
 }
 
 type plainCredential struct {
@@ -89,7 +97,7 @@ type plainCredential struct {
 	P string `json:",omitempty"`
 }
 
-// Seal encrypts c for account with key (from DeriveKey) and signs it.
+// Seal encrypts c for account with key (from NewKey) and signs it.
 func Seal(cluster [32]byte, account, request string, c Credential, key []byte, sealer ed25519.PrivateKey) (SealedCredential, error) {
 	if !c.Valid() || len(key) != 32 || len(sealer) != ed25519.PrivateKeySize {
 		return SealedCredential{}, ErrSeal
@@ -125,17 +133,18 @@ func Seal(cluster [32]byte, account, request string, c Credential, key []byte, s
 	}
 	s := SealedCredential{Schema: 1, Cluster: cluster, Account: account, Request: request, KeyID: sha256.Sum256(key), Hint: hint, SSHPublic: public,
 		Box: aead.Seal(nonce, nonce, plain, aad(cluster, account))}
+	s.Digest = sha256.Sum256(s.Box)
 	copy(s.Sealer[:], sealer.Public().(ed25519.PublicKey))
 	s.Sig = ed25519.Sign(sealer, s.signed())
-	if s.Validate() != nil {
+	if s.Validate() != nil || !s.ValidPayload() {
 		return SealedCredential{}, ErrSeal
 	}
 	return s, nil
 }
 
-// Open decrypts s with key (from DeriveKey).
+// Open decrypts s with key (from NewKey).
 func Open(s SealedCredential, key []byte) (Credential, error) {
-	if s.Validate() != nil || len(key) != 32 || sha256.Sum256(key) != s.KeyID {
+	if s.Validate() != nil || !s.ValidPayload() || len(key) != 32 || sha256.Sum256(key) != s.KeyID {
 		return Credential{}, ErrSeal
 	}
 	block, err := aes.NewCipher(key)

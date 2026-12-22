@@ -31,6 +31,9 @@ type BuiltinStore struct {
 const (
 	builtinValuePrefix = "v/"
 	builtinWritePrefix = "w/"
+	// builtinBoxPrefix names the node-sealed box of a value's data key, by
+	// the value's digest. It is written with the value and dropped with it.
+	builtinBoxPrefix = "b/"
 )
 
 // OpenBuiltinStore opens (or creates) the store at path.
@@ -51,6 +54,13 @@ func (s *BuiltinStore) Close() error { return s.db.Close() }
 // again is a no-op; a different value for the same write is refused, so
 // a voter vouches for at most one value per original write.
 func (s *BuiltinStore) Put(writeKey string, v BuiltinValue) error {
+	return s.PutWithBox(writeKey, v, nil)
+}
+
+// PutWithBox is Put plus the box of the value's data key sealed to this
+// node (nil: none). Both land in one write, so a value never lacks the box
+// it was stored with and a box never outlives its value.
+func (s *BuiltinStore) PutWithBox(writeKey string, v BuiltinValue, box []byte) error {
 	raw, err := json.Marshal(v)
 	if err != nil || len(raw) > MaxBuiltinValue+4096 {
 		return ErrBuiltin
@@ -64,7 +74,13 @@ func (s *BuiltinStore) Put(writeKey string, v BuiltinValue) error {
 		return ErrBuiltin
 	case err == nil:
 		if _, err = s.db.GetBounded(builtinValuePrefix+digest, MaxBuiltinValue+4096); err == nil {
-			return nil
+			if box == nil {
+				return nil
+			}
+			if _, err = s.db.GetBounded(builtinBoxPrefix+digest, 4096); err == nil {
+				return nil
+			}
+			return s.db.Write(map[string][]byte{builtinBoxPrefix + digest: box})
 		}
 	case !errors.Is(err, storage.ErrMissing):
 		return err
@@ -80,7 +96,11 @@ func (s *BuiltinStore) Put(writeKey string, v BuiltinValue) error {
 	if total > s.limit {
 		return ErrBuiltin
 	}
-	if err = s.db.Write(map[string][]byte{builtinValuePrefix + digest: raw, builtinWritePrefix + writeKey: []byte(digest)}); err != nil {
+	entries := map[string][]byte{builtinValuePrefix + digest: raw, builtinWritePrefix + writeKey: []byte(digest)}
+	if box != nil {
+		entries[builtinBoxPrefix+digest] = box
+	}
+	if err = s.db.Write(entries); err != nil {
 		return err
 	}
 	s.seq++
@@ -169,6 +189,11 @@ func (s *BuiltinStore) Retain(keep map[[32]byte]bool, mark uint64) (int, error) 
 	deleted := 0
 	for key := range drop {
 		if len(key) > len(builtinValuePrefix) && key[:len(builtinValuePrefix)] == builtinValuePrefix {
+			drop[builtinBoxPrefix+key[len(builtinValuePrefix):]] = nil
+		}
+	}
+	for key := range drop {
+		if len(key) > len(builtinValuePrefix) && key[:len(builtinValuePrefix)] == builtinValuePrefix {
 			deleted++
 		}
 	}
@@ -185,4 +210,10 @@ func (s *BuiltinStore) Retain(keep map[[32]byte]bool, mark uint64) (int, error) 
 func (s *BuiltinStore) Has(d [32]byte) bool {
 	_, err := s.db.GetBounded(builtinValuePrefix+hex.EncodeToString(d[:]), MaxBuiltinValue+4096)
 	return err == nil
+}
+
+// Box returns the node-sealed box of the data key of the value with digest d.
+func (s *BuiltinStore) Box(d [32]byte) ([]byte, bool) {
+	raw, err := s.db.GetBounded(builtinBoxPrefix+hex.EncodeToString(d[:]), 4096)
+	return raw, err == nil
 }

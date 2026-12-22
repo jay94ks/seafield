@@ -9,7 +9,11 @@
 // is refused with a reason that names both.
 package vpnd
 
-import "time"
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"time"
+)
 
 // Version is the contract version both sides send in the request.
 const Version = 1
@@ -20,6 +24,11 @@ const (
 	OpAllow  = "allowed"
 	OpKeys   = "keys"
 	OpOccupy = "occupy"
+	// The server key (next-version/sfvd-key-rotation.md): only sfvd holds it
+	// and Raft keeps nothing of it. sfvd asks whether a command is waiting for
+	// it, and reports what it holds (its public key, version and protocols).
+	OpCommand = "command"
+	OpReport  = "report"
 )
 
 // Reason codes of a refused Allowed answer. They are logged on the sfvd side
@@ -45,6 +54,16 @@ type Request struct {
 	Source  string `json:"source,omitempty"` // client endpoint
 	Address string `json:"address,omitempty"`
 	Up      bool   `json:"up,omitempty"`
+	// Request is the command a report answers ("" for a report sfvd makes on
+	// its own: at start and after any change it did itself). KeyID names the
+	// key and Key is its public half (base64); both are empty when sfvd holds
+	// no key. Failed says why a command was not done. SFVD is sfvd's own
+	// version and Protocols the VPN protocols it can serve.
+	Request   string   `json:"request,omitempty"`
+	KeyID     string   `json:"keyid,omitempty"`
+	Failed    string   `json:"failed,omitempty"`
+	SFVD      string   `json:"sfvd,omitempty"`
+	Protocols []string `json:"protocols,omitempty"`
 }
 
 // Response is what sfcd answers. Error carries a refusal of the whole request
@@ -54,6 +73,7 @@ type Response struct {
 	Seats   *SeatsAnswer   `json:"seats,omitempty"`
 	Allowed *AllowedAnswer `json:"allowed,omitempty"`
 	Keys    *KeysAnswer    `json:"keys,omitempty"`
+	Command *CommandAnswer `json:"command,omitempty"`
 }
 
 // Seat is a udp seat this node serves for a virtual app. Anchor is the node
@@ -89,4 +109,38 @@ type AllowedAnswer struct {
 type KeysAnswer struct {
 	Version uint64   `json:"version"`
 	Keys    []string `json:"keys"`
+}
+
+// Commands of the server key. Create makes a key when sfvd has none, Recreate
+// makes a new one (the old one stops working at once and clients need new
+// settings), Destroy removes it and sfvd serves nothing until Create.
+const (
+	CmdCreate   = "create"
+	CmdRecreate = "recreate"
+	CmdDestroy  = "destroy"
+)
+
+// Protocols sfvd can serve in this build. 0.2.0 serves WireGuard only; a
+// protocol is added here when its adapter is.
+var Protocols = []string{"wireguard"}
+
+// CommandAnswer is the command of this node, if there is one. Seq moves when a
+// command is made or ends, so a long wait on it (After) returns at a new
+// command. Request and Command are "" when none is open.
+type CommandAnswer struct {
+	Seq     uint64 `json:"seq"`
+	Request string `json:"request,omitempty"`
+	Command string `json:"command,omitempty"`
+	// Report is true while this run of sfcd has no report of sfvd (sfcd
+	// restarted, or sfvd came first): sfvd reports what it holds, with no
+	// command, and the flag goes down.
+	Report bool `json:"report,omitempty"`
+}
+
+// KeyIDOf names an operating public key: the first 8 bytes of its SHA-256, in
+// lowercase hex. sfvd and sfcd both name a key this way; the cluster book
+// stores the name next to the key.
+func KeyIDOf(public [32]byte) string {
+	h := sha256.Sum256(public[:])
+	return hex.EncodeToString(h[:8])
 }

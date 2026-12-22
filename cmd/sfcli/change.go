@@ -217,7 +217,7 @@ var resultCodes = map[state.Code]string{
 	state.NetworkLimitReached:     "rejected: the node's network limit (node-wide or the tenant's) is used up; raise it with 'sfcli tenant quota set' or 'sfcli node quota set'",
 	state.PacketQueueOverLimit:    "rejected: the network packet_queue is above the node or tenant packet queue limit on one of its servers",
 	state.VolumeSizeRequired:      "rejected: the node has a volume limit, so the volume needs a size",
-	state.VolumeLimitMissing:      "rejected: the node has no volume limit; set one with 'sfcli volume backup limits set --node NODE --volume-size ... --volumes ...'",
+	state.VolumeLimitMissing:      "rejected: the volume has a size but the node has no volume limit; a system administrator sets the node-wide limit with 'sfcli volume backup limits set --all --node NODE --volume-size ... --volumes ...' (without --all it sets the tenant's own limit and is refused again), or create the volume without --size while the node has no limit",
 	state.VolumeLimitOwnerChanged: "rejected: the node's volume limit was set under an older node key; set it again",
 	state.SecretNameReserved:      "rejected: that secret or group name is reserved (app, tenant, cluster, group, apps and app-scope IDs); pick another name, or use --app for an app secret",
 	state.RegistryVolumeNotReady:  "rejected: the registry's volume is still being created; wait until its status is Ready (sfcli volume list), then create the registry again",

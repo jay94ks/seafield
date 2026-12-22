@@ -74,7 +74,8 @@ func runLegacy(args []string, out, diagnostic io.Writer) int {
 	flags.DurationVar(&timeout, "timeout", 15*time.Second, "request deadline")
 	flags.Usage = func() {
 		commandHelp(diagnostic)
-		flags.PrintDefaults()
+		fmt.Fprint(diagnostic, globalDefaults(flags))
+		fmt.Fprintln(diagnostic, "\nTo never prompt, set SFC_NONINTERACTIVE=1. A script gives the wallet password in a mode 0600 file named by SFC_WALLET_PASSWORD_FILE.")
 	}
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -163,6 +164,12 @@ func runLegacy(args []string, out, diagnostic io.Writer) int {
 }
 func failure(out io.Writer, err error, code int) int {
 	fmt.Fprintln(out, err)
+	// A document refusal found by the local parse says the line and what to
+	// write instead (Detail is not part of the error text).
+	var input *deployment.InputError
+	if errors.As(err, &input) && input.Detail != "" {
+		fmt.Fprintf(out, "  %s\n", input.Detail)
+	}
 	// The input-conflict refusal names no cause in its text; say which check
 	// refused (symbolic, safe to print).
 	if reason, ok := deployment.InputsRefusalCode(err); ok {
@@ -176,4 +183,31 @@ func failure(out io.Writer, err error, code int) int {
 		fmt.Fprintln(out, "no reason came with this refusal; the node that refused it records the check at diagnostics debug (sfcli node inspect NODE refusals, with the diagnostics-read grant)")
 	}
 	return code
+}
+
+// hiddenGlobalOptions are accepted for the commands that still read them but
+// are not offered: the new commands refuse both, and the way to the same end
+// is SFC_NONINTERACTIVE=1 and SFC_WALLET_PASSWORD_FILE.
+var hiddenGlobalOptions = map[string]bool{"no-input": true, "wallet-password-fd": true}
+
+// globalDefaults is flag.PrintDefaults without the hidden options.
+func globalDefaults(flags *flag.FlagSet) string {
+	var b strings.Builder
+	old := flags.Output()
+	flags.SetOutput(&b)
+	flags.PrintDefaults()
+	flags.SetOutput(old)
+	var out []string
+	lines := strings.Split(strings.TrimRight(b.String(), "\n"), "\n")
+	for i := 0; i < len(lines); i++ {
+		name := strings.Fields(lines[i])
+		if len(name) > 0 && strings.HasPrefix(name[0], "-") && hiddenGlobalOptions[strings.TrimLeft(name[0], "-")] {
+			for i+1 < len(lines) && strings.HasPrefix(lines[i+1], "    \t") {
+				i++
+			}
+			continue
+		}
+		out = append(out, lines[i])
+	}
+	return strings.Join(out, "\n") + "\n"
 }

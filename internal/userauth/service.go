@@ -147,6 +147,10 @@ type Service struct {
 	// signed check of an old cluster's volume (SFCP adopt-check; the node asks
 	// itself when it is this one).
 	AdoptChecker func(context.Context, api.AdoptCheckQuery, [32]byte) (api.AdoptCheckReply, error)
+	// VPNKeyer starts, looks at or cancels a command of the server key (or shows it)
+	// of the node whose current key is the given one (SFCP vpn-key; the node
+	// keeps the request in memory).
+	VPNKeyer func(context.Context, api.VPNKeyQuery, [32]byte) (api.VPNKeyReply, error)
 	// CredentialAdopter stores one exported credential verifier as a builtin
 	// record (voters only): it opens the sealed box with the import key and
 	// seals the verifier under this cluster's master key.
@@ -765,6 +769,8 @@ func (s Service) operation(ctx context.Context, view cluster.View, c access.Cata
 	switch op.Change.Action {
 	case control.GrantPortPermitAction, control.RevokePortPermitAction:
 		explain, key = s.Policy.ExplainPortPermit, "port-permit/refused"
+	case control.GrantTransitPermitAction, control.RevokeTransitPermitAction:
+		explain, key = s.Policy.ExplainTransitPermit, "transit-permit/refused"
 	case control.ReserveVPNAddressAction, control.ReleaseVPNAddressAction:
 		explain, key = s.Policy.ExplainVPNAddress, "vpn-address/refused"
 	case control.PutVirtualAppAction, control.DeleteVirtualAppAction:

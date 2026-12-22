@@ -384,6 +384,8 @@ func InputChange(raw []byte, principal string) (Change, error) {
 		payload, err = normalizedPayload[NetworkToggleSet](d.Payload)
 	case "set-network-packet-queue":
 		payload, err = normalizedPayload[NetworkPacketQueueSet](d.Payload)
+	case "set-network-transit":
+		payload, err = normalizedPayload[NetworkTransitSet](d.Payload)
 	case "plan-network-change":
 		payload, err = normalizedPayload[NetworkChangePlan](d.Payload)
 	case "propose-route":

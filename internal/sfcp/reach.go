@@ -120,6 +120,17 @@ func (t *Transport) startReach() {
 	}()
 }
 
+// isMember says whether the peer of s is a member now. The session's own
+// copy of the peer is what the handshake saw, and a session admitted before
+// the membership named the peer would still say no.
+func (t *Transport) isMember(s *Session) bool {
+	if s.peer.Member {
+		return true
+	}
+	p, ok := t.lookup(s.peer.Key)
+	return ok && p.Member
+}
+
 // ownReach is the sorted keys of the members this node has a live direct
 // session with.
 func (t *Transport) ownReach() []Identity {
@@ -128,7 +139,7 @@ func (t *Transport) ownReach() []Identity {
 	var out []Identity
 	for key, p := range t.peers {
 		for s := range p.sessions {
-			if s.live() && s.via == "" && s.peer.Member {
+			if s.live() && s.via == "" && t.isMember(s) {
 				out = append(out, key)
 				break
 			}
@@ -167,9 +178,11 @@ func (t *Transport) sendReach() bool {
 		err := s.Report(ctx, KindReachReport, raw)
 		cancel()
 		if err != nil {
+			logsub.Changed(logsub.SFCP, "reach-send/"+hex.EncodeToString(key[:6]), "sfcp: the reach report to %x was not delivered: %v", key[:4], err)
 			ok = false
 			continue
 		}
+		logsub.ClearChanged(logsub.SFCP, "reach-send/"+hex.EncodeToString(key[:6]))
 		t.reach.sends.Add(1)
 		t.reach.mu.Lock()
 		t.reach.sent[key] = sentReach{s, digest}
@@ -188,13 +201,15 @@ func (t *Transport) sendReach() bool {
 }
 
 // AcceptReach takes one reach report from s (the application's report
-// handler calls it for KindReachReport). A node with transit off keeps
-// nothing.
+// handler calls it for KindReachReport).
 func (t *Transport) AcceptReach(s *Session, b []byte) error {
-	if t.transitPolicy() == nil {
-		return nil
-	}
-	if s == nil || !s.peer.Member || s.via != "" {
+	// The report is kept whether or not this node's policy is set yet: the
+	// sender says it once per change, so a report that arrives before the
+	// policy would be lost for good. Nothing is used until a policy exists.
+	if s == nil || !t.isMember(s) || s.via != "" {
+		if s != nil {
+			logsub.Changed(logsub.SFCP, "reach-accept/"+hex.EncodeToString(s.peer.Key[:6]), "sfcp: a reach report of %x is refused: the sender is not a member with a direct session", s.peer.Key[:4])
+		}
 		return ErrAdmission
 	}
 	var body reachBody

@@ -11,6 +11,8 @@ This product includes modified copies of third-party software under 3rd-party/:
   Copyright Google LLC. Changes: 3rd-party/go-containerregistry.patch.
 - google/nftables v0.3.0, Apache License 2.0.
   Copyright Google LLC. Changes: 3rd-party/nftables.patch.
+- golang.zx2c4.com/wireguard (wireguard-go), MIT License.
+  Copyright (C) 2017-2025 WireGuard LLC. Changes: 3rd-party/wireguard.patch.
 
 Each keeps its original LICENSE file and file headers. The licenses and
 notices of other third-party dependencies ship with each release in

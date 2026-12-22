@@ -42,6 +42,15 @@ type NetworkPacketQueueSet struct {
 	PacketQueue  *tenancy.PacketQueue `json:",omitempty"`
 }
 
+// NetworkTransitSet sets one TUN network's relay setting on every member in
+// place (set-network-transit); nil Transit turns it off. Expected is the
+// networks revision. It only chooses among relays an administrator's transit
+// permit already names for the network.
+type NetworkTransitSet struct {
+	Tenant, Name string
+	Transit      *tenancy.NetworkTransit `json:",omitempty"`
+}
+
 // joinManagedNetworkSources writes the joiner's sources and rewrites every
 // other member's tunnel source in place (same object and generation), so its
 // node changes routes under the same device. No existing bridge is written.

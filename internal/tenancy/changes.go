@@ -252,6 +252,8 @@ func (n Networks) planChange(c access.Catalog, actor, tenant, id, request string
 	// It keeps the packet queue setting too; only SetPacketQueue changes
 	// it, and that refuses a member with a change in progress.
 	target.PacketQueue = clonePacketQueue(original.PacketQueue)
+	// The relay setting is kept the same way; only SetTransit changes it.
+	target.Transit = cloneNetworkTransit(original.Transit)
 	slices.SortFunc(target.Pools, func(a, b Subnet) int { return strings.Compare(a.ID, b.ID) })
 	initial := old.Target
 	if len(old.Previous) > 0 {

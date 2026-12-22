@@ -78,7 +78,7 @@ func TestSelectFallsBackToTheOneTurnedOffCredential(t *testing.T) {
 // A turned-off account is refused with its reason once the token matched,
 // and the refusal does not burn the one-time token.
 func TestBackendRefusesATurnedOffAccountWithoutBurningTheToken(t *testing.T) {
-	ledger := &fakeLedger{ready: true, master: bytes.Repeat([]byte{7}, 32), records: map[string]BuiltinRecord{}}
+	ledger := &fakeLedger{ready: true, records: map[string]BuiltinRecord{}}
 	b, err := NewBackends(ledger, nil)
 	if err != nil {
 		t.Fatal(err)

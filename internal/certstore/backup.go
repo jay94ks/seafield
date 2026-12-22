@@ -4,6 +4,10 @@ package certstore
 
 import (
 	"bytes"
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/hkdf"
+	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
@@ -26,11 +30,26 @@ type backupBodies struct {
 	Schema  uint8
 	Cluster [32]byte
 	Bodies  []CertBody
+	// Keys carries the data key of each certificate, sealed under a key derived
+	// from the backup's master key (SealBackupKey). It is how a restore gets the
+	// keys back until the backup is sealed to the admin key instead of a master.
+	Keys []BackupKey `json:",omitempty"`
+}
+
+// BackupKey is one certificate data key, sealed for the backup.
+type BackupKey struct {
+	ID     ID
+	Sealed []byte
 }
 
 // EncodeBackupBodies writes the section for bodies, in id order. An empty
 // list is an empty section.
 func EncodeBackupBodies(cluster [32]byte, bodies []CertBody) ([]byte, error) {
+	return EncodeBackup(cluster, bodies, nil)
+}
+
+// EncodeBackup is EncodeBackupBodies with the sealed data keys.
+func EncodeBackup(cluster [32]byte, bodies []CertBody, keys []BackupKey) ([]byte, error) {
 	if len(bodies) == 0 {
 		return nil, nil
 	}
@@ -44,7 +63,9 @@ func EncodeBackupBodies(cluster [32]byte, bodies []CertBody) ([]byte, error) {
 			return nil, ErrBackupBodies
 		}
 	}
-	return json.Marshal(backupBodies{Schema: backupBodiesSchema, Cluster: cluster, Bodies: sorted})
+	sortedKeys := slices.Clone(keys)
+	slices.SortFunc(sortedKeys, func(a, b BackupKey) int { return bytes.Compare(a.ID[:], b.ID[:]) })
+	return json.Marshal(backupBodies{Schema: backupBodiesSchema, Cluster: cluster, Bodies: sorted, Keys: sortedKeys})
 }
 
 func compareIDs(a, b CertID) int {
@@ -63,24 +84,30 @@ func BackupDigest(section []byte) [32]byte { return sha256.Sum256(section) }
 // DecodeBackupBodies reads a section strictly: this cluster's, no unknown
 // field, no duplicate id, no more than a store may hold.
 func DecodeBackupBodies(cluster [32]byte, section []byte) ([]CertBody, error) {
+	bodies, _, err := DecodeBackup(cluster, section)
+	return bodies, err
+}
+
+// DecodeBackup is DecodeBackupBodies with the sealed data keys.
+func DecodeBackup(cluster [32]byte, section []byte) ([]CertBody, []BackupKey, error) {
 	if len(section) == 0 {
-		return nil, nil
+		return nil, nil, nil
 	}
 	var b backupBodies
 	d := json.NewDecoder(bytes.NewReader(section))
 	d.DisallowUnknownFields()
-	if err := d.Decode(&b); err != nil || d.More() || b.Schema != backupBodiesSchema || b.Cluster != cluster || len(b.Bodies) == 0 || len(b.Bodies) > MaxEntries {
-		return nil, ErrBackupBodies
+	if err := d.Decode(&b); err != nil || d.More() || b.Schema != backupBodiesSchema || b.Cluster != cluster || len(b.Bodies) == 0 || len(b.Bodies) > MaxEntries || len(b.Keys) > MaxEntries {
+		return nil, nil, ErrBackupBodies
 	}
 	seen := map[CertID]bool{}
 	for _, body := range b.Bodies {
 		raw, err := json.Marshal(body)
 		if err != nil || len(raw) > MaxBodyBytes || body.ID == 0 || body.Certificate.Cluster != cluster || seen[body.ID] {
-			return nil, ErrBackupBodies
+			return nil, nil, ErrBackupBodies
 		}
 		seen[body.ID] = true
 	}
-	return b.Bodies, nil
+	return b.Bodies, b.Keys, nil
 }
 
 // Backup is the bodies held for records, still sealed. A record whose body
@@ -129,4 +156,63 @@ func (s LiveStore) Restore(records []CertRecord, bodies []CertBody, trusted func
 		}
 	}
 	return kept, refused
+}
+
+// backupKeyInfo separates the backup's key sealing from the master's other uses.
+const backupKeyInfo = "sfc-certificate-backup-key-1"
+
+// SealBackupKey seals the data key of certificate id under a key derived from
+// the master key, for the backup. The id is the AAD.
+func SealBackupKey(master []byte, id ID, key []byte) ([]byte, error) {
+	if len(master) != 32 || len(key) != 32 {
+		return nil, ErrCertificate
+	}
+	wrap, err := hkdf.Key(sha256.New, master, id[:], backupKeyInfo, 32)
+	if err != nil {
+		return nil, err
+	}
+	defer clear(wrap)
+	block, err := aes.NewCipher(wrap)
+	if err != nil {
+		return nil, err
+	}
+	gcm, err := cipher.NewGCM(block)
+	if err != nil {
+		return nil, err
+	}
+	// The nonce is derived from the wrapping key, the id and the data key, so two
+	// backups of the same state carry the same bytes (the section is compared by
+	// digest) while a nonce is never used for two different keys.
+	mac := hmac.New(sha256.New, wrap)
+	mac.Write([]byte("nonce"))
+	mac.Write(id[:])
+	mac.Write(key)
+	nonce := mac.Sum(nil)[:gcm.NonceSize()]
+	return gcm.Seal(nonce, nonce, key, id[:]), nil
+}
+
+// OpenBackupKey opens a key sealed by SealBackupKey. The caller clears it.
+func OpenBackupKey(master []byte, id ID, sealed []byte) ([]byte, error) {
+	if len(master) != 32 {
+		return nil, ErrCertificate
+	}
+	wrap, err := hkdf.Key(sha256.New, master, id[:], backupKeyInfo, 32)
+	if err != nil {
+		return nil, err
+	}
+	defer clear(wrap)
+	block, err := aes.NewCipher(wrap)
+	if err != nil {
+		return nil, err
+	}
+	gcm, err := cipher.NewGCM(block)
+	if err != nil || len(sealed) < gcm.NonceSize()+gcm.Overhead() {
+		return nil, ErrCertificate
+	}
+	key, err := gcm.Open(nil, sealed[:gcm.NonceSize()], sealed[gcm.NonceSize():], id[:])
+	if err != nil || len(key) != 32 {
+		clear(key)
+		return nil, ErrCertificate
+	}
+	return key, nil
 }

@@ -53,7 +53,7 @@ func newAdoptFixture(t *testing.T, names ...string) *adoptFixture {
 // of one refusal is not shadowed by the digest check.
 func (f *adoptFixture) prepare(a exportbundle.Adoption, priv *exportseal.PrivateKey, recipient [32]byte) (CertRecord, CertBody, error) {
 	a.Digest = exportbundle.AdoptionDigest(a)
-	return PrepareAdoption(a, priv, recipient, 0x1122334455667788, [32]byte{1}, "admin", "adopt-1", f.now, f.masterKey, testSigner)
+	return PrepareAdoption(a, priv, recipient, 0x1122334455667788, [32]byte{1}, "admin", "adopt-1", f.now, func(Material) ([]byte, error) { return bytes.Clone(f.masterKey), nil }, testSigner)
 }
 
 func reason(err error) string {
@@ -231,12 +231,12 @@ func TestPrepareAdoptionRecomputesTheDigest(t *testing.T) {
 	for _, d := range []string{"12", strings.Repeat("0", 64), ""} {
 		a := f.a
 		a.Digest = d
-		_, _, err := PrepareAdoption(a, f.priv, f.pub, 1, [32]byte{1}, "admin", "r", f.now, f.masterKey, testSigner)
+		_, _, err := PrepareAdoption(a, f.priv, f.pub, 1, [32]byte{1}, "admin", "r", f.now, func(Material) ([]byte, error) { return bytes.Clone(f.masterKey), nil }, testSigner)
 		if reason(err) != AdoptDigest {
 			t.Fatalf("%q: %v", d, err)
 		}
 	}
-	if _, _, err := PrepareAdoption(f.a, f.priv, f.pub, 1, [32]byte{1}, "admin", "r", f.now, f.masterKey, testSigner); err != nil {
+	if _, _, err := PrepareAdoption(f.a, f.priv, f.pub, 1, [32]byte{1}, "admin", "r", f.now, func(Material) ([]byte, error) { return bytes.Clone(f.masterKey), nil }, testSigner); err != nil {
 		t.Fatal(err)
 	}
 }

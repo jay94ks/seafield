@@ -279,6 +279,12 @@ func (p Policy) reduceResources(s state.State, cmd state.Command) (map[string][]
 			return nil, state.Invalid
 		}
 		r.Networks, err = r.Networks.SetPacketQueue(c, r.Quotas, change.Principal, change.Expected, v.Tenant, v.Name, v.PacketQueue)
+	case "set-network-transit":
+		var v NetworkTransitSet
+		if canonical(change.Payload, &v) != nil {
+			return nil, state.Invalid
+		}
+		r.Networks, err = r.Networks.SetTransit(c, change.Principal, change.Expected, v.Tenant, v.Name, v.Transit)
 	case "join-tun-network":
 		var join NetworkJoin
 		if canonical(change.Payload, &join) != nil {
@@ -466,6 +472,12 @@ func (p Policy) authorizeResource(s state.State, c access.Catalog, op UserOperat
 			return access.ErrInvalid
 		}
 		tenant, action = v.Tenant, access.ManageNetwork
+	case "set-network-transit":
+		var v NetworkTransitSet
+		if canonical(op.Change.Payload, &v) != nil {
+			return access.ErrInvalid
+		}
+		tenant, action = v.Tenant, access.ManageNetwork
 	case "set-node-quota":
 		return c.AuthorizeSession(op.Session, p.Cluster, p.Issuer(op.Session.Issuer), op.At, "", access.ManageCluster, "")
 	case "reserve-task":
@@ -516,7 +528,7 @@ var resourcesBook = Book{
 	Key: ResourcesKey,
 	Actions: []string{
 		"set-node-quota", "reserve-task", "drain-reservation", "release-reservation",
-		"create-tun-network", AdoptNetworkAction, "join-tun-network", "leave-tun-network", "set-network-toggle", "set-network-packet-queue",
+		"create-tun-network", AdoptNetworkAction, "join-tun-network", "leave-tun-network", "set-network-toggle", "set-network-packet-queue", "set-network-transit",
 		"configure-network-dns", "plan-network-change", "cancel-network-change", "fence-network-change",
 		"commit-network-change", "reconfigure-tun-network", "propose-route", "approve-route",
 		"withdraw-route", "create-virtual-bridge", "approve-virtual-bridge", "close-virtual-bridge",

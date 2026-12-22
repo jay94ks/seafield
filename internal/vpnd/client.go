@@ -85,3 +85,22 @@ func (c Client) Occupy(ctx context.Context, tenant, app, key, address string, up
 	_, err := c.call(ctx, Request{Op: OpOccupy, Tenant: tenant, App: app, Key: key, Address: address, Up: up})
 	return err
 }
+
+// Command waits for a command of this node (or its end).
+func (c Client) Command(ctx context.Context, after uint64) (CommandAnswer, error) {
+	rs, err := c.call(ctx, Request{Op: OpCommand, After: after})
+	if err == nil && rs.Command == nil {
+		err = errors.New("sfcd answered without a command")
+	}
+	if err != nil {
+		return CommandAnswer{}, err
+	}
+	return *rs.Command, nil
+}
+
+// Report tells sfcd what sfvd holds. r.Op and r.Version are set here.
+func (c Client) Report(ctx context.Context, r Request) error {
+	r.Op = OpReport
+	_, err := c.call(ctx, r)
+	return err
+}

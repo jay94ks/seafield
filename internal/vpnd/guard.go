@@ -53,7 +53,9 @@ func (g *Guard) Open() bool {
 	return false
 }
 
-// AllowCache keeps Allowed answers on the sfvd side. An answer is bound to
+// AllowCache keeps Allowed answers on the sfvd side. The Keys version is the
+// version of one app's key set, so a cache serves one app (sfvd keeps one per
+// seat); sharing one between apps would drop answers on another app's version. An answer is bound to
 // the Keys version it was computed under: when the version moves, every
 // kept answer is dropped, and an answer of an older version is not kept.
 type AllowCache struct {

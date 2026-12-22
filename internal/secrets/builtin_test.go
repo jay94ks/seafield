@@ -66,7 +66,7 @@ func TestBuiltinProfileIsReservedAndNeedsSignedHolders(t *testing.T) {
 		t.Fatal("builtin value not published", o.Reference, o.Status)
 	}
 	h, ok := f.t.BuiltinHolding(ValueWrite, "token", 1)
-	if !ok || h.Digest != ([32]byte{7}) || len(h.Holders) != 2 || h.Holders[0] != public(first) {
+	if !ok || h.Digest != ([32]byte{7}) {
 		t.Fatal("published holding", h)
 	}
 	if _, ok = f.t.BuiltinHolding(ValueWrite, "token", 2); ok {

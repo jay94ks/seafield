@@ -161,7 +161,7 @@ func TestBuiltinSecretWriteOnSingleVoter(t *testing.T) {
 	if w, _ = current().Trees["tenant"].Write("first"); w.Status() != "Published" || object.Reference.Revision != 1 {
 		t.Fatal("builtin write not published", w.Status(), object.Reference)
 	}
-	if h, ok := current().Trees["tenant"].BuiltinHolding(secrets.ValueWrite, "runtime", 1); !ok || h.Digest != first.Digest || len(h.Holders) != 1 || h.Holders[0] != runtime.Identity.Public {
+	if h, ok := current().Trees["tenant"].BuiltinHolding(secrets.ValueWrite, "runtime", 1); !ok || h.Digest != first.Digest {
 		t.Fatal("published holding", h)
 	}
 	// A second revision supersedes the first, so the first holding is pruned.

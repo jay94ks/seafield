@@ -14,6 +14,7 @@ import (
 	"github.com/jay94ks/seafield/internal/exportbundle"
 	"github.com/jay94ks/seafield/internal/exportseal"
 	"github.com/jay94ks/seafield/internal/identity"
+	"github.com/jay94ks/seafield/internal/nodeseal"
 	"github.com/jay94ks/seafield/internal/userauth/api"
 )
 
@@ -99,16 +100,36 @@ func TestAdoptCredential(t *testing.T) {
 	if rec.User != "alice" || rec.Credential != "pw" || rec.Method != access.Password || rec.Reference != ref {
 		t.Fatalf("record binding: %+v", rec)
 	}
-	master, err := m.Nodes[1].certificateMaster()
-	if err != nil {
-		t.Fatal(err)
+	// Both voters open it: one from its own box, the other with the data key it
+	// holds too (the hand-over reached it before the record was written).
+	for i, node := range m.Nodes[:2] {
+		if i == 1 {
+			// A voter that lost its box pulls the key from the other voter,
+			// which answers because its own committed state lists the asker.
+			if err := (nodeseal.BoltStore{DB: node.reports}).Delete(credentialKeyItem(rec.ID)); err != nil {
+				t.Fatal(err)
+			}
+			// The same for the sealed payload: Raft holds only its digest.
+			if err := (nodeseal.BoltStore{DB: node.reports}).Delete(payloadItem(credentialKeyItem(rec.ID), rec.Digest)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		sealed, err := node.dataPayload(ctx, credentialKeyItem(rec.ID), rec.Digest)
+		if err != nil {
+			t.Fatalf("voter %d has no sealed payload for the record: %v", i, err)
+		}
+		rec.Sealed = sealed
+		key, err := node.openDataKey(ctx, credentialKeyItem(rec.ID), rec.KeyID)
+		if err != nil {
+			t.Fatalf("voter %d has no data key for the record: %v", i, err)
+		}
+		got, err := credentials.OpenBuiltin(key, rec)
+		if err != nil || string(got) != "verifier-material" {
+			t.Fatal("the record does not open to the exported verifier with its data key", err)
+		}
+		clear(key)
+		clear(got)
 	}
-	got, err := credentials.OpenBuiltin(master, rec)
-	if err != nil || string(got) != "verifier-material" {
-		t.Fatal("the record does not open to the exported verifier under this master", err)
-	}
-	clear(master)
-	clear(got)
 
 	// A retried import: same answer, nothing written.
 	again, err := send(good)

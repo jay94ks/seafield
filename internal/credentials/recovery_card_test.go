@@ -16,7 +16,7 @@ import (
 )
 
 func TestRecoveryCardSealedInBuiltinAndOpenedOnlyForItsBinding(t *testing.T) {
-	ledger := &fakeLedger{ready: true, master: bytes.Repeat([]byte{7}, 32), records: map[string]BuiltinRecord{}}
+	ledger := &fakeLedger{ready: true, records: map[string]BuiltinRecord{}}
 	b, err := NewBackends(ledger, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -75,7 +75,7 @@ func TestRecoveryCardSealedInBuiltinAndOpenedOnlyForItsBinding(t *testing.T) {
 }
 
 func TestRecoveryCardSpendsTheAccountBudget(t *testing.T) {
-	ledger := &fakeLedger{ready: true, master: bytes.Repeat([]byte{7}, 32), records: map[string]BuiltinRecord{}}
+	ledger := &fakeLedger{ready: true, records: map[string]BuiltinRecord{}}
 	b, _ := NewBackends(ledger, nil)
 	credential := access.Credential{ID: "card-1", Method: access.RecoveryCard, VerifierRef: "vault/builtin/system/credentials/recovery/alice/card-1@1", Enabled: true}
 	u := access.User{ID: "alice", Username: "alice", Enabled: true, Credentials: []access.Credential{credential}}

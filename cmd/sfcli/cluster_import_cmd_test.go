@@ -5,7 +5,9 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"flag"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -145,5 +147,127 @@ func TestBundleFromThe012LineReadsAndPlansOnMain(t *testing.T) {
 	plan, err := exportbundle.Plan(context.Background(), fakeAdopted{}, b)
 	if err != nil || len(plan) != len(exportbundle.Kinds) {
 		t.Fatalf("plan: %d steps err=%v", len(plan), err)
+	}
+}
+
+func volumesOn(nodes ...string) []exportbundle.Item {
+	var items []exportbundle.Item
+	for i, n := range nodes {
+		items = append(items, exportbundle.Item{Kind: "volumes", OldID: fmt.Sprintf("v%d", i+1), OldRevision: 1,
+			Data: []byte(`{"Tenant":"shop","App":"web","ID":"data` + fmt.Sprint(i) + `","Node":"` + n + `","Native":"native-` + fmt.Sprint(i) + `","Owner":"owner-1"}`)})
+	}
+	return items
+}
+
+// The dry run asks the stop question of every node that holds a volume to be
+// adopted, and lists the nodes where the old cluster still runs or where the
+// old state root is missing: a missing path is a refusal, never "stopped".
+func TestDryRunAsksTheStopQuestionPerVolumeNode(t *testing.T) {
+	b := importBundle(t, volumesOn("jay1", "jay2", "jay1")...)
+	f := newFake()
+	var out bytes.Buffer
+	err := dryRunImport(context.Background(), &out, importTarget{send: f}, b)
+	got := out.String()
+	if err != nil || !strings.Contains(got, "old cluster stopped on jay1 (/var/lib/sfc)") || !strings.Contains(got, "old cluster stopped on jay2 (/var/lib/sfc)") {
+		t.Fatalf("out=%q err=%v", got, err)
+	}
+	stops := 0
+	for _, q := range f.checks {
+		if q.Stop() {
+			stops++
+		}
+	}
+	if stops != 2 {
+		t.Fatalf("asked %d stop questions for 2 nodes: %+v", stops, f.checks)
+	}
+	if len(f.calls) != 0 {
+		t.Fatalf("a dry run sent %v", f.calls)
+	}
+
+	// jay1's old state was moved aside and the path does not exist there.
+	g := newFake()
+	g.missingRoot = map[string]bool{"/mnt/old/sfc": true}
+	out.Reset()
+	old := oldCluster{Roots: map[string]string{"jay1": "/mnt/old/sfc"}}
+	err = dryRunImport(context.Background(), &out, importTarget{send: g, old: old}, b)
+	got = out.String()
+	if err == nil || !strings.Contains(got, "NOT STOPPED on jay1 (/mnt/old/sfc): absent") || !strings.Contains(got, "old cluster stopped on jay2") || !strings.Contains(err.Error(), "1 node(s)") || !strings.Contains(err.Error(), "--old-root") {
+		t.Fatalf("out=%q err=%v", got, err)
+	}
+
+	// The old sfcd still runs everywhere; a node that cannot be asked is not stopped either.
+	h := newFake()
+	h.oldRunning = true
+	out.Reset()
+	if err = dryRunImport(context.Background(), &out, importTarget{send: h}, b); err == nil || strings.Count(out.String(), "NOT STOPPED") != 2 || !strings.Contains(out.String(), "running") {
+		t.Fatalf("out=%q err=%v", out.String(), err)
+	}
+	k := newFake()
+	k.checkErr = errors.New("unavailable")
+	out.Reset()
+	if err = dryRunImport(context.Background(), &out, importTarget{send: k}, b); err == nil || !strings.Contains(out.String(), "could not be asked") {
+		t.Fatalf("out=%q err=%v", out.String(), err)
+	}
+}
+
+// A volume that is adopted already needs no proof: nothing is asked for it.
+func TestDryRunAsksNothingForAnAdoptedVolume(t *testing.T) {
+	b := importBundle(t, volumesOn("jay1")...)
+	m, _ := b.Manifest()
+	f := newFake()
+	f.have["volumes"] = map[string]exportbundle.Adopted{"v1": {Digest: m.Entries[0].Digest, NewID: "new-v1"}}
+	var out bytes.Buffer
+	if err := dryRunImport(context.Background(), &out, importTarget{send: f}, b); err != nil || len(f.checks) != 0 || strings.Contains(out.String(), "stopped") {
+		t.Fatalf("out=%q err=%v checks=%v", out.String(), err, f.checks)
+	}
+}
+
+func TestOldStateOptionsAreCheckedBeforeAnythingIsAsked(t *testing.T) {
+	for _, args := range [][]string{{"--old-root-node", "jay1"}, {"--old-root-node", "jay1=relative/dir"}, {"--old-root-node", "=/x"}} {
+		cmd := clusterImportCommand(&globals{})
+		fs := flag.NewFlagSet("import", flag.ContinueOnError)
+		fs.SetOutput(&bytes.Buffer{})
+		cmd.Flags(fs)
+		if err := fs.Parse(args); err == nil {
+			t.Fatalf("%v parsed", args)
+		}
+	}
+	if _, err := runImport(t, "--check", "--old-root", "/x", crossLineBundle); err == nil {
+		t.Fatal("--check took an old-state option")
+	}
+	if _, err := runImport(t, "--dry-run", "--old-root", "var/lib/sfc", crossLineBundle); err == nil {
+		t.Fatal("a relative --old-root was accepted")
+	}
+	cmd := clusterImportCommand(&globals{})
+	fs := flag.NewFlagSet("import", flag.ContinueOnError)
+	cmd.Flags(fs)
+	if err := fs.Parse([]string{"--old-root-node", "jay1=/mnt/old", "--old-root-node", "jay2=/mnt/o2", "--old-socket", "/run/old.sock"}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The frozen 0.1.2 bundle carries a placeholder volume; with the shape the
+// exporter writes (it names the node) its dry run asks the stop question for
+// that node too.
+func TestBundleFromThe012LineAsksTheStopQuestionOnDryRun(t *testing.T) {
+	b, _, err := exportbundle.Read(crossLineBundle)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range b.Items {
+		if b.Items[i].Kind == "volumes" {
+			b.Items[i].Data = volumesOn("jay1")[0].Data
+		}
+	}
+	f := newFake()
+	var out bytes.Buffer
+	err = dryRunImport(context.Background(), &out, importTarget{send: f}, b)
+	if err != nil || !strings.Contains(out.String(), "old cluster stopped on jay1 (/var/lib/sfc)") {
+		t.Fatalf("out=%q err=%v", out.String(), err)
+	}
+	f.oldRunning = true
+	out.Reset()
+	if err = dryRunImport(context.Background(), &out, importTarget{send: f}, b); err == nil || !strings.Contains(out.String(), "NOT STOPPED on jay1") {
+		t.Fatalf("out=%q err=%v", out.String(), err)
 	}
 }

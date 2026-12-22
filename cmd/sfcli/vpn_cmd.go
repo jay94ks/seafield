@@ -25,7 +25,7 @@ func vpnCommand(g *globals) *cli.Command {
 	return &cli.Command{
 		Name:  "vpn",
 		Short: "VPN access keys, virtual apps and client addresses",
-		Sub:   []*cli.Command{vpnKeyCommand(g), vpnAppCommand(g), vpnAddressCommand(g)},
+		Sub:   []*cli.Command{vpnKeyCommand(g), vpnAppCommand(g), vpnAddressCommand(g), vpnConfigCommand(g), vpnServerKeyCommand(g)},
 	}
 }
 

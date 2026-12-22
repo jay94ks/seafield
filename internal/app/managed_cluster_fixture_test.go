@@ -108,6 +108,21 @@ func newManagedMembers(t *testing.T, ctx context.Context, root string, admin *id
 	for i := range m.Nodes {
 		m.Peers[i].Voter = i < voters
 	}
+	// A secret is handed to the voters only once each has published its seal
+	// key, as a real cluster does a moment after a join; work that starts
+	// before that is refused, rightly, so the fixture waits for it.
+	m.wait("every voter published its seal key", func() bool {
+		view, err := m.Nodes[0].Engine().Read(ctx, false)
+		if err != nil {
+			return false
+		}
+		for i := 0; i < voters && i < len(m.Nodes); i++ {
+			if _, ok := m.Policy.NodeSealKey(view.State, m.Nodes[i].Identity.Public); !ok {
+				return false
+			}
+		}
+		return true
+	})
 	return m
 }
 

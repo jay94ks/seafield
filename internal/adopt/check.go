@@ -48,8 +48,12 @@ type Check struct {
 	Observed     [32]byte
 	Verdict      string
 	Reason       string `json:",omitempty"`
-	At           int64
-	Signature    []byte `json:",omitempty"`
+	// Sockets are the local sockets a stop proof asked about (sorted, no
+	// duplicates), signed with the verdict so the proof says what it probed.
+	// Other kinds have none.
+	Sockets   []string `json:",omitempty"`
+	At        int64
+	Signature []byte `json:",omitempty"`
 }
 
 // Digest is what is signed: every field but the signature, length-prefixed.
@@ -75,6 +79,12 @@ func (c Check) Digest() [32]byte {
 	str(c.Verdict)
 	str(c.Reason)
 	h.Write(at[:])
+	if len(c.Sockets) > 0 { // only a stop proof has them: other digests keep their form
+		str("sockets")
+		for _, s := range c.Sockets {
+			str(s)
+		}
+	}
 	var out [32]byte
 	copy(out[:], h.Sum(nil))
 	return out

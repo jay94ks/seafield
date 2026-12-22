@@ -24,6 +24,8 @@ func legacyCommandKey(action string) string {
 		return ACMEResponderKey
 	case GrantPortPermitAction, RevokePortPermitAction:
 		return PortPermitsKey
+	case GrantTransitPermitAction, RevokeTransitPermitAction:
+		return TransitPermitsKey
 	case "set-node-gateways", "set-ingress-balance", "drain-ingress", "undrain-ingress", "ingress-block", "ingress-unblock", "ingress-block-extend", "put-cluster-app-route", "remove-cluster-app-route":
 		return IngressManagementKey
 	case ImageBuildCachePruneAction:
@@ -56,7 +58,7 @@ func legacyCommandKey(action string) string {
 		return StorageKey
 	case "rotate-node-identity", "set-node-endpoint", "drain-node", "cordon-node", AdoptNodeAction, "uncordon-node", "invite-node", "cancel-node-invite", "abort-node-join", "promote-node", "demote-node", "isolate-node", "restore-node", "remove-node", "force-remove-node", "resume-node-operation", "rotate-node-operations":
 		return MembersKey
-	case "set-node-quota", "reserve-task", "drain-reservation", "release-reservation", "create-tun-network", AdoptNetworkAction, "join-tun-network", "leave-tun-network", "set-network-toggle", "set-network-packet-queue", "configure-network-dns", "plan-network-change", "cancel-network-change", "fence-network-change", "commit-network-change", "reconfigure-tun-network", "propose-route", "approve-route", "withdraw-route", "create-virtual-bridge", "approve-virtual-bridge", "close-virtual-bridge", "drain-network":
+	case "set-node-quota", "reserve-task", "drain-reservation", "release-reservation", "create-tun-network", AdoptNetworkAction, "join-tun-network", "leave-tun-network", "set-network-toggle", "set-network-packet-queue", "set-network-transit", "configure-network-dns", "plan-network-change", "cancel-network-change", "fence-network-change", "commit-network-change", "reconfigure-tun-network", "propose-route", "approve-route", "withdraw-route", "create-virtual-bridge", "approve-virtual-bridge", "close-virtual-bridge", "drain-network":
 		return ResourcesKey
 	default:
 		return CatalogKey

@@ -301,6 +301,49 @@ func (c *Cluster) Heal(i int) {
 	c.setLink(i, true)
 }
 
+// Block drops everything between child nodes i and j (both directions) while
+// every other pair, and each node's path to node-0, stays up: a network that
+// is split between two members only. Unblock lifts it. The rules live in a
+// bridge-family nftables table of the test's own namespace, which goes with
+// the bridge.
+func (c *Cluster) Block(i, j int) {
+	c.t.Helper()
+	c.blockRules(true, i, j)
+}
+
+// Unblock lifts a Block of children i and j.
+func (c *Cluster) Unblock(i, j int) {
+	c.t.Helper()
+	c.blockRules(false, i, j)
+}
+
+func (c *Cluster) blockRules(on bool, i, j int) {
+	c.t.Helper()
+	if c.net == nil || i == 0 || j == 0 || i == j {
+		c.t.Fatal("Block and Unblock are for two children of NewIsolated")
+	}
+	if _, err := exec.LookPath("nft"); err != nil {
+		c.t.Skip("nft is not installed")
+	}
+	table, a, b := c.net.bridge, c.net.address(i), c.net.address(j)
+	run := func(args ...string) string {
+		out, err := exec.Command("nft", args...).CombinedOutput()
+		if err != nil {
+			c.t.Fatalf("nft %v: %v: %s", args, err, out)
+		}
+		return string(out)
+	}
+	if on {
+		run("add", "table", "bridge", table)
+		run("add", "chain", "bridge", table, "fw", "{ type filter hook forward priority 0; policy accept; }")
+		for _, pair := range [][2]netip.Addr{{a, b}, {b, a}} {
+			run("add", "rule", "bridge", table, "fw", "ip", "saddr", pair[0].String(), "ip", "daddr", pair[1].String(), "drop")
+		}
+		return
+	}
+	run("delete", "table", "bridge", table)
+}
+
 func (c *Cluster) setLink(i int, up bool) {
 	c.t.Helper()
 	if c.net == nil || i == 0 {

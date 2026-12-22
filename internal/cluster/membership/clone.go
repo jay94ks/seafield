@@ -97,10 +97,6 @@ func ownEntry(e Entry) Entry {
 		e.Ack = &ack
 	}
 	e.Abort = bytes.Clone(e.Abort)
-	if e.Seal != nil {
-		seal := *e.Seal
-		e.Seal = &seal
-	}
 	if e.Restore != nil {
 		restore := *e.Restore
 		restore.Signature = bytes.Clone(restore.Signature)

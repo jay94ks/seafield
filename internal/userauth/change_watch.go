@@ -235,7 +235,7 @@ func changeWatchAllowed(c access.Catalog, session access.Session, cluster [32]by
 			}
 		}
 		return false
-	case "node", "certificate", "domain", "acme-responder", "port-permit", "vps", "provider-account", "raft-compact":
+	case "node", "certificate", "domain", "acme-responder", "port-permit", "transit-permit", "vps", "provider-account", "raft-compact":
 		return c.AuthorizeSession(session, cluster, issuer, now, "", access.ManageCluster, "") == nil
 	case "host-grant":
 		// A route host decision: system administrators, and the tenant's

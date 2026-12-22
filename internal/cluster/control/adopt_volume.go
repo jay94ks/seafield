@@ -5,6 +5,7 @@ package control
 import (
 	"encoding/hex"
 	"errors"
+	"path/filepath"
 	"slices"
 	"strings"
 
@@ -26,9 +27,15 @@ import (
 const AdoptVolumeAction = "adopt-volume"
 
 // VolumeAdopt is adopt-volume's payload: the item and the owner node's check.
+// Stopped is the same node's proof that the old cluster is stopped on it,
+// always required (two clusters must never write one disk). The state root
+// it was asked about is the proof's own Subject: the importer says where the
+// old cluster keeps it on that node, since an exported item cannot (the
+// published exporters do not know it).
 type VolumeAdopt struct {
 	Adoption exportbundle.Adoption
 	Check    adopt.Check
+	Stopped  *adopt.Check `json:",omitempty"`
 }
 
 // VolumeAdoptionData is the Data of a "volumes" item: which scope the volume
@@ -61,6 +68,7 @@ type VolumeAdopted struct {
 	Native       string
 	Owner        string
 	Check        adopt.Check
+	Stopped      *adopt.Check `json:",omitempty"`
 }
 
 // AdoptedNative is the engine volume a native key stands for: the exact
@@ -112,6 +120,48 @@ func volumeCheckReason(cluster, node [32]byte, a exportbundle.Adoption, d Volume
 	return ""
 }
 
+// maxStopSockets bounds the sockets a stop proof names (the same bound the
+// adopt-check question has).
+const maxStopSockets = 8
+
+// stoppedReason says why the node's proof that the old cluster is stopped does
+// not stand for the item, or "" when it does. A node that is not the owner,
+// another export, another cluster, another root, a stale proof and a verdict
+// other than ok all refuse, in fixed words.
+func stoppedReason(cluster, node [32]byte, a exportbundle.Adoption, ck *adopt.Check, at int64) string {
+	if ck == nil {
+		return "the adoption needs the node's proof that the old cluster is stopped"
+	}
+	raw, err := hex.DecodeString(a.Digest)
+	switch {
+	case !filepath.IsAbs(ck.Subject) || filepath.Clean(ck.Subject) != ck.Subject || len(ck.Subject) > 1024:
+		return "the old state root is not usable"
+	case adopt.Verify(*ck) != nil:
+		return "the stop proof does not verify"
+	case ck.Kind != adopt.KindOldClusterStop:
+		return "the stop proof is not an old-cluster-stopped check"
+	case ck.Cluster != cluster:
+		return "the stop proof is for another cluster"
+	case err != nil || len(raw) != len(ck.ExportDigest) || !slices.Equal(raw, ck.ExportDigest[:]):
+		return "the stop proof is for another export item"
+	case ck.Node != node:
+		return "the stop proof is signed by another node than the owner"
+	case len(ck.Sockets) > maxStopSockets:
+		return "the stop proof names too many sockets"
+	case ck.Expect != adopt.StoppedValue(ck.Subject, ck.Sockets...):
+		return "the stop proof is for another state root or other sockets"
+	case ck.At > at+600 || ck.At < at-600:
+		return "the stop proof is not from the time of the adoption"
+	case ck.Verdict != adopt.VerdictOK:
+		word, _, _ := strings.Cut(ck.Reason, ":")
+		if !slices.Contains([]string{adopt.ReasonAbsent, adopt.ReasonRunning, adopt.ReasonUnreadable, adopt.ReasonUnsupported}, word) {
+			word = "refused"
+		}
+		return "the old cluster is not confirmed stopped: " + word
+	}
+	return ""
+}
+
 // reduceVolumeAdopt is the adopt-volume reduction: the checks, then a creation
 // job like begin-volume-create makes, with the adoption on it.
 func (p Policy) reduceVolumeAdopt(s state.State, c access.Catalog, v Volumes, op UserOperation) (map[string][]byte, state.Code) {
@@ -158,6 +208,9 @@ func (p Policy) reduceVolumeAdopt(s state.State, c access.Catalog, v Volumes, op
 	if reason := volumeCheckReason(p.Cluster, owner, a, d, w.Check, op.At); reason != "" {
 		return refuse(AdoptCheckRefused, "adopt volumes: "+a.OldID+": "+reason)
 	}
+	if reason := stoppedReason(p.Cluster, owner, a, w.Stopped, op.At); reason != "" {
+		return refuse(AdoptCheckRefused, "adopt volumes: "+a.OldID+": "+reason)
+	}
 	if len(v.creations) >= 256 {
 		return refuse(AdoptCheckRefused, "adopt volumes: too many volume creations are pending")
 	}
@@ -180,7 +233,7 @@ func (p Policy) reduceVolumeAdopt(s state.State, c access.Catalog, v Volumes, op
 		return nil, state.Invalid
 	}
 	v.creations[creationKey(q.Scope)] = VolumeCreation{Spec: spec, Origin: op, Revision: 1, Capacity: capacity, Phase: "Reserved",
-		Adopted: &VolumeAdopted{ExportDigest: a.Digest, OldID: a.OldID, OldRevision: a.OldRevision, Native: d.Native, Owner: d.Owner, Check: w.Check}}
+		Adopted: &VolumeAdopted{ExportDigest: a.Digest, OldID: a.OldID, OldRevision: a.OldRevision, Native: d.Native, Owner: d.Owner, Check: w.Check, Stopped: w.Stopped}}
 	return p.volumeCheckpoint(s, v)
 }
 

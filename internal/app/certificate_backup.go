@@ -24,7 +24,8 @@ func (r *Runtime) backupCertificates(s state.State) ([]byte, int, error) {
 	if err != nil {
 		return nil, 0, err
 	}
-	section, err := certstore.EncodeBackupBodies(r.controlPolicy.Cluster, bodies)
+	keys := r.backupCertificateKeys(bodies)
+	section, err := certstore.EncodeBackup(r.controlPolicy.Cluster, bodies, keys)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -32,6 +33,41 @@ func (r *Runtime) backupCertificates(s state.State) ([]byte, int, error) {
 		logsub.Warnf(logsub.Engine, "cluster backup: this voter holds no body for %d of %d certificate records; they are not in the backup", missing, len(book.Records))
 	}
 	return section, missing, nil
+}
+
+// backupCertificateKeys seals the data key of each body this voter holds a box
+// for under the master key the backup carries anyway, so a restore gets the keys
+// back. It is the interim until the backup is sealed to the admin key instead of
+// a master (devel next-version/per-node-sealing.md, step 5). A key this voter
+// does not hold is left out and the restore leaves that certificate without it.
+func (r *Runtime) backupCertificateKeys(bodies []certstore.CertBody) []certstore.BackupKey {
+	master, err := r.certificateMaster()
+	if err != nil {
+		logsub.Warnf(logsub.Engine, "cluster backup: this voter has no master key, so no certificate key is in the backup")
+		return nil
+	}
+	defer clear(master)
+	node, err := r.certKeyOwnNode()
+	if err != nil {
+		return nil
+	}
+	var out []certstore.BackupKey
+	for _, b := range bodies {
+		id := b.Certificate.Metadata.ID
+		key, err := node.Open(certKeyItem(id))
+		if err != nil {
+			continue
+		}
+		sealed, err := certstore.SealBackupKey(master, id, key)
+		clear(key)
+		if err == nil {
+			out = append(out, certstore.BackupKey{ID: id, Sealed: sealed})
+		}
+	}
+	if len(out) < len(bodies) {
+		logsub.Warnf(logsub.Engine, "cluster backup: this voter holds the key of %d of %d certificates; the others are not restorable from it", len(out), len(bodies))
+	}
+	return out
 }
 
 // restoreCertificateBodies puts the backup's sealed bodies back into this
@@ -43,8 +79,49 @@ func (r *Runtime) restoreCertificateBodies(b *RestoreBackup) error {
 	if len(b.bodies) == 0 {
 		return nil
 	}
-	_, _, err := r.putBackBodies(b.policy(), b.state, b.Manifest.Members, b.bodies)
-	return err
+	if _, _, err := r.putBackBodies(b.policy(), b.state, b.Manifest.Members, b.bodies); err != nil {
+		return err
+	}
+	return r.restoreCertificateKeys(b)
+}
+
+// restoreCertificateKeys opens each backed-up data key with the backup's master
+// key, checks it against the certificate it belongs to, and keeps it as this
+// server's own box.
+func (r *Runtime) restoreCertificateKeys(b *RestoreBackup) error {
+	node, err := r.certKeyOwnNode()
+	if err != nil {
+		return err
+	}
+	byID := map[certstore.ID]certstore.Certificate{}
+	for _, body := range b.bodies {
+		byID[body.Certificate.Metadata.ID] = body.Certificate
+	}
+	kept := 0
+	for _, k := range b.keys {
+		c, ok := byID[k.ID]
+		if !ok {
+			continue
+		}
+		key, err := certstore.OpenBackupKey(b.master, k.ID, k.Sealed)
+		if err != nil {
+			logsub.Warnf(logsub.Engine, "restore: the key of certificate %x did not open", k.ID[:4])
+			continue
+		}
+		if certKeyVerify(c.KeyID)(key) != nil {
+			clear(key)
+			logsub.Warnf(logsub.Engine, "restore: the key of certificate %x is not the one the certificate names", k.ID[:4])
+			continue
+		}
+		err = node.Put(certKeyItem(k.ID), key)
+		clear(key)
+		if err != nil {
+			return err
+		}
+		kept++
+	}
+	logsub.Infof(logsub.Engine, "restore: %d certificate keys put back as this server's own boxes", kept)
+	return nil
 }
 
 // putBackBodies puts bodies into the live store for the records of s; the

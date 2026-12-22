@@ -173,3 +173,20 @@ func (m *Manager) syncVPN(rt *treeRouter, self string, grants tree.PortGrants, s
 	}
 	m.vpn.changed = make(chan struct{})
 }
+
+// EntranceServes reports whether node serves a VPN seat of the virtual app
+// tenant/app in tree t: the seat is placed on it, a port grant covers it, and
+// the virtual app still lists the node as an entrance. It is the question the
+// anchor asks of a node that forwards a user's packets to it, and it is the
+// same judgment the node's own daemon is served its seats by, so what the
+// entrance may do never differs between the two ends. Losing the placement,
+// the grant or the entrance entry makes it false.
+func EntranceServes(t tree.Tree, node string, grants tree.PortGrants, entrances tree.VPNEntrances, tenant, app string) bool {
+	list, _ := vpnSeatsOf(t, node, grants, entrances)
+	for _, s := range list {
+		if s.Tenant == tenant && s.App == app {
+			return true
+		}
+	}
+	return false
+}

@@ -265,7 +265,7 @@ func volumeShowCommand(g *globals) *cli.Command {
 			if err != nil {
 				return err
 			}
-			return cli.Print(c.Out, g.output.Format(), v, nil)
+			return cli.Print(c.Out, g.output.Format(), v, func() cli.Rows { return volumeRows(v) })
 		},
 	}
 }

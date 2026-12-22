@@ -251,13 +251,13 @@ func (r *Runtime) appCommand(method, caller string, input []byte, v cluster.View
 		}
 		return cmd, nil
 	}
-	if method == "vault-holder-report" {
-		cmd, err := r.controlPolicy.ResolveVaultHolderReport(v.State, key, input)
+	if method == "node-seal-report" {
+		cmd, err := r.controlPolicy.ResolveNodeSealReport(v.State, key, input)
 		if err != nil {
 			return cmd, err
 		}
 		if _, found := v.State.LookupResult(cmd); !found {
-			report, e := schema.Decode[control.VaultHolderReport](input)
+			report, e := schema.Decode[control.NodeSealReport](input)
 			now := uint64(time.Now().Unix())
 			if e != nil || !access.Recent(report.At, now, 60) {
 				return cmd, sfcp.ErrAdmission

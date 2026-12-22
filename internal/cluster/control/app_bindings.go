@@ -1237,19 +1237,16 @@ func (p Policy) AppInputClosure(s state.State, caller [32]byte, request AppBindi
 	return source, nil
 }
 
-// builtinHeld is true when a published builtin revision has a holder that is
-// a current voter: someone can still serve it.
+// builtinHeld is true when a builtin revision is published and a current
+// voter can still serve it.
 func builtinHeld(members membership.Directory, tree secrets.Tree, r secrets.Reference) bool {
 	h, ok := tree.BuiltinHolding(secrets.ValueWrite, r.Object, r.Revision)
 	if !ok {
 		return false
 	}
-	for _, v := range h.Holders {
-		if members.VoterKey(v) {
-			return true
-		}
-	}
-	return false
+	// Every current voter holds every published revision, so a revision is
+	// servable as long as the cluster has a voter.
+	return h.Digest != ([32]byte{}) && len(members.SessionIssuers()) > 0
 }
 
 // AppBindingRevisionChanged is true when request's binding is refused only

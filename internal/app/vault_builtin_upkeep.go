@@ -4,16 +4,15 @@ package app
 
 import (
 	"context"
-	"crypto/ed25519"
 	"encoding/json"
 	"fmt"
 	"github.com/jay94ks/seafield/internal/logsub"
 	"slices"
 	"time"
 
-	"github.com/jay94ks/seafield/internal/cluster/control"
+	"github.com/jay94ks/seafield/internal/cluster"
 	"github.com/jay94ks/seafield/internal/cluster/membership"
-	"github.com/jay94ks/seafield/internal/cluster/state"
+	"github.com/jay94ks/seafield/internal/nodeseal"
 	"github.com/jay94ks/seafield/internal/schema"
 	"github.com/jay94ks/seafield/internal/secrets"
 	"github.com/jay94ks/seafield/internal/sfcp"
@@ -50,7 +49,22 @@ func (r *Runtime) serveBuiltinFetch(ctx context.Context, caller [32]byte, q buil
 	if err != nil || v.Realm != q.Realm {
 		return nil, sfcp.ErrAdmission
 	}
-	return json.Marshal(builtinValueReply{Schema: 1, Value: &v})
+	// The holder answers only a voter of its own committed view, with the data
+	// key sealed to that voter's published seal key.
+	keys, err := r.vaultKeyView(view)
+	if err != nil {
+		return nil, sfcp.ErrAdmission
+	}
+	node, _, err := r.vaultKeyNode(&keys)
+	if err != nil {
+		return nil, sfcp.ErrAdmission
+	}
+	box, err := node.Offer(caller, vaultKeyItem(q.Digest))
+	if err != nil {
+		logsub.Changed(logsub.Vault, "vault-value-fetch-refused", "a vault value request from %s was refused: %v", nodeseal.Fingerprint(caller), err)
+		return nil, sfcp.ErrAdmission
+	}
+	return json.Marshal(builtinValueReply{Schema: 1, Value: &v, Box: box})
 }
 
 // advanceBuiltinVault keeps the builtin values on exactly the current voters:
@@ -106,20 +120,21 @@ func (r *Runtime) advanceBuiltinVault(ctx context.Context) {
 		return
 	}
 	keep := map[[32]byte]bool{}
-	fills := 0
+	fills, missing := 0, 0
 	for realm, tree := range vault.Trees {
 		for _, h := range tree.BuiltinHoldings() {
 			keep[h.Digest] = true
-			held, listed := r.vault.builtin.Has(h.Digest), slices.Contains(h.Holders, self)
-			if held && listed || fills >= builtinFillsPerTick {
+			_, boxed := r.vault.builtin.Box(h.Digest)
+			if r.vault.builtin.Has(h.Digest) && boxed {
+				continue
+			}
+			if fills >= builtinFillsPerTick {
+				missing++
 				continue
 			}
 			fills++
-			if !held && !r.fillBuiltin(ctx, members, realm, h) || listed {
-				continue
-			}
-			if err := r.reportBuiltinHolder(ctx, view.State, realm, h); err != nil {
-				logsub.Warnf(logsub.Vault, "builtin vault: holder report for %s %s/%d: %v", realm, h.Object, h.Revision, err)
+			if !r.fillBuiltin(ctx, view, members, realm, h) {
+				missing++
 			}
 		}
 		// A value of a write still on its way to Raft is kept too.
@@ -133,6 +148,11 @@ func (r *Runtime) advanceBuiltinVault(ctx context.Context) {
 				}
 			}
 		}
+	}
+	if missing > 0 {
+		logsub.Changed(logsub.Vault, "vault-value-missing", "%d builtin value(s) this voter should hold could not be fetched from a holder yet", missing)
+	} else {
+		logsub.ClearChanged(logsub.Vault, "vault-value-missing")
 	}
 	n, err := r.vault.builtin.Retain(keep, mark)
 	if err != nil {
@@ -175,12 +195,9 @@ func (r *Runtime) noteBuiltinUpkeep(format string, args ...any) {
 
 // fillBuiltin copies the sealed value of h from a holder voter, checking that
 // it is exactly the published revision.
-func (r *Runtime) fillBuiltin(ctx context.Context, members membership.Directory, realm string, h secrets.BuiltinHolding) bool {
+func (r *Runtime) fillBuiltin(ctx context.Context, view cluster.View, members membership.Directory, realm string, h secrets.BuiltinHolding) bool {
 	body, _ := json.Marshal(builtinValueRequest{Schema: 1, Fetch: &builtinFetch{Realm: realm, Digest: h.Digest}})
 	for _, peer := range r.voterPeers(members) {
-		if !slices.Contains(h.Holders, [32]byte(peer.Key)) {
-			continue
-		}
 		call, cancel := context.WithTimeout(ctx, 10*time.Second)
 		raw, err := r.callVaultValue(call, peer, body)
 		cancel()
@@ -195,23 +212,22 @@ func (r *Runtime) fillBuiltin(ctx context.Context, members membership.Directory,
 		if v.Digest() != h.Digest || v.Cluster != r.controlPolicy.Cluster || v.Realm != realm || v.Kind != h.Kind || v.Object != h.Object || v.Revision != h.Revision {
 			continue
 		}
-		if err = r.vault.builtin.Put("held/"+v.StoreKey(), v); err != nil {
+		keys, err := r.vaultKeyView(view)
+		if err != nil {
+			return false
+		}
+		node, box, err := r.vaultKeyNode(&keys)
+		if err == nil {
+			err = node.Accept([32]byte(peer.Key), vaultKeyItem(v.Digest()), reply.Box, builtinKeyCheck(v))
+		}
+		if err != nil {
+			continue
+		}
+		if err = r.vault.builtin.PutWithBox("held/"+v.StoreKey(), v, *box); err != nil {
 			logsub.Warnf(logsub.Vault, "builtin vault: cannot store %s %s/%d: %v", realm, h.Object, h.Revision, err)
 			return false
 		}
 		return true
 	}
 	return false
-}
-
-func (r *Runtime) reportBuiltinHolder(ctx context.Context, s state.State, realm string, h secrets.BuiltinHolding) error {
-	self := r.commandIdentity()
-	report := control.VaultHolderReport{Schema: 1, Cluster: r.controlPolicy.Cluster, Reporter: self.Public, RootRevision: s.Object(control.VaultKey).Revision, Epoch: s.ModuleEpoch(), At: uint64(time.Now().Unix()), Realm: realm, Kind: h.Kind, Object: h.Object, Revision: h.Revision, Digest: h.Digest}
-	report.Signature = ed25519.Sign(self.Private, control.VaultHolderBytes(report))
-	raw, err := json.Marshal(report)
-	if err != nil {
-		return err
-	}
-	_, err = r.appCall(ctx, "vault-holder-report", raw)
-	return err
 }

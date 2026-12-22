@@ -8,6 +8,7 @@ import (
 	"crypto/x509"
 	"encoding/hex"
 	"errors"
+	"github.com/jay94ks/seafield/internal/adopt"
 	"github.com/jay94ks/seafield/internal/bootstrap"
 	"github.com/jay94ks/seafield/internal/cluster"
 	"github.com/jay94ks/seafield/internal/cluster/control"
@@ -38,6 +39,7 @@ import (
 	"github.com/jay94ks/seafield/internal/userauth"
 	"github.com/jay94ks/seafield/internal/volumeshare"
 	"github.com/jay94ks/seafield/internal/volumeshare/remote"
+	vpnanswer "github.com/jay94ks/seafield/internal/vpnd/answer"
 	"github.com/jay94ks/seafield/internal/wait"
 	"github.com/jay94ks/seafield/internal/workload"
 	"github.com/jay94ks/seafield/internal/workload/volumes"
@@ -134,7 +136,11 @@ type Runtime struct {
 	networkEnabled         bool
 	workload               *workload.Manager
 	ingress                *ingress.Manager
+	vpnKeyring             *vpnanswer.ServerKey
+	vpnKeyringOnce         sync.Once
 	ingressTree            ingressTreeRun
+	transit                transitState
+	roleBudget             roleBudgetState
 	registry               registryOwner        // registry_owner.go
 	images                 clusterImages        // cluster_images.go
 	imageBuild             imageBuildState      // image_build_state.go
@@ -208,19 +214,22 @@ type Runtime struct {
 	secretSockets          secretSockets // sfev.sock endpoints (app_secret_socket.go)
 	projections            *deployment.ProjectionStore
 	nativeVolumes          *volumes.NativeManager
-	adopted                adoptedVolumes
-	fixedVolumes           *volumes.FixedManager
-	nodeRoots              *nodestorage.RootManager
-	storageProblems        sync.Map // RootNativeKey → nodestorage.Problem, the last failed check
-	activations            *volumes.Activations
-	volume                 volumeState        // volume_state.go
-	remoteVolumes          remoteVolumeMounts // nil until shared volumes are served on this node
-	remoteMounts           *remote.Mounts     // the same, for the task start path
-	sharedHome             *remote.Home
-	sharedServer           *volumeshare.Server
-	remoteJournal          *storage.DB
-	appRefused             sync.Map // report stream -> appRefusedReport (applications.go)
-	reportHold             sync.Map // report stream -> moveReportBackoff after a rejection
+	// adoptProbe looks at an old cluster's state root and sockets (nil: the
+	// operating system's; tests give their own).
+	adoptProbe      adopt.Probe
+	adopted         adoptedVolumes
+	fixedVolumes    *volumes.FixedManager
+	nodeRoots       *nodestorage.RootManager
+	storageProblems sync.Map // RootNativeKey → nodestorage.Problem, the last failed check
+	activations     *volumes.Activations
+	volume          volumeState        // volume_state.go
+	remoteVolumes   remoteVolumeMounts // nil until shared volumes are served on this node
+	remoteMounts    *remote.Mounts     // the same, for the task start path
+	sharedHome      *remote.Home
+	sharedServer    *volumeshare.Server
+	remoteJournal   *storage.DB
+	appRefused      sync.Map // report stream -> appRefusedReport (applications.go)
+	reportHold      sync.Map // report stream -> moveReportBackoff after a rejection
 	// ownerWaits: collect reports held after a rejection, and managed TUN
 	// sources that only wait for an unreachable peer, in the current
 	// managed pass; the pass goes on to other apps and reports them last.
@@ -633,6 +642,7 @@ func Open(c config.Node) (*Runtime, error) {
 		service.NodeKeyStatus = r.nodeKeyStatus
 		service.NodeDirs = r.nodeDirs
 		service.AdoptChecker = r.requestAdoptCheck
+		service.VPNKeyer = r.requestVPNKey
 		service.CertificateBodies = r.certificateBodyOf
 		service.NodeDiskChanger = r.nodeDiskChange
 		service.LogsClearer = r.clearLogs
@@ -717,6 +727,9 @@ func Open(c config.Node) (*Runtime, error) {
 		return nil, err
 	}
 	if err = r.serveAdoptCheck(); err != nil {
+		return nil, err
+	}
+	if err = r.serveVPNKey(); err != nil {
 		return nil, err
 	}
 	if err = r.serveNodeDirs(); err != nil {

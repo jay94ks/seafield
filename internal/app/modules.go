@@ -12,6 +12,7 @@ import (
 	"github.com/jay94ks/seafield/internal/cluster"
 	"github.com/jay94ks/seafield/internal/cluster/control"
 	"github.com/jay94ks/seafield/internal/cluster/lifecycle"
+	"github.com/jay94ks/seafield/internal/cluster/state"
 	"github.com/jay94ks/seafield/internal/config"
 	"github.com/jay94ks/seafield/internal/engine"
 	"github.com/jay94ks/seafield/internal/eventbus"
@@ -273,6 +274,9 @@ func (r *Runtime) openModules(c config.Node, peers map[sfcp.Identity]sfcp.Peer) 
 }
 func (r *Runtime) startModuleLoops(c config.Node, peers map[sfcp.Identity]sfcp.Peer) error {
 	r.startImageBuild()
+	if err := r.startVPNService(c.Node.ManagementSocket); err != nil {
+		return err
+	}
 	r.wg.Add(1)
 	go func() { defer r.wg.Done(); r.moduleLoop() }()
 	r.startVolumeBackups()
@@ -426,6 +430,8 @@ func (r *Runtime) moduleStepLoop() *wait.Loop {
 		{name: "network-leaves", on: peers, drift: moduleDrift, gated: true, run: plain(r.reconcileNetworkLeaves)},
 		{name: "cluster-apps", on: engine, engineDrift: true, drift: moduleDrift, gated: true, run: plain(r.reconcileClusterApps)},
 		{name: "cluster-app-ingress", on: peers, drift: moduleDrift, gated: true, run: plain(r.reconcileClusterAppIngress)},
+		{name: "transit-policy", books: []string{control.TransitPermitsKey, control.MembersKey}, drift: moduleDrift, gated: true, run: plain(r.reconcileTransitPolicy)},
+		{name: "role-budget", books: []string{control.TransitPermitsKey, control.ResourcesKey, control.MembersKey, control.CatalogKey, state.FeaturesUsedKey}, drift: moduleDrift, gated: true, run: plain(r.reconcileRoleBudget)},
 		{name: "cluster-images", drift: moduleDrift, gated: true, run: plain(r.reconcileClusterImages)},
 		{name: "registries", on: engine, engineDrift: true, drift: moduleDrift, gated: true, run: plain(r.reconcileRegistries)},
 		{name: "registry-routes", drift: moduleDrift, gated: true, run: plain(func(_ context.Context, v cluster.View) error { return r.reconcileRegistryRoutes(v) })},
