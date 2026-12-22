@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"encoding/binary"
 
+	"github.com/jay94ks/seafield/internal/exportseal"
 	"github.com/jay94ks/seafield/internal/storage"
 	bolt "go.etcd.io/bbolt"
 )
@@ -80,4 +81,84 @@ func (s BoltStore) List(kind string) []Item {
 		return nil
 	})
 	return out
+}
+
+// Copied counts what CopyFrom did, by item kind.
+type Copied struct {
+	// Copied is the items written to the target, Present the ones the target
+	// already had (never replaced), Lost the boxes that open under no key this
+	// node has for the source (they stay missing like any other missing item).
+	Copied, Present, Lost map[string]int
+}
+
+// CopyFrom carries a predecessor identity's items into this store, which belongs
+// to its successor: boxes of the sealed kinds are opened with from (the
+// predecessor's seal key, nil when its seed is gone) and sealed to to, items of
+// the plain kinds are copied as they are. An item the target already holds is
+// skipped and never replaced, so a rerun after an interruption finishes the
+// rest and never undoes a later prune. Every written item is read back before
+// the next one. The source is not changed. Values and keys are never logged:
+// the result only counts.
+func (s BoltStore) CopyFrom(src BoltStore, from, to *Key, sealed, plain []string) (Copied, error) {
+	out := Copied{Copied: map[string]int{}, Present: map[string]int{}, Lost: map[string]int{}}
+	for _, kind := range sealed {
+		for _, it := range src.List(kind) {
+			if _, ok := s.Get(it); ok {
+				out.Present[kind]++
+				continue
+			}
+			box, ok := src.Get(it)
+			if !ok {
+				continue
+			}
+			var opened []byte
+			if from != nil {
+				if p, e := exportseal.Open(from.private, AAD(it, from.public, from.public), box); e == nil {
+					opened = p
+				}
+			}
+			if opened == nil {
+				out.Lost[kind]++
+				continue
+			}
+			sealedBox, e := exportseal.Seal(to.public, AAD(it, to.public, to.public), opened)
+			clear(opened)
+			if e != nil {
+				return out, e
+			}
+			if e := s.Put(it, sealedBox); e != nil {
+				return out, e
+			}
+			check, ok := s.Get(it)
+			if !ok {
+				return out, ErrIncomplete
+			}
+			back, e := exportseal.Open(to.private, AAD(it, to.public, to.public), check)
+			if e != nil {
+				return out, ErrIncomplete
+			}
+			clear(back)
+			out.Copied[kind]++
+		}
+	}
+	for _, kind := range plain {
+		for _, it := range src.List(kind) {
+			if _, ok := s.Get(it); ok {
+				out.Present[kind]++
+				continue
+			}
+			v, ok := src.Get(it)
+			if !ok {
+				continue
+			}
+			if e := s.Put(it, v); e != nil {
+				return out, e
+			}
+			if got, ok := s.Get(it); !ok || !bytes.Equal(got, v) {
+				return out, ErrIncomplete
+			}
+			out.Copied[kind]++
+		}
+	}
+	return out, nil
 }

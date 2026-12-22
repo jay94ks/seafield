@@ -47,6 +47,9 @@ func (e *Error) Error() string {
 	}
 	var input *deployment.InputError
 	if (e.Code == "invalid" || e.Code == "conflict") && errors.As(e.Cause, &input) && validInputCode(input.Code) {
+		if s := input.Shortage(); s.Known() {
+			return "user request: " + e.Code + " (" + input.Code + ": " + s.Text() + ")"
+		}
 		return "user request: " + e.Code + " (" + input.Code + ")"
 	}
 	if e.Code == "unavailable" && e.Refusal != nil && errors.As(e.Cause, &input) && validInputCode(input.Code) {

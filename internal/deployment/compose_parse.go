@@ -32,6 +32,12 @@ type InputError struct {
 	// fix). It never holds a value from the file. It is for the person who
 	// ran the parse locally; only Code crosses the plan boundary.
 	Detail string
+	// Resource, Needed and Free are what a capacity refusal carries to the
+	// person who ran the plan (Shortage): which resource is short, what the
+	// service needs and what this tenant has left on that node. Counts only,
+	// never a value from the file.
+	Resource     string
+	Needed, Free uint64
 }
 
 // Is makes a PLAN_CONFLICT (the state moved after the plan was made from

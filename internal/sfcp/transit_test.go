@@ -18,6 +18,16 @@ type transitTestPolicy struct {
 	relay  func(from, to Identity) bool
 	accept func(origin, via Identity) bool
 	limits func() TransitLimits
+	// carry judges the frames of a transit session at the ends; nil carries
+	// everything.
+	carry func(relay, peer Identity, f TransitFrame) TransitReason
+}
+
+func (p transitTestPolicy) Carry(relay, peer Identity, f TransitFrame) TransitReason {
+	if p.carry == nil {
+		return TransitUsable
+	}
+	return p.carry(relay, peer, f)
 }
 
 // Limits: no cap unless the test sets one.
@@ -560,4 +570,146 @@ func TestTransitPolicyChangeClosesTheSessionsItNoLongerAllows(t *testing.T) {
 	}
 	n.a.SetTransitPolicy(nil)
 	waitForMsg(t, "the session to close without a policy", func() bool { return !s2.live() })
+}
+
+// The ends judge every frame of a transit session: a purpose the permit does
+// not carry is refused when it is sent and when it is received, replies and
+// streams included, and a Packet frame is judged by its network tag. A direct
+// session is not judged at all.
+func TestTransitEndsRefuseWhatThePermitDoesNotCarry(t *testing.T) {
+	n := newThreeNodes(t)
+	var denyObservation atomic.Bool
+	tagOK := [16]byte{1}
+	tagNo := [16]byte{2}
+	carry := func(relay, peer Identity, f TransitFrame) TransitReason {
+		if f.Network != nil {
+			if *f.Network == tagOK {
+				return TransitUsable
+			}
+			return TransitNetworkDenied
+		}
+		if f.Purpose == Observation && denyObservation.Load() {
+			return TransitClassDenied
+		}
+		return TransitUsable
+	}
+	for _, tr := range []*Transport{n.a, n.v, n.b} {
+		tr.SetTransitPolicy(transitTestPolicy{carry: carry})
+	}
+	n.waitUsable(t, n.a)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	s, err := n.a.DialVia(ctx, n.pb, n.pv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = s.Report(ctx, KindWorkloadReport, []byte("one")); err != nil {
+		t.Fatal(err)
+	}
+	if got := <-n.got; got != "node-a:one" {
+		t.Fatalf("b received %q", got)
+	}
+	// The permit stops carrying control traffic: the next frame is refused.
+	denyObservation.Store(true)
+	rctx, rcancel := context.WithTimeout(ctx, 3*time.Second)
+	defer rcancel()
+	if err = s.Report(rctx, KindWorkloadReport, []byte("two")); err == nil {
+		t.Fatal("a refused purpose went through")
+	}
+	select {
+	case got := <-n.got:
+		t.Fatalf("b received %q after the permit stopped carrying it", got)
+	case <-time.After(300 * time.Millisecond):
+	}
+	if n.a.TransitDropCount(TransitClassDenied) == 0 && n.b.TransitDropCount(TransitClassDenied) == 0 {
+		t.Fatal("the refusal was not counted")
+	}
+	// Packet frames are judged by network.
+	frame := func(tag [16]byte) Frame {
+		self := n.a.self.Public
+		return Frame{Purpose: Packet, Kind: 1, Fields: []Field{{Tag: 1, Value: self[:]}, {Tag: 2, Value: tag[:]}, {Tag: 3, Value: make([]byte, 16)}, {Tag: 4, Value: make([]byte, 40)}}}
+	}
+	if err = s.Admit(frame(tagOK), Packet, true); err != nil && AdmissionReason(err) == AdmitTransit {
+		t.Fatalf("a permitted network was refused by the transit judgement: %v", err)
+	}
+	if err = s.Admit(frame(tagNo), Packet, true); AdmissionReason(err) != AdmitTransit {
+		t.Fatalf("a network the permit does not carry was not refused by the transit judgement: %v", err)
+	}
+	// The sending end judges too, before any byte leaves: a packet of a network
+	// the permit does not carry is refused by SendPacket, a refused call is a
+	// definite "not sent", and a permit change applies to the next frame.
+	if err = s.SendPacket(ctx, frame(tagNo)); AdmissionReason(err) != AdmitTransit {
+		t.Fatalf("SendPacket of a network the permit does not carry: %v", err)
+	}
+	if err = s.SendPacket(ctx, frame(tagOK)); err != nil && AdmissionReason(err) == AdmitTransit {
+		t.Fatalf("SendPacket of a permitted network refused: %v", err)
+	}
+	var ce *CallError
+	_, err = s.Call(ctx, Frame{Purpose: Observation, Kind: KindWorkloadReport, Fields: []Field{{Tag: 1, Value: []byte("x")}}}, CallOptions{})
+	if !errors.As(err, &ce) || ce.Sent || AdmissionReason(ce.Err) != AdmitTransit {
+		t.Fatalf("a refused call is not a definite not-sent: %v", err)
+	}
+	denyObservation.Store(false)
+	if err = s.Report(ctx, KindWorkloadReport, []byte("three")); err != nil {
+		t.Fatalf("a permit that carries again still refuses: %v", err)
+	}
+	// Handshake and PathControl are what the session needs to live: never judged.
+	if why := s.transitFrameDenied(Frame{}, PathControl); why != TransitUsable {
+		t.Fatalf("PathControl is judged: %q", why)
+	}
+}
+
+// Every stream is control traffic: a session through a relay opens one only
+// while the permit carries control, PathControl still works on a permit for
+// user packets alone, and withdrawing control ends the session whose streams
+// were opened under it.
+func TestTransitStreamsNeedControlAndEndWhenItIsWithdrawn(t *testing.T) {
+	n := newThreeNodes(t)
+	var control atomic.Bool
+	control.Store(true)
+	carry := func(relay, peer Identity, f TransitFrame) TransitReason {
+		if f.Network != nil || f.Purpose == PathControl {
+			return TransitUsable
+		}
+		if control.Load() {
+			return TransitUsable
+		}
+		return TransitClassDenied
+	}
+	for _, tr := range []*Transport{n.a, n.v, n.b} {
+		tr.SetTransitPolicy(transitTestPolicy{carry: carry})
+	}
+	n.waitUsable(t, n.a)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	s, err := n.a.DialVia(ctx, n.pb, n.pv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stream, err := s.Open(ctx)
+	if err != nil {
+		t.Fatalf("a stream under a control permit: %v", err)
+	}
+	_ = stream.SetDeadline(time.Time{})
+	control.Store(false)
+	if _, err = s.Open(ctx); AdmissionReason(err) != AdmitTransit {
+		t.Fatalf("a stream on a Networks-only session: %v", err)
+	}
+	if err = s.Admit(Frame{Purpose: PathControl, Kind: 1}, PathControl, false); err != nil && AdmissionReason(err) == AdmitTransit {
+		t.Fatalf("PathControl is judged: %v", err)
+	}
+	n.a.recheckTransit()
+	n.b.recheckTransit()
+	deadline := time.Now().Add(5 * time.Second)
+	for s.live() && time.Now().Before(deadline) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if s.live() {
+		t.Fatal("the session whose streams were opened under control outlived its withdrawal")
+	}
+	if _, err = stream.Write([]byte("x")); err == nil {
+		if _, err = stream.Read(make([]byte, 1)); err == nil {
+			t.Fatal("the open stream still works after control was withdrawn")
+		}
+	}
 }

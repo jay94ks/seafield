@@ -66,21 +66,33 @@ type IngressVPNDrops struct{ Head, Admission, Off, Handler uint64 }
 type ingressVPNState struct {
 	mu                            sync.Mutex
 	handler                       IngressVPNHandler
+	gen                           uint64
 	head, admission, off, handled atomic.Uint64
 }
 
-// OnIngressVPN serves IngressVPN datagrams. One handler per transport.
-func (t *Transport) OnIngressVPN(h IngressVPNHandler) error {
+// OnIngressVPN serves IngressVPN datagrams. One handler per transport: a
+// second registration while one is held is refused. The returned release gives
+// the slot back (only if the caller still holds it), so a runtime started again
+// on the same transport can register its own.
+func (t *Transport) OnIngressVPN(h IngressVPNHandler) (release func(), err error) {
 	if h == nil {
-		return ErrAdmission
+		return nil, ErrAdmission
 	}
 	t.ingressVPN.mu.Lock()
 	defer t.ingressVPN.mu.Unlock()
 	if t.ingressVPN.handler != nil {
-		return ErrAdmission
+		return nil, ErrAdmission
 	}
 	t.ingressVPN.handler = h
-	return nil
+	t.ingressVPN.gen++
+	gen := t.ingressVPN.gen
+	return func() {
+		t.ingressVPN.mu.Lock()
+		defer t.ingressVPN.mu.Unlock()
+		if t.ingressVPN.gen == gen {
+			t.ingressVPN.handler = nil
+		}
+	}, nil
 }
 
 // IngressVPNDropCounts is for diagnostics.
@@ -129,6 +141,15 @@ func (t *Transport) SendIngressVPN(to Identity, kind uint8, app [32]byte, packet
 		return &IngressVPNTooBigError{Limit: max(limit, 0)}
 	}
 	return s.conn.SendDatagram(encodeIngressVPN(kind, app, packet))
+}
+
+// CanSendIngressVPN says whether a datagram of kind can go to the peer now:
+// there is a direct session to it that supports the purpose. A peer that is
+// reached only through a relay has none, and no IngressVPN datagram goes
+// that way.
+func (t *Transport) CanSendIngressVPN(to Identity, kind uint8) bool {
+	s := t.directSession(to)
+	return s != nil && s.Supports(IngressVPN, kind)
 }
 
 // ingressVPNDatagram handles an IngressVPN datagram that arrived on s.

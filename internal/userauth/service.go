@@ -101,6 +101,11 @@ type Reply struct {
 	Schema    uint8
 	Code      string
 	InputCode string `json:",omitempty"`
+	// Resource, Needed and Free are the numbers of a capacity refusal
+	// (NODE_CAPACITY, deployment.Shortage): which resource is short, what the
+	// service needs and what the tenant has left on the node.
+	Resource     string `json:",omitempty"`
+	Needed, Free uint64 `json:",omitempty"`
 	// Refusal says why a reply is not "ok" (devel/design/diagnostics.md
 	// C2); older clients skip it.
 	Refusal   *api.Refusal `json:",omitempty"`

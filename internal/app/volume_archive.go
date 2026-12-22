@@ -16,8 +16,9 @@ import (
 
 	"github.com/jay94ks/seafield/internal/cluster"
 	"github.com/jay94ks/seafield/internal/cluster/control"
-	"github.com/jay94ks/seafield/internal/clusterbackup"
 	"github.com/jay94ks/seafield/internal/identity"
+	"github.com/jay94ks/seafield/internal/logsub"
+	"github.com/jay94ks/seafield/internal/nodeseal"
 	"github.com/jay94ks/seafield/internal/nodestorage"
 	"github.com/jay94ks/seafield/internal/reconcile"
 	"github.com/jay94ks/seafield/internal/schema"
@@ -35,14 +36,96 @@ import (
 const (
 	archiveDataName     = "data.mdbk"
 	archiveManifestName = "manifest"
-	// archiveKeyLabel separates the cluster archive key from other keys
-	// derived from the cluster master key.
-	archiveKeyLabel = "volume-archive"
+	// archiveKeyKind is the node-store kind of an archive's data key: the owner
+	// node keeps it sealed to its own seal key. The package header holds only the
+	// administrator's box, so the data key is never reachable without one of the
+	// two.
+	archiveKeyKind = "archive-key"
 )
 
 // errArchiveRefused is a package that cannot be made or restored; it ends
 // the archive (failed, unrestored) instead of retrying.
 var errArchiveRefused = errors.New("volume archive refused")
+
+// errArchiveKeyMissing is a Restoring archive whose data key this node does not
+// hold: the step waits (it is retried), it is not a failed archive.
+var errArchiveKeyMissing = errors.New("volume archive data key missing")
+
+// archiveKeyItem names the data key of an archive's package: one item per
+// committed binding, held by the owner node only. Its revision is the volumes
+// root revision this node had when it wrote the key: any view at or past it has
+// seen the archive's row, so a row that is missing there is really gone.
+func archiveKeyItem(b control.VolumeArchiveBinding, rootRevision uint64) nodeseal.Item {
+	d := b.Digest()
+	return nodeseal.Item{Kind: archiveKeyKind, ID: hex.EncodeToString(d[:]), Revision: rootRevision}
+}
+
+// findArchiveKey finds the stored item of an archive's data key, whatever root
+// revision it was written at.
+func findArchiveKey(store nodeseal.BoltStore, b control.VolumeArchiveBinding) (nodeseal.Item, bool) {
+	d := b.Digest()
+	id := hex.EncodeToString(d[:])
+	for _, it := range store.List(archiveKeyKind) {
+		if it.ID == id {
+			return it, true
+		}
+	}
+	return nodeseal.Item{}, false
+}
+
+// keepArchiveKey seals the data key to this node's own seal key as the archive's
+// item (a repack replaces the older one). The caller clears key afterwards.
+func keepArchiveKey(n *nodeseal.Node, store nodeseal.BoltStore, b control.VolumeArchiveBinding, rootRevision uint64, key []byte) error {
+	old, had := findArchiveKey(store, b)
+	if err := n.Put(archiveKeyItem(b, rootRevision), key); err != nil {
+		return err
+	}
+	if had && old.Revision != rootRevision {
+		return store.Delete(old)
+	}
+	return nil
+}
+
+// openArchiveKey opens the archive's data key; errArchiveKeyMissing when this
+// node does not hold it (or holds one sealed to another seal key). The caller
+// clears the key.
+func openArchiveKey(n *nodeseal.Node, store nodeseal.BoltStore, b control.VolumeArchiveBinding) ([]byte, error) {
+	it, ok := findArchiveKey(store, b)
+	if !ok {
+		return nil, errArchiveKeyMissing
+	}
+	key, err := n.Open(it)
+	if err != nil || len(key) != 32 {
+		clear(key)
+		return nil, errArchiveKeyMissing
+	}
+	return key, nil
+}
+
+// sweepArchiveKeys deletes the archive-key items no archive needs any more: the
+// committed row is in a terminal phase (restored, discarded, cancelled, failed),
+// or it is gone from a view that is at or past the revision the key was written
+// at. A pack that is still running has its row (Packing), so its key stays, and
+// a view older than the key never judges it. phases maps an archive's binding
+// digest (hex) to its committed phase.
+func sweepArchiveKeys(store nodeseal.BoltStore, phases map[string]string, rootRevision uint64) (deleted int) {
+	for _, it := range store.List(archiveKeyKind) {
+		phase, listed := phases[it.ID]
+		switch {
+		case listed && archiveEnded(phase), !listed && rootRevision >= it.Revision:
+			if store.Delete(it) == nil {
+				deleted++
+			}
+		}
+	}
+	return deleted
+}
+
+// archiveEnded reports a phase after which the package and its key are not
+// needed: the archive reached its end.
+func archiveEnded(phase string) bool {
+	return phase == "Cancelled" || phase == "Failed" || phase == "Restored" || phase == "Discarded"
+}
 
 // errArchivePackageGone is a Restoring archive whose package directory is
 // gone: an earlier run restored it and lost its report, or the package was
@@ -57,19 +140,8 @@ func archiveRel(b control.VolumeArchiveBinding) string {
 	return path.Join(".sfc-archive", b.Scope.Key(), b.ID)
 }
 
-// VolumeArchiveUnsealRequest asks a voter for a Restoring archive's data
-// key. Keys are the sealed keys at the head of its data.mdbk.
-type VolumeArchiveUnsealRequest struct {
-	Selection control.VolumeArchiveSelection
-	Keys      []clusterbackup.SealedMaster
-}
-type VolumeArchiveUnsealReply struct {
-	Key []byte
-}
-
 func init() {
 	defineNodeRead((*Runtime).nodeReadVolumeArchivePermit, true, "volume-archive-permit")
-	defineNodeRead((*Runtime).nodeReadVolumeArchiveUnseal, true, "volume-archive-unseal")
 }
 
 func (r *Runtime) nodeReadVolumeArchivePermit(ctx context.Context, method, key string, input []byte, v cluster.View) (json.RawMessage, error) {
@@ -91,51 +163,11 @@ func (r *Runtime) nodeReadVolumeArchivePermit(ctx context.Context, method, key s
 	return json.Marshal(j)
 }
 
-// nodeReadVolumeArchiveUnseal opens a Restoring archive's data key with the
-// cluster archive key. Only a voter holds the master key it comes from; the
-// key is bound to this archive's ID and this cluster, so sealed keys from
-// any other file do not open here.
-func (r *Runtime) nodeReadVolumeArchiveUnseal(ctx context.Context, method, key string, input []byte, v cluster.View) (json.RawMessage, error) {
-	if v.Local {
-		return nil, sfcp.ErrAdmission
-	}
-	caller, err := identity.ParseKey(key)
-	if err != nil {
-		return nil, err
-	}
-	q, err := schema.Decode[VolumeArchiveUnsealRequest](input)
-	if err != nil || len(q.Keys) == 0 || len(q.Keys) > 8 {
-		return nil, sfcp.ErrAdmission
-	}
-	j, err := r.controlPolicy.VolumeArchivePermit(v.State, caller, q.Selection)
-	if err != nil || j.Phase != "Restoring" {
-		return nil, sfcp.ErrAdmission
-	}
-	recipient, err := r.archiveRecipient()
-	if err != nil || recipient.Public() != j.Binding.Recipients[0] {
-		return nil, sfcp.ErrAdmission
-	}
-	data, err := recipient.UnsealDataKey(clusterbackup.SealedTo{Cluster: j.Binding.Scope.Cluster, Context: volumearchive.Context(j.Binding.ID)}, q.Keys)
-	if err != nil {
-		return nil, sfcp.ErrAdmission
-	}
-	defer clear(data)
-	return json.Marshal(VolumeArchiveUnsealReply{Key: data})
-}
-
-func (r *Runtime) archiveRecipient() (clusterbackup.Recipient, error) {
-	master, err := r.certificateMaster()
-	if err != nil {
-		return clusterbackup.Recipient{}, err
-	}
-	defer clear(master)
-	return clusterbackup.RecipientFromSeed(master, archiveKeyLabel)
-}
-
 // reconcileVolumeArchives runs this node's archive work and, on a voter, the
 // one-time cluster archive key report.
 func (r *Runtime) reconcileVolumeArchives(ctx context.Context, view cluster.View, registry control.Volumes) error {
-	failed := r.reportArchiveKey(ctx, view, registry)
+	var failed error
+	r.sweepArchiveKeys(view, registry)
 	for _, j := range registry.Archives() {
 		if j.Binding.Source.Owner.Key != r.Identity.Public {
 			continue
@@ -152,26 +184,6 @@ func (r *Runtime) reconcileVolumeArchives(ctx context.Context, view cluster.View
 		}
 	}
 	return failed
-}
-
-func (r *Runtime) reportArchiveKey(ctx context.Context, view cluster.View, registry control.Volumes) error {
-	if registry.ArchiveKeys().Cluster != ([32]byte{}) {
-		return nil
-	}
-	members, err := r.controlPolicy.Members(view.State)
-	if err != nil || !members.VoterKey(r.Identity.Public) {
-		return nil
-	}
-	// The master key reaches this voter outside Raft: keep looking.
-	noteVolumeWork(ctx)
-	recipient, err := r.archiveRecipient()
-	if err != nil {
-		return nil // this voter has not received the master key yet
-	}
-	report := control.VolumeArchiveKeyReport{Operation: "archive-key", Schema: 1, Cluster: r.controlPolicy.Cluster, Reporter: r.Identity.Public, Epoch: view.State.ModuleEpoch(), RootRevision: view.State.Object(control.VolumesKey).Revision, Key: recipient.Public()}
-	report.Signature = ed25519.Sign(r.Identity.Private, control.VolumeArchiveKeyReportBytes(report))
-	_, err = r.report(ctx, "volume-archive-key-report", report, reconcile.ErrPending)
-	return err
 }
 
 // authorizeArchive is a fresh quorum read that the archive is still exactly
@@ -484,7 +496,7 @@ func (r *Runtime) packArchive(ctx context.Context, view cluster.View, j control.
 		}
 		bounded := &boundWriter{w: out, left: b.Bound()}
 		var e error
-		m, key, e = pack.PackKey(ctx, root, bounded, o, pack.Params{ID: b.ID, Scope: b.Scope, Compression: b.Compression, Recipients: b.Recipients[:]})
+		m, key, e = pack.PackKey(ctx, root, bounded, o, pack.Params{ID: b.ID, Scope: b.Scope, Compression: b.Compression, Recipients: [][32]byte{b.Admin}})
 		if errors.Is(e, volumes.ErrArchive) || errors.Is(e, volumearchive.ErrPackage) {
 			return errors.Join(e, archiveFailure("pack-failed"))
 		}
@@ -504,6 +516,15 @@ func (r *Runtime) packArchive(ctx context.Context, view cluster.View, j control.
 			return volumearchive.Manifest{}, ctx.Err()
 		}
 		return volumearchive.Manifest{}, errors.Join(err, archiveFailure("verify-failed"))
+	}
+	// The owner keeps the data key before the manifest exists: a manifest
+	// means the key is there.
+	node, err := r.dataKeyNode(nil)
+	if err != nil {
+		return volumearchive.Manifest{}, err
+	}
+	if err := keepArchiveKey(node, nodeseal.BoltStore{DB: r.reports}, b, view.State.Object(control.VolumesKey).Revision, key); err != nil {
+		return volumearchive.Manifest{}, err
 	}
 	m.Node, m.At = r.Identity.Public, time.Now().Unix()
 	m = volumearchive.Sign(m, r.Identity.Private)
@@ -551,25 +572,20 @@ func (r *Runtime) restoreArchive(ctx context.Context, view cluster.View, j contr
 	}
 	defer s.Close()
 	open := func() (io.ReadCloser, error) { return s.dir.Open(archiveDataName) }
-	head, err := open()
-	if err != nil {
-		return archiveFailure("package-damaged")
-	}
-	sealed, err := clusterbackup.SealedKeys(head)
-	_ = head.Close()
-	if err != nil {
-		return archiveFailure("package-damaged")
-	}
-	body, _ := json.Marshal(VolumeArchiveUnsealRequest{Selection: control.VolumeArchiveSelection{Scope: b.Scope, ID: b.ID}, Keys: sealed})
-	reply, err := r.appCall(ctx, "volume-archive-unseal", body)
+	// The data key is the owner node's own sealed item (made when the package
+	// was); without it only the administrator's box in the package header opens
+	// the package (volume archive rekey). Waiting is not a failure: the archive
+	// stays Restoring until the key is there.
+	node, err := r.dataKeyNode(nil)
 	if err != nil {
 		return err
 	}
-	unsealed, err := schema.Decode[VolumeArchiveUnsealReply](reply.Data)
-	if err != nil || reply.Local || len(unsealed.Key) != 32 {
-		return sfcp.ErrAdmission
+	key, err := openArchiveKey(node, nodeseal.BoltStore{DB: r.reports}, b)
+	if err != nil {
+		logsub.Changed(logsub.Engine, "archive-key-missing/"+b.ID, "volume archive %s: this node has no data key for the package (rekey it with the administrator key)", b.ID)
+		return err
 	}
-	key := unsealed.Key
+	logsub.ClearChanged(logsub.Engine, "archive-key-missing/"+b.ID)
 	defer clear(key)
 	return r.nativeVolumes.WithCold(ctx, b.Source, b.Consumer, authorize, b.Options(), func(root *os.Root) error {
 		// An interrupted earlier restore may have left part of the tree.
@@ -607,4 +623,18 @@ func (r *Runtime) reportArchive(ctx context.Context, j control.VolumeArchive, ki
 	report.Signature = ed25519.Sign(r.Identity.Private, control.VolumeArchiveReportBytes(report))
 	_, err = r.report(ctx, "volume-archive-report", report, reconcile.ErrPending)
 	return err
+}
+
+// sweepArchiveKeys runs the sweep over this node's items with the committed
+// archive rows.
+func (r *Runtime) sweepArchiveKeys(view cluster.View, registry control.Volumes) {
+	if r.reports == nil || view.Local {
+		return
+	}
+	phases := map[string]string{}
+	for _, j := range registry.Archives() {
+		d := j.Binding.Digest()
+		phases[hex.EncodeToString(d[:])] = j.Phase
+	}
+	sweepArchiveKeys(nodeseal.BoltStore{DB: r.reports}, phases, view.State.Object(control.VolumesKey).Revision)
 }

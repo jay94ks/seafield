@@ -43,8 +43,18 @@ func (t *grantTable) gateways(tenant, app string) [][32]byte {
 		return nil
 	}
 	var out [][32]byte
-	for _, key := range t.placed[tenant+"\x00"+app] {
-		out = append(out, key)
+	prefix := tenant + "\x00" + app + "\x00"
+	seen := map[[32]byte]bool{}
+	for entry, nodes := range t.placed {
+		if !strings.HasPrefix(entry, prefix) {
+			continue
+		}
+		for _, key := range nodes {
+			if !seen[key] {
+				seen[key] = true
+				out = append(out, key)
+			}
+		}
 	}
 	slices.SortFunc(out, func(a, b [32]byte) int { return strings.Compare(string(a[:]), string(b[:])) })
 	return out
@@ -135,7 +145,7 @@ func (r *Runtime) reconcileGrantInstances(v cluster.View, p control.ResourceProj
 		r.grants.mu.Lock()
 		apps := r.grants.apps
 		r.grants.mu.Unlock()
-		for key := range grantGoals(apps, p, node, self) {
+		for key := range grantGoals(apps.byApp(), p, node, self) {
 			want[key] = true
 			spec := *p.Goals[key].Ingress
 			o := v.State.Object(key)

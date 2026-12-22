@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"slices"
+	"strings"
 
 	"github.com/jay94ks/seafield/internal/cluster/state"
 	"github.com/jay94ks/seafield/internal/engine"
@@ -96,4 +97,56 @@ func withoutRuntimeSettings(s ComposeService) ComposeService {
 	s.Healthcheck = nil
 	s.Logging = nil
 	return s
+}
+
+// resourceChangeText names the memory, reservation and CPU settings a Task's
+// next goal changes, for the diff's reason line: "mem_reservation 64.0 MiB →
+// 128.0 MiB". Values only as sizes; "" when none of them differs.
+func resourceChangeText(original GoalCommand, step Step) string {
+	var before, after ComposeService
+	if json.Unmarshal(original.Config, &before) != nil || json.Unmarshal(step.Goal, &after) != nil {
+		return ""
+	}
+	var parts []string
+	size := func(name, was, now string) {
+		if was == now {
+			return
+		}
+		show := func(v string) string {
+			if v == "" {
+				return "none"
+			}
+			if n, err := byteSize(v); err == nil {
+				return shortageAmount(CapacityMemory, n, false)
+			}
+			return v
+		}
+		parts = append(parts, name+" "+show(was)+" → "+show(now))
+	}
+	size("mem_limit", before.Memory, after.Memory)
+	size("mem_reservation", before.MemoryReservation, after.MemoryReservation)
+	if before.CPUs != after.CPUs {
+		parts = append(parts, "cpus "+orNone(before.CPUs)+" → "+orNone(after.CPUs))
+	}
+	return strings.Join(parts, ", ")
+}
+
+func orNone(v string) string {
+	if v == "" {
+		return "none"
+	}
+	return v
+}
+
+// taskLiftsSetting reports that a Task's next goal differs from its committed
+// original only by removing a memory limit, a memory reservation or a CPU
+// limit (plus settings the running update can apply): the engine's update
+// cannot lift those (0 leaves them), so the container is replaced.
+func taskLiftsSetting(original GoalCommand, step Step) bool {
+	var before, after ComposeService
+	if step.Kind != "task" || original.Kind != "task" || original.Node != step.Node || original.Owner != step.Owner || original.Lifecycle != nil || !bytes.Equal(goal(original.Activation), goal(step.Activation)) || json.Unmarshal(original.Config, &before) != nil || json.Unmarshal(step.Goal, &after) != nil {
+		return false
+	}
+	lift := before.Memory != "" && after.Memory == "" || before.MemoryReservation != "" && after.MemoryReservation == "" || before.CPUs != "" && after.CPUs == ""
+	return lift && bytes.Equal(goal(withoutRuntimeSettings(before)), goal(withoutRuntimeSettings(after)))
 }

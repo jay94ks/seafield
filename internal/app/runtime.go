@@ -127,6 +127,9 @@ type Runtime struct {
 	docker                 *engine.Client
 	prefetched             sync.Map // Z3 images tried before a stop (prefetchPlannedImage)
 	network                *network.Manager
+	vpnHubOnce             sync.Once
+	vpnHub                 *vpnHub
+	vpnData                atomic.Pointer[vpnNode]
 	engineNetwork          *network.EngineHooks // answers the engine's sfc network driver (purpose 36)
 	dns                    *services.DNSOwner
 	dnsMu                  sync.RWMutex
@@ -783,6 +786,9 @@ func (r *Runtime) Close() error {
 		phase("cancel")
 		if r.cancel != nil {
 			r.cancel()
+		}
+		if n := r.vpnData.Load(); n != nil {
+			n.Close()
 		}
 		if r.Mesh != nil && !r.historicalOwner {
 			phase("unix-admission")

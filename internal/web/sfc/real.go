@@ -194,6 +194,9 @@ func realError(method string, err error) error {
 			var input *deployment.InputError
 			if errors.As(e.Cause, &input) {
 				out.InputCode = input.Code
+				if s := input.Shortage(); s.Known() {
+					out.Detail = s.Text() // the sentence the CLI shows
+				}
 			}
 		}
 		return out

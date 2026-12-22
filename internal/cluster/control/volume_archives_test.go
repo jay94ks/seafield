@@ -62,20 +62,6 @@ func (f *archiveFixture) keys() {
 	f.apply("manager", "set-volume-archive-admin-key", 0, VolumeArchiveAdminKey{admin}, state.Forbidden)
 	f.apply("admin", "set-volume-archive-admin-key", 0, VolumeArchiveAdminKey{admin}, state.Applied)
 	f.apply("admin", "set-volume-archive-admin-key", 1, VolumeArchiveAdminKey{admin}, state.ConditionFailed)
-	f.keyReport(f.manager, state.Forbidden)
-	f.keyReport(f.node, state.Applied)
-	f.keyReport(f.node, state.NotMet)
-}
-
-func (f *archiveFixture) keyReport(key ed25519.PrivateKey, want state.Code) {
-	f.t.Helper()
-	r := VolumeArchiveKeyReport{Operation: "archive-key", Schema: 1, Cluster: f.p.Cluster, Reporter: [32]byte(key.Public().(ed25519.PublicKey)), Epoch: f.s.ModuleEpoch(), RootRevision: f.s.Object(VolumesKey).Revision, Key: [32]byte{8}}
-	r.Signature = ed25519.Sign(key, VolumeArchiveKeyReportBytes(r))
-	cmd, err := r.Command()
-	if err != nil {
-		f.t.Fatal(err)
-	}
-	f.commit(cmd, want)
 }
 
 func (f *archiveFixture) commit(cmd state.Command, want state.Code) {
@@ -166,7 +152,7 @@ func (f *archiveFixture) phase(id, want string) {
 
 func TestVolumeArchiveHoldsVolumeUntilRestored(t *testing.T) {
 	f := newArchiveFixture(t)
-	f.begin("a-1", "hdd", state.NotMet) // no recipient keys yet
+	f.begin("a-1", "hdd", state.NotMet) // no administrator key yet
 	f.keys()
 	f.begin("a-1", "", state.NotMet) // no archive default, no "default" root
 	f.begin("a-1", "hdd", state.Applied)
@@ -175,8 +161,8 @@ func TestVolumeArchiveHoldsVolumeUntilRestored(t *testing.T) {
 	if f.reserved() != archiveBound(1<<20) || !f.view().Archived(f.scope) {
 		t.Fatal("packing reservation", f.reserved())
 	}
-	if b := f.job("a-1").Binding; b.Recipients != [2][32]byte{{8}, {9}} || b.Root.ID != "hdd" {
-		t.Fatal("binding", b.Recipients, b.Root.ID)
+	if b := f.job("a-1").Binding; b.Admin != [32]byte{9} || b.Root.ID != "hdd" {
+		t.Fatal("binding", b.Admin, b.Root.ID)
 	}
 	// Nothing else may take the Volume while it is held.
 	f.apply("manager", "acquire-volume", f.core().Revision(), VolumeAcquire{f.scope, "writer", 1, true}, state.NotMet)

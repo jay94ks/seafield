@@ -8,7 +8,9 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"errors"
+	"github.com/jay94ks/seafield/internal/cluster/nodeid"
 	"net"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -82,6 +84,15 @@ const (
 	TransitRelayDenied TransitReason = "the relay's policy does not allow this pair"
 	// TransitRateLimited: the sender asked the relay for more than its rate.
 	TransitRateLimited TransitReason = "the sender exceeds the relay's rate"
+	// TransitClassDenied: the relay's permit does not carry control traffic
+	// (T1) between these members.
+	TransitClassDenied TransitReason = "the relay's permit does not carry this purpose between the members"
+	// TransitNetworkDenied: the relay's permit does not carry this network's
+	// user packets (T2).
+	TransitNetworkDenied TransitReason = "the relay's permit does not carry this network"
+	// TransitNetworkUnknown: a packet frame of a transit session names a
+	// network that is not a committed network.
+	TransitNetworkUnknown TransitReason = "the packet names no committed network"
 	// TransitNestedRelay: a transit datagram came through a transit session.
 	TransitNestedRelay TransitReason = "a transit datagram came through a transit session"
 )
@@ -95,9 +106,23 @@ type TransitPolicy interface {
 	// Accept reports whether this node may take datagrams of origin through
 	// the relay via.
 	Accept(origin, via Identity) bool
+	// Carry is the end's judgement of one frame of its transit session with
+	// peer through relay, asked for every frame it sends or receives on that
+	// session. The relay sees only ciphertext and so cannot judge it; the ends
+	// can. A permit that is gone or no longer names the pair, the purpose or
+	// the network answers false at the next frame.
+	Carry(relay, peer Identity, f TransitFrame) TransitReason
 	// Limits are what this node's permit allows it to carry as a relay, read
 	// again on every datagram so a change reaches the sessions already open.
 	Limits() TransitLimits
+}
+
+// TransitFrame names what one frame of a transit session carries.
+type TransitFrame struct {
+	Purpose Purpose
+	// Network is the network tag of a Packet frame (user traffic, T2). Other
+	// purposes are control traffic (T1) and have none.
+	Network *[16]byte
 }
 
 // TransitLimits is the part of a relay's permit the transport enforces.
@@ -675,6 +700,22 @@ func (t *Transport) recheckTransit() {
 		}
 	}
 	t.mu.Unlock()
+	// A stream opened while the permit carried control keeps writing after
+	// control is withdrawn: close the session so it reopens under the new
+	// permit. A session that never carried control stays.
+	var withdrawn []*Session
+	if policy != nil {
+		t.mu.Lock()
+		for _, p := range t.peers {
+			for s := range p.sessions {
+				if s.via != "" && s.local == nil && s.live() && s.transitControl.Load() && policy.Carry(s.viaKey, s.peer.Key, TransitFrame{Purpose: Management}) != TransitUsable && !slices.Contains(drop, s) {
+					withdrawn = append(withdrawn, s)
+				}
+			}
+		}
+		t.mu.Unlock()
+	}
+	drop = append(drop, withdrawn...)
 	for _, s := range drop {
 		logsub.Warnf(logsub.SFCP, "sfcp transit session of %x through %x closed: %s", s.peer.Key[:4], s.viaKey[:4], transitClosed)
 		_ = s.conn.CloseWithError(0, transitClosed)
@@ -729,3 +770,64 @@ func (t *Transport) DialVia(ctx context.Context, peer, via Peer) (*Session, erro
 	}
 	return s, err
 }
+
+// transitFrameDenied is the end's judgement of one frame of a transit session
+// (s.via != ""): a session through a relay carries a purpose only as far as
+// the relay's permit says, so a permit for user packets alone does not carry
+// control traffic and the reverse. Handshake and PathControl are what the
+// session needs to open and stay alive: they carry no cluster data.
+func (s *Session) transitFrameDenied(f Frame, purpose Purpose) TransitReason {
+	switch purpose {
+	case Handshake, PathControl:
+		return TransitUsable
+	}
+	t := s.transport
+	p := t.transitPolicy()
+	if p == nil {
+		return TransitDisabled
+	}
+	tf := TransitFrame{Purpose: purpose}
+	if purpose == Packet {
+		if len(f.Fields) < 2 || len(f.Fields[1].Value) != 16 {
+			return TransitNetworkUnknown
+		}
+		tag := [16]byte(f.Fields[1].Value)
+		tf.Network = &tag
+	}
+	return p.Carry(s.viaKey, s.peer.Key, tf)
+}
+
+func (s *Session) transitLogKey() string { return "transit/frame/" + nodeid.Label(s.peer.ID) }
+
+// transitGate judges one frame of a transit session, sent or received, and
+// refuses it with AdmitTransit. It says why once per change and forgets that
+// once frames pass again. A session with no relay is never judged.
+func (s *Session) transitGate(f Frame, purpose Purpose) error {
+	if s.via == "" {
+		return nil
+	}
+	if why := s.transitFrameDenied(f, purpose); why != TransitUsable {
+		s.transport.transitDrop(why)
+		s.transitRefused.Store(true)
+		logsub.Changed(logsub.SFCP, s.transitLogKey(), "transit session with %s refuses a frame: %s", nodeid.Label(s.peer.ID), string(why))
+		return refuseAdmission(AdmitTransit)
+	}
+	if purpose != Packet && purpose != Handshake && purpose != PathControl {
+		s.transitControl.Store(true)
+	}
+	if s.transitRefused.CompareAndSwap(true, false) {
+		logsub.ClearChanged(logsub.SFCP, s.transitLogKey())
+	}
+	return nil
+}
+
+// transitGateEnded forgets the refusal log of a session that ended.
+func (s *Session) transitGateEnded() {
+	if s.via != "" && s.transitRefused.Swap(false) {
+		logsub.ClearChanged(logsub.SFCP, s.transitLogKey())
+	}
+}
+
+// transitSendGate judges a frame before any byte of it leaves. A refusal is a
+// definite "not sent".
+func (s *Session) transitSendGate(purpose Purpose, f Frame) error { return s.transitGate(f, purpose) }

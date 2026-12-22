@@ -3,12 +3,15 @@
 package app
 
 import (
+	"bytes"
 	"context"
 	"testing"
 
 	"github.com/jay94ks/seafield/internal/access"
 	"github.com/jay94ks/seafield/internal/cluster/control"
 	"github.com/jay94ks/seafield/internal/cluster/membership"
+	"github.com/jay94ks/seafield/internal/identity"
+	"github.com/jay94ks/seafield/internal/nodeseal"
 	"github.com/jay94ks/seafield/internal/sfcp"
 	"github.com/jay94ks/seafield/internal/userauth"
 )
@@ -76,6 +79,9 @@ func verifyRuntimeIdentityRotation(t *testing.T, ctx context.Context, nodes []*R
 	if !present || priorMember.Key != original {
 		t.Fatal("other-node original installation did not freeze the original member key")
 	}
+	// Items only this node holds, in its own store, before the rotation: the new
+	// identity must find them under its own key when it starts.
+	seeded := seedRotationItems(t, nodeseal.BoltStore{DB: target.reports}, target.Identity)
 	submit("replace-installed-node-key", "rotate-node-identity", entry.Revision, control.NodeIdentityChange{ID: id, Operation: "replace-installed"})
 	wait("durable local identity restart request", func() bool {
 		select {
@@ -96,6 +102,8 @@ func verifyRuntimeIdentityRotation(t *testing.T, ctx context.Context, nodes []*R
 	if restored.Identity.Public == original || restored.Mesh.LocalKey() != sfcp.Identity(restored.Identity.Public) || restored.installation.record.Root.OriginalKey() != original {
 		t.Fatal("restart did not select actual new TLS identity and historic root")
 	}
+	checkRotationItems(t, nodeseal.BoltStore{DB: restored.reports}, restored.Identity, seeded)
+	checkOldOwnerServesItsArchive(t, restored, original)
 	if _, err = restored.ResumeInstallation(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -183,4 +191,79 @@ func verifyRuntimeIdentityRotation(t *testing.T, ctx context.Context, nodes []*R
 		topology, err := directory.Topology()
 		return found && err == nil && entry.Phase == membership.Ready && entry.Job.Pending == nil && !entry.Peer.Voter && topology.Configuration().Voters() == 2 && directory.MemberKey(restored.Identity.Public) && directory.WorkKey(restored.Identity.Public) && !directory.MemberKey(original)
 	})
+}
+
+// seedRotationItems stores, as the node itself would, a box of every sealed
+// kind, a payload and an archive key.
+func seedRotationItems(t *testing.T, store nodeseal.BoltStore, id *identity.Identity) map[string]nodeseal.Item {
+	t.Helper()
+	key, err := nodeseal.NewKey(id.Private.Seed())
+	if err != nil {
+		t.Fatal(err)
+	}
+	items := map[string]nodeseal.Item{}
+	if err = keepArchiveKey(&nodeseal.Node{Self: id.Public, Key: key, Store: store}, store, rotationArchive, 5, bytes.Repeat([]byte{4}, 32)); err != nil {
+		t.Fatal(err)
+	}
+	for _, kind := range []string{certKeyKind, vaultKeyKind, credentialKeyKind, providerKeyKind, credentialPayloadKind} {
+		it := nodeseal.Item{Kind: kind, ID: "rotation-seed-" + kind, Revision: 5}
+		items[kind] = it
+		if nodeSealKinds[kind] == copyPlain {
+			err = store.Put(it, []byte("p-"+kind))
+		} else {
+			err = (&nodeseal.Node{Key: key, Store: store}).Put(it, []byte("v-"+kind))
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	return items
+}
+
+// checkRotationItems is the state of the new identity's store right after the
+// restart: boxes under its own key, plain items as they were, the archive key
+// not copied (the old owner still serves it from its own store).
+func checkRotationItems(t *testing.T, store nodeseal.BoltStore, id *identity.Identity, items map[string]nodeseal.Item) {
+	t.Helper()
+	key, err := nodeseal.NewKey(id.Private.Seed())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for kind, it := range items {
+		switch nodeSealKinds[kind] {
+		case copySealed:
+			if !opensWith(store, key, it, "v-"+kind) {
+				t.Fatalf("%s did not follow the node to its new identity", kind)
+			}
+		case copyPlain:
+			if got, ok := store.Get(it); !ok || string(got) != "p-"+kind {
+				t.Fatalf("%s did not follow the node to its new identity", kind)
+			}
+		}
+	}
+	if _, ok := findArchiveKey(store, rotationArchive); ok {
+		t.Fatal("the archive key was copied to the new identity")
+	}
+}
+
+// rotationArchive is an archive packed by the identity that is rotated away.
+var rotationArchive = archiveBinding("rotation-archive")
+
+// checkOldOwnerServesItsArchive: after the restart the retained old owner, with
+// its own seed and its own store, still opens the archive key it kept.
+func checkOldOwnerServesItsArchive(t *testing.T, restored *Runtime, oldKey [32]byte) {
+	t.Helper()
+	owner, ok := restored.nativeOwner(oldKey)
+	if !ok || owner == restored || owner.reports == nil {
+		t.Fatal("the old owner is not retained")
+	}
+	key, err := nodeseal.NewKey(owner.Identity.Private.Seed())
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := nodeseal.BoltStore{DB: owner.reports}
+	got, err := openArchiveKey(&nodeseal.Node{Self: owner.Identity.Public, Key: key, Store: store}, store, rotationArchive)
+	if err != nil || !bytes.Equal(got, bytes.Repeat([]byte{4}, 32)) {
+		t.Fatal("the old owner cannot open the archive key it kept", err)
+	}
 }

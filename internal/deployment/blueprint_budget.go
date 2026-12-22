@@ -74,12 +74,25 @@ func validatePlanBudget(b Blueprint, ctx PlanningContext) error {
 		if n.SwapBudget > 0 || n.SwapUsed > 0 {
 			w := membudget.Allowance(need.Memory, n.SwapBudget)
 			if n.SwapUsed > n.SwapBudget || w > n.SwapBudget-n.SwapUsed || swapAdded[s.Node] > n.SwapBudget-n.SwapUsed-w {
-				return inputError("NODE_CAPACITY", s.Key)
+				e := &InputError{Code: "NODE_CAPACITY", Path: s.Key, Resource: CapacitySwap, Needed: w}
+				if n.SwapUsed <= n.SwapBudget && swapAdded[s.Node] <= n.SwapBudget-n.SwapUsed {
+					e.Free = n.SwapBudget - n.SwapUsed - swapAdded[s.Node]
+				}
+				return e
 			}
 			swapAdded[s.Node] += w
 		}
 		if a.CPU > n.Capacity.CPU-n.Used.CPU || a.Memory > n.Capacity.Memory-n.Used.Memory || need.CPU > n.Capacity.CPU-n.Used.CPU-a.CPU || need.Memory > n.Capacity.Memory-n.Used.Memory-a.Memory {
-			return inputError("NODE_CAPACITY", s.Key)
+			e := &InputError{Code: "NODE_CAPACITY", Path: s.Key}
+			// Say which resource is short, how much the service needs and what
+			// this tenant has left on the node.
+			switch {
+			case a.Memory <= n.Capacity.Memory-n.Used.Memory && need.Memory > n.Capacity.Memory-n.Used.Memory-a.Memory:
+				e.Resource, e.Needed, e.Free = CapacityMemory, need.Memory, n.Capacity.Memory-n.Used.Memory-a.Memory
+			case a.CPU <= n.Capacity.CPU-n.Used.CPU && need.CPU > n.Capacity.CPU-n.Used.CPU-a.CPU:
+				e.Resource, e.Needed, e.Free = CapacityCPU, need.CPU, n.Capacity.CPU-n.Used.CPU-a.CPU
+			}
+			return e
 		}
 		a.CPU += need.CPU
 		a.Memory += need.Memory

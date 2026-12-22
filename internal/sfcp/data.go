@@ -144,6 +144,9 @@ func (s *Session) SendPacket(ctx context.Context, frame Frame) error {
 	if !s.Supports(Packet, frame.Kind) {
 		return ErrUnsupported
 	}
+	if err := s.transitSendGate(Packet, frame); err != nil {
+		return err
+	}
 	b, err := encodePacket(frame)
 	if err != nil {
 		return err

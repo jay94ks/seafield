@@ -56,13 +56,13 @@ func (w *world) archivedVolume(scope volumes.Scope) int {
 	})
 }
 
-// SetVolumeArchiveKeys sets both recipient keys, as a voter report and an
-// administrator's set-volume-archive-admin-key would.
-func (f *Fake) SetVolumeArchiveKeys(cluster, admin [32]byte) {
+// SetVolumeArchiveKeys sets the administrator key, as an administrator's
+// set-volume-archive-admin-key would.
+func (f *Fake) SetVolumeArchiveKeys(admin [32]byte) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	a := f.w.archiveState()
-	a.keys.Cluster, a.keys.Admin = cluster, admin
+	a.keys.Admin = admin
 	a.keys.Revision++
 	f.w.root++
 }
@@ -117,7 +117,7 @@ func (c *fakeConn) applyVolumeArchive(op UserOperation, actor string, next uint6
 			return errForbidden
 		}
 		i := w.archivedVolume(q.Scope)
-		if i < 0 || a.keys.Cluster == ([32]byte{}) || a.keys.Admin == ([32]byte{}) {
+		if i < 0 || a.keys.Admin == ([32]byte{}) {
 			return errCAS
 		}
 		v := &w.volumes[i]

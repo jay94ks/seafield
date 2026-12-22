@@ -276,9 +276,6 @@ func (r *Runtime) openCertKey(ctx context.Context, view cluster.View, id certsto
 		}
 		clear(plain)
 	}
-	if r.keyFromRetainedOwner(node, it, keyID) {
-		return node.Open(it)
-	}
 	if local {
 		return nil, errCertKeyPending
 	}
@@ -428,32 +425,6 @@ func acceptCertKeyPush(node *nodeseal.Node, caller [32]byte, p certKeyPush) erro
 	return node.Accept(caller, p.Item, p.Box, certKeyVerify(p.KeyID))
 }
 
-// keyFromRetainedOwner re-seals a key to this node's current seal key from a box
-// that only an earlier identity of this node can open (the identity was rotated,
-// so the seal key changed): the retained owner keeps the old seed until nothing
-// is sealed to it. It reports whether the current node now holds the key.
-func (r *Runtime) keyFromRetainedOwner(node *nodeseal.Node, it nodeseal.Item, keyID [32]byte) bool {
-	for _, owner := range r.physicalOwners() {
-		if owner == r || owner.reports == nil || owner.Identity == nil {
-			continue
-		}
-		old, err := owner.certKeyOwnNode()
-		if err != nil {
-			continue
-		}
-		plain, err := old.Open(it)
-		if err != nil {
-			continue
-		}
-		ok := certKeyVerify(keyID)(plain) == nil && node.Put(it, plain) == nil
-		clear(plain)
-		if ok {
-			return true
-		}
-	}
-	return false
-}
-
 // reconcileCertKeys makes sure this node holds a box for every certificate it is
 // a holder of (a new voter, a newly placed gateway, a node whose seal key
 // changed): a missing or unopenable box is replaced by the key a current holder
@@ -480,9 +451,6 @@ func (r *Runtime) reconcileCertKeys(ctx context.Context, view cluster.View) erro
 		keyID := body.Certificate.KeyID
 		if plain, err := node.Open(it); err == nil {
 			clear(plain)
-			continue
-		}
-		if r.keyFromRetainedOwner(node, it, keyID) {
 			continue
 		}
 		if err := node.Pull(ctx, it, peers, certKeyVerify(keyID)); err != nil {

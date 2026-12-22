@@ -177,7 +177,7 @@ func (s *Server) handleVolumeDetail(w http.ResponseWriter, r *http.Request, ws *
 		for _, j := range js {
 			d.Archives = append(d.Archives, archiveRow(j))
 		}
-		d.ArchiveReady = keys.Cluster != [32]byte{} && keys.Admin != [32]byte{}
+		d.ArchiveReady = keys.Admin != [32]byte{}
 		return d, nil
 	})
 }

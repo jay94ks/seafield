@@ -102,12 +102,12 @@ func TestEntranceAndAnchorOverRealSessions(t *testing.T) {
 	swap := newSwap(NewStateRules(c))
 	got := make(chan netip.Addr, 8)
 	a := NewAnchor(p.mk, swap, injFunc(func(_ [32]byte, src netip.Addr, _ []byte) error { got <- src; return nil }), p.m)
-	if err := p.m.OnIngressVPN(a.Handle); err != nil {
+	if _, err := p.m.OnIngressVPN(a.Handle); err != nil {
 		t.Fatal(err)
 	}
 	var down []byte
 	downCh := make(chan struct{}, 1)
-	if err := p.g.OnIngressVPN(func(from sfcp.Identity, kind uint8, app [32]byte, pk []byte) {
+	if _, err := p.g.OnIngressVPN(func(from sfcp.Identity, kind uint8, app [32]byte, pk []byte) {
 		if from == p.mk && kind == sfcp.IngressVPNDown && app == id {
 			down = append([]byte(nil), pk...)
 			downCh <- struct{}{}

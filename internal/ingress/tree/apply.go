@@ -284,10 +284,16 @@ func (a *applier) slotFor(op Op, internal bool, name string) (Slot, Address, boo
 // ownerAt is the owner of the deepest point covering a, and whether a
 // reserved point covers it.
 func (a *applier) ownerAt(addr Address) (Owner, bool, bool) {
+	return deepestOwner(a.t.Points, addr)
+}
+
+// deepestOwner is ownerAt over any set of points (admission and the
+// permission of a stored slot read the same place).
+func deepestOwner(points map[string]Point, addr Address) (Owner, bool, bool) {
 	var best *Point
 	depth := -1
 	reserved := false
-	for _, p := range a.t.Points {
+	for _, p := range points {
 		d, ok := covers(p, addr)
 		if !ok {
 			continue
@@ -334,15 +340,23 @@ func covers(p Point, a Address) (int, bool) {
 
 // allowed reports whether the actor may write under owner o.
 func (a *applier) allowed(o Owner) bool {
-	switch {
-	case a.actor.Admin || a.actor.System:
+	if a.actor.Admin || a.actor.System {
 		return true
+	}
+	return ownerMayWriteUnder(a.actor.Owner, o)
+}
+
+// ownerMayWriteUnder is the write rule for a tenant or app actor: who may
+// write under a place owned by o. A cluster-owned place is never theirs.
+// Admission and Permitted (the permission of a stored slot) share it.
+func ownerMayWriteUnder(actor, o Owner) bool {
+	switch {
 	case o.Kind == OwnerCluster:
 		return false
-	case a.actor.Owner.Kind == OwnerTenant:
-		return o.Tenant == a.actor.Owner.Tenant
-	case a.actor.Owner.Kind == OwnerApp:
-		return o.Tenant == a.actor.Owner.Tenant && (o.Kind == OwnerTenant || o.App == a.actor.Owner.App)
+	case actor.Kind == OwnerTenant:
+		return o.Tenant == actor.Tenant
+	case actor.Kind == OwnerApp:
+		return o.Tenant == actor.Tenant && (o.Kind == OwnerTenant || o.App == actor.App)
 	}
 	return false
 }
@@ -400,8 +414,10 @@ func (a *applier) admitL4(addr Address) error {
 	return err
 }
 
-func (a *applier) pendingAt(addr Address) bool {
-	for _, p := range a.t.Points {
+func (a *applier) pendingAt(addr Address) bool { return pendingCovers(a.t.Points, addr) }
+
+func pendingCovers(points map[string]Point, addr Address) bool {
+	for _, p := range points {
 		if p.Pending {
 			if _, ok := covers(p, addr); ok {
 				return true

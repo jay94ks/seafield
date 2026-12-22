@@ -42,6 +42,10 @@ type tunnelView struct {
 	// networks its open virtual bridges link it to ("" when it did): the
 	// bridges then carry nothing on this server.
 	AcrossRefused string
+	// VPN are the virtual apps of this network and their committed anchor
+	// candidates. Empty when the users' addresses were left out of the
+	// packet policy: then nothing could be anchored.
+	VPN []vpnforward.AnchorApp
 }
 
 // acrossPeer is one member of a bridged network: its TUN source and the
@@ -328,9 +332,15 @@ func managedTunnelViews(cluster [32]byte, s state.State, p control.ResourceProje
 			}
 		}
 	}
+	var anchors map[string][]vpnforward.AnchorApp
+	if len(vpn) == 1 {
+		anchors = anchorsByNetwork(cluster, p.ManagedSources, vpn[0])
+	}
 	for name, view := range views {
 		packets, err := network.NewPacketPolicy(own[name])
+		left := false
 		if err != nil && len(own[name]) > len(endpoints[name]) {
+			left = true
 			// A user address that collides with another endpoint of the
 			// network must not take the network's own policy down: the
 			// network keeps its endpoints and the app's users are left out.
@@ -368,6 +378,9 @@ func managedTunnelViews(cluster [32]byte, s state.State, p control.ResourceProje
 			}
 		}
 		view.Packets = packets
+		if !left {
+			view.VPN = anchors[name]
+		}
 		views[name] = view
 	}
 	return views, nil
@@ -419,6 +432,25 @@ func userEndpoints(cluster [32]byte, sources map[string]control.ManagedNetworkSo
 		return n, ok
 	}) {
 		out[byID[e.Network]] = append(out[byID[e.Network]], e)
+	}
+	return out
+}
+
+// anchorsByNetwork are the virtual apps' anchor candidates by the name of the
+// packet network of the app's tenant network.
+func anchorsByNetwork(cluster [32]byte, sources map[string]control.ManagedNetworkSource, books vpnforward.Books) map[string][]vpnforward.AnchorApp {
+	logical := map[[2]string]string{}
+	for _, source := range sources {
+		if source.Closed == nil && source.Tunnel != nil {
+			logical[[2]string{source.Network.Tenant, source.Network.Logical}] = source.Tunnel.Network
+		}
+	}
+	out := map[string][]vpnforward.AnchorApp{}
+	for _, a := range vpnforward.Anchors(cluster, books, func(tenant, name string) (string, bool) {
+		n, ok := logical[[2]string{tenant, name}]
+		return n, ok
+	}) {
+		out[a.Network] = append(out[a.Network], a)
 	}
 	return out
 }

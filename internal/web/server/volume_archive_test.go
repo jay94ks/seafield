@@ -75,11 +75,11 @@ func TestVolumeArchiveKeysCancelDiscard(t *testing.T) {
 	f, fake := newFakeFixture(t)
 	fakeLogin(t, f, "alice")
 	base := "/api/v1/t/shop/volumes/sessions"
-	fake.SetVolumeArchiveKeys([32]byte{1}, [32]byte{})
+	fake.SetVolumeArchiveKeys([32]byte{})
 	if code, out := f.do("POST", base+"/archive", map[string]any{"opId": "b1b2c3d4-0000-4000-8000-000000000001"}); code != 409 || errCode(out) != "archive-keys" {
 		t.Fatalf("no admin key: %d %v", code, out)
 	}
-	fake.SetVolumeArchiveKeys([32]byte{1}, [32]byte{2})
+	fake.SetVolumeArchiveKeys([32]byte{2})
 	f.do("POST", base+"/archive", map[string]any{"opId": "b1b2c3d4-0000-4000-8000-000000000002", "id": "one"})
 	if code, out := f.do("POST", base+"/archives/one/cancel", map[string]any{"opId": "b1b2c3d4-0000-4000-8000-000000000003"}); out["op"].(map[string]any)["state"] != "applied" {
 		t.Fatalf("cancel: %d %v", code, out)

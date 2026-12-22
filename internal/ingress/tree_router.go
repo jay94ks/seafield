@@ -19,6 +19,7 @@ import (
 
 	"github.com/jay94ks/seafield/internal/errorpage"
 	"github.com/jay94ks/seafield/internal/ingress/tree"
+	"github.com/jay94ks/seafield/internal/logsub"
 )
 
 // The ingress tree routes; the app ingress Specs keep their backends
@@ -73,6 +74,7 @@ func (m *Manager) SetTree(revision uint64, t tree.Tree, appOf TreeTargetResolver
 			r.inflight[id+"\x00"+e.ID] = new(atomic.Int64)
 		}
 	}
+	m.noteUnpermitted(m.tree.Load(), r, t)
 	m.tree.Store(r)
 	m.markTreeReady()
 	m.gatewayMu.Lock()
@@ -94,6 +96,23 @@ func (m *Manager) SetTree(revision uint64, t tree.Tree, appOf TreeTargetResolver
 		}
 		return false
 	})
+}
+
+// noteUnpermitted logs each slot that lost its permit once per reason, and
+// forgets the ones that are permitted again (the next loss logs again).
+func (m *Manager) noteUnpermitted(prev, next *treeRouter, t tree.Tree) {
+	now := next.view.Unpermitted()
+	for id, why := range now {
+		logsub.Changed(logsub.Ingress, "permit/"+id, "ingress slot %s is not served: %s", t.Slots[id].Address.String(), why)
+	}
+	if prev == nil {
+		return
+	}
+	for id := range prev.view.Unpermitted() {
+		if _, still := now[id]; !still {
+			logsub.ClearChanged(logsub.Ingress, "permit/"+id)
+		}
+	}
 }
 
 // TreeRevision is the installed tree revision (0 before any).

@@ -6,6 +6,7 @@ import (
 	"crypto/ed25519"
 	"errors"
 	"net/netip"
+	"slices"
 	"testing"
 
 	"github.com/jay94ks/seafield/internal/access"
@@ -262,4 +263,44 @@ func slicesEqual(a, b []string) bool {
 		}
 	}
 	return true
+}
+
+// The pools of an app's network are every member's pools and those of the
+// networks an open bridge links it to, never another tenant's network that has
+// the same logical name, and nothing once the bridge is closing.
+func TestPoolsReachedFromFollowMembersAndOpenBridgesOnly(t *testing.T) {
+	f, q := bridgeFixture(t)
+	services, edge := BridgeEnd{"first", "services"}, BridgeEnd{"first", "edge"}
+	// another tenant has a network of the same logical name
+	p := netip.MustParsePrefix("10.77.1.0/24")
+	same := TUNDefinition{Tenant: "second", Name: "services", Members: []TUNNode{{Node: "node-a", Owner: public(f.a), Pools: []Subnet{{ID: "pool", Prefix: p, Gateway: p.Addr().Next(), MTU: 1500}}}}}
+	n, err := f.n.CreateTUN(f.c, q, "admin", f.n.Revision(), same)
+	if err != nil {
+		t.Fatal(err)
+	}
+	has := func(got []netip.Prefix, s string) bool { return slices.Contains(got, netip.MustParsePrefix(s)) }
+	own := n.PoolsReachedFrom(services)
+	if len(own) < 2 {
+		t.Fatalf("a two-member network has %v", own)
+	}
+	if has(own, "10.73.1.0/24") || has(own, "10.77.1.0/24") {
+		t.Fatalf("a network no bridge links is included: %v", own)
+	}
+	if n, err = n.CreateBridge(f.c, "alice", n.Revision(), VirtualBridge{ID: "link", A: services, B: edge}); err != nil {
+		t.Fatal(err)
+	}
+	open := n.PoolsReachedFrom(services)
+	if !has(open, "10.73.1.0/24") || has(open, "10.77.1.0/24") || has(open, "10.75.1.0/24") {
+		t.Fatalf("with an open bridge: %v", open)
+	}
+	if !slices.Equal(n.PoolsReachedFrom(edge)[:1], []netip.Prefix{netip.MustParsePrefix("10.73.1.0/24")}) && !has(n.PoolsReachedFrom(edge), "10.73.1.0/24") {
+		t.Fatal("the other end does not see its own pool")
+	}
+	b, _ := n.Bridge("first", "link")
+	if n, err = n.CloseBridge(f.c, "alice", "first", "first", "link", b.Revision); err != nil {
+		t.Fatal(err)
+	}
+	if got := n.PoolsReachedFrom(services); has(got, "10.73.1.0/24") {
+		t.Fatalf("a closing bridge still counts: %v", got)
+	}
 }

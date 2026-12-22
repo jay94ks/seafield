@@ -403,8 +403,8 @@ func volumeArchiveShowCommand(g *globals) *cli.Command {
 
 // archiveKeysView is what 'admin-key' prints: public keys only.
 type archiveKeysView struct {
-	Cluster, Admin string
-	Revision       uint64
+	Admin    string
+	Revision uint64
 }
 
 func keyText(k [32]byte) string {
@@ -469,10 +469,9 @@ before a change stay sealed to the key they were made with.`,
 				return err
 			}
 			if keyFile == "" {
-				view := archiveKeysView{Cluster: keyText(keys.Cluster), Admin: keyText(keys.Admin), Revision: keys.Revision}
+				view := archiveKeysView{Admin: keyText(keys.Admin), Revision: keys.Revision}
 				return cli.Print(c.Out, g.output.Format(), view, func() cli.Rows {
 					t := cli.Rows{Header: []string{"key", "public"}}
-					t.Add("cluster", orNone(view.Cluster))
 					t.Add("admin", orNone(view.Admin))
 					return t
 				})

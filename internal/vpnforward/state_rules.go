@@ -5,6 +5,7 @@ package vpnforward
 import (
 	"crypto/sha256"
 	"net/netip"
+	"slices"
 
 	"github.com/jay94ks/seafield/internal/cluster/control"
 	"github.com/jay94ks/seafield/internal/ingress"
@@ -110,3 +111,20 @@ func (r *StateRules) Entrance(app [32]byte, key sfcp.Identity) string {
 func (r *StateRules) Owns(app [32]byte, addr netip.Addr) bool {
 	return r.owned[app][addr.Unmap()]
 }
+
+// Candidate implements DownRules: node is a current member that the app's
+// committed declaration lists as an anchor candidate. The same snapshot gives
+// Entrance and Owns, so one value serves both sides.
+func (r *StateRules) Candidate(app [32]byte, node sfcp.Identity) bool {
+	a, ok := r.byID[app]
+	if !ok {
+		return false
+	}
+	id, ok := r.c.NodeOf(node)
+	return ok && slices.Contains(a.Anchors, id)
+}
+
+var (
+	_ Rules     = (*StateRules)(nil)
+	_ DownRules = (*StateRules)(nil)
+)

@@ -642,7 +642,7 @@ type world struct {
 func newWorld(f Fixture, now func() time.Time) *world {
 	w := &world{
 		now: now, cluster: f.Cluster, issuer: FixtureKey("issuer"), root: 100,
-		archives: &fakeArchives{rows: map[string]*control.VolumeArchiveView{}, keys: control.VolumeArchiveKeys{Cluster: [32]byte{0xc1}, Admin: [32]byte{0xad}, Revision: 1}}, ledgerEpoch: 1, retiring: map[string]string{}, retired: map[string]bool{},
+		archives: &fakeArchives{rows: map[string]*control.VolumeArchiveView{}, keys: control.VolumeArchiveKeys{Admin: [32]byte{0xad}, Revision: 1}}, ledgerEpoch: 1, retiring: map[string]string{}, retired: map[string]bool{},
 		users: map[string]*fakeUser{}, tenants: map[string]map[string]Role{},
 		tenantRev: map[string]uint64{}, tenantNodes: map[string][]string{}, revoked: map[string]bool{},
 		members: f.Members, summaries: f.Summaries, disks: f.Disks, links: f.Links, raft: f.Raft,

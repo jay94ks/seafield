@@ -33,6 +33,7 @@ func appPlanErrorReply(err error) Reply {
 		var input *deployment.InputError
 		if errors.As(err, &input) && validInputCode(input.Code) {
 			reply.InputCode = input.Code
+			reply.Resource, reply.Needed, reply.Free = input.Resource, input.Needed, input.Free
 		} else if code, ok := deployment.InputsRefusalCode(err); ok && validInputCode(code) {
 			// The bare "input scope, approval, ownership or projection
 			// conflict" now says which check refused (symbolic only).
@@ -44,7 +45,7 @@ func appPlanErrorReply(err error) Reply {
 
 func appPlanInputCause(reply Reply) error {
 	if reply.Code != "ok" && validInputCode(reply.InputCode) {
-		return &deployment.InputError{Code: reply.InputCode}
+		return &deployment.InputError{Code: reply.InputCode, Resource: reply.Resource, Needed: reply.Needed, Free: reply.Free}
 	}
 	return nil
 }

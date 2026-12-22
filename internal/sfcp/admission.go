@@ -28,6 +28,7 @@ const (
 	AdmitPurposeDenied  = "purpose-denied"    // the peer's current policy does not allow this purpose
 	AdmitFeatureMissing = "feature-missing"   // the common feature set lacks what this purpose needs
 	AdmitUnknownPeer    = "unknown-peer"      // the key is not a member or approved joiner for this purpose
+	AdmitTransit        = "transit-class"     // a transit session does not carry this purpose or network under its permit
 	AdmitLocalOnly      = "local-only"        // the unix socket does not carry this purpose
 	AdmitHandshakeAgain = "handshake-again"   // a second handshake on an authenticated session
 	AdmitBadProof       = "bad-proof"         // the handshake proof, binding or approval failed

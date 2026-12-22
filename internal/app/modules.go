@@ -46,10 +46,17 @@ func (r *Runtime) openModules(c config.Node, peers map[sfcp.Identity]sfcp.Peer) 
 		return err
 	}
 
-	r.reports, err = storage.Open(filepath.Join(c.Node.StateDir, "control", "observations.db"))
+	reports, err := storage.Open(filepath.Join(c.Node.StateDir, "control", "observations.db"))
 	if err != nil {
 		return err
 	}
+	// A rotated identity's store is filled from its predecessor's before anything
+	// else can read it (see store_copy.go).
+	if err = r.copyFromPredecessor(reports); err != nil {
+		_ = reports.Close()
+		return err
+	}
+	r.reports = reports
 
 	events, openErr := eventlog.Open(r.reports, r.controlPolicy.Cluster, c.Node.ID, r.Identity)
 	if openErr == nil {
@@ -274,6 +281,15 @@ func (r *Runtime) openModules(c config.Node, peers map[sfcp.Identity]sfcp.Peer) 
 }
 func (r *Runtime) startModuleLoops(c config.Node, peers map[sfcp.Identity]sfcp.Peer) error {
 	r.startImageBuild()
+	// A retained earlier identity shares the current owner's transport and
+	// has no VPN of its own: the data path belongs to the current owner only.
+	if !r.historicalOwner {
+		n := newVPNNode(r, r.vpnAnchors())
+		if err := n.attach(); err != nil {
+			return err
+		}
+		r.vpnData.Store(n)
+	}
 	if err := r.startVPNService(c.Node.ManagementSocket); err != nil {
 		return err
 	}
@@ -430,7 +446,7 @@ func (r *Runtime) moduleStepLoop() *wait.Loop {
 		{name: "network-leaves", on: peers, drift: moduleDrift, gated: true, run: plain(r.reconcileNetworkLeaves)},
 		{name: "cluster-apps", on: engine, engineDrift: true, drift: moduleDrift, gated: true, run: plain(r.reconcileClusterApps)},
 		{name: "cluster-app-ingress", on: peers, drift: moduleDrift, gated: true, run: plain(r.reconcileClusterAppIngress)},
-		{name: "transit-policy", books: []string{control.TransitPermitsKey, control.MembersKey}, drift: moduleDrift, gated: true, run: plain(r.reconcileTransitPolicy)},
+		{name: "transit-policy", books: []string{control.TransitPermitsKey, control.MembersKey, control.ResourcesKey, control.CatalogKey, state.FeaturesUsedKey}, drift: moduleDrift, gated: true, run: plain(r.reconcileTransitPolicy)},
 		{name: "role-budget", books: []string{control.TransitPermitsKey, control.ResourcesKey, control.MembersKey, control.CatalogKey, state.FeaturesUsedKey}, drift: moduleDrift, gated: true, run: plain(r.reconcileRoleBudget)},
 		{name: "cluster-images", drift: moduleDrift, gated: true, run: plain(r.reconcileClusterImages)},
 		{name: "registries", on: engine, engineDrift: true, drift: moduleDrift, gated: true, run: plain(r.reconcileRegistries)},

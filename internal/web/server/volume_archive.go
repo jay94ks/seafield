@@ -133,8 +133,8 @@ func (s *Server) handleVolumeArchive(w http.ResponseWriter, r *http.Request, ws 
 		if err != nil {
 			return "", nil, 0, err
 		}
-		if keys.Cluster == ([32]byte{}) || keys.Admin == ([32]byte{}) {
-			return "", nil, 0, &httpErr{http.StatusConflict, "archive-keys", "the cluster or administrator archive key is not set yet (sfcli volume archive admin-key)"}
+		if keys.Admin == ([32]byte{}) {
+			return "", nil, 0, &httpErr{http.StatusConflict, "archive-keys", "the administrator archive key is not set yet (sfcli volume archive admin-key)"}
 		}
 		q := control.VolumeArchiveBegin{Scope: v.Scope, ID: id, Root: req.Store, Compression: compression, MaxBytes: maxBytes, MaxEntries: entries}
 		return sfc.ActionArchiveVolume, q, v.Revision, nil

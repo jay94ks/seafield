@@ -441,6 +441,7 @@ func (t *tunnelInstance) stopPlane() error {
 	// unreachable over the TUN with nothing in the log).
 	_, file, line, _ := runtime.Caller(1)
 	logsub.Infof(logsub.Network, "TUN %s: packet plane stopped (%s:%d)", t.network, filepath.Base(file), line)
+	t.r.vpnAnchors().Plane(t.network, nil, nil)
 	err := t.plane.Stop()
 	t.routeReading.Store(false)
 	t.plane = nil
@@ -701,6 +702,7 @@ func (t *tunnelInstance) Reconcile(v cluster.View, g tunnelView) (result error) 
 	}
 	plan := network.PacketPlan{WireKey: wire, Peers: map[[32]byte]network.PacketPeer{}}
 	plan.Policy = g.Packets
+	anchorPeers := map[string]anchorPeer{}
 	// One peer whose path is not open never holds the others or the local
 	// TUN: the plane carries the peers that are open, drops packets for the
 	// rest, and the wait is still reported until every path is open.
@@ -833,9 +835,16 @@ func (t *tunnelInstance) Reconcile(v cluster.View, g tunnelView) (result error) 
 		}
 		if peer, ok := peerPaths(r.policy.Cluster, planned, pub); ok {
 			plan.Peers[pub] = peer
+			if node != "" {
+				anchorPeers[node] = anchorPeer{Key: peerWire, Peer: peer}
+			}
 		}
 	}
 	result = errors.Join(result, waiting)
+	// The virtual apps (VPN users) of this network: read from the committed
+	// candidates and the paths open now; nothing of it is stored.
+	hub := r.vpnAnchors()
+	plan.Virtual = virtualPlans(g.VPN, r.selfNodeID(), r.Identity.Public, anchorPeers, hub.Deliver)
 	// An admitted operation retains its original target if a newer source
 	// arrives during its native effect. The next pass processes that source.
 	ctx, cancel := context.WithTimeout(r.ctx, 30*time.Second)
@@ -866,6 +875,7 @@ func (t *tunnelInstance) Reconcile(v cluster.View, g tunnelView) (result error) 
 			encoded = append(encoded, bits...)
 		}
 	}
+	encoded = append(encoded, virtualSource(plan.Virtual)...)
 	source := sha256.Sum256(encoded)
 	if t.plane != nil && t.source == source && t.plane.Err() == nil {
 		return result
@@ -875,6 +885,7 @@ func (t *tunnelInstance) Reconcile(v cluster.View, g tunnelView) (result error) 
 		if err == nil {
 			logPacketEndpoints(t.network, t.plan.Policy, plan.Policy)
 			t.source, t.configSource, t.wires, t.plan = source, configSource, wireOwners, plan
+			hub.Plane(t.network, t.plane, g.VPN)
 			return result
 		}
 		logsub.Infof(logsub.Network, "TUN %s: the packet plane cannot follow the change in place (%v); starting a new one", t.network, err)
@@ -893,6 +904,7 @@ func (t *tunnelInstance) Reconcile(v cluster.View, g tunnelView) (result error) 
 	}
 	t.plane, t.source = plane, source
 	t.configSource = configSource
+	hub.Plane(t.network, plane, g.VPN)
 	logsub.Infof(logsub.Network, "TUN %s: packet plane started with %d peer(s)", t.network, len(plan.Peers))
 	logPacketEndpoints(t.network, t.plan.Policy, plan.Policy)
 	// A new plane carries every open path from now on: the servers they

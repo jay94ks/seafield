@@ -35,10 +35,10 @@ func grantTree(t *testing.T, places []tree.Place) tree.Tree {
 	t.Helper()
 	d := tree.Address{Host: "shop.example.com"}
 	pid := tree.PointID(tree.PointHost, d)
-	tr := tree.Tree{Points: map[string]tree.Point{pid: {ID: pid, Kind: tree.PointHost, Address: d, Domain: true, Placement: places}}, Slots: map[string]tree.Slot{}}
+	tr := tree.Tree{Points: map[string]tree.Point{pid: {ID: pid, Kind: tree.PointHost, Address: d, Domain: true, Owner: tree.Owner{Kind: tree.OwnerTenant, Tenant: "hsim"}, Placement: places}}, Slots: map[string]tree.Slot{}}
 	a := tree.Address{Host: "shop.example.com", Path: "/"}
 	id := tree.SlotID(a, false, "")
-	tr.Slots[id] = tree.Slot{ID: id, Address: a, Kind: tree.SlotBalance, Entries: []tree.Entry{
+	tr.Slots[id] = tree.Slot{ID: id, Address: a, Owner: tree.Owner{Kind: tree.OwnerTenant, Tenant: "hsim"}, Kind: tree.SlotBalance, Entries: []tree.Entry{
 		{ID: "web", Target: tree.Target{Kind: tree.TargetApp, Tenant: "hsim", Name: "web"}},
 		{ID: "off", Off: true, Target: tree.Target{Kind: tree.TargetApp, Tenant: "hsim", Name: "off"}},
 	}}
@@ -62,8 +62,8 @@ func grantProjection(self, other [32]byte, suspended bool) control.ResourceProje
 func TestBackendGrantAllowsOnlyAPlacedNodeAndALiveOwnedBackend(t *testing.T) {
 	self, other := [32]byte{1}, [32]byte{2}
 	placed := grantPlacement(grantTree(t, []tree.Place{{Node: "vps-1"}}))
-	if len(placed) != 1 || !placed["hsim\x00web"]["vps-1"] || len(placed["hsim\x00off"]) != 0 {
-		t.Fatalf("placement: %v", placed)
+	if len(placed.placed) != 1 || !placed.placed["hsim\x00web\x00"]["vps-1"] || len(placed.placed["hsim\x00off\x00"]) != 0 {
+		t.Fatalf("placement: %v", placed.placed)
 	}
 	table := buildGrantTable(placed, keys, grantProjection(self, other, false), self, grantNow)
 	q := grantRequest{Schema: 1, Key: "ingress/hsim/web", Service: "web", Task: "web-1", Generation: 7}
@@ -148,8 +148,8 @@ func TestBackendGrantRefusesADrainedGeneration(t *testing.T) {
 // must be named.
 func TestBackendGrantNeedsANamedNode(t *testing.T) {
 	for name, places := range map[string][]tree.Place{"none": nil, "any node": {{Gateway: "external"}}} {
-		if got := grantPlacement(grantTree(t, places)); len(got) != 0 {
-			t.Fatalf("%s: %v", name, got)
+		if got := grantPlacement(grantTree(t, places)); len(got.placed) != 0 {
+			t.Fatalf("%s: %v", name, got.placed)
 		}
 	}
 }
@@ -219,10 +219,12 @@ func TestGrantTableHasItsOwnRefreshStep(t *testing.T) {
 	}
 }
 
-// A gateway-only node's own goal (Spec.ViaGrant, owned by the gateway itself)
-// lists the backends of the task nodes: the owner side reports them to that
-// gateway as granted and the grant table lets the placed gateway connect.
-func TestBackendGrantServesAGatewayOwnedViaGrantGoal(t *testing.T) {
+// The node that runs the listener of an entry reaches that entry's backends
+// with no Placement: the app.yaml line's node is named by the committed goal,
+// its owner key mapped to the node now (a goal keeps the owner key it was
+// planned under). Under the node's current key only, and only while the slot
+// and the entry are on.
+func TestBackendGrantServesTheNodeThatRunsTheEntrysListener(t *testing.T) {
 	self, gateway := [32]byte{1}, [32]byte(vpsKey)
 	p := grantProjection(self, [32]byte{2}, false)
 	g := p.Goals["ingress/hsim/web"]
@@ -236,37 +238,32 @@ func TestBackendGrantServesAGatewayOwnedViaGrantGoal(t *testing.T) {
 	if b := grantedBackend(owned[0], self); b.Address.IsValid() || b.Grant == nil || b.Grant.Key != "ingress/hsim/web" {
 		t.Fatalf("granted backend: %+v", b)
 	}
-	placed := grantPlacement(grantTree(t, []tree.Place{{Node: "vps-1"}}))
-	table := buildGrantTable(placed, keys, p, self, grantNow)
-	q := grantRequest{Schema: 1, Key: "ingress/hsim/web", Service: "web", Task: "web-1", Generation: 7}
-	if to, ok := table.allows("vps-1", vpsKey, q, grantNow); !ok || to.String() != "10.1.0.5:8080" {
-		t.Fatalf("the gateway that owns the goal was refused: %v %v", to, ok)
+	reach := grantPlacement(grantTree(t, nil)) // no Placement at all
+	reach.ownerNode = func(owner [32]byte) (string, bool) {
+		if owner == gateway {
+			return "vps-1", true
+		}
+		return "", false
 	}
-}
-
-// The gateway that owns a ViaGrant goal is named by the committed goal, not by
-// a tree Placement: it is allowed with no Placement at all, only under its own
-// key, and only for the backends that goal lists.
-func TestBackendGrantViaGrantGoalNeedsNoPlacementButTheOwnerKey(t *testing.T) {
-	self, gateway := [32]byte{1}, [32]byte(vpsKey)
-	p := grantProjection(self, [32]byte{2}, false)
-	g := p.Goals["ingress/hsim/web"]
-	g.Goal.Owner = gateway
-	g.Ingress.ViaGrant = true
-	p.Goals["ingress/hsim/web"] = g
-	table := buildGrantTable(nil, keys, p, self, grantNow) // no Placement
+	table := buildGrantTable(reach, keys, p, self, grantNow)
 	q := grantRequest{Schema: 1, Key: "ingress/hsim/web", Service: "web", Task: "web-1", Generation: 7}
 	if to, ok := table.allows("vps-1", vpsKey, q, grantNow); !ok || to.String() != "10.1.0.5:8080" {
-		t.Fatalf("the goal's gateway was refused: %v %v", to, ok)
+		t.Fatalf("the node that runs the listener was refused: %v %v", to, ok)
 	}
 	if _, ok := table.allows("vps-1", sfcp.Identity{7}, q, grantNow); ok {
 		t.Fatal("another key was allowed")
 	}
-	// the same backend of a goal that is not ViaGrant still needs a Placement
-	g.Ingress.ViaGrant = false
-	p.Goals["ingress/hsim/web"] = g
-	if _, ok := buildGrantTable(nil, keys, p, self, grantNow).allows("vps-1", vpsKey, q, grantNow); ok {
-		t.Fatal("a goal that is not ViaGrant was allowed with no Placement")
+	if _, ok := table.allows("jay3", vpsKey, q, grantNow); ok {
+		t.Fatal("another node was allowed")
+	}
+	// without the owner mapping, or with the line gone, there is no way in
+	if _, ok := buildGrantTable(grantPlacement(grantTree(t, nil)), keys, p, self, grantNow).allows("vps-1", vpsKey, q, grantNow); ok {
+		t.Fatal("a goal's owner with no mapping and no Placement was allowed")
+	}
+	gone := grantPlacement(tree.Tree{})
+	gone.ownerNode = reach.ownerNode
+	if _, ok := buildGrantTable(gone, keys, p, self, grantNow).allows("vps-1", vpsKey, q, grantNow); ok {
+		t.Fatal("the line is gone and the node was still allowed")
 	}
 }
 
@@ -290,3 +287,11 @@ func TestBackendGrantRefusalsNameTheirReason(t *testing.T) {
 		}
 	}
 }
+
+// everyPort grants every seat: the tests that are not about port grants.
+type everyPort struct{}
+
+func (everyPort) Allows(string, string, uint16) bool { return true }
+func (everyPort) Checked(string, string) string      { return "" }
+
+func grantPlacement(t tree.Tree) grantReach { return grantPlacementFor(t, everyPort{}) }

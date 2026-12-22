@@ -82,3 +82,20 @@ func TestABridgeSurvivesAUserAddressThatCollidesAcrossIt(t *testing.T) {
 		t.Fatal("a collision between real endpoints was accepted")
 	}
 }
+
+// The anchor candidates go to the network of the app's tunnel, like its users.
+func TestAnchorCandidatesGoToTheNetworkOfTheAppsTunnel(t *testing.T) {
+	cluster := [32]byte{4}
+	sources := map[string]control.ManagedNetworkSource{
+		"a": {Network: tenancy.Network{Tenant: "t", Logical: "lan"}, Tunnel: &network.TunnelSpec{Network: "tun-lan"}},
+		"b": {Network: tenancy.Network{Tenant: "t", Logical: "dmz"}, Tunnel: &network.TunnelSpec{Network: "tun-dmz"}},
+	}
+	books := vpnforward.Books{Apps: control.VirtualApps{Apps: []control.VirtualApp{{Tenant: "t", App: "vpn", Network: "lan", Anchors: []string{"n1", "n2"}}}}}
+	got := anchorsByNetwork(cluster, sources, books)
+	if len(got) != 1 || len(got["tun-lan"]) != 1 || len(got["tun-lan"][0].Candidates) != 2 {
+		t.Fatalf("anchors by network: %+v", got)
+	}
+	if got["tun-lan"][0].Owner != network.VirtualOwner(cluster, vpnforward.AppID("t", "vpn")) {
+		t.Fatal("the app has another owner than its users")
+	}
+}

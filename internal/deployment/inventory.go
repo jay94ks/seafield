@@ -252,6 +252,11 @@ func (a Inventory) changes(b Blueprint, prune bool, moved map[string]string) ([]
 						if TaskSettingsRuntimeUpdate(old, s) {
 							change.Action = "RuntimeUpdate"
 							change.Reason = "only resource limits, stop grace period, readiness or labels changed: applied to the running container"
+							if text := taskResourceChange(old, s); text != "" {
+								change.Reason += " (" + text + ")"
+							}
+						} else if lifted := taskLifted(old, s); lifted {
+							change.Reason = "a memory limit, memory reservation or cpus limit was removed: the engine's update cannot lift it, so the container is replaced"
 						}
 						if TaskSecretSocketRuntimeUpdate(old, s) {
 							change.Action = "RuntimeUpdate"
@@ -711,4 +716,19 @@ func (a Inventory) RefOwnShareUsed(b Blueprint) bool {
 		}
 	}
 	return false
+}
+
+// taskResourceChange is resourceChangeText for the committed claim.
+func taskResourceChange(old Claim, s Step) string {
+	var original GoalCommand
+	if json.Unmarshal([]byte(old.Command.Value), &original) != nil {
+		return ""
+	}
+	return resourceChangeText(original, s)
+}
+
+// taskLifted is taskLiftsSetting for the committed claim.
+func taskLifted(old Claim, s Step) bool {
+	var original GoalCommand
+	return json.Unmarshal([]byte(old.Command.Value), &original) == nil && taskLiftsSetting(original, s)
 }

@@ -51,16 +51,17 @@ type VolumeArchiveSelection struct {
 }
 
 // VolumeArchiveAdminKey sets the administrator's X25519 public key, the
-// second recipient of every new package.
+// recipient of every new package.
 type VolumeArchiveAdminKey struct {
 	Key [32]byte
 }
 
-// VolumeArchiveKeys are the public recipient keys of new packages. Cluster
-// is derived by every voter from the cluster master key and reported once.
+// VolumeArchiveKeys is the public key new packages are sealed to: the
+// administrator's. There is no cluster key (no key is shared by the cluster); the
+// owner node keeps the data key as its own sealed item.
 type VolumeArchiveKeys struct {
-	Cluster, Admin [32]byte
-	Revision       uint64
+	Admin    [32]byte
+	Revision uint64
 }
 
 type VolumeArchiveBinding struct {
@@ -73,7 +74,7 @@ type VolumeArchiveBinding struct {
 	Compression   volumearchive.Compression
 	MaxBytes      uint64
 	MaxEntries    uint32
-	Recipients    [2][32]byte // cluster key, administrator key
+	Admin         [32]byte // the administrator key the data key is sealed to
 	Origin        UserOperation
 }
 
@@ -122,38 +123,6 @@ func VolumeArchiveReportBytes(r VolumeArchiveReport) []byte {
 	r.Signature = nil
 	raw, _ := json.Marshal(r)
 	return append([]byte("sfc-volume-archive-report-1\x00"), raw...)
-}
-
-// VolumeArchiveKeyReport is a voter's report of the cluster archive key.
-type VolumeArchiveKeyReport struct {
-	Type                string `json:",omitempty"` // reportType, stamped by the leader (R18 S8)
-	Operation           string
-	Schema              uint8
-	Cluster, Reporter   [32]byte
-	Epoch, RootRevision uint64
-	Key                 [32]byte
-	Signature           []byte
-}
-
-func (VolumeArchiveKeyReport) reportType() string { return "volume-archive-key" }
-
-func VolumeArchiveKeyReportBytes(r VolumeArchiveKeyReport) []byte {
-	r.Type = r.reportType()
-	r.Signature = nil
-	raw, _ := json.Marshal(r)
-	return append([]byte("sfc-volume-archive-key-1\x00"), raw...)
-}
-
-func (r VolumeArchiveKeyReport) Command() (state.Command, error) {
-	r.Type = r.reportType()
-	raw, err := json.Marshal(r)
-	if err != nil {
-		return state.Command{}, err
-	}
-	cmd := state.Command{Kind: state.ModuleReport, Actor: "node/" + hex.EncodeToString(r.Reporter[:]), Epoch: r.Epoch, Key: VolumesKey, Expected: r.RootRevision, Value: string(raw)}
-	cmd.RequestID = state.ReportRequestID(cmd)
-	_, err = state.EncodeCommand(cmd)
-	return cmd, err
 }
 
 func isArchiveAction(action string) bool {
@@ -239,7 +208,7 @@ func validArchiveBinding(b VolumeArchiveBinding) bool {
 	if b.Consumer.ID != "a-"+b.ID || b.Consumer.Generation != 1 || !b.Consumer.Writable || b.Consumer.Remote() || b.Consumer.Owner != b.Source.Owner || b.Consumer.OwnerRevision == 0 || b.Consumer.Lease.Generation != b.Scope.Generation || b.Consumer.Lease.Token == 0 {
 		return false
 	}
-	if b.Root.Cluster != b.Scope.Cluster || b.Root.Node != b.Source.Owner.Node || b.Root.Key != b.Source.Owner.Key || b.Recipients[0] == ([32]byte{}) || b.Recipients[1] == ([32]byte{}) {
+	if b.Root.Cluster != b.Scope.Cluster || b.Root.Node != b.Source.Owner.Node || b.Root.Key != b.Source.Owner.Key || b.Admin == ([32]byte{}) {
 		return false
 	}
 	if b.Origin.VerifyOriginal(b.Scope.Cluster) != nil || b.Origin.Change.Action != "archive-volume" || b.Origin.Session.User != b.Principal {
@@ -299,7 +268,7 @@ func (p Policy) validateArchives(v Volumes) error {
 		return ErrCatalog
 	}
 	k := v.archiveKeys
-	if k.Revision == 0 && (k.Cluster != ([32]byte{}) || k.Admin != ([32]byte{})) {
+	if k.Revision == 0 && k.Admin != ([32]byte{}) {
 		return ErrCatalog
 	}
 	active := map[string]bool{}
@@ -415,7 +384,7 @@ func (p Policy) beginArchive(s state.State, c access.Catalog, v Volumes, op User
 		return nil, state.Invalid
 	}
 	keys := v.archiveKeys
-	if keys.Cluster == ([32]byte{}) || keys.Admin == ([32]byte{}) {
+	if keys.Admin == ([32]byte{}) {
 		return state.Refuse("the archive keys are not set yet")
 	}
 	vk := volumeKey(q.Scope)
@@ -464,7 +433,7 @@ func (p Policy) beginArchive(s state.State, c access.Catalog, v Volumes, op User
 	if err != nil {
 		return refuseErr("the volume cannot be acquired", err)
 	}
-	binding := VolumeArchiveBinding{Schema: 1, Scope: q.Scope, ID: q.ID, Principal: change.Principal, Source: e.Native, Consumer: consumer, Root: ref, Compression: q.Compression, MaxBytes: q.MaxBytes, MaxEntries: q.MaxEntries, Recipients: [2][32]byte{keys.Cluster, keys.Admin}, Origin: op}
+	binding := VolumeArchiveBinding{Schema: 1, Scope: q.Scope, ID: q.ID, Principal: change.Principal, Source: e.Native, Consumer: consumer, Root: ref, Compression: q.Compression, MaxBytes: q.MaxBytes, MaxEntries: q.MaxEntries, Admin: keys.Admin, Origin: op}
 	if !validArchiveBinding(binding) {
 		return state.Refuse("the archive binding is not valid")
 	}
@@ -587,55 +556,6 @@ func (p Policy) reduceArchiveReport(s state.State, cmd state.Command) (map[strin
 	j.Revision++
 	j.Report = &r
 	v.archives[key] = j
-	return p.volumeCheckpoint(s, v)
-}
-
-func (p Policy) archiveKeyReport(s state.State, cmd state.Command) (VolumeArchiveKeyReport, error) {
-	var r VolumeArchiveKeyReport
-	if cmd.Kind != state.ModuleReport || cmd.Key != VolumesKey || canonical([]byte(cmd.Value), &r) != nil || r.Operation != "archive-key" || r.Schema != 1 || r.Cluster != p.Cluster || r.Key == ([32]byte{}) || r.Epoch != s.ModuleEpoch() || r.RootRevision != s.Object(VolumesKey).Revision || !ed25519.Verify(r.Reporter[:], VolumeArchiveKeyReportBytes(r), r.Signature) {
-		return r, access.ErrDenied
-	}
-	want, err := r.Command()
-	current, pe := p.Current(s)
-	if err != nil || pe != nil || want != cmd {
-		return r, access.ErrDenied
-	}
-	// Only a voter holds the master key the cluster archive key comes from.
-	members, err := current.Members(s)
-	if err != nil || !members.VoterKey(r.Reporter) {
-		return r, access.ErrDenied
-	}
-	return r, nil
-}
-
-func (p Policy) ResolveVolumeArchiveKeyReport(s state.State, caller [32]byte, raw []byte) (state.Command, error) {
-	var r VolumeArchiveKeyReport
-	if canonical(raw, &r) != nil || r.Reporter != caller {
-		return state.Command{}, access.ErrDenied
-	}
-	cmd, err := r.Command()
-	if err == nil {
-		_, err = p.archiveKeyReport(s, cmd)
-	}
-	return cmd, err
-}
-
-func (p Policy) reduceArchiveKeyReport(s state.State, cmd state.Command) (map[string][]byte, state.Code) {
-	r, err := p.archiveKeyReport(s, cmd)
-	if err != nil {
-		return nil, state.Forbidden
-	}
-	v, err := p.Volumes(s)
-	if err != nil {
-		return nil, state.Invalid
-	}
-	// The key is fixed by the master key: the first report sets it, a
-	// different one is refused.
-	if v.archiveKeys.Cluster != ([32]byte{}) || v.archiveKeys.Revision == ^uint64(0) {
-		return state.Refuse("the archive key is already set")
-	}
-	v.archiveKeys.Cluster = r.Key
-	v.archiveKeys.Revision++
 	return p.volumeCheckpoint(s, v)
 }
 

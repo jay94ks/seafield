@@ -171,6 +171,9 @@ func (r *Runtime) startVPNService(managementSocket string) error {
 		defer r.wg.Done()
 		a := vpnanswer.New(vpndSource{r: r, hub: hub, occ: &vpnOccupancy{}}, time.Now)
 		a.Ring = r.vpnKeys()
+		if n := r.vpnData.Load(); n != nil && n.carrier != nil {
+			a.Carrier = n.carrier
+		}
 		if err := vpnd.Serve(r.ctx, l, a); err != nil && r.ctx.Err() == nil {
 			logsub.Warnf(logsub.SFCP, "vpn: the socket for sfvd stopped: %v", err)
 		}

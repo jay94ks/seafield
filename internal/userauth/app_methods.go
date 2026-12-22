@@ -123,6 +123,9 @@ func planRefusal(err error) string {
 	// code is symbolic; the error text itself can carry private input.
 	logsub.Infof(logsub.Diag, "app plan refused: code=%s input=%s", reply.Code, reply.InputCode)
 	if reply.InputCode != "" {
+		if s := (deployment.Shortage{Resource: reply.Resource, Needed: reply.Needed, Free: reply.Free}); s.Known() {
+			return refuseCapacity(reply.Code, reply.InputCode, s)
+		}
 		return refuse(reply.Code, reply.InputCode)
 	}
 	return reply.Code

@@ -15,6 +15,7 @@ import (
 	quic "github.com/quic-go/quic-go"
 	"net"
 	"net/netip"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -83,8 +84,8 @@ type Transport struct {
 	closeDone          chan struct{}
 	next               atomic.Uint64
 	packetsDelivered   atomic.Uint64
-	peerLost           []func(Peer) // every OnPeerLost, in order
-	peerFound          []func(Peer) // every OnPeerConnected, in order
+	peerLost           []*peerLostFn // every OnPeerLost, in order
+	peerFound          []func(Peer)  // every OnPeerConnected, in order
 	// contacts holds, per member ID, when any packet from it last arrived.
 	contacts          sync.Map // string -> *peerContact
 	packetsDropped    atomic.Uint64
@@ -112,6 +113,11 @@ type Session struct {
 	// 0.1.1 (devel/design/sfcp-transit.md). Nothing else about a session
 	// depends on it: the peer is still authenticated end to end.
 	via string
+	// transitRefused is set while the last frame of this transit session was
+	// refused, so the log key is cleared once when frames pass again.
+	transitRefused atomic.Bool
+	// transitControl is set once a control frame passed this transit session.
+	transitControl atomic.Bool
 	// viaKey is the relay's key of a transit session (zero for a direct one).
 	viaKey Identity
 	// memberSeen is set once this session was counted as a member's
@@ -516,6 +522,7 @@ func (t *Transport) authenticate(parent context.Context, c *quic.Conn, client bo
 func (t *Transport) serve(s *Session) {
 	defer t.forget(s.conn)
 	defer t.releaseSession(s)
+	defer s.transitGateEnded()
 	t.sessionStarted(s)
 	t.wg.Add(1)
 	go func() { defer t.wg.Done(); t.receivePackets(s) }()
@@ -690,11 +697,21 @@ func (s *Session) live() bool {
 // shutdown. A connection this node closed itself (shutdown, path retirement,
 // failed dial) does not count. f runs on
 // its own goroutine.
-func (t *Transport) OnPeerLost(f func(Peer)) {
+func (t *Transport) OnPeerLost(f func(Peer)) (release func()) {
+	entry := &peerLostFn{f: f}
 	t.mu.Lock()
-	t.peerLost = append(t.peerLost, f)
+	t.peerLost = append(t.peerLost, entry)
 	t.mu.Unlock()
+	return func() {
+		t.mu.Lock()
+		defer t.mu.Unlock()
+		t.peerLost = slices.DeleteFunc(slices.Clone(t.peerLost), func(e *peerLostFn) bool { return e == entry })
+	}
 }
+
+// peerLostFn is one registered OnPeerLost callback; the pointer is what its
+// release removes.
+type peerLostFn struct{ f func(Peer) }
 
 // sessionStarted counts a live session. The first one to a peer starts its
 // unbroken-link time (ConnectedSince) and, for a cluster member, reports
@@ -868,7 +885,7 @@ func (t *Transport) sessionEnded(s *Session, cause error) {
 		go func() {
 			defer t.wg.Done()
 			for _, lost := range f {
-				lost(peer)
+				lost.f(peer)
 			}
 		}()
 	}
@@ -969,6 +986,9 @@ func (s *Session) Admit(f Frame, purpose Purpose, datagram bool) error {
 	if s.local != nil && (!localPurpose(purpose) || datagram || f.Kind == KindRelay) {
 		return refuseAdmission(AdmitLocalOnly)
 	}
+	if err := s.transitGate(f, purpose); err != nil {
+		return err
+	}
 	var started time.Time
 	var lookupTime time.Duration
 	admitted := false
@@ -1002,6 +1022,18 @@ func (s *Session) Admit(f Frame, purpose Purpose, datagram bool) error {
 	return err
 }
 func (s *Session) Open(ctx context.Context) (*quic.Stream, error) {
+	// Every stream is control traffic (user packets are datagrams), so a
+	// session through a relay opens one only where the permit carries control.
+	// PathControl, which a session needs to live, goes through openUnjudged.
+	if err := s.transitGate(Frame{}, Management); err != nil {
+		return nil, err
+	}
+	return s.openUnjudged(ctx)
+}
+
+// openUnjudged opens a stream without the transit judgement: the caller has
+// judged its first frame itself or it is PathControl.
+func (s *Session) openUnjudged(ctx context.Context) (*quic.Stream, error) {
 	if s.conn == nil {
 		return nil, ErrAdmission
 	}

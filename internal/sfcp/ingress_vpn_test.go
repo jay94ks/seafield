@@ -35,7 +35,7 @@ func ivpnWaitBudget(t *testing.T, from *Transport, to Identity) {
 func ivpnServe(t *testing.T, tr *Transport) chan ivpnGot {
 	t.Helper()
 	ch := make(chan ivpnGot, 16)
-	if err := tr.OnIngressVPN(func(from Identity, kind uint8, app [32]byte, packet []byte) {
+	if _, err := tr.OnIngressVPN(func(from Identity, kind uint8, app [32]byte, packet []byte) {
 		ch <- ivpnGot{from, kind, app, bytes.Clone(packet)}
 	}); err != nil {
 		t.Fatal(err)
@@ -157,5 +157,60 @@ func TestIngressVPNHeadRoundTripsAndRejectsOthers(t *testing.T) {
 	}
 	if _, _, _, err := decodeIngressVPN(b[:ingressVPNHeadSize-1]); err == nil {
 		t.Fatal("a short head was accepted")
+	}
+}
+
+// A handler can be given back, and then another can take the slot: a runtime
+// started again on the same transport. A second one while the first is held is
+// refused, and a stale release never takes a later holder's slot away.
+func TestIngressVPNHandlerCanBeReleasedAndTakenAgain(t *testing.T) {
+	n := newThreeNodes(t)
+	ivpnWaitBudget(t, n.a, n.pv.Key)
+	first := make(chan ivpnGot, 4)
+	release, err := n.v.OnIngressVPN(func(from Identity, kind uint8, app [32]byte, packet []byte) {
+		first <- ivpnGot{from, kind, app, bytes.Clone(packet)}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := n.v.OnIngressVPN(func(Identity, uint8, [32]byte, []byte) {}); err == nil {
+		t.Fatal("a second handler was taken while the first is held")
+	}
+	release()
+	second := ivpnServe(t, n.v)
+	release() // stale: must not take the second holder's slot
+	if err := n.a.SendIngressVPN(n.pv.Key, IngressVPNUp, [32]byte{1}, []byte("again")); err != nil {
+		t.Fatal(err)
+	}
+	if g := ivpnWant(t, second); string(g.packet) != "again" {
+		t.Fatalf("the new holder got %+v", g)
+	}
+	select {
+	case <-first:
+		t.Fatal("the released handler still got a datagram")
+	default:
+	}
+	if !n.a.CanSendIngressVPN(n.pv.Key, IngressVPNUp) {
+		t.Fatal("a direct session was not counted")
+	}
+	if n.a.CanSendIngressVPN(Identity{99}, IngressVPNUp) {
+		t.Fatal("a peer with no session was counted")
+	}
+}
+
+// OnPeerLost gives its callback back too, so a restarted runtime leaves no
+// callback of the old one behind.
+func TestOnPeerLostCanBeReleased(t *testing.T) {
+	n := newThreeNodes(t)
+	release := n.a.OnPeerLost(func(Peer) {})
+	n.a.mu.Lock()
+	have := len(n.a.peerLost)
+	n.a.mu.Unlock()
+	release()
+	n.a.mu.Lock()
+	after := len(n.a.peerLost)
+	n.a.mu.Unlock()
+	if after != have-1 {
+		t.Fatalf("callbacks %d → %d", have, after)
 	}
 }

@@ -58,7 +58,6 @@ var volumesReports = map[string]reportHandler{
 	VolumeRemoteFenceReport{}.reportType(): handle(Policy.reduceVolumeRemoteFenceReport, Policy.volumeRemoteFenceReport),
 	VolumeRestoreReport{}.reportType():     handle(Policy.reduceRestoreReport, Policy.restoreReport),
 	VolumeArchiveReport{}.reportType():     handle(Policy.reduceArchiveReport, Policy.archiveReport),
-	VolumeArchiveKeyReport{}.reportType():  handle(Policy.reduceArchiveKeyReport, Policy.archiveKeyReport),
 	VolumeBackupReport{}.reportType():      handle(Policy.reduceBackupReport, Policy.backupReport),
 }
 

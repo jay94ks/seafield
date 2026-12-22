@@ -30,21 +30,20 @@ func TestReportWithoutKnownTypeIsRefused(t *testing.T) {
 // replayed as another type.
 func TestReportSignatureBytesCarryType(t *testing.T) {
 	for name, b := range map[string][]byte{
-		"app-progress":       AppProgressBytes(AppProgress{}),
-		"standalone-policy":  StandalonePolicyBytes(StandalonePolicyReport{}),
-		"task-restart":       TaskRestartReportBytes(TaskRestartReport{}),
-		"app-delivery":       AppDeliveryProgressBytes(AppDeliveryProgress{}),
-		"route-retirement":   RouteRetirementReportBytes(RouteRetirementReport{}),
-		"route-dispatch":     RouteDispatchReportBytes(RouteDispatchReport{}),
-		"network-dns":        NetworkDNSProgressBytes(NetworkDNSProgress{}),
-		"volume-file":        VolumeFileReportBytes(VolumeFileReport{}),
-		"volume-move":        VolumeMoveReportBytes(VolumeMoveReport{}),
-		"volume-create":      VolumeCreateReportBytes(VolumeCreateReport{}),
-		"volume-images":      VolumeImagesReportBytes(VolumeImagesReport{}),
-		"volume-restore":     VolumeRestoreReportBytes(VolumeRestoreReport{}),
-		"volume-archive":     VolumeArchiveReportBytes(VolumeArchiveReport{}),
-		"volume-archive-key": VolumeArchiveKeyReportBytes(VolumeArchiveKeyReport{}),
-		"volume-backup":      VolumeBackupReportBytes(VolumeBackupReport{}),
+		"app-progress":      AppProgressBytes(AppProgress{}),
+		"standalone-policy": StandalonePolicyBytes(StandalonePolicyReport{}),
+		"task-restart":      TaskRestartReportBytes(TaskRestartReport{}),
+		"app-delivery":      AppDeliveryProgressBytes(AppDeliveryProgress{}),
+		"route-retirement":  RouteRetirementReportBytes(RouteRetirementReport{}),
+		"route-dispatch":    RouteDispatchReportBytes(RouteDispatchReport{}),
+		"network-dns":       NetworkDNSProgressBytes(NetworkDNSProgress{}),
+		"volume-file":       VolumeFileReportBytes(VolumeFileReport{}),
+		"volume-move":       VolumeMoveReportBytes(VolumeMoveReport{}),
+		"volume-create":     VolumeCreateReportBytes(VolumeCreateReport{}),
+		"volume-images":     VolumeImagesReportBytes(VolumeImagesReport{}),
+		"volume-restore":    VolumeRestoreReportBytes(VolumeRestoreReport{}),
+		"volume-archive":    VolumeArchiveReportBytes(VolumeArchiveReport{}),
+		"volume-backup":     VolumeBackupReportBytes(VolumeBackupReport{}),
 	} {
 		if !bytes.Contains(b, []byte(`"Type":"`+name+`"`)) {
 			t.Fatal("signature bytes without Type", name)

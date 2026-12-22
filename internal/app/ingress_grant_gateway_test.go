@@ -16,7 +16,7 @@ import (
 // node the Placement does not name gets none either.
 func TestGrantInstancesOnlyForAPlacedNonOwner(t *testing.T) {
 	owner, other := [32]byte{1}, [32]byte{2}
-	apps := grantPlacement(grantTree(t, []tree.Place{{Node: "vps-1"}, {Node: "jay1"}}))
+	apps := grantPlacement(grantTree(t, []tree.Place{{Node: "vps-1"}, {Node: "jay1"}})).byApp()
 	p := grantProjection(owner, other, false)
 	if got := grantGoals(apps, p, "vps-1", [32]byte{9}); !got["ingress/hsim/web"] || len(got) != 1 {
 		t.Fatalf("placed non-owner: %v", got)
@@ -61,7 +61,7 @@ func TestGrantGatewaysListsPlacedNodeKeys(t *testing.T) {
 	if got := none.gateways("hsim", "web"); got != nil {
 		t.Fatal(got)
 	}
-	table := &grantTable{placed: map[string]map[string]sfcp.Identity{"hsim\x00web": {"b": {2}, "a": {1}}}}
+	table := &grantTable{placed: map[string]map[string]sfcp.Identity{"hsim\x00web\x00": {"b": {2}, "a": {1}}}}
 	got := table.gateways("hsim", "web")
 	if len(got) != 2 || got[0] != [32]byte{1} || got[1] != [32]byte{2} {
 		t.Fatalf("gateways: %v", got)

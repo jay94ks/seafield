@@ -30,6 +30,9 @@ func TestSettingsOnlyRedeployUpdatesTasksInPlace(t *testing.T) {
 			if c.Interruption != "" {
 				t.Fatal("in-place settings update reported an interruption", c)
 			}
+			if !strings.Contains(c.Reason, "(cpus 0.5 → 0.25)") {
+				t.Fatal("the diff does not name the setting it applies in place:", c.Reason)
+			}
 		case c.Action != "Keep" && c.Action != "RuntimeUpdate":
 			t.Fatal("settings change replaced", c.Key, c.Action, c.Reason)
 		}

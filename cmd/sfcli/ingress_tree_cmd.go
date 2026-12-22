@@ -283,6 +283,9 @@ func ingressOwner(o tree.Owner, auto *tree.Auto) string {
 // ingressSlotState is the slot's voted state, or the state of the first
 // mappable above it that stops it (pending, off).
 func ingressSlotState(t tree.Tree, v *tree.View, s tree.Slot) string {
+	if ok, why := v.Permitted(s.ID); !ok {
+		return "not permitted: " + why
+	}
 	for id := v.SlotParent[s.ID]; id != ""; {
 		n, ok := v.Nodes[id]
 		if !ok {

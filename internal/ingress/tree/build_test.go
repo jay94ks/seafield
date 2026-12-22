@@ -20,7 +20,7 @@ func put(t *testing.T, tr Tree, s string, name string) string {
 	t.Helper()
 	a := addr(t, s)
 	id := SlotID(a, false, "")
-	tr.Slots[id] = Slot{ID: id, Address: a, Kind: SlotBalance, Entries: []Entry{{ID: name, Target: Target{Kind: TargetApp, Name: name}}}}
+	tr.Slots[id] = Slot{ID: id, Address: a, Owner: Owner{Kind: OwnerCluster}, Kind: SlotBalance, Entries: []Entry{{ID: name, Target: Target{Kind: TargetApp, Name: name}}}}
 	return id
 }
 

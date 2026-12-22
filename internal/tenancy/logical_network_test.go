@@ -262,3 +262,39 @@ func TestP0LogicalNetworkGlobalHostReservationAndLegacyBytes(t *testing.T) {
 		t.Fatal("single-node network fabricated a remote route", err)
 	}
 }
+
+// The tag a transit permit is judged by is the one the packet plane puts in
+// its frames: the TUNSources row's Tunnel.Network hashed with the cluster, for
+// a network named by its logical name and by the ID of one of its members.
+func TestPacketTagIsTheTagOfTheTUNSources(t *testing.T) {
+	f, quotas, definition := logicalFixture(t)
+	n, err := f.n.CreateTUN(f.c, quotas, "alice", 0, definition)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows, err := n.TUNSources(definition.Tenant, definition.Name)
+	if err != nil || len(rows) < 2 {
+		t.Fatal(err)
+	}
+	want := network.NetworkID(n.Cluster(), rows[0].Tunnel.Network)
+	for _, r := range rows {
+		if network.NetworkID(n.Cluster(), r.Tunnel.Network) != want {
+			t.Fatal("the members of one network carry different tags")
+		}
+		if r.Network.ID == definition.Name {
+			t.Fatal("the fixture's member ID must differ from the logical name")
+		}
+		if got, ok := n.PacketTag(definition.Tenant, r.Network.ID); !ok || got != want {
+			t.Fatalf("by member ID: %x %v, want %x", got, ok, want)
+		}
+	}
+	if got, ok := n.PacketTag(definition.Tenant, definition.Name); !ok || got != want {
+		t.Fatalf("by logical name: %x %v, want %x", got, ok, want)
+	}
+	if _, ok := n.PacketTag(definition.Tenant, "nothing"); ok {
+		t.Fatal("a tag for a network that does not exist")
+	}
+	if _, ok := n.PacketTag("other", definition.Name); ok {
+		t.Fatal("a tag for another tenant's network")
+	}
+}

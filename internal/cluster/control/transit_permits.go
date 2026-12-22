@@ -111,6 +111,34 @@ func (b TransitPermits) Carries(relay, a, c string, current func(string) bool) b
 	return false
 }
 
+// CarriesPair reports whether relay may carry anything at all between a and c:
+// it names Control or at least one network, both are Members, they differ and
+// each still counts. The relay judges only this (it sees ciphertext); the ends
+// judge each frame (Carries for control traffic, CarriesNetwork for a
+// network's user packets).
+func (b TransitPermits) CarriesPair(relay, a, c string, current func(string) bool) bool {
+	if a == c || relay == a || relay == c {
+		return false
+	}
+	for _, p := range b.Permits {
+		if p.Relay != relay {
+			continue
+		}
+		return (p.Control || len(p.Networks) > 0) && slices.Contains(p.Members, a) && slices.Contains(p.Members, c) && current(a) && current(c) && current(relay)
+	}
+	return false
+}
+
+// CarriesNetwork reports whether relay may carry the user packets (T2) of
+// network ("tenant/name") between a and c.
+func (b TransitPermits) CarriesNetwork(relay, a, c, network string, current func(string) bool) bool {
+	if !b.CarriesPair(relay, a, c, current) {
+		return false
+	}
+	p, _ := b.PermitOf(relay)
+	return slices.Contains(p.Networks, network)
+}
+
 // RelaysFor lists the relays that may carry between a and c.
 func (b TransitPermits) RelaysFor(a, c string, current func(string) bool) []string {
 	var out []string

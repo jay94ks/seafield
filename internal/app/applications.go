@@ -534,9 +534,6 @@ func (r *Runtime) appCommand(method, caller string, input []byte, v cluster.View
 		}
 		return cmd, nil
 	}
-	if method == "volume-archive-key-report" {
-		return r.controlPolicy.ResolveVolumeArchiveKeyReport(v.State, key, input)
-	}
 	if method == "volume-backup-report" {
 		cmd, err := r.controlPolicy.ResolveVolumeBackupReport(v.State, key, input)
 		if err != nil {

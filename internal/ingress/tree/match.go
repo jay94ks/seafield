@@ -39,6 +39,18 @@ func routableNode(n *Node) bool {
 // Named children win, then patterns in Order, then the wildcard; path
 // keys match at `/` boundaries only.
 func (v *View) Match(host string, port uint16, path string) Match {
+	m := v.match(host, port, path)
+	if m.Slot != "" {
+		if ok, _ := v.Permitted(m.Slot); !ok {
+			// Answers like an unknown path: never a shorter prefix or a
+			// wildcard of another owner.
+			return Match{Chain: m.Chain}
+		}
+	}
+	return m
+}
+
+func (v *View) match(host string, port uint16, path string) Match {
 	host = strings.TrimSuffix(strings.ToLower(host), ".")
 	var m Match
 	domain := ""

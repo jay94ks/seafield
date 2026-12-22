@@ -7,6 +7,7 @@ import (
 	"crypto/ed25519"
 	"encoding/json"
 	"fmt"
+	"github.com/jay94ks/seafield/internal/deployment"
 	"github.com/jay94ks/seafield/internal/userauth/api"
 	"reflect"
 	"strings"
@@ -116,14 +117,36 @@ func defineOwnPath[P, R any](m api.Method[P, R]) api.Method[P, R] {
 // for example "conflict" with "COMPACT_VIEW_CHANGED").
 func refuse(code, input string) string { return code + " " + input }
 
+// refuseCapacity is refuse with the numbers a capacity refusal reports.
+func refuseCapacity(code, input string, s deployment.Shortage) string {
+	return fmt.Sprintf("%s %s %s %d %d", code, input, s.Resource, s.Needed, s.Free)
+}
+
 // cutRefusal splits what run returned; an input code that is not symbolic is
 // dropped, so no free text crosses the boundary.
 func cutRefusal(refusal string) (code, input string, ok bool) {
-	code, input, ok = strings.Cut(refusal, " ")
-	if !validInputCode(input) {
-		input = ""
-	}
+	code, input, ok, _ = cutCapacityRefusal(refusal)
 	return code, input, ok
+}
+
+// cutCapacityRefusal is cutRefusal that also returns the numbers a capacity
+// refusal carries ("code INPUT resource needed free"; the zero Shortage when
+// absent or when the resource is not one of the closed set).
+func cutCapacityRefusal(refusal string) (code, input string, ok bool, s deployment.Shortage) {
+	code, rest, ok := strings.Cut(refusal, " ")
+	input = rest
+	if i := strings.IndexByte(rest, ' '); i >= 0 {
+		input = rest[:i]
+		var res string
+		var n, f uint64
+		if c, _ := fmt.Sscanf(rest[i+1:], "%s %d %d", &res, &n, &f); c == 3 && deployment.ValidCapacityResource(res) {
+			s = deployment.Shortage{Resource: res, Needed: n, Free: f}
+		}
+	}
+	if !validInputCode(input) {
+		input, s = "", deployment.Shortage{}
+	}
+	return code, input, ok, s
 }
 
 // decoder strictly decodes P and checks its own Valid.
@@ -230,9 +253,9 @@ func (s Service) typedQuery(ctx context.Context, view cluster.View, c access.Cat
 	s = countObservationReads(s, r.Method)
 	result, code := rule.run(ctx, s, view, session, p)
 	if code != "ok" {
-		code, input, _ := cutRefusal(code)
+		code, input, _, shortage := cutCapacityRefusal(code)
 		record(r.Method, session.User, code, why.r)
-		return Reply{Schema: 1, Code: code, InputCode: input, Refusal: why.r}
+		return Reply{Schema: 1, Code: code, InputCode: input, Resource: shortage.Resource, Needed: shortage.Needed, Free: shortage.Free, Refusal: why.r}
 	}
 	data, err := json.Marshal(result)
 	if err != nil {
