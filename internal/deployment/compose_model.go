@@ -41,30 +41,34 @@ type ComposeService struct {
 	// value references the service's sfev.sock sources had at planning.
 	// Only it changing is an approval renewal, not a new container
 	// (TaskSecretSocketRuntimeUpdate).
-	SocketRevisions string                `yaml:"-" json:",omitempty"`
-	Image           string                `yaml:"image"`
-	Command         *Arguments            `yaml:"command,omitempty"`
-	Entrypoint      *Arguments            `yaml:"entrypoint,omitempty"`
-	Environment     Environment           `yaml:"environment,omitempty"`
-	User            string                `yaml:"user,omitempty"`
-	StopGracePeriod string                `yaml:"stop_grace_period,omitempty" json:",omitempty"`
-	StopSignal      string                `yaml:"stop_signal,omitempty" json:",omitempty"`
-	ReadOnly        *bool                 `yaml:"read_only,omitempty"`
-	CapDrop         []string              `yaml:"cap_drop,omitempty"`
-	SecurityOpt     []string              `yaml:"security_opt,omitempty"`
-	CPUs            string                `yaml:"cpus,omitempty"`
-	Memory          string                `yaml:"mem_limit,omitempty"`
-	Tmpfs           []string              `yaml:"tmpfs,omitempty"`
-	DependsOn       Dependencies          `yaml:"depends_on,omitempty"`
-	Networks        map[string]Attachment `yaml:"networks,omitempty"`
-	Volumes         Mounts                `yaml:"volumes,omitempty"`
-	Secrets         SecretMounts          `yaml:"secrets,omitempty"`
-	Logging         *workload.LogPolicy   `yaml:"logging,omitempty" json:",omitempty"`
-	Healthcheck     *Healthcheck          `yaml:"healthcheck,omitempty"`
-	DNS             []string              `yaml:"dns,omitempty"`
-	DNSSearch       []string              `yaml:"dns_search,omitempty"`
-	Sfc             ServiceExtension      `yaml:"x-sfc,omitempty"`
-	Labels          map[string]string     `yaml:"labels,omitempty" json:",omitempty"`
+	SocketRevisions string      `yaml:"-" json:",omitempty"`
+	Image           string      `yaml:"image"`
+	Command         *Arguments  `yaml:"command,omitempty"`
+	Entrypoint      *Arguments  `yaml:"entrypoint,omitempty"`
+	Environment     Environment `yaml:"environment,omitempty"`
+	User            string      `yaml:"user,omitempty"`
+	StopGracePeriod string      `yaml:"stop_grace_period,omitempty" json:",omitempty"`
+	StopSignal      string      `yaml:"stop_signal,omitempty" json:",omitempty"`
+	ReadOnly        *bool       `yaml:"read_only,omitempty"`
+	CapDrop         []string    `yaml:"cap_drop,omitempty"`
+	SecurityOpt     []string    `yaml:"security_opt,omitempty"`
+	CPUs            string      `yaml:"cpus,omitempty"`
+	Memory          string      `yaml:"mem_limit,omitempty"`
+	// MemoryReservation is the memory the node keeps for the container (what
+	// the node budget and the tenant quota count); mem_limit stays the hard
+	// cap. Absent: the reservation is mem_limit, as before.
+	MemoryReservation string                `yaml:"mem_reservation,omitempty" json:",omitempty"`
+	Tmpfs             []string              `yaml:"tmpfs,omitempty"`
+	DependsOn         Dependencies          `yaml:"depends_on,omitempty"`
+	Networks          map[string]Attachment `yaml:"networks,omitempty"`
+	Volumes           Mounts                `yaml:"volumes,omitempty"`
+	Secrets           SecretMounts          `yaml:"secrets,omitempty"`
+	Logging           *workload.LogPolicy   `yaml:"logging,omitempty" json:",omitempty"`
+	Healthcheck       *Healthcheck          `yaml:"healthcheck,omitempty"`
+	DNS               []string              `yaml:"dns,omitempty"`
+	DNSSearch         []string              `yaml:"dns_search,omitempty"`
+	Sfc               ServiceExtension      `yaml:"x-sfc,omitempty"`
+	Labels            map[string]string     `yaml:"labels,omitempty" json:",omitempty"`
 }
 type Arguments []string
 type Environment map[string]string

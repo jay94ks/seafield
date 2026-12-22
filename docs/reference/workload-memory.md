@@ -15,6 +15,18 @@
 
 `sfcli node quota --swap`은 이제 계획에서 실제로 적용된다(전에는 저장·표시만 했다).
 
+## 예약과 상한 (`mem_reservation`)
+
+Compose `mem_reservation`은 노드가 컨테이너를 위해 잡아 두는 메모리이고 `mem_limit`은 그대로 하드 상한이다. 노드 RAM 예산, 테넌트 쿼터, 워크로드 swap 허용(`W`)은 모두 예약으로 센다. `mem_reservation`이 없으면 예약은 `mem_limit`이라 전과 같다.
+
+- 예약은 6MiB 이상(엔진 최소, 그 아래면 엔진이 만들기를 거절하므로 계획이 먼저 거절)이고 `mem_limit` 이하다. `mem_limit`이 없으면 제한 없는 컨테이너가 노드에서 받는 상한(`DefaultMemory`) 이하다. 어기면 `INVALID_MEMORY_RESERVATION`.
+- 예약을 두면 한도는 예산이 막지 않으므로 한도를 따로 막는다: 한도는 제한 없는 컨테이너가 그 노드에서 이 테넌트에게 받을 상한(`DefaultMemory`, 0이면 노드의 이 테넌트 용량) 이하여야 하고, 넘으면 `MEMORY_LIMIT_ABOVE_CAP`. 한도 각각이 들어가면 한도의 합이 노드를 넘어도 받는다(예약 합만 센다).
+- 한도 없이 예약만 두면 예약만 잡고 상한은 노드 기본 한도다.
+
+노드는 컨테이너를 `HostConfig.MemoryReservation`(cgroup v2 `memory.low`)으로 만들고, `memory.high`는 한도에서, swap 허용은 예약에서 잡는다(`membudget.For(한도, 예약, 예산)`, 계획과 같은 함수). 노드가 보고하는 사용 메모리는 예약이 있으면 예약, 없으면 한도다. `sfc-workloads.slice`의 `memory.low`는 이 노드의 명시 예약 합이며 노드 RAM 예산을 넘지 않는다(넘으면 워크로드가 sfcd·sfed의 시스템 예약을 침범하므로). `mem_reservation`이 없는 컨테이너는 자기 몫의 보호가 없다.
+
+실행 중인 컨테이너의 예약은 제자리에서 더하거나 올리거나 내릴 수 있다(엔진의 `ContainerUpdate`, 한도와 함께 보낸다). 예약을 없애는 것은 제자리로 안 되고(0은 "그대로"), `mem_limit`을 없앨 때처럼 컨테이너가 교체된다. 메모리 soft limit이 없는 커널에서는 엔진이 예약을 0으로 만들고 경고만 남기는데, 이것은 차이로 보지 않는다.
+
 ## 컨테이너
 
 기능이 켜진 뒤 새로 만드는 모든 컨테이너는 `sfc-workloads.slice`에서 돌고, 이 slice의 `memory.high`·`memory.swap.high`는 노드의 예산이다(노드가 보고 주기마다 쓴다). 한도가 있는 컨테이너는 추가로 `memory.high`가 한도보다 1/8 낮고(한도에 닿기 전에 커널이 회수·지연), swap 상한이 `W`다. `memory.max`(하드 한도)는 지금처럼 사용자의 한도다. `memory.high`에서 죽이지 않는다. 기능 이전에 만든 컨테이너는 다시 만들 때까지 slice 밖에 남는다.

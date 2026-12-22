@@ -122,17 +122,17 @@ func TestRelayFlowsAreChargedToTheNodeBudget(t *testing.T) {
 	n.v.transit.flows.idle = 150 * time.Millisecond
 	ch := &countCharger{limit: 1}
 	n.v.SetFlowCharger(ch)
-	if got := n.v.admitFlow(n.pa.Key, n.pb.Key); got != TransitUsable {
+	if got := n.v.admitFlow(n.pa.Key, n.pb.Key, MaxTransitFlows); got != TransitUsable {
 		t.Fatal(got)
 	}
-	if got := n.v.admitFlow(n.pa.Key, n.pb.Key); got != TransitUsable || n.v.FlowCount() != 1 || ch.used.Load() != 1 || ch.bytes.Load() != TransitFlowBytes {
+	if got := n.v.admitFlow(n.pa.Key, n.pb.Key, MaxTransitFlows); got != TransitUsable || n.v.FlowCount() != 1 || ch.used.Load() != 1 || ch.bytes.Load() != TransitFlowBytes {
 		t.Fatal("the same pair is one flow:", got, n.v.FlowCount(), ch.used.Load())
 	}
-	if got := n.v.admitFlow(n.pb.Key, n.pa.Key); got != TransitBudgetUsed || n.v.FlowCount() != 1 {
+	if got := n.v.admitFlow(n.pb.Key, n.pa.Key, MaxTransitFlows); got != TransitBudgetUsed || n.v.FlowCount() != 1 {
 		t.Fatal("a pair past the share was kept:", got)
 	}
 	waitForMsg(t, "the idle flow to go", func() bool { return n.v.FlowCount() == 0 && ch.used.Load() == 0 && ch.bytes.Load() == 0 })
-	if got := n.v.admitFlow(n.pb.Key, n.pa.Key); got != TransitUsable {
+	if got := n.v.admitFlow(n.pb.Key, n.pa.Key, MaxTransitFlows); got != TransitUsable {
 		t.Fatal("the freed unit was not usable:", got)
 	}
 	n.v.SetFlowCharger(nil)

@@ -96,8 +96,27 @@ func (l builtinLedger) submit(ctx context.Context, action string, record *creden
 }
 
 func (l builtinLedger) Put(ctx context.Context, record credentials.BuiltinRecord) error {
+	return putRecord(record,
+		func() (credentials.BuiltinRecord, bool, error) { return l.Record(ctx, record.ID) },
+		func() (state.Code, error) { return l.submit(ctx, "put", &record, "") },
+		func() { l.r.dataHandOverRefused(credentialKeyItem(record.ID), record.Digest) })
+}
+
+// putRecord writes a record once. end runs only for a definite end of the
+// hand-over: the cluster refused the record (or holds a different one) and no
+// attempt of this call has an unknown outcome. A submit that failed without a
+// committed result may still commit, so after one nothing is ever discarded,
+// whatever the earlier attempts said; a failed read ends nothing.
+func putRecord(record credentials.BuiltinRecord, read func() (credentials.BuiltinRecord, bool, error), submit func() (state.Code, error), end func()) error {
+	unknown := false
+	finish := func(err error) error {
+		if !unknown {
+			end()
+		}
+		return err
+	}
 	for range 3 {
-		old, found, err := l.Record(ctx, record.ID)
+		old, found, err := read()
 		if err != nil {
 			return err
 		}
@@ -107,20 +126,21 @@ func (l builtinLedger) Put(ctx context.Context, record credentials.BuiltinRecord
 			if credentials.SameBuiltin(old, record) {
 				return nil
 			}
-			return credentials.ErrDenied
+			return finish(credentials.ErrDenied)
 		}
-		code, err := l.submit(ctx, "put", &record, "")
+		code, err := submit()
 		if err != nil {
+			unknown = true
 			return err
 		}
 		if code == state.Applied {
 			return nil
 		}
 		if code != state.ConditionFailed {
-			return credentials.ErrDenied
+			return finish(credentials.ErrDenied)
 		}
 	}
-	return credentials.ErrDenied
+	return finish(credentials.ErrDenied)
 }
 
 func (l builtinLedger) Consume(ctx context.Context, id string) error {

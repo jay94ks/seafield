@@ -23,6 +23,14 @@ type Limits struct {
 	QueueLength int `yaml:"queueLength,omitempty"`
 	// QueueWait is the longest one request waits. 0 is DefaultQueueWait.
 	QueueWait time.Duration `yaml:"queueWait,omitempty"`
+	// The L4 seats (tcp, udp, passthrough). A node value replaces the engine
+	// default (1024 connections, 64 per client, 4096 udp flows, 2000 packets a
+	// second per flow) for a seat that sets no limit of its own, and caps a
+	// seat that does. 0 leaves today's default.
+	L4Connections int `yaml:"l4Connections,omitempty"`
+	L4PerClient   int `yaml:"l4PerClient,omitempty"`
+	UDPFlows      int `yaml:"udpFlows,omitempty"`
+	UDPPPS        int `yaml:"udpPPS,omitempty"`
 }
 
 const (
@@ -30,6 +38,11 @@ const (
 	DefaultQueueWait   = 3 * time.Second
 	maxQueueLength     = 4096
 	maxQueueWait       = time.Minute
+	// The same ceilings a seat's own limits may have (l4route).
+	maxL4Connections = 1 << 20
+	maxL4PerClient   = 1 << 16
+	maxUDPFlows      = 1 << 20
+	maxUDPPPS        = 1 << 20
 )
 
 // Validate refuses a value outside what the ingress can keep.
@@ -43,6 +56,14 @@ func (l Limits) Validate() error {
 		return fmt.Errorf("ingress limits: queueLength %d is outside -1..%d", l.QueueLength, maxQueueLength)
 	case l.QueueWait < 0 || l.QueueWait > maxQueueWait:
 		return fmt.Errorf("ingress limits: queueWait %s is outside 0..%s", l.QueueWait, maxQueueWait)
+	case l.L4Connections < 0 || l.L4Connections > maxL4Connections:
+		return fmt.Errorf("ingress limits: l4Connections %d is outside 0..%d", l.L4Connections, maxL4Connections)
+	case l.L4PerClient < 0 || l.L4PerClient > maxL4PerClient:
+		return fmt.Errorf("ingress limits: l4PerClient %d is outside 0..%d", l.L4PerClient, maxL4PerClient)
+	case l.UDPFlows < 0 || l.UDPFlows > maxUDPFlows:
+		return fmt.Errorf("ingress limits: udpFlows %d is outside 0..%d", l.UDPFlows, maxUDPFlows)
+	case l.UDPPPS < 0 || l.UDPPPS > maxUDPPPS:
+		return fmt.Errorf("ingress limits: udpPPS %d is outside 0..%d", l.UDPPPS, maxUDPPPS)
 	}
 	return nil
 }
@@ -77,6 +98,15 @@ func (m *Manager) maxRequests(s Spec) int {
 }
 func (m *Manager) maxConnections(s Spec) int {
 	return effective(s.MaxConnections, m.nodeLimits().MaxConnections)
+}
+
+// l4Limit is the limit a seat serves with: the node's value replaces an unset
+// seat value and caps a set one (0 = none, the engine's default applies).
+func l4Limit(seat, node int) int {
+	if seat <= 0 {
+		return node
+	}
+	return effective(seat, node)
 }
 
 func (m *Manager) queueLimits() (length int, wait time.Duration) {

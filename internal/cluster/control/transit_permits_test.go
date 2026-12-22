@@ -24,7 +24,7 @@ func transitPermitFixture(t *testing.T) *backupCoreFixture {
 func TestTransitPermitGrantCarriesOnlyThePermittedPairs(t *testing.T) {
 	f := transitPermitFixture(t)
 	all := func(string) bool { return true }
-	f.apply("tp-1", GrantTransitPermitAction, 0, TransitPermitGrant{Relay: "node-c", Members: []string{"node-b", "node-a"}}, state.Applied)
+	f.apply("tp-1", GrantTransitPermitAction, 0, TransitPermitGrant{Relay: "node-c", Members: []string{"node-b", "node-a"}, Rate: 1_000_000, Control: true}, state.Applied)
 	b, err := f.p.TransitPermits(f.s)
 	if err != nil || b.Revision != 1 || len(b.Permits) != 1 || !slices.Equal(b.Permits[0].Members, []string{"node-a", "node-b"}) {
 		t.Fatal(b, err)
@@ -44,8 +44,8 @@ func TestTransitPermitGrantCarriesOnlyThePermittedPairs(t *testing.T) {
 		t.Fatal(got)
 	}
 	// A grant to the same relay replaces the entry.
-	f.apply("tp-2", GrantTransitPermitAction, 1, TransitPermitGrant{Relay: "node-c", Members: []string{"node-a", "node-b", "node-x"}}, state.NotMet)
-	f.apply("tp-3", GrantTransitPermitAction, 1, TransitPermitGrant{Relay: "node-a", Members: []string{"node-b", "node-c"}}, state.Applied)
+	f.apply("tp-2", GrantTransitPermitAction, 1, TransitPermitGrant{Relay: "node-c", Members: []string{"node-a", "node-b", "node-x"}, Rate: 1_000_000, Control: true}, state.NotMet)
+	f.apply("tp-3", GrantTransitPermitAction, 1, TransitPermitGrant{Relay: "node-a", Members: []string{"node-b", "node-c"}, Rate: 1_000_000, Control: true}, state.Applied)
 	if b, err = f.p.TransitPermits(f.s); err != nil || len(b.Permits) != 2 || b.Permits[0].Relay != "node-a" {
 		t.Fatal(b, err)
 	}
@@ -57,15 +57,15 @@ func TestTransitPermitGrantCarriesOnlyThePermittedPairs(t *testing.T) {
 
 func TestTransitPermitRefusals(t *testing.T) {
 	f := transitPermitFixture(t)
-	f.apply("tr-1", GrantTransitPermitAction, 0, TransitPermitGrant{Relay: "node-c", Members: []string{"node-a", "node-b"}}, state.Applied)
+	f.apply("tr-1", GrantTransitPermitAction, 0, TransitPermitGrant{Relay: "node-c", Members: []string{"node-a", "node-b"}, Rate: 1_000_000, Control: true}, state.Applied)
 	// Stale revision, a relay listing itself, one member, a duplicate, an
 	// unknown node and a malformed payload are each refused.
-	f.apply("tr-2", GrantTransitPermitAction, 0, TransitPermitGrant{Relay: "node-a", Members: []string{"node-b", "node-c"}}, state.ConditionFailed)
-	f.apply("tr-3", GrantTransitPermitAction, 1, TransitPermitGrant{Relay: "node-c", Members: []string{"node-a", "node-c"}}, state.NotMet)
-	f.apply("tr-4", GrantTransitPermitAction, 1, TransitPermitGrant{Relay: "node-c", Members: []string{"node-a"}}, state.NotMet)
-	f.apply("tr-5", GrantTransitPermitAction, 1, TransitPermitGrant{Relay: "node-c", Members: []string{"node-a", "node-a"}}, state.NotMet)
-	f.apply("tr-6", GrantTransitPermitAction, 1, TransitPermitGrant{Relay: "node-zz", Members: []string{"node-a", "node-b"}}, state.NotMet)
-	f.apply("tr-7", GrantTransitPermitAction, 1, TransitPermitGrant{Relay: "", Members: nil}, state.Invalid)
+	f.apply("tr-2", GrantTransitPermitAction, 0, TransitPermitGrant{Relay: "node-a", Members: []string{"node-b", "node-c"}, Rate: 1_000_000, Control: true}, state.ConditionFailed)
+	f.apply("tr-3", GrantTransitPermitAction, 1, TransitPermitGrant{Relay: "node-c", Members: []string{"node-a", "node-c"}, Rate: 1_000_000, Control: true}, state.NotMet)
+	f.apply("tr-4", GrantTransitPermitAction, 1, TransitPermitGrant{Relay: "node-c", Members: []string{"node-a"}, Rate: 1_000_000, Control: true}, state.NotMet)
+	f.apply("tr-5", GrantTransitPermitAction, 1, TransitPermitGrant{Relay: "node-c", Members: []string{"node-a", "node-a"}, Rate: 1_000_000, Control: true}, state.NotMet)
+	f.apply("tr-6", GrantTransitPermitAction, 1, TransitPermitGrant{Relay: "node-zz", Members: []string{"node-a", "node-b"}, Rate: 1_000_000, Control: true}, state.NotMet)
+	f.apply("tr-7", GrantTransitPermitAction, 1, TransitPermitGrant{Relay: "", Members: nil, Rate: 1_000_000, Control: true}, state.Invalid)
 	f.apply("tr-8", RevokeTransitPermitAction, 1, TransitPermitRevoke{Relay: "node-a"}, state.NotMet)
 	if b, err := f.p.TransitPermits(f.s); err != nil || b.Revision != 1 || len(b.Permits) != 1 {
 		t.Fatal(b, err)
@@ -76,5 +76,46 @@ func TestTransitPermitNeedsAClusterManager(t *testing.T) {
 	f := transitPermitFixture(t)
 	f.session.Scopes = []access.Scope{{Tenant: "*", Actions: []access.Action{access.Read}}}
 	f.session.Signature = ed25519.Sign(f.node, access.SessionBytes(f.session))
-	f.apply("tm-1", GrantTransitPermitAction, 0, TransitPermitGrant{Relay: "node-c", Members: []string{"node-a", "node-b"}}, state.Forbidden)
+	f.apply("tm-1", GrantTransitPermitAction, 0, TransitPermitGrant{Relay: "node-c", Members: []string{"node-a", "node-b"}, Rate: 1_000_000, Control: true}, state.Forbidden)
+}
+
+// A permit's cap is required and checked: no default, nothing above the most
+// a permit may carry, a flow limit inside the relay's table, and something to
+// carry. The accepted entry keeps what was granted.
+func TestTransitPermitRateFlowsAndWhatItCarries(t *testing.T) {
+	f := transitPermitFixture(t)
+	m := []string{"node-a", "node-b"}
+	f.apply("tc-1", GrantTransitPermitAction, 0, TransitPermitGrant{Relay: "node-c", Members: m, Control: true}, state.NotMet)                           // no rate
+	f.apply("tc-2", GrantTransitPermitAction, 0, TransitPermitGrant{Relay: "node-c", Members: m, Control: true, Rate: MaxTransitRate + 1}, state.NotMet) // too fast
+	f.apply("tc-3", GrantTransitPermitAction, 0, TransitPermitGrant{Relay: "node-c", Members: m, Control: true, Rate: 1000, Flows: MaxTransitFlowLimit + 1}, state.NotMet)
+	f.apply("tc-4", GrantTransitPermitAction, 0, TransitPermitGrant{Relay: "node-c", Members: m, Rate: 1000}, state.NotMet)                                   // carries nothing
+	f.apply("tc-5", GrantTransitPermitAction, 0, TransitPermitGrant{Relay: "node-c", Members: m, Rate: 1000, Networks: []string{"team"}}, state.NotMet)       // not tenant/name
+	f.apply("tc-6", GrantTransitPermitAction, 0, TransitPermitGrant{Relay: "node-c", Members: m, Rate: 1000, Networks: []string{"t/n", "t/n"}}, state.NotMet) // twice
+	if b, err := f.p.TransitPermits(f.s); err != nil || b.Revision != 0 || len(b.Permits) != 0 {
+		t.Fatal("a refused grant changed the book", b, err)
+	}
+	f.apply("tc-7", GrantTransitPermitAction, 0, TransitPermitGrant{Relay: "node-c", Members: m, Rate: 2000, Flows: 100, Networks: []string{"b/net", "a/net"}}, state.Applied)
+	b, err := f.p.TransitPermits(f.s)
+	if err != nil || len(b.Permits) != 1 {
+		t.Fatal(b, err)
+	}
+	p, ok := b.PermitOf("node-c")
+	if !ok || p.Rate != 2000 || p.Flows != 100 || p.Control || !slices.Equal(p.Networks, []string{"a/net", "b/net"}) {
+		t.Fatalf("the permit kept %+v", p)
+	}
+	// Control traffic is T1: a permit for user packets only carries no sessions.
+	all := func(string) bool { return true }
+	if b.Carries("node-c", "node-a", "node-b", all) {
+		t.Fatal("a permit without Control carried control traffic")
+	}
+	// The page shows what was granted.
+	page := TransitPermitPageOf(b, func(string) bool { return false })
+	if r := page.Permits[0]; r.Rate != 2000 || r.Flows != 100 || r.Control || len(r.Networks) != 2 {
+		t.Fatalf("page %+v", r)
+	}
+	// A book with a permit that has no rate does not read.
+	b.Permits[0].Rate = 0
+	if b.valid(b.Cluster, b.Revision) {
+		t.Fatal("a book with a permit without a rate is valid")
+	}
 }

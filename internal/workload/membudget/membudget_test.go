@@ -43,18 +43,18 @@ func TestDeriveOverrides(t *testing.T) {
 
 func TestFor(t *testing.T) {
 	b := Budget{Swap: 1 << 30}
-	s := For(4<<30, b)
+	s := For(4<<30, 0, b)
 	if s.High != 4<<30-4<<30/8 || s.Swap != 1<<30 || s.SwapHigh != s.Swap-s.Swap/8 {
 		t.Fatal(s)
 	}
 	// W is a quarter of the limit when the budget is larger.
-	if s := For(1<<30, b); s.Swap != 1<<28 {
+	if s := For(1<<30, 0, b); s.Swap != 1<<28 {
 		t.Fatal(s)
 	}
-	if (For(0, b) != Soft{}) {
+	if (For(0, 0, b) != Soft{}) {
 		t.Fatal("no limit has no soft limits")
 	}
-	if s := For(1<<30, Budget{}); s.Swap != 0 || s.SwapHigh != 0 || s.High == 0 {
+	if s := For(1<<30, 0, Budget{}); s.Swap != 0 || s.SwapHigh != 0 || s.High == 0 {
 		t.Fatal(s)
 	}
 }
@@ -80,5 +80,22 @@ func TestMergeNodeAndQuota(t *testing.T) {
 		if b := Derive(h, o); c.reserve != 0 && b.Reserve != c.reserve {
 			t.Errorf("reserve %d, want %d", b.Reserve, c.reserve)
 		}
+	}
+}
+
+// The swap allowance follows the reservation (the number the planner counts),
+// memory.high the limit; no reservation, or one above the limit, is the limit.
+func TestForReservation(t *testing.T) {
+	b := Budget{Swap: 4 << 30}
+	full := For(4<<30, 0, b)
+	res := For(4<<30, 1<<30, b)
+	if res.High != full.High {
+		t.Fatalf("memory.high moved with the reservation: %d vs %d", res.High, full.High)
+	}
+	if res.Swap != Allowance(1<<30, b.Swap) || res.Swap >= full.Swap {
+		t.Fatalf("swap %d is not the reservation's allowance %d", res.Swap, Allowance(1<<30, b.Swap))
+	}
+	if For(4<<30, 8<<30, b) != full {
+		t.Fatal("a reservation above the limit is not the limit")
 	}
 }

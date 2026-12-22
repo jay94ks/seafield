@@ -59,6 +59,22 @@ func newGroup9Node(t *testing.T) *group9Node {
 	if r := m.Change("tenant", "create-tenant", 0, control.TenantID{ID: "shop"}); r.Code != state.Applied {
 		t.Fatal("create tenant", r)
 	}
+	// A secret (a certificate key) is handed to the voters only once each has
+	// published its seal key, which a node does a moment after it starts and
+	// asks again while no app leader is current; under load an import sent
+	// before that never completes. Wait for it, as a real operator's first
+	// import would not run in the first second.
+	for deadline := time.Now().Add(60 * time.Second); ; time.Sleep(50 * time.Millisecond) {
+		view, err := m.Runtime.Engine().Read(ctx, false)
+		if err == nil {
+			if _, ok := m.Policy.NodeSealKey(view.State, m.Runtime.Identity.Public); ok {
+				break
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the node's seal key was not published")
+		}
+	}
 	return &group9Node{t: t, m: m, s: managedSession(t, m, home), root: root}
 }
 

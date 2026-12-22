@@ -39,6 +39,10 @@ type builtinValueRequest struct {
 	// provider account between voters (data_keys.go).
 	KeyPush *dataKeyPush `json:",omitempty"`
 	KeyPull *dataKeyPull `json:",omitempty"`
+	// HolderAsk collects a voter's holder receipts for a removal.
+	HolderAsk *holderAsk `json:",omitempty"`
+	// Discard tells a voter that a hand-over's write is over.
+	Discard *dataDiscard `json:",omitempty"`
 }
 type builtinFetch struct {
 	Realm  string
@@ -55,6 +59,8 @@ type builtinValueReply struct {
 	Box []byte `json:",omitempty"`
 	// Payload is a sealed credential or provider payload (ciphertext).
 	Payload []byte `json:",omitempty"`
+	// Receipts answer a HolderAsk.
+	Receipts []nodeseal.HolderReceipt `json:",omitempty"`
 }
 
 // builtinWrite seals, stores and replicates one builtin write on this voter
@@ -258,6 +264,28 @@ func (r *Runtime) serveVaultValue() error {
 		q, err := schema.Decode[builtinValueRequest](body)
 		if err != nil || q.Schema != 1 {
 			return nil, sfcp.ErrAdmission
+		}
+		if q.Discard != nil {
+			if q.Replicate != nil || q.Fetch != nil || q.KeyPush != nil || q.KeyPull != nil || q.HolderAsk != nil {
+				return nil, sfcp.ErrAdmission
+			}
+			r.life.RLock()
+			defer r.life.RUnlock()
+			if r.closed || r.reports == nil {
+				return nil, sfcp.ErrAdmission
+			}
+			return r.serveDataDiscard(ctx, [32]byte(s.Peer().Key), *q.Discard)
+		}
+		if q.HolderAsk != nil {
+			if q.Replicate != nil || q.Fetch != nil || q.KeyPush != nil || q.KeyPull != nil {
+				return nil, sfcp.ErrAdmission
+			}
+			r.life.RLock()
+			defer r.life.RUnlock()
+			if r.closed || r.reports == nil {
+				return nil, sfcp.ErrAdmission
+			}
+			return r.serveHolderAsk(ctx, [32]byte(s.Peer().Key), *q.HolderAsk)
 		}
 		if q.KeyPush != nil || q.KeyPull != nil {
 			if q.Replicate != nil || q.Fetch != nil || (q.KeyPush == nil) == (q.KeyPull == nil) {

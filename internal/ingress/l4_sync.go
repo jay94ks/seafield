@@ -243,8 +243,11 @@ func (m *Manager) l4Spec(rt *treeRouter, seat l4Seat, bind netip.AddrPort) (l4.T
 		}
 		spec.Sources = append(spec.Sources, p.Masked())
 	}
+	node := m.nodeLimits()
+	spec.Connections, spec.PerClient = node.L4Connections, node.L4PerClient
 	if l := seat.config.Limits; l != nil {
-		spec.Connections, spec.PerClient = l.Connections, l.PerClient
+		spec.Connections = l4Limit(l.Connections, node.L4Connections)
+		spec.PerClient = l4Limit(l.PerClient, node.L4PerClient)
 	}
 	return spec, nil
 }
@@ -259,8 +262,11 @@ func (m *Manager) l4UDPSpec(rt *treeRouter, seat l4Seat, bind netip.AddrPort) (l
 		}
 		spec.Sources = append(spec.Sources, p.Masked())
 	}
+	node := m.nodeLimits()
+	spec.Flows, spec.PPS = node.UDPFlows, node.UDPPPS
 	if l := seat.udp.Limits; l != nil {
-		spec.Flows, spec.PPS = l.Flows, l.PPS
+		spec.Flows = l4Limit(l.Flows, node.UDPFlows)
+		spec.PPS = l4Limit(l.PPS, node.UDPPPS)
 	}
 	return spec, nil
 }

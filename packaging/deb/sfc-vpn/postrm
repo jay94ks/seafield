@@ -1,0 +1,18 @@
+#!/bin/sh
+# SPDX-License-Identifier: Apache-2.0
+# Purge keeps the server key and the sfvd user: a key that is gone means
+# every client of this node's entries must download its settings again.
+set -e
+case "$1" in
+remove)
+	[ -d /run/systemd/system ] && systemctl daemon-reload || true
+	;;
+purge)
+	[ -d /run/systemd/system ] && systemctl daemon-reload || true
+	cat <<'MSG' >&2
+sfc-vpn: kept /var/lib/sfvd (the VPN server key) and the sfvd user. To delete them for good:
+  rm -rf /var/lib/sfvd; deluser sfvd
+MSG
+	;;
+esac
+exit 0

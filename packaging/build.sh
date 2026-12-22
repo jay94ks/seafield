@@ -5,7 +5,7 @@
 # the engine's third-party notices into OUT/ENGINE_NOTICES. Runs inside the
 # packaging/builder image with the source tree as the working directory
 # (make packages does that), for the image's own architecture.
-#   OUT/bin: sfcd sfcli sfed sfe-runc sfe-init containerd containerd-shim-runc-v2 runc
+#   OUT/bin: sfcd sfcli sfvd sfed sfe-runc sfe-init containerd containerd-shim-runc-v2 runc
 set -euo pipefail
 out=${1:?usage: build.sh OUT VERSION}
 version=${2:?usage: build.sh OUT VERSION}
@@ -18,9 +18,9 @@ here=$(cd "$(dirname "$0")" && pwd)
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
-# sfcd and sfcli. A vX.Y.Z tag puts build number Z into them (tools/buildversion).
+# sfcd, sfcli and sfvd (the VPN daemon, its own package). A vX.Y.Z tag puts build number Z into them (tools/buildversion).
 flags=$(go run ./tools/buildversion "$version")
-for b in sfcd sfcli; do
+for b in sfcd sfcli sfvd; do
 	CGO_ENABLED=0 go build -trimpath -ldflags "-s -w $flags" -o "$out/bin/$b" "./cmd/$b"
 done
 
@@ -79,7 +79,7 @@ for b in "$out"/bin/*; do
 		exit 4
 	fi
 done
-for b in sfcd sfcli sfed sfe-runc sfe-init containerd containerd-shim-runc-v2 runc; do
+for b in sfcd sfcli sfvd sfed sfe-runc sfe-init containerd containerd-shim-runc-v2 runc; do
 	[ -x "$out/bin/$b" ] || { echo "build.sh: $b was not built" >&2; exit 5; }
 done
 echo "build.sh: $(ls "$out/bin" | tr '\n' ' ')in $out/bin"

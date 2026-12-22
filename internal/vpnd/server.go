@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"sync"
 	"time"
 )
 
@@ -24,6 +25,11 @@ type Service interface {
 	// Report is what sfvd holds: its public key, version and protocols, and
 	// the command it answers ("" if none).
 	Report(ctx context.Context, r Request) error
+	// Packets carries the packet stream of the seat on port over c until the
+	// stream ends or ctx does; it does not close c. A refusal (no such seat,
+	// no carrier) is returned before any frame is sent and reaches sfvd as the
+	// answer of the request.
+	Packets(ctx context.Context, port uint16, c net.Conn) error
 }
 
 // MaxWait bounds one long wait on the sfcd side. The answer after it is the
@@ -54,6 +60,10 @@ func serveOne(ctx context.Context, c net.Conn, s Service) {
 		return
 	}
 	c.SetReadDeadline(time.Time{})
+	if rq.Version == Version && rq.Op == OpPackets {
+		servePackets(ctx, c, s, rq)
+		return
+	}
 	c.SetWriteDeadline(time.Now().Add(MaxWait + 10*time.Second))
 	json.NewEncoder(c).Encode(answer(ctx, s, rq))
 }
@@ -112,3 +122,51 @@ func answer(ctx context.Context, s Service, rq Request) (r Response) {
 	}
 	return Response{Error: err.Error()}
 }
+
+// servePackets hands the connection to the service. The request's own reader
+// may hold bytes read ahead; a client sends no frame before the answer, so
+// there are none.
+func servePackets(ctx context.Context, c net.Conn, s Service, rq Request) {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	go func() { <-ctx.Done(); c.Close() }()
+	pre := &preflight{Conn: c}
+	if err := s.Packets(ctx, rq.Port, pre); err != nil {
+		if !pre.answered() {
+			c.SetWriteDeadline(time.Now().Add(10 * time.Second))
+			json.NewEncoder(c).Encode(Response{Error: err.Error()})
+		}
+		return
+	}
+}
+
+// preflight sends the accepting answer before the first byte the service
+// reads or writes, so a service that refuses before touching the connection
+// gets its error to sfvd as the answer, and one that already started cannot
+// be told apart from a stream that ended.
+type preflight struct {
+	net.Conn
+	mu       sync.Mutex
+	accepted bool
+}
+
+func (p *preflight) accept() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.accepted {
+		return
+	}
+	p.accepted = true
+	p.Conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
+	p.Conn.Write([]byte("{}\n"))
+	p.Conn.SetWriteDeadline(time.Time{})
+}
+
+func (p *preflight) answered() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.accepted
+}
+
+func (p *preflight) Write(b []byte) (int, error) { p.accept(); return p.Conn.Write(b) }
+func (p *preflight) Read(b []byte) (int, error)  { p.accept(); return p.Conn.Read(b) }

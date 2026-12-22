@@ -47,10 +47,10 @@ const (
 	TransitMinOuterFrame = transitHeadSize + 1200
 	// transitQueue is how many inbound packets wait for the inner QUIC.
 	transitQueue = 256
-	// DefaultTransitRate is the bytes per second one session may ask a
-	// relay to forward (2 Mbit/s: control traffic, not user packets).
-	DefaultTransitRate = 250_000
-	transitBurst       = 64 << 10
+	// transitBurst is what the relay's bucket holds when it has been idle: one
+	// largest datagram. The rate itself comes from the relay's permit; there
+	// is no default.
+	transitBurst = 66 << 10
 )
 
 // TransitReason says why a transit session cannot be used now. The text is
@@ -95,6 +95,25 @@ type TransitPolicy interface {
 	// Accept reports whether this node may take datagrams of origin through
 	// the relay via.
 	Accept(origin, via Identity) bool
+	// Limits are what this node's permit allows it to carry as a relay, read
+	// again on every datagram so a change reaches the sessions already open.
+	Limits() TransitLimits
+}
+
+// TransitLimits is the part of a relay's permit the transport enforces.
+type TransitLimits struct {
+	// Rate is the bytes per second all the sessions of the permit together may
+	// have forwarded. 0 carries nothing.
+	Rate uint32
+	// Flows lowers the flow table below MaxTransitFlows; 0 is no lowering.
+	Flows int
+}
+
+func (l TransitLimits) flowLimit() int {
+	if l.Flows > 0 && l.Flows < MaxTransitFlows {
+		return l.Flows
+	}
+	return MaxTransitFlows
 }
 
 // TransitError is the refusal to open a transit session, with the reason.
@@ -284,6 +303,8 @@ type transitState struct {
 	conn      *transitConn
 	transport *quic.Transport
 	listener  *quic.Listener
+	// bucket is the relay's cap under its permit.
+	bucket transitBucket
 	// relayed and dropped count the datagrams this node relayed and refused.
 	relayed, dropped atomic.Uint64
 	dropReasons      sync.Map // TransitReason -> *atomic.Uint64
@@ -304,6 +325,7 @@ func (t *Transport) SetTransitPolicy(p TransitPolicy) {
 		return
 	}
 	t.transit.policy.Store(&p)
+	t.trimFlows(p.Limits().flowLimit())
 	t.recheckTransit()
 	t.startReach()
 	t.wakeReach()
@@ -496,7 +518,8 @@ func (t *Transport) relay(s *Session, to Identity, b []byte, policy TransitPolic
 		t.transitDrop(TransitRelayDenied)
 		return
 	}
-	if !s.allowTransit(len(b)) {
+	limits := policy.Limits()
+	if !t.allowTransit(len(b), limits.Rate) {
 		t.transitDrop(TransitRateLimited)
 		return
 	}
@@ -510,7 +533,7 @@ func (t *Transport) relay(s *Session, to Identity, b []byte, policy TransitPolic
 		t.transitDrop(TransitPathMTU)
 		return
 	}
-	if why := t.admitFlow(from, to); why != TransitUsable {
+	if why := t.admitFlow(from, to, limits.flowLimit()); why != TransitUsable {
 		t.transitDrop(why)
 		return
 	}
@@ -526,25 +549,29 @@ func (t *Transport) relay(s *Session, to Identity, b []byte, policy TransitPolic
 	t.transit.relayed.Add(1)
 }
 
-// transitBucket limits the bytes per second a session may ask a relay for.
+// transitBucket limits the bytes per second a relay forwards under its
+// permit, all senders together: one permit has one cap, however many members
+// use it.
 type transitBucket struct {
 	mu     sync.Mutex
 	tokens float64
 	at     time.Time
 }
 
-func (s *Session) allowTransit(n int) bool {
-	b := &s.transitBucket
+// allowTransit takes n bytes from the permit's bucket. The rate is the
+// permit's now, so a lowered cap applies from the next datagram.
+func (t *Transport) allowTransit(n int, rate uint32) bool {
+	b := &t.transit.bucket
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	now := time.Now()
 	if b.at.IsZero() {
 		b.tokens = transitBurst
 	} else {
-		b.tokens = min(transitBurst, b.tokens+now.Sub(b.at).Seconds()*DefaultTransitRate)
+		b.tokens = min(transitBurst, b.tokens+now.Sub(b.at).Seconds()*float64(rate))
 	}
 	b.at = now
-	if b.tokens < float64(n) {
+	if rate == 0 || b.tokens < float64(n) {
 		return false
 	}
 	b.tokens -= float64(n)

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0
 #
-# deb/build.sh BUILD VERSION ARCH OUTDIR [WEB_BUNDLE]: the sfcli, sfcd and
+# deb/build.sh BUILD VERSION ARCH OUTDIR [WEB_BUNDLE]: the sfcli, sfcd, sfc-vpn and
 # sfc-web-image .deb files from build.sh's BUILD, with dpkg-deb, then lintian.
 # Runs inside the packaging/deb image with the source tree as the working
 # directory. Without WEB_BUNDLE there is no sfc-web-image package. Outside
@@ -20,7 +20,7 @@ mkdir -p "$outdir"
 maintainer='Jay <33371449+jay94ks@users.noreply.github.com>'
 date=$(date -u -R -d "@${SOURCE_DATE_EPOCH:-$(git log -1 --format=%ct 2>/dev/null || date +%s)}")
 
-parts=(sfcli sfcd)
+parts=(sfcli sfcd sfc-vpn)
 [ -n "$web" ] && parts+=(sfc-web-image)
 for p in "${parts[@]}"; do
 	root=$work/$p
@@ -44,9 +44,11 @@ COPY
 	[ -f "$here/$p.lintian-overrides" ] && install -d -m 0755 "$root/usr/share/lintian/overrides"
 	[ -f "$here/$p.lintian-overrides" ] && install -m 0644 "$here/$p.lintian-overrides" "$root/usr/share/lintian/overrides/$p"
 	install -d -m 0755 "$root/DEBIAN"
+	recommends=
 	case $p in
 	sfcli) depends= ; desc="Seafield Cluster command line interface" ;;
 	sfcd) depends="sfcli (= $version)" ; desc="Seafield Cluster node daemon and Seafield Engine" ;;
+	sfc-vpn) depends= ; recommends="sfcd" ; desc="Seafield Cluster VPN daemon" ;;
 	sfc-web-image) depends="sfcd (= $version)" ; desc="Seafield Cluster web UI cluster app image" ;;
 	esac
 	size=$(du -sk --exclude=DEBIAN "$root" | cut -f1)
@@ -57,6 +59,7 @@ COPY
 		echo "Maintainer: $maintainer"
 		echo "Installed-Size: $size"
 		[ -n "$depends" ] && echo "Depends: $depends"
+		[ -n "${recommends:-}" ] && echo "Recommends: $recommends"
 		echo "Section: admin"
 		echo "Priority: optional"
 		echo "Homepage: https://github.com/jay94ks/seafield"

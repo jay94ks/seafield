@@ -17,16 +17,16 @@ import (
 	"time"
 
 	"golang.zx2c4.com/wireguard/conn"
-	"golang.zx2c4.com/wireguard/tun"
 
 	"github.com/jay94ks/seafield/internal/buildinfo"
 	"github.com/jay94ks/seafield/internal/vpnd"
 	"github.com/jay94ks/seafield/internal/vpnd/daemon"
+	"github.com/jay94ks/seafield/internal/vpnd/packets"
 )
 
 func main() {
 	socket := flag.String("socket", "/run/sfc/vpnd.sock", "the unix socket sfcd answers sfvd on")
-	state := flag.String("state", "/var/lib/sfc/vpn", "the directory of the operating key (mode 0700)")
+	state := flag.String("state", "/var/lib/sfvd", "the directory of the operating key (mode 0700)")
 	lease := flag.Duration("lease", 2*vpnd.MaxWait, "peers are dropped when no Keys answer arrives within this time (2x the long wait)")
 	flag.Parse()
 	log.SetFlags(log.LstdFlags)
@@ -50,10 +50,14 @@ func run(socket, state string, lease time.Duration) error {
 	m := &daemon.Manager{
 		Client: client,
 		Open: func(port uint16, key [32]byte, on func(string, string)) (daemon.Device, error) {
+			// No kernel interface: the packets of the seat cross one stream to
+			// sfcd, which decides where each goes (next-version/vpn-step2.md).
 			name := fmt.Sprintf("sfv%d", port)
-			t, err := tun.CreateTUN(name, 1420)
+			t, err := packets.NewRedialing(func() (net.Conn, error) {
+				return client.Packets(ctx, port)
+			}, name, 1420, log.Printf)
 			if err != nil {
-				return nil, fmt.Errorf("the interface %s: %w", name, err)
+				return nil, fmt.Errorf("the packet stream of %s: %w", name, err)
 			}
 			return daemon.OpenWG(t, conn.NewDefaultBind(), name)(port, key, on)
 		},

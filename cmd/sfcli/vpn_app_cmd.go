@@ -108,6 +108,7 @@ func vpnAppPutCommand(g *globals) *cli.Command {
 			if err != nil {
 				return err
 			}
+			g.warnGateways(c, s, put.Gateways)
 			impact := fmt.Sprintf("Virtual app %s/%s lets %d account(s) reach network %s from %s.", g.tenant, args[0], len(put.Users), network, pool)
 			return g.sendAndPrint(c, s, impact, change{ID: id.Get(), Summary: "vpn app put " + args[0], Action: control.PutVirtualAppAction, Expected: expected, Payload: put})
 		}),

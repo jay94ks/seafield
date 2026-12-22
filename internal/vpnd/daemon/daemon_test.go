@@ -7,6 +7,8 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/netip"
@@ -434,4 +436,66 @@ func bytesOf(b byte) []byte {
 	k := make([]byte, 32)
 	k[0] = b
 	return k
+}
+func (f *sfcd) Packets(context.Context, uint16, net.Conn) error {
+	return errors.New("no packets in this fake")
+}
+
+// An sfcd that speaks another contract version refuses every ask with a reason
+// naming both versions. sfvd serves no seat from it, says so once, keeps asking
+// and keeps running: nothing else of the node is touched.
+func TestAnSfcdOfAnotherContractVersionIsRefusedOnceAndSfvdKeepsRunning(t *testing.T) {
+	l, err := net.Listen("unix", t.TempDir()+"/v.sock")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	go func() {
+		for {
+			c, err := l.Accept()
+			if err != nil {
+				return
+			}
+			var rq vpnd.Request
+			_ = json.NewDecoder(c).Decode(&rq)
+			_ = json.NewEncoder(c).Encode(vpnd.Response{Error: "contract version 1 is not supported (this side speaks 2)"})
+			c.Close()
+		}
+	}()
+	logs := &logSink{}
+	m := &Manager{
+		Client: vpnd.Client{Dial: func(ctx context.Context) (net.Conn, error) {
+			var d net.Dialer
+			return d.DialContext(ctx, "unix", l.Addr().String())
+		}},
+		Open: func(uint16, [32]byte, func(string, string)) (Device, error) {
+			t.Error("a seat was opened for an sfcd of another contract version")
+			return nil, errors.New("no")
+		},
+		Guard: vpnd.NewGuard(time.Minute, time.Now, logs.add),
+		Logf:  logs.add,
+		Now:   time.Now,
+		Retry: 10 * time.Millisecond,
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { _ = m.Run(ctx); close(done) }()
+	time.Sleep(300 * time.Millisecond)
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("sfvd did not stop when asked: it must keep running and stop cleanly")
+	}
+	logs.mu.Lock()
+	defer logs.mu.Unlock()
+	n := 0
+	for _, line := range logs.l {
+		if contains(line, "contract version 1 is not supported") {
+			n++
+		}
+	}
+	if n != 1 {
+		t.Fatalf("the refusal was logged %d times, want once: %v", n, logs.l)
+	}
 }

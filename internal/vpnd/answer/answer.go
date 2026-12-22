@@ -12,6 +12,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"net"
 	"net/netip"
 	"slices"
 	"sort"
@@ -76,6 +77,9 @@ type Answerer struct {
 	Now func() time.Time
 	// Ring answers the server key ops. Without it they are refused.
 	Ring *ServerKey
+	// Carrier carries the packet stream of a seat. Without it the packets op
+	// is refused.
+	Carrier Carrier
 
 	mu      sync.Mutex
 	base    uint64 // distinguishes this run from an earlier one: a counter alone could repeat
@@ -371,4 +375,19 @@ func (a *Answerer) touch() {
 	if a.Ring != nil {
 		a.Ring.Touch()
 	}
+}
+
+// Carrier carries the packets of the seat on a port over a connection: it
+// returns when the stream ends or ctx does.
+type Carrier interface {
+	Carry(ctx context.Context, port uint16, c net.Conn) error
+}
+
+var errNoCarrier = errors.New("this sfcd carries no packets for sfvd")
+
+func (a *Answerer) Packets(ctx context.Context, port uint16, c net.Conn) error {
+	if a.Carrier == nil {
+		return errNoCarrier
+	}
+	return a.Carrier.Carry(ctx, port, c)
 }

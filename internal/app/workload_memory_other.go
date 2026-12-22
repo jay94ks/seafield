@@ -8,6 +8,6 @@ import "github.com/jay94ks/seafield/internal/workload/membudget"
 
 func hostMemory() (membudget.Host, bool) { return membudget.Host{}, false }
 
-func writeSliceBudget(membudget.Budget) (bool, error) { return false, nil }
+func writeSliceBudget(membudget.Budget, uint64) (bool, error) { return false, nil }
 
 func applyDaemonSlice(uint64) (bool, uint64, uint64, uint64) { return false, 0, 0, 0 }

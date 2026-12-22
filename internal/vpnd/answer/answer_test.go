@@ -8,6 +8,7 @@ import (
 	"crypto/ed25519"
 	"encoding/base64"
 	"errors"
+	"net"
 	"net/netip"
 	"sync"
 	"testing"
@@ -322,5 +323,28 @@ func TestAnchorFollowsLivenessInCandidateOrder(t *testing.T) {
 	b := New(s, func() time.Time { return time.Unix(1000, 0) })
 	if r, _ := b.Seats(ctx, 0); r.Seats[0].Anchor != "node-b" {
 		t.Fatalf("a fresh answerer disagrees: %q", r.Seats[0].Anchor)
+	}
+}
+
+type fakeCarrier struct {
+	port uint16
+	n    int
+}
+
+func (f *fakeCarrier) Carry(ctx context.Context, port uint16, c net.Conn) error {
+	f.port = port
+	f.n++
+	return nil
+}
+
+func TestPacketsGoToTheCarrierOrAreRefused(t *testing.T) {
+	a := &Answerer{}
+	if err := a.Packets(context.Background(), 51820, nil); err == nil {
+		t.Fatal("without a carrier the packets op must be refused")
+	}
+	fc := &fakeCarrier{}
+	a.Carrier = fc
+	if err := a.Packets(context.Background(), 51820, nil); err != nil || fc.port != 51820 || fc.n != 1 {
+		t.Fatalf("err=%v carrier=%+v", err, fc)
 	}
 }

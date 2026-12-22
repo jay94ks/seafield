@@ -233,15 +233,18 @@ type Service struct {
 	IngressSlotHoldPeer func(ctx context.Context, node string) (peer sfcp.Peer, local bool, err error)
 	IngressHealth       func(context.Context, access.Session, control.IngressHealth) (control.IngressHealthResult, error)
 	NodeForceProbe      func(context.Context, cluster.View, control.NodeForcePlan) (lifecycle.RemovalProbe, error)
-	ImageBuildDraft     func(context.Context, control.ImageBuildDraftCall) (imagebuild.DraftResponse, error)
-	ImageBuildGit       func(context.Context, control.ImageBuildGitCall) (imagebuild.GitSaveResponse, error)
-	ImageBuildSource    func(context.Context, control.ImageBuildSourceRead) (control.ImageBuildSourceResult, error)
-	ImageBuildContent   func(context.Context, control.ImageBuildContentRead) (control.ImageBuildContentPage, error)
-	ImageBuildCache     func(context.Context, control.ImageBuildCacheRead) (control.ImageBuildCachePage, error)
-	ImageBuildCaches    func(context.Context, access.Session, string, control.ImageBuildQuery, string) (control.ImageBuildPage, error)
-	ImageBuildLogs      func(context.Context, control.ImageBuildLogRead) (control.ImageBuildLogPage, error)
-	ImageBuildTransfer  func(context.Context, cluster.View, control.ImageBuildIOCall) (control.ImageBuildIOResult, error)
-	ImageContent        func(context.Context, control.ImageContentRead) (ImageContentSource, error)
+	// HolderEvidence collects the remaining voters' holder receipts for taking
+	// the named voter away; nil when it needs none.
+	HolderEvidence     func(context.Context, cluster.View, string) (*control.HolderEvidence, error)
+	ImageBuildDraft    func(context.Context, control.ImageBuildDraftCall) (imagebuild.DraftResponse, error)
+	ImageBuildGit      func(context.Context, control.ImageBuildGitCall) (imagebuild.GitSaveResponse, error)
+	ImageBuildSource   func(context.Context, control.ImageBuildSourceRead) (control.ImageBuildSourceResult, error)
+	ImageBuildContent  func(context.Context, control.ImageBuildContentRead) (control.ImageBuildContentPage, error)
+	ImageBuildCache    func(context.Context, control.ImageBuildCacheRead) (control.ImageBuildCachePage, error)
+	ImageBuildCaches   func(context.Context, access.Session, string, control.ImageBuildQuery, string) (control.ImageBuildPage, error)
+	ImageBuildLogs     func(context.Context, control.ImageBuildLogRead) (control.ImageBuildLogPage, error)
+	ImageBuildTransfer func(context.Context, cluster.View, control.ImageBuildIOCall) (control.ImageBuildIOResult, error)
+	ImageContent       func(context.Context, control.ImageContentRead) (ImageContentSource, error)
 	// RegistryPush builds the pusher of one image push; set on servers that run workloads.
 	RegistryPush          RegistryPushOpener
 	ImageBuildBaseContent func(context.Context, control.ImageBuildBaseContentRead) (ImageContentSource, error)

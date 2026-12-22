@@ -57,5 +57,8 @@ var _ = define(api.NodeForceRemovePlanMethod, true, func(ctx context.Context, s 
 	}
 	plan.Probe = &probe
 	plan.Forceable = len(plan.Blockers) == 0
+	if plan.Forceable {
+		plan.Holders = s.holders(ctx, view, q.Node)
+	}
 	return plan, "ok"
 })

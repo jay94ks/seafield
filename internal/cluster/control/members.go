@@ -25,7 +25,11 @@ type NodeInvitation struct {
 	Peer   config.Peer
 	JoinID string
 }
-type NodeSelection struct{ ID string }
+type NodeSelection struct {
+	ID string
+	// Holders is the evidence a demotion of a voter carries (demote-node only).
+	Holders *HolderEvidence `json:",omitempty"`
+}
 
 // NodeEndpointChange (set-node-endpoint) moves a joined server to a new
 // endpoint (HOST:PORT) when its address or port changed. CAS: the entry's
@@ -65,6 +69,8 @@ func cordonTarget(action string, payload []byte) (NodeCordonChange, error) {
 type NodeLifecycleChange struct {
 	ID, Operation string
 	Epoch         uint64
+	// Holders are the remaining voters' receipts for a removal.
+	Holders *HolderEvidence `json:",omitempty"`
 }
 type NodeOperationWindow struct{ Epoch uint64 }
 
@@ -323,6 +329,9 @@ func (p Policy) reduceMembers(s state.State, cmd state.Command) (map[string][]by
 			if code := plan.Rejection(); code != state.Applied {
 				return nil, code
 			}
+			if w, code := p.holderGate(s, d, target.ID, false, target.Holders, op.At); code != state.Applied {
+				return w, code
+			}
 			d, err = d.ChangeVote(target.ID, op.Change.Expected, false, origin)
 		} else if entry, found := d.Entry(target.ID); found && entry.Voting != nil {
 			d, err = d.ChangeVote(target.ID, op.Change.Expected, true, origin)
@@ -336,6 +345,9 @@ func (p Policy) reduceMembers(s state.State, cmd state.Command) (map[string][]by
 		}
 		if code := p.CheckNodeForceProbe(s, target, op.Change.Expected, op.At); code != state.Applied {
 			return nil, code
+		}
+		if w, code := p.holderGate(s, d, target.ID, true, target.Holders, op.At); code != state.Applied {
+			return w, code
 		}
 		origin, _ := json.Marshal(op)
 		d, err = d.BeginForceRemoval(target.ID, target.Operation, op.Change.Expected, target.Epoch, origin, target.Probe)
@@ -358,6 +370,9 @@ func (p Policy) reduceMembers(s state.State, cmd state.Command) (map[string][]by
 				}
 				if code := plan.Rejection(); code != state.Applied {
 					return nil, code
+				}
+				if w, code := p.holderGate(s, d, target.ID, false, target.Holders, op.At); code != state.Applied {
+					return w, code
 				}
 			}
 			action := map[string]lifecycle.Action{"isolate-node": lifecycle.Isolate, "restore-node": lifecycle.Restore, "remove-node": lifecycle.Remove}[op.Change.Action]

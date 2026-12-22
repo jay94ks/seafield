@@ -19,11 +19,14 @@ func TestNetworkTransitPermitListGrantRefusal(t *testing.T) {
 		t.Fatal("an empty book lists a relay:", list)
 	}
 	// RELAY and two MEMBERs are the least a grant takes.
-	n.run(2, "-y", "network", "transit-permit", "grant", "node", "node")
+	n.run(2, "-y", "network", "transit-permit", "grant", "--rate", "10Mbit", "--control", "node", "node")
+	// No rate, or a permit that carries nothing, is a usage error.
+	n.run(2, "-y", "network", "transit-permit", "grant", "--control", "a", "b", "c")
+	n.run(2, "-y", "network", "transit-permit", "grant", "--rate", "10Mbit", "a", "b", "c")
 	n.run(2, "-y", "network", "transit-permit", "revoke")
 	// A relay that lists itself is refused, with its reason.
 	var out, diag bytes.Buffer
-	if code := run([]string{"-y", "network", "transit-permit", "grant", "node", "node", "node"}, &out, &diag); code == 0 {
+	if code := run([]string{"-y", "network", "transit-permit", "grant", "--rate", "10Mbit", "--control", "node", "node", "node"}, &out, &diag); code == 0 {
 		t.Fatal("a relay carrying itself was accepted:", out.String())
 	}
 	if text := out.String() + diag.String(); !strings.Contains(text, "named twice") && !strings.Contains(text, "carry itself") {
@@ -32,6 +35,19 @@ func TestNetworkTransitPermitListGrantRefusal(t *testing.T) {
 	// Nothing was granted.
 	if list = n.run(0, "network", "transit-permit", "ls"); strings.Contains(list, "node") {
 		t.Fatal(list)
+	}
+}
+
+func TestParseTransitRate(t *testing.T) {
+	for in, want := range map[string]uint32{"10Mbit": 1_250_000, "500Kbit": 62_500, "2Gbit": 250_000_000, "1MB": 1_000_000, "64KB": 64_000, "800bit": 100, "7B": 7} {
+		if got, err := parseTransitRate(in); err != nil || got != want {
+			t.Fatalf("%s: %d %v, want %d", in, got, err, want)
+		}
+	}
+	for _, bad := range []string{"", "10", "Mbit", "-1Mbit", "0Mbit", "abcMbit", "11Gbit", "0.5B"} {
+		if _, err := parseTransitRate(bad); err == nil {
+			t.Fatalf("%q was accepted", bad)
+		}
 	}
 }
 

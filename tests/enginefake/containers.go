@@ -111,6 +111,10 @@ func (e *Engine) containerCreate(w http.ResponseWriter, r *http.Request, _ []str
 	if req.HostConfig == nil {
 		req.HostConfig = &container.HostConfig{}
 	}
+	if msg := memoryReservationRefusal(req.HostConfig.Memory, req.HostConfig.MemoryReservation); msg != "" {
+		writeError(w, http.StatusBadRequest, msg)
+		return
+	}
 	name := r.URL.Query().Get("name")
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -482,6 +486,23 @@ func (e *Engine) containerUpdate(w http.ResponseWriter, r *http.Request, a []str
 	}
 	e.withContainer(w, a[0], func(c *ctr) {
 		h := c.HostConfig
+		// As the engine: 0 leaves a value as it is, a limit below the reservation
+		// (the new one, or the one it keeps) is refused, and the reservation has
+		// a 6 MiB minimum.
+		limit, reservation := h.Memory, h.MemoryReservation
+		if req.Memory != 0 {
+			limit = req.Memory
+		}
+		if req.MemoryReservation != 0 {
+			reservation = req.MemoryReservation
+		}
+		if msg := memoryReservationRefusal(limit, reservation); msg != "" {
+			writeError(w, http.StatusBadRequest, msg)
+			return
+		}
+		if req.MemoryReservation != 0 {
+			h.MemoryReservation = req.MemoryReservation
+		}
 		if req.NanoCPUs != 0 {
 			h.NanoCPUs = req.NanoCPUs
 		}
@@ -849,4 +870,17 @@ func (e *Engine) containerTop(w http.ResponseWriter, _ *http.Request, a []string
 		cmd := strings.Join(append(append([]string{}, c.Config.Entrypoint...), c.Config.Cmd...), " ")
 		writeJSON(w, http.StatusOK, map[string]any{"Titles": []string{"UID", "PID", "PPID", "C", "STIME", "TTY", "TIME", "CMD"}, "Processes": [][]string{{c.Config.User, strconv.Itoa(c.State.Pid), "1", "0", "00:00", "?", "00:00:00", cmd}}})
 	})
+}
+
+// memoryReservationRefusal is the engine's refusal of a memory limit and
+// reservation pair at create or update ("" accepts): at least 6 MiB, and never
+// above a non-zero limit (moby daemon_unix.go).
+func memoryReservationRefusal(limit, reservation int64) string {
+	switch {
+	case reservation != 0 && reservation < 6<<20:
+		return "Minimum memory reservation allowed is 6MB"
+	case limit > 0 && reservation > limit:
+		return "Minimum memory limit can not be less than memory reservation limit, see usage"
+	}
+	return ""
 }

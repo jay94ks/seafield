@@ -1,0 +1,28 @@
+#!/bin/sh
+# SPDX-License-Identifier: Apache-2.0
+# Makes the sfvd user, never enables or starts the unit on first install, and
+# never touches sfcd or sfed (devel/design/install-packages.md 3, 5).
+set -e
+if [ "$1" = configure ]; then
+	if ! getent passwd sfvd >/dev/null 2>&1; then
+		# useradd is in passwd, an essential package: this package adds no
+		# dependency (the install tests run without a network).
+		useradd --system --user-group --home-dir /var/lib/sfvd --no-create-home \
+			--shell /usr/sbin/nologin --comment "Seafield VPN daemon" sfvd
+	fi
+	if [ -d /run/systemd/system ]; then
+		systemctl daemon-reload || true
+		# Upgrade: restart only sfvd, and only when it runs. Its seats stop for
+		# a moment and it asks sfcd for them again.
+		if [ -n "$2" ]; then
+			deb-systemd-invoke try-restart sfvd.service || true
+		fi
+	fi
+	if [ -z "$2" ]; then
+		cat <<'MSG'
+sfvd is installed but not enabled. It serves the VPN seats sfcd names on this node:
+  systemctl enable --now sfvd
+MSG
+	fi
+fi
+exit 0

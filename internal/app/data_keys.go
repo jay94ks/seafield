@@ -45,7 +45,7 @@ func payloadItem(key nodeseal.Item, digest [32]byte) nodeseal.Item {
 	if key.Kind == providerKeyKind {
 		kind = providerPayloadKind
 	}
-	return nodeseal.Item{Kind: kind, ID: hex.EncodeToString(digest[:]), Revision: 1}
+	return nodeseal.Item{Kind: kind, ID: key.ID + "/" + hex.EncodeToString(digest[:]), Revision: 1}
 }
 
 // credentialKeyItem names the data key of the builtin credential record id.
@@ -181,13 +181,18 @@ func (r *Runtime) handOverDataKey(ctx context.Context, it nodeseal.Item, key, pa
 		// A record that exists keeps its key.
 		return nodeseal.ErrRejected
 	}
+	// Journaled before anything is pushed, so a write that never commits can be
+	// told to the voters later.
+	keyID := sha256.Sum256(key)
+	if err = r.dataHandOverBegun(it, digest, keyID); err != nil {
+		return err
+	}
 	if err = node.Put(it, key); err != nil {
 		return err
 	}
 	if err = (nodeseal.BoltStore{DB: r.reports}).Put(payloadItem(it, digest), payload); err != nil {
 		return err
 	}
-	keyID := sha256.Sum256(key)
 	var voters []nodeseal.Candidate
 	for _, e := range v.members.Entries {
 		k, err := identity.ParseKey(e.CurrentPeer().Key)
@@ -324,6 +329,10 @@ func (r *Runtime) serveDataKeyPush(ctx context.Context, caller [32]byte, p dataK
 		return nil, sfcp.ErrAdmission
 	}
 	if err = (nodeseal.BoltStore{DB: r.reports}).Put(payloadItem(p.Item, p.Digest), p.Payload); err != nil {
+		return nil, sfcp.ErrAdmission
+	}
+	// Only this writer may later say that the write is over.
+	if err = (nodeseal.BoltStore{DB: r.reports}).Put(writerItem(p.Item, p.Digest), caller[:]); err != nil {
 		return nil, sfcp.ErrAdmission
 	}
 	return json.Marshal(builtinValueReply{Schema: 1})

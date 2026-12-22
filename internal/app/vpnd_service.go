@@ -7,7 +7,9 @@ import (
 	"errors"
 	"net"
 	"os"
+	"os/user"
 	"path/filepath"
+	"strconv"
 	"sync"
 	"time"
 
@@ -177,8 +179,29 @@ func (r *Runtime) startVPNService(managementSocket string) error {
 	return nil
 }
 
-// listenVPND opens the socket 0600 and admits only a process of the same user
-// (or root): sfvd holds the server key and is trusted as much as sfcd.
+// vpndUser is the system user sfvd runs as (the sfc-vpn package makes it).
+const vpndUser = "sfvd"
+
+// vpndPeerOK says whether a process of uid may ask on the sfvd socket: root,
+// this daemon's own user, or the user sfvd runs as. lookup finds that user
+// each time (it may be made after sfcd started: installing sfc-vpn never
+// restarts sfcd).
+func vpndPeerOK(uid uint32, own int, lookup func(string) (*user.User, error)) bool {
+	if uid == 0 || int(uid) == own {
+		return true
+	}
+	u, err := lookup(vpndUser)
+	if err != nil {
+		return false
+	}
+	id, err := strconv.ParseUint(u.Uid, 10, 32)
+	return err == nil && uint32(id) == uid
+}
+
+// listenVPND opens the socket and admits only a process of the same user, root
+// or the sfvd user (peerChecked): sfvd holds the server key and is trusted
+// as much as sfcd. The mode lets the sfvd user connect; the peer check, made on
+// the kernel's own record of who is at the other end, is what admits.
 func listenVPND(path string) (net.Listener, error) {
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -191,17 +214,19 @@ func listenVPND(path string) (net.Listener, error) {
 	if err != nil {
 		return nil, err
 	}
-	// The peer check below is what admits; the mode is the second lock.
-	if err = os.Chmod(path, 0o600); err != nil {
+	if err = os.Chmod(path, 0o666); err != nil {
 		l.Close()
 		return nil, err
 	}
-	return peerChecked{l}, nil
+	return peerChecked{Listener: l, lookup: user.Lookup}, nil
 }
 
-// peerChecked refuses a connection whose peer is neither this process's user
-// nor root, and closes it without a word.
-type peerChecked struct{ net.Listener }
+// peerChecked refuses a connection whose peer is not vpndPeerOK and closes it
+// without a word.
+type peerChecked struct {
+	net.Listener
+	lookup func(string) (*user.User, error)
+}
 
 func (p peerChecked) Accept() (net.Conn, error) {
 	for {
@@ -215,10 +240,10 @@ func (p peerChecked) Accept() (net.Conn, error) {
 			continue
 		}
 		proc, err := peercred.Peer(u)
-		if err != nil || proc.UID != 0 && int(proc.UID) != os.Geteuid() {
+		if err != nil || !vpndPeerOK(proc.UID, os.Geteuid(), p.lookup) {
 			if err == nil {
 				// Said when the refused user changes, not at every connection.
-				logsub.Changed(logsub.SFCP, "vpn/socket-peer", "vpn: a process of uid %d asked on the sfvd socket and was refused (only this user and root are served)", proc.UID)
+				logsub.Changed(logsub.SFCP, "vpn/socket-peer", "vpn: a process of uid %d asked on the sfvd socket and was refused (only root, this user and the %s user are served)", proc.UID, vpndUser)
 			}
 			c.Close()
 			if err == nil {

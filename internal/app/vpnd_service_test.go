@@ -4,8 +4,10 @@ package app
 
 import (
 	"context"
+	"errors"
 	"net"
 	"os"
+	"os/user"
 	"path/filepath"
 	"testing"
 	"time"
@@ -26,7 +28,7 @@ func (emptyService) Keys(context.Context, string, string, uint64) (vpnd.KeysAnsw
 }
 func (emptyService) Occupy(context.Context, string, string, string, string, bool) error { return nil }
 
-func TestVPNDSocketIsPrivateReplacesAStaleOneAndAnswersItsOwnUser(t *testing.T) {
+func TestVPNDSocketReplacesAStaleOneAndAnswersItsOwnUser(t *testing.T) {
 	if got := vpndSocket("/run/sfcdp.sock"); got != "/run/sfc/vpnd.sock" {
 		t.Fatalf("socket path = %s", got)
 	}
@@ -38,8 +40,8 @@ func TestVPNDSocketIsPrivateReplacesAStaleOneAndAnswersItsOwnUser(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if fi, err := os.Stat(path); err != nil || fi.Mode().Perm() != 0o600 || fi.Mode()&os.ModeSocket == 0 {
-		t.Fatalf("the socket must be 0600: %v %v", fi, err)
+	if fi, err := os.Stat(path); err != nil || fi.Mode().Perm() != 0o666 || fi.Mode()&os.ModeSocket == 0 {
+		t.Fatalf("the socket mode lets the sfvd user connect; the peer check admits: %v %v", fi, err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -103,3 +105,32 @@ func (emptyService) Command(context.Context, uint64) (vpnd.CommandAnswer, error)
 	return vpnd.CommandAnswer{}, nil
 }
 func (emptyService) Report(context.Context, vpnd.Request) error { return nil }
+
+func (emptyService) Packets(context.Context, uint16, net.Conn) error {
+	return errors.New("no packets in this fake")
+}
+
+// Root, this daemon's user and the sfvd user are served; any other user is
+// not, and a missing sfvd user serves nobody else. The sfvd user is looked up
+// each time: sfc-vpn may be installed after sfcd started.
+func TestVPNDPeerIsRootTheOwnUserOrTheSfvdUser(t *testing.T) {
+	has := func(name string) (*user.User, error) {
+		if name != "sfvd" {
+			t.Fatalf("looked up %q", name)
+		}
+		return &user.User{Uid: "998"}, nil
+	}
+	none := func(string) (*user.User, error) { return nil, user.UnknownUserError("sfvd") }
+	for _, c := range []struct {
+		uid    uint32
+		lookup func(string) (*user.User, error)
+		want   bool
+	}{
+		{0, none, true}, {1000, none, true}, {998, has, true},
+		{998, none, false}, {1001, has, false}, {1001, none, false},
+	} {
+		if got := vpndPeerOK(c.uid, 1000, c.lookup); got != c.want {
+			t.Errorf("uid %d: %v, want %v", c.uid, got, c.want)
+		}
+	}
+}

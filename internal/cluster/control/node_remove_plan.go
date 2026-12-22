@@ -48,6 +48,9 @@ type NodeRemovePlan struct {
 	Activity                                                    lifecycle.Activity
 	PendingOperation                                            string `json:",omitempty"`
 	NativeClosed                                                bool
+	// Holders is the evidence the leader collected for the removal
+	// (holder_check.go); the signed operation carries it.
+	Holders *HolderEvidence `json:",omitempty"`
 }
 
 func (p NodeRemovePlan) Rejection() state.Code { return nodeBlockerCode(p.Blockers) }

@@ -16,7 +16,8 @@ import (
 // its committed original only in settings applied to the running container
 // (devel/design/zero-downtime-apply.md Z2):
 //
-//   - `cpus`, `mem_limit`: the engine's resource update (docker update).
+//   - `cpus`, `mem_limit`, `mem_reservation`: the engine's resource update
+//     (docker update); removing one needs a new container (0 leaves it as is).
 //   - `stop_grace_period`: used only when sfcd stops the container; sfcd
 //     passes it with its stop request. (`stop_signal` is part of the
 //     resolved process and the engine's config, so it is replaced.)
@@ -50,7 +51,7 @@ func taskSettingsOnly(original GoalCommand, step Step) bool {
 	if bytes.Equal(goal(before), goal(after)) {
 		return false // nothing changed: Keep, not an update
 	}
-	if before.Memory != "" && after.Memory == "" || before.CPUs != "" && after.CPUs == "" {
+	if before.Memory != "" && after.Memory == "" || before.MemoryReservation != "" && after.MemoryReservation == "" || before.CPUs != "" && after.CPUs == "" {
 		// The engine's update cannot lift a limit (0 leaves it as it is).
 		return false
 	}
@@ -88,7 +89,7 @@ func runningLoggingChange(before, after *workload.LogPolicy) bool {
 }
 
 func withoutRuntimeSettings(s ComposeService) ComposeService {
-	s.CPUs, s.Memory = "", ""
+	s.CPUs, s.Memory, s.MemoryReservation = "", "", ""
 	s.StopGracePeriod = ""
 	s.Labels = nil
 	s.Sfc.Readiness = nil

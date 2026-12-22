@@ -16,8 +16,10 @@ import (
 	"github.com/jay94ks/seafield/internal/deployment"
 	"github.com/jay94ks/seafield/internal/desired"
 	"github.com/jay94ks/seafield/internal/engine"
+	"github.com/jay94ks/seafield/internal/logsub"
 	"github.com/jay94ks/seafield/internal/network"
 	"github.com/jay94ks/seafield/internal/tenancy"
+	"github.com/jay94ks/seafield/internal/vpnforward"
 )
 
 type tunnelBudget struct {
@@ -84,7 +86,15 @@ func (r *Runtime) tunnelViews(s state.State) (map[string]tunnelView, error) {
 	if m := tunnelViewReads.Load(); m != nil && m.projection == projection && m.tree == tree && m.index == index && m.epoch == epoch {
 		return m.views, nil
 	}
-	views, err := managedTunnelViews(r.controlPolicy.Cluster, s, *projection)
+	apps, err := r.controlPolicy.VirtualApps(s)
+	if err != nil {
+		return nil, err
+	}
+	addresses, err := r.controlPolicy.VPNAddresses(s)
+	if err != nil {
+		return nil, err
+	}
+	views, err := managedTunnelViews(r.controlPolicy.Cluster, s, *projection, vpnforward.Books{Apps: apps, Addresses: addresses})
 	if err != nil {
 		return nil, err
 	}
@@ -92,7 +102,12 @@ func (r *Runtime) tunnelViews(s state.State) (map[string]tunnelView, error) {
 	return views, nil
 }
 
-func managedTunnelViews(cluster [32]byte, s state.State, p control.ResourceProjection) (map[string]tunnelView, error) {
+// managedTunnelViews reads the committed state into one view per logical
+// network. vpn are the virtual apps' books, when the caller has them: the
+// users' addresses become endpoints of each app's virtual owner in the policy
+// of the app's own network (vpnforward.Endpoints, the one place that makes
+// them). They never cross an open virtual bridge into another network.
+func managedTunnelViews(cluster [32]byte, s state.State, p control.ResourceProjection, vpn ...vpnforward.Books) (map[string]tunnelView, error) {
 	views := map[string]tunnelView{}
 	objects := s.SharedObjects()
 	endpoints := map[string][]network.Endpoint{}
@@ -302,8 +317,29 @@ func managedTunnelViews(cluster [32]byte, s state.State, p control.ResourceProje
 		view.Across = peers
 		views[name] = view
 	}
+	own := map[string][]network.Endpoint{}
+	for name, list := range endpoints {
+		own[name] = list
+	}
+	if len(vpn) == 1 {
+		for name, users := range userEndpoints(cluster, p.ManagedSources, vpn[0]) {
+			if _, known := views[name]; known {
+				own[name] = append(slices.Clone(own[name]), users...)
+			}
+		}
+	}
 	for name, view := range views {
-		packets, err := network.NewPacketPolicy(endpoints[name])
+		packets, err := network.NewPacketPolicy(own[name])
+		if err != nil && len(own[name]) > len(endpoints[name]) {
+			// A user address that collides with another endpoint of the
+			// network must not take the network's own policy down: the
+			// network keeps its endpoints and the app's users are left out.
+			logsub.Changed(logsub.Network, "vpn/endpoints/"+name, "the virtual apps' user addresses collide with an endpoint of network %s; its users are left out of the packet policy until the books agree", name)
+			own[name] = endpoints[name]
+			packets, err = network.NewPacketPolicy(own[name])
+		} else if err == nil {
+			logsub.ClearChanged(logsub.Network, "vpn/endpoints/"+name)
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -312,22 +348,79 @@ func managedTunnelViews(cluster [32]byte, s state.State, p control.ResourceProje
 		// reservation apart); if their endpoints still collide, this
 		// network keeps its own policy and the bridge carries nothing.
 		if sides := bridged[name]; len(sides) > 0 {
-			all := slices.Clone(endpoints[name])
+			others := make([][]network.Endpoint, 0, len(sides))
 			pairs := make([]network.BridgedNetworks, 0, len(sides))
 			for _, side := range sides {
-				all = append(all, acrossEndpoints(all, endpoints[side.Peer])...)
+				others = append(others, endpoints[side.Peer])
 				pairs = append(pairs, network.BridgedNetworks{network.NetworkID(cluster, name), network.NetworkID(cluster, side.Peer)})
 			}
-			if widened, err := network.NewPacketPolicy(all, pairs...); err == nil {
-				packets = widened
-			} else {
+			widened, kept, all, err := widenPolicy(own[name], endpoints[name], others, pairs)
+			switch {
+			case err != nil:
 				view.AcrossRefused = acrossConflict(cluster, views, all)
+			default:
+				packets = widened
+				if !kept {
+					logsub.Changed(logsub.Network, "vpn/across/"+name, "the virtual apps' user addresses collide with an endpoint across an open bridge of network %s; the bridge works and the users are left out of its policy", name)
+				} else {
+					logsub.ClearChanged(logsub.Network, "vpn/across/"+name)
+				}
 			}
 		}
 		view.Packets = packets
 		views[name] = view
 	}
 	return views, nil
+}
+
+// widenPolicy is the policy of a network that open virtual bridges link to
+// others: its own endpoints (own, with the virtual apps' users) and those of
+// the bridged networks. If the users' addresses collide with an endpoint across
+// a bridge, the bridge must not carry nothing for it: the policy is made again
+// from plain (own without the users) and kept is false. all are the endpoints
+// the last try used, for the conflict message when even that fails.
+func widenPolicy(own, plain []network.Endpoint, others [][]network.Endpoint, pairs []network.BridgedNetworks) (policy network.PacketPolicy, kept bool, all []network.Endpoint, err error) {
+	build := func(base []network.Endpoint) ([]network.Endpoint, network.PacketPolicy, error) {
+		all := slices.Clone(base)
+		for _, other := range others {
+			all = append(all, acrossEndpoints(all, other)...)
+		}
+		p, err := network.NewPacketPolicy(all, pairs...)
+		return all, p, err
+	}
+	all, policy, err = build(own)
+	if err == nil {
+		return policy, true, all, nil
+	}
+	if len(own) > len(plain) {
+		if all, policy, err = build(plain); err == nil {
+			return policy, false, all, nil
+		}
+	}
+	return network.PacketPolicy{}, false, all, err
+}
+
+// userEndpoints are the virtual apps' user endpoints by the name of the packet
+// network (the tunnel's) of the app's tenant network.
+func userEndpoints(cluster [32]byte, sources map[string]control.ManagedNetworkSource, books vpnforward.Books) map[string][]network.Endpoint {
+	logical := map[[2]string]string{}
+	for _, source := range sources {
+		if source.Closed == nil && source.Tunnel != nil {
+			logical[[2]string{source.Network.Tenant, source.Network.Logical}] = source.Tunnel.Network
+		}
+	}
+	byID := map[[16]byte]string{}
+	for _, name := range logical {
+		byID[network.NetworkID(cluster, name)] = name
+	}
+	out := map[string][]network.Endpoint{}
+	for _, e := range vpnforward.Endpoints(cluster, books, func(tenant, name string) (string, bool) {
+		n, ok := logical[[2]string{tenant, name}]
+		return n, ok
+	}) {
+		out[byID[e.Network]] = append(out[byID[e.Network]], e)
+	}
+	return out
 }
 
 // acrossEndpoints are a bridged network's endpoints this network's policy

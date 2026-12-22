@@ -23,10 +23,14 @@ import (
 )
 
 type ResourceEntry struct {
-	DNS     *DNSPolicyView `json:",omitempty"`
-	Key     string
-	Limit   *tenancy.NodeLimit `json:",omitempty"`
-	Network *tenancy.Network   `json:",omitempty"`
+	DNS   *DNSPolicyView `json:",omitempty"`
+	Key   string
+	Limit *tenancy.NodeLimit `json:",omitempty"`
+	// Memory is the node-wide limit's workload memory budget (RAM and swap
+	// the node reported, derived like the planner does). Only on node-wide
+	// limit entries, which only the every-tenant page lists. Read only.
+	Memory  *NodeMemoryView  `json:",omitempty"`
+	Network *tenancy.Network `json:",omitempty"`
 	// Route is a cross-tenant route. On a tenant's page the other side's
 	// prefix is left out (the zero prefix): a tenant sees the peer network
 	// only by name (RouteNames).

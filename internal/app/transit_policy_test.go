@@ -37,7 +37,7 @@ func TestTransitRulesFollowTheCommittedPermitBook(t *testing.T) {
 	b, _ := transitKey(2)
 	c, _ := transitKey(3)
 	x, _ := transitKey(9) // not a member
-	book := control.TransitPermits{Schema: 1, Revision: 1, Permits: []control.TransitPermit{{Relay: "node-c", Members: []string{"node-a", "node-b"}}}}
+	book := control.TransitPermits{Schema: 1, Revision: 1, Permits: []control.TransitPermit{{Relay: "node-c", Members: []string{"node-a", "node-b"}, Rate: 5000, Flows: 12, Control: true}}}
 	dir := transitDirectory("node-a", "node-b", "node-c")
 
 	// As the relay (node-c): a <-> b only.
@@ -53,6 +53,18 @@ func TestTransitRulesFollowTheCommittedPermitBook(t *testing.T) {
 	// A node outside the permit accepts nothing through the relay.
 	if transitRulesOf(book, dir, "node-z").Accept(b, c) {
 		t.Fatal("a node the permit does not name accepts a relay")
+	}
+	// The relay's own permit is its limit; a node with no permit carries nothing.
+	if l := relay.Limits(); l.Rate != 5000 || l.Flows != 12 {
+		t.Fatalf("limits %+v", l)
+	}
+	if l := transitRulesOf(book, dir, "node-a").Limits(); l != (sfcp.TransitLimits{}) {
+		t.Fatalf("a node without a permit has limits %+v", l)
+	}
+	// A permit for user packets only carries no control traffic.
+	netOnly := control.TransitPermits{Schema: 1, Revision: 1, Permits: []control.TransitPermit{{Relay: "node-c", Members: []string{"node-a", "node-b"}, Rate: 5000, Networks: []string{"t/n"}}}}
+	if transitRulesOf(netOnly, dir, "node-c").Relay(a, b) {
+		t.Fatal("a permit without Control relays sessions")
 	}
 	// A removed member stops counting without any change of the book.
 	gone := transitDirectory("node-a", "node-c")

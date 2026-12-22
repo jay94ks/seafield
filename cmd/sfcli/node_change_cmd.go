@@ -9,6 +9,8 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"strconv"
+	"strings"
 
 	"github.com/jay94ks/seafield/internal/cli"
 	"github.com/jay94ks/seafield/internal/cluster/control"
@@ -219,6 +221,7 @@ func nodeVoteCommand(g *globals, verb string) *cli.Command {
 			ctx, cancel := g.Deadline(c)
 			defer cancel()
 			var expected uint64
+			var holders *control.HolderEvidence
 			if verb == "promote" {
 				d, err := readNodes(ctx, s)
 				if err != nil {
@@ -240,6 +243,8 @@ func nodeVoteCommand(g *globals, verb string) *cli.Command {
 				if err != nil {
 					return err
 				}
+				holders = plan.Holders
+				noteUnchecked(c, holders)
 				fmt.Fprintf(c.Err, "Voters after: %d (quorum %d, can lose %d)\n", plan.VotersAfter, plan.QuorumAfter, plan.FaultToleranceAfter)
 				if err := blockers(c, plan.Blockers); err != nil {
 					return err
@@ -254,7 +259,7 @@ func nodeVoteCommand(g *globals, verb string) *cli.Command {
 			}
 			id := f.id.Get()
 			return g.apply(c, s, change{Summary: "node " + verb + " " + shown, ID: id, Action: verb + "-node",
-				Expected: f.expect(expected), Payload: control.NodeSelection{ID: node}}, false)
+				Expected: f.expect(expected), Payload: control.NodeSelection{ID: node, Holders: holders}}, false)
 		},
 	}
 }
@@ -477,6 +482,7 @@ func nodeLifecycleCommand(g *globals, verb string) *cli.Command {
 func nodeRemoveCommand(g *globals) *cli.Command {
 	var f changeFlags
 	var force bool
+	var acceptLoss string
 	return &cli.Command{
 		Name:  "remove",
 		Args:  "NODE",
@@ -488,6 +494,7 @@ A node that was added but never joined is not removed but forgotten: its
 invitation is cancelled and its name, key and endpoint are free again.`,
 		Flags: func(fs *flag.FlagSet) {
 			fs.BoolVar(&force, "force", false, "remove a node that cannot be reached")
+			fs.StringVar(&acceptLoss, "accept-loss", "", "with --force: accept losing secrets no live node holds, as KIND=COUNT,... exactly as the refusal names them")
 			f.register(fs, true, true)
 		},
 		Run: func(c *cli.Context, args []string) error {
@@ -537,14 +544,26 @@ invitation is cancelled and its name, key and endpoint are free again.`,
 				}
 				ch = change{Action: "force-remove-node"}
 				if p.Probe != nil {
-					ch.Payload = control.NodeForceChange{ID: node, Operation: operation, Epoch: p.Epoch, Probe: *p.Probe}
+					lost, err := parseAcceptLoss(acceptLoss)
+					if err != nil {
+						return err
+					}
+					holders := p.Holders
+					if len(lost) > 0 {
+						if holders == nil {
+							holders = &control.HolderEvidence{}
+						}
+						holders.AcceptLoss = lost
+					}
+					ch.Payload = control.NodeForceChange{ID: node, Operation: operation, Epoch: p.Epoch, Probe: *p.Probe, Holders: holders}
 				}
 			} else {
 				if plan, err = s.Client.NodeRemovePlan(ctx, s.Target, s.Stored.Session, node); err != nil {
 					return err
 				}
-				ch = change{Action: "remove-node", Payload: control.NodeLifecycleChange{ID: node, Operation: operation, Epoch: plan.Epoch}}
+				ch = change{Action: "remove-node", Payload: control.NodeLifecycleChange{ID: node, Operation: operation, Epoch: plan.Epoch, Holders: plan.Holders}}
 			}
+			noteUnchecked(c, plan.Holders)
 			fmt.Fprintf(c.Err, "Voters after: %d (quorum %d, can lose %d); %d containers, %d volumes, %d storage roots stay behind\n",
 				plan.VotersAfter, plan.QuorumAfter, plan.FaultToleranceAfter, len(plan.Tasks), len(plan.Volumes), len(plan.Storage))
 			if err := blockers(c, plan.Blockers); err != nil {
@@ -740,4 +759,28 @@ func identityState(r *membership.IdentityRotationView) (cli.State, string, error
 		return cli.Done, "new key installed", nil
 	}
 	return cli.Accepted, r.Phase, nil
+}
+
+// parseAcceptLoss reads --accept-loss KIND=COUNT[,KIND=COUNT...].
+func parseAcceptLoss(v string) (map[string]int, error) {
+	if v == "" {
+		return nil, nil
+	}
+	out := map[string]int{}
+	for _, part := range strings.Split(v, ",") {
+		kind, count, ok := strings.Cut(strings.TrimSpace(part), "=")
+		n, err := strconv.Atoi(count)
+		if !ok || kind == "" || err != nil || n <= 0 {
+			return nil, cli.Usagef("--accept-loss takes KIND=COUNT[,KIND=COUNT...], for example credential=1")
+		}
+		out[kind] = n
+	}
+	return out, nil
+}
+
+// noteUnchecked says which per-node secrets the holder receipts do not cover.
+func noteUnchecked(c *cli.Context, ev *control.HolderEvidence) {
+	if ev != nil && len(ev.Unchecked) > 0 {
+		fmt.Fprintf(c.Err, "Not checked: the holders of %s secrets (their receipts are not part of this removal yet)\n", strings.Join(ev.Unchecked, ", "))
+	}
 }

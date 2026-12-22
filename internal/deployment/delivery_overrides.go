@@ -56,7 +56,7 @@ func AllowedAppOverride(path []string) bool {
 		return false
 	}
 	if len(path) == 3 {
-		return slices.Contains([]string{"image", "command", "entrypoint", "user", "stop_signal", "stop_grace_period", "cpus", "mem_limit", "dns", "dns_search", "logging"}, path[2])
+		return slices.Contains([]string{"image", "command", "entrypoint", "user", "stop_signal", "stop_grace_period", "cpus", "mem_limit", "mem_reservation", "dns", "dns_search", "logging"}, path[2])
 	}
 	if path[2] == "environment" {
 		return validKey(path[3])

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/jay94ks/seafield/internal/access"
 	"github.com/jay94ks/seafield/internal/cluster/state"
@@ -27,6 +28,12 @@ const (
 )
 
 const (
+	// MaxTransitRate bounds Rate (bytes per second): 10 Gbit/s.
+	MaxTransitRate = 1_250_000_000
+	// MaxTransitFlowLimit bounds Flows: the node's own flow table.
+	MaxTransitFlowLimit = 64 << 10
+	// MaxTransitNetworks bounds the networks of one permit.
+	MaxTransitNetworks = 64
 	// MaxTransitPermits bounds the relays of one cluster.
 	MaxTransitPermits = 64
 	// MaxTransitMembers bounds the members one relay carries between.
@@ -40,6 +47,19 @@ const (
 type TransitPermitGrant struct {
 	Relay   string
 	Members []string
+	// Rate is the most bytes per second the relay carries under this permit,
+	// all its sessions together. It is required: a permit without a rate is
+	// refused, there is no default.
+	Rate uint32
+	// Flows is a lower limit on the relay's flow table (0 = the node's own
+	// 64Ki).
+	Flows uint32 `json:",omitempty"`
+	// Control lets the relay carry SFCP sessions between the members (T1).
+	Control bool `json:",omitempty"`
+	// Networks lets the relay carry the user packets (T2) of these networks,
+	// each as "tenant/name". They are carried once the relay data path for
+	// user packets exists; until then the permit only records them.
+	Networks []string `json:",omitempty"`
 }
 
 // TransitPermitRevoke removes the permit of Relay.
@@ -48,8 +68,12 @@ type TransitPermitRevoke struct{ Relay string }
 // TransitPermit is one entry of the book. Members is sorted and distinct, and
 // never holds Relay.
 type TransitPermit struct {
-	Relay   string
-	Members []string
+	Relay    string
+	Members  []string
+	Rate     uint32
+	Flows    uint32   `json:",omitempty"`
+	Control  bool     `json:",omitempty"`
+	Networks []string `json:",omitempty"` // sorted, distinct
 }
 
 // TransitPermits is the committed book.
@@ -60,9 +84,20 @@ type TransitPermits struct {
 	Permits  []TransitPermit // sorted by Relay
 }
 
-// Carries reports whether relay may carry datagrams between a and b: both
-// are Members of relay's permit, they differ, and each still counts under
-// current (a removed node simply stops counting; nothing is written for it).
+// PermitOf is the permit of relay.
+func (b TransitPermits) PermitOf(relay string) (TransitPermit, bool) {
+	for _, p := range b.Permits {
+		if p.Relay == relay {
+			return p, true
+		}
+	}
+	return TransitPermit{}, false
+}
+
+// Carries reports whether relay may carry control traffic (T1: the SFCP
+// sessions of two members) between a and b: its permit names Control, both
+// are Members of it, they differ, and each still counts under current (a
+// removed node simply stops counting; nothing is written for it).
 func (b TransitPermits) Carries(relay, a, c string, current func(string) bool) bool {
 	if a == c || relay == a || relay == c {
 		return false
@@ -71,7 +106,7 @@ func (b TransitPermits) Carries(relay, a, c string, current func(string) bool) b
 		if p.Relay != relay {
 			continue
 		}
-		return slices.Contains(p.Members, a) && slices.Contains(p.Members, c) && current(a) && current(c) && current(relay)
+		return p.Control && slices.Contains(p.Members, a) && slices.Contains(p.Members, c) && current(a) && current(c) && current(relay)
 	}
 	return false
 }
@@ -100,8 +135,15 @@ func (b TransitPermits) valid(cluster [32]byte, revision uint64) bool {
 }
 
 func validTransitPermit(p TransitPermit) bool {
-	if p.Relay == "" || len(p.Relay) > 128 || len(p.Members) < 2 || len(p.Members) > MaxTransitMembers {
+	if p.Relay == "" || len(p.Relay) > 128 || len(p.Members) < 2 || len(p.Members) > MaxTransitMembers ||
+		p.Rate == 0 || p.Rate > MaxTransitRate || p.Flows > MaxTransitFlowLimit ||
+		!p.Control && len(p.Networks) == 0 || len(p.Networks) > MaxTransitNetworks {
 		return false
+	}
+	for i, n := range p.Networks {
+		if !validTransitNetwork(n) || i > 0 && p.Networks[i-1] >= n {
+			return false
+		}
 	}
 	for i, m := range p.Members {
 		if m == "" || len(m) > 128 || m == p.Relay || i > 0 && p.Members[i-1] >= m {
@@ -109,6 +151,13 @@ func validTransitPermit(p TransitPermit) bool {
 		}
 	}
 	return true
+}
+
+// validTransitNetwork is "tenant/name": a network is named by its tenant and
+// its logical name, and the same name can exist in two tenants.
+func validTransitNetwork(n string) bool {
+	t, name, ok := strings.Cut(n, "/")
+	return ok && t != "" && name != "" && len(n) <= 256 && !strings.Contains(name, "/")
 }
 
 // TransitPermits reads the committed book; before its first change it is
@@ -224,7 +273,35 @@ func (p Policy) reduceTransitPermits(s state.State, cmd state.Command) (map[stri
 				return refuse("transit permit: there is no such node in this cluster", "node "+n+" is not a current member")
 			}
 		}
-		entry := TransitPermit{Relay: q.Relay, Members: members}
+		if q.Rate == 0 {
+			return refuse("transit permit: the permit needs a rate (bytes per second)", "relay "+q.Relay+" has no rate")
+		}
+		if q.Rate > MaxTransitRate {
+			return refuse("transit permit: the rate is above the most a permit may carry", fmt.Sprintf("relay %s asks for rate %d", q.Relay, q.Rate))
+		}
+		if q.Flows > MaxTransitFlowLimit {
+			return refuse("transit permit: the flow limit is above the relay's flow table", fmt.Sprintf("relay %s asks for %d flows", q.Relay, q.Flows))
+		}
+		networks := slices.Clone(q.Networks)
+		slices.Sort(networks)
+		networks = slices.Compact(networks)
+		switch {
+		case len(networks) != len(q.Networks):
+			return refuse("transit permit: a network is named twice", "the networks of relay "+q.Relay+" name one twice")
+		case len(networks) > MaxTransitNetworks:
+			return refuse("transit permit: too many networks", fmt.Sprintf("relay %s names %d networks", q.Relay, len(networks)))
+		case !q.Control && len(networks) == 0:
+			return refuse("transit permit: the permit carries nothing (name control traffic or a network)", "relay "+q.Relay+" has neither control traffic nor a network")
+		}
+		for _, n := range networks {
+			if !validTransitNetwork(n) {
+				return refuse("transit permit: a network is named tenant/name", "relay "+q.Relay+" names a network that is not tenant/name")
+			}
+		}
+		if len(networks) == 0 {
+			networks = nil
+		}
+		entry := TransitPermit{Relay: q.Relay, Members: members, Rate: q.Rate, Flows: q.Flows, Control: q.Control, Networks: networks}
 		i, found := slices.BinarySearchFunc(permits, q.Relay, func(e TransitPermit, r string) int { return cmpString(e.Relay, r) })
 		switch {
 		case found:
@@ -288,6 +365,10 @@ type TransitPermitRow struct {
 	RelayGone bool `json:",omitempty"`
 	Members   []string
 	Gone      []string `json:",omitempty"`
+	Rate      uint32
+	Flows     uint32   `json:",omitempty"`
+	Control   bool     `json:",omitempty"`
+	Networks  []string `json:",omitempty"`
 }
 
 // TransitPermitPage is the answer: the book's revision (the Expected of the
@@ -303,7 +384,7 @@ type TransitPermitPage struct {
 func TransitPermitPageOf(b TransitPermits, gone func(string) bool) TransitPermitPage {
 	out := TransitPermitPage{Schema: 1, Revision: b.Revision, Permits: []TransitPermitRow{}}
 	for _, p := range b.Permits {
-		row := TransitPermitRow{Relay: p.Relay, RelayGone: gone(p.Relay), Members: slices.Clone(p.Members)}
+		row := TransitPermitRow{Relay: p.Relay, RelayGone: gone(p.Relay), Members: slices.Clone(p.Members), Rate: p.Rate, Flows: p.Flows, Control: p.Control, Networks: slices.Clone(p.Networks)}
 		for _, m := range p.Members {
 			if gone(m) {
 				row.Gone = append(row.Gone, m)

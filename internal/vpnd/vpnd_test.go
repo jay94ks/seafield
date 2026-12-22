@@ -5,6 +5,7 @@ package vpnd
 import (
 	"context"
 	"errors"
+	"io"
 	"net"
 	"strings"
 	"sync"
@@ -277,6 +278,87 @@ func (f *fake) Report(ctx context.Context, r Request) error {
 	f.report = r
 	f.mu.Unlock()
 	return nil
+}
+
+func (f *fake) Packets(ctx context.Context, port uint16, c net.Conn) error {
+	if port != 51820 {
+		return errors.New("no seat on that port")
+	}
+	buf := make([]byte, 64)
+	for {
+		n, err := c.Read(buf) // echoes every byte until the stream ends
+		if n > 0 {
+			if _, werr := c.Write(buf[:n]); werr != nil {
+				return nil
+			}
+		}
+		if err != nil {
+			return nil
+		}
+	}
+}
+
+func TestPacketsStreamEchoesAndTheAnswerComesFirst(t *testing.T) {
+	c := pair(t, newFake())
+	conn, err := c.Packets(context.Background(), 51820)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	// Frames written at once, before the answer is read, must not be lost to
+	// the answer's decoder read-ahead.
+	msg := strings.Repeat("0123456789", 5)
+	if _, err := conn.Write([]byte(msg)); err != nil {
+		t.Fatal(err)
+	}
+	got := make([]byte, len(msg))
+	conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	if _, err := io.ReadFull(conn, got); err != nil || string(got) != msg {
+		t.Fatalf("echo = %q, %v", got, err)
+	}
+	conn.Close()
+}
+
+func TestPacketsRefusalIsTheAnswerAndNothingElse(t *testing.T) {
+	c := pair(t, newFake())
+	conn, err := c.Packets(context.Background(), 1)
+	if err == nil || !strings.Contains(err.Error(), "no seat on that port") || conn != nil {
+		t.Fatalf("conn=%v err=%v", conn, err)
+	}
+}
+
+func TestPacketsStreamEndsWhenTheClientCloses(t *testing.T) {
+	f := newFake()
+	c := pair(t, f)
+	conn, err := c.Packets(context.Background(), 51820)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn.Write([]byte("x"))
+	b := make([]byte, 1)
+	conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	if _, err := io.ReadFull(conn, b); err != nil {
+		t.Fatal(err)
+	}
+	conn.Close()
+	// A new stream still works: the end of one holds nothing of the service.
+	conn2, err := c.Packets(context.Background(), 51820)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn2.Close()
+}
+
+func TestPacketsCancelDuringTheAnswerWaitReturnsTheContextError(t *testing.T) {
+	a, b := net.Pipe()
+	defer b.Close()
+	c := Client{Dial: func(ctx context.Context) (net.Conn, error) { return a, nil }}
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() { io.Copy(io.Discard, b) }() // reads the request, never answers
+	go func() { time.Sleep(50 * time.Millisecond); cancel() }()
+	if _, err := c.Packets(ctx, 51820); !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v", err)
+	}
 }
 
 func TestServerKeyOpsRoundTrip(t *testing.T) {

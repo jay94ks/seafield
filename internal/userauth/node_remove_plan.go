@@ -12,6 +12,7 @@ import (
 	"github.com/jay94ks/seafield/internal/cluster"
 	"github.com/jay94ks/seafield/internal/cluster/control"
 	"github.com/jay94ks/seafield/internal/cluster/lifecycle"
+	"github.com/jay94ks/seafield/internal/logsub"
 	"github.com/jay94ks/seafield/internal/sfcp"
 )
 
@@ -53,13 +54,19 @@ var (
 		}
 		plan, err := s.Policy.PlanNodeRemoval(view.State, session, time.Now().Unix(), q.Node)
 		notMember(ctx, err, q.Node)
+		if err == nil && len(plan.Blockers) == 0 {
+			plan.Holders = s.holders(ctx, view, q.Node)
+		}
 		return plan, planCode(err)
 	})
-	_ = define(api.NodeDemotePlanMethod, true, func(_ context.Context, s Service, view cluster.View, session access.Session, q api.NodeQuery) (control.NodeVotingPlan, string) {
+	_ = define(api.NodeDemotePlanMethod, true, func(ctx context.Context, s Service, view cluster.View, session access.Session, q api.NodeQuery) (control.NodeVotingPlan, string) {
 		if !s.manageCluster(view, session) {
 			return control.NodeVotingPlan{}, "denied"
 		}
 		plan, err := s.Policy.PlanNodeDemotion(view.State, session, time.Now().Unix(), q.Node)
+		if err == nil && len(plan.Blockers) == 0 {
+			plan.Holders = s.holders(ctx, view, q.Node)
+		}
 		return plan, planCode(err)
 	})
 )
@@ -76,4 +83,20 @@ func planCode(err error) string {
 		return "denied"
 	}
 	return "unavailable"
+}
+
+// holders collects the holder evidence of taking node away. A failure leaves it
+// out: the operation is then refused by the reducer with the holder reason, which
+// is the truthful answer.
+func (s Service) holders(ctx context.Context, view cluster.View, node string) *control.HolderEvidence {
+	if s.HolderEvidence == nil {
+		return nil
+	}
+	ev, err := s.HolderEvidence(ctx, view, node)
+	if err != nil {
+		logsub.Changed(logsub.Engine, "holder-evidence/"+node, "node %s: holder receipts could not be collected: %v", node, err)
+		return nil
+	}
+	logsub.ClearChanged(logsub.Engine, "holder-evidence/"+node)
+	return ev
 }

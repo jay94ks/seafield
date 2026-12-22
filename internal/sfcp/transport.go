@@ -117,9 +117,6 @@ type Session struct {
 	// memberSeen is set once this session was counted as a member's
 	// (memberSession), so later admissions skip the lock.
 	memberSeen atomic.Bool
-	// transitBucket limits what this peer may ask this node, as relay, to
-	// forward (transit.go).
-	transitBucket transitBucket
 }
 
 func NewTransport(self *identity.Identity, cluster [32]byte, lookup Lookup) (*Transport, error) {

@@ -72,7 +72,7 @@ func (t *Transport) FlowCount() int {
 
 // admitFlow notes a datagram of the pair and says why it cannot be kept ("" when
 // it can).
-func (t *Transport) admitFlow(from, to Identity) TransitReason {
+func (t *Transport) admitFlow(from, to Identity, limit int) TransitReason {
 	f := &t.transit.flows
 	now := time.Now()
 	f.mu.Lock()
@@ -82,7 +82,7 @@ func (t *Transport) admitFlow(from, to Identity) TransitReason {
 		e.last = now
 		return TransitUsable
 	}
-	if len(f.m) >= MaxTransitFlows {
+	if len(f.m) >= limit {
 		return TransitFlowsFull
 	}
 	var charger FlowCharger
@@ -130,5 +130,28 @@ func (f *flowTable) sweep() {
 	f.timer = nil
 	if len(f.m) > 0 {
 		f.scheduleLocked()
+	}
+}
+
+// trimFlows drops the flows beyond limit, the longest silent first, so a
+// permit whose flow limit was lowered applies to the flows already kept and
+// not only to new ones.
+func (t *Transport) trimFlows(limit int) {
+	f := &t.transit.flows
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for len(f.m) > limit {
+		var oldest flowKey
+		var at time.Time
+		first := true
+		for k, e := range f.m {
+			if first || e.last.Before(at) {
+				oldest, at, first = k, e.last, false
+			}
+		}
+		if e := f.m[oldest]; e.charger != nil {
+			e.charger.Release(TransitFlowBytes)
+		}
+		delete(f.m, oldest)
 	}
 }

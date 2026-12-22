@@ -199,7 +199,15 @@ func matchesBlueprintInput(input Compose, b Blueprint, defaultNode *string) bool
 		if err != nil || memory != actualMemory {
 			return false
 		}
-		source.CPUs, source.Memory = bound.CPUs, bound.Memory
+		reservation, err := byteSize(source.MemoryReservation)
+		if err != nil {
+			return false
+		}
+		actualReservation, err := byteSize(bound.MemoryReservation)
+		if err != nil || reservation != actualReservation {
+			return false
+		}
+		source.CPUs, source.Memory, source.MemoryReservation = bound.CPUs, bound.Memory, bound.MemoryReservation
 		input.Services[name] = source
 	}
 	for name, source := range input.Volumes {

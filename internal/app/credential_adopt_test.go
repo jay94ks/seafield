@@ -131,6 +131,52 @@ func TestAdoptCredential(t *testing.T) {
 		clear(got)
 	}
 
+	// Holder receipts: taking voter 1 away leaves voter 0 as the only candidate
+	// (floor 1). Its receipt counts while it holds the record's key box and
+	// sealed payload, and says so when the payload is gone.
+	view, err := m.Nodes[0].physicalOwners()[0].currentView(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	members, err := m.Nodes[0].controlPolicy.Members(view.State)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var target string
+	for _, e := range members.Entries {
+		if k, err := identity.ParseKey(e.CurrentPeer().Key); err == nil && k == m.Nodes[1].Identity.Public {
+			target = e.Peer.ID
+		}
+	}
+	needs, err := m.Nodes[0].controlPolicy.HolderNeeds(view.State, members, target)
+	if err != nil || len(needs) == 0 {
+		t.Fatalf("needs %v %v", needs, err)
+	}
+	evidence := func() nodeseal.Report {
+		t.Helper()
+		ev, err := m.Nodes[0].holderEvidence(ctx, view, target)
+		if err != nil || ev == nil {
+			t.Fatalf("evidence %v %v", ev, err)
+		}
+		return nodeseal.Evaluate(m.Nodes[0].controlPolicy.Cluster, target, time.Now().Unix(), needs, ev.Receipts)
+	}
+	if rep := evidence(); !rep.Planned() || !rep.Forced() {
+		t.Fatalf("a voter that holds everything: %+v", rep)
+	}
+	if err := (nodeseal.BoltStore{DB: m.Nodes[0].reports}).Delete(payloadItem(credentialKeyItem(rec.ID), rec.Digest)); err != nil {
+		t.Fatal(err)
+	}
+	if rep := evidence(); rep.Planned() || rep.Forced() || rep.Lost["credential"] != 1 {
+		t.Fatalf("a voter that lost the payload still counts: %+v", rep)
+	}
+	// The lost payload is pulled back from the other voter; the receipt counts again.
+	if _, err := m.Nodes[0].dataPayload(ctx, credentialKeyItem(rec.ID), rec.Digest); err != nil {
+		t.Fatal(err)
+	}
+	if rep := evidence(); !rep.Planned() {
+		t.Fatalf("after the pull: %+v", rep)
+	}
+
 	// A retried import: same answer, nothing written.
 	again, err := send(good)
 	if err != nil || !again.Already {

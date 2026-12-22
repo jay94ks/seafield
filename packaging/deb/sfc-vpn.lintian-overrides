@@ -1,0 +1,3 @@
+# Go binaries are static by design: sfvd must not depend on (or be swapped
+# through) the host's libraries.
+sfc-vpn: statically-linked-binary [usr/lib/sfc/bin/sfvd]

@@ -59,7 +59,7 @@ func TestTransitCarriesAPairTheNetworkSplit(t *testing.T) {
 		}
 	}
 
-	c.Change(0, "tp-grant", control.GrantTransitPermitAction, 0, control.TransitPermitGrant{Relay: "node-0", Members: []string{"node-1", "node-2"}})
+	c.Change(0, "tp-grant", control.GrantTransitPermitAction, 0, control.TransitPermitGrant{Relay: "node-0", Members: []string{"node-1", "node-2"}, Rate: 1_000_000, Control: true})
 	c.Wait("a child to reach the other through the relay", func() bool {
 		return strings.Contains(c.Log(1).Text(), "using the relay") || strings.Contains(c.Log(2).Text(), "using the relay")
 	})

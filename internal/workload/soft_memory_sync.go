@@ -75,7 +75,7 @@ func (d *DockerDriver) syncSoftMemory(ctx context.Context, owner string) (SoftMe
 
 func (d *DockerDriver) syncSoftContainer(ctx context.Context, got container.InspectResponse) error {
 	limit := got.HostConfig.Memory
-	soft, ok := d.softMemory(limit)
+	soft, ok := d.softMemory(limit, got.HostConfig.MemoryReservation)
 	if !ok || limit <= 0 {
 		return nil
 	}
@@ -116,7 +116,7 @@ func (d *DockerDriver) syncSoftContainer(ctx context.Context, got container.Insp
 // minus memory) is larger than the allowance its limit now has.
 func swapAboveAllowance(d *DockerDriver, got container.InspectResponse) bool {
 	limit := got.HostConfig.Memory
-	soft, ok := d.softMemory(limit)
+	soft, ok := d.softMemory(limit, got.HostConfig.MemoryReservation)
 	if !ok || limit <= 0 {
 		return false
 	}

@@ -19,7 +19,7 @@ import (
 
 func TestSoftLabelsStayOutOfIdentity(t *testing.T) {
 	base := map[string]string{"org.sfc.owner": "n"}
-	soft := membudget.For(4<<30, membudget.Budget{Swap: 1 << 30})
+	soft := membudget.For(4<<30, 0, membudget.Budget{Swap: 1 << 30})
 	got := withSoftLabels(base, soft)
 	if got[labelMemoryHigh] == "" || got[labelMemorySwapHigh] == "" || len(base) != 1 {
 		t.Fatal(got, base)
@@ -36,14 +36,14 @@ func TestSoftLabelsStayOutOfIdentity(t *testing.T) {
 func TestUnlimitedContainerGetsNoSoftLabels(t *testing.T) {
 	// An unlimited container joins the workloads slice but has no memory.high
 	// of its own; withSoftLabels is only called with a limit.
-	if (membudget.For(0, membudget.Budget{Swap: 1})) != (membudget.Soft{}) {
+	if (membudget.For(0, 0, membudget.Budget{Swap: 1})) != (membudget.Soft{}) {
 		t.Fatal("soft limits for no limit")
 	}
-	d := &DockerDriver{SoftMemory: func(uint64) (membudget.Soft, bool) { return membudget.Soft{}, true }}
-	if _, ok := d.softMemory(0); !ok {
+	d := &DockerDriver{SoftMemory: func(uint64, uint64) (membudget.Soft, bool) { return membudget.Soft{}, true }}
+	if _, ok := d.softMemory(0, 0); !ok {
 		t.Fatal("an unlimited container is not placed in the workloads slice")
 	}
-	if _, ok := (&DockerDriver{}).softMemory(1 << 30); ok {
+	if _, ok := (&DockerDriver{}).softMemory(1<<30, 0); ok {
 		t.Fatal("without the feature nothing changes")
 	}
 }
@@ -54,9 +54,11 @@ func TestRunningContainerKeepsItsSwapBound(t *testing.T) {
 	var sent []engine.RunningUpdate
 	d := &DockerDriver{
 		// Engine has no API: any ContainerUpdate would panic.
-		Engine:     &engine.Client{},
-		SoftMemory: func(l uint64) (membudget.Soft, bool) { return membudget.For(l, membudget.Budget{Swap: 1 << 30}), true },
-		soft:       &softHold{held: map[string]time.Time{}},
+		Engine: &engine.Client{},
+		SoftMemory: func(l, r uint64) (membudget.Soft, bool) {
+			return membudget.For(l, r, membudget.Budget{Swap: 1 << 30}), true
+		},
+		soft: &softHold{held: map[string]time.Time{}},
 		UpdateRunning: func(_ context.Context, _ string, u engine.RunningUpdate) (engine.RunningUpdateResult, error) {
 			sent = append(sent, u)
 			return engine.RunningUpdateResult{}, nil
@@ -122,5 +124,19 @@ func TestWorkloadCgroupParentIsOutsideTheDaemonSlice(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatal(err)
+	}
+}
+
+// A kernel without the soft limit makes the engine create the container with a
+// zero reservation (a warning only); that is not a difference to replace the
+// container for, but a different non-zero value is.
+func TestReservationSettled(t *testing.T) {
+	for _, c := range []struct {
+		got, want int64
+		ok        bool
+	}{{0, 0, true}, {64 << 20, 64 << 20, true}, {0, 64 << 20, true}, {32 << 20, 64 << 20, false}, {64 << 20, 0, false}} {
+		if reservationSettled(c.got, c.want) != c.ok {
+			t.Fatalf("reservationSettled(%d, %d) = %v", c.got, c.want, !c.ok)
+		}
 	}
 }

@@ -79,13 +79,15 @@ func inPlaceSettings(applied, target reconcile.Resource) bool {
 // to the created values alike (the latter has no Created left). Otherwise
 // matchContainer decides.
 func (d *DockerDriver) syncResources(ctx context.Context, s ContainerSpec, id engine.Identity, target reconcile.Resource, got container.InspectResponse) (container.InspectResponse, error) {
-	if got.HostConfig == nil || got.HostConfig.Memory == s.Memory && got.HostConfig.NanoCPUs == s.NanoCPU {
+	if got.HostConfig == nil || got.HostConfig.Memory == s.Memory && got.HostConfig.NanoCPUs == s.NanoCPU && got.HostConfig.MemoryReservation == s.MemoryReservation {
 		return got, nil
 	}
 	if d.previous == nil || !inPlaceSettings(*d.previous, target) {
 		return got, nil
 	}
-	r := container.Resources{Memory: s.Memory, NanoCPUs: s.NanoCPU, MemorySwap: -1}
+	// Memory and MemoryReservation always go together: the engine refuses a
+	// limit below the reservation it still has.
+	r := container.Resources{Memory: s.Memory, MemoryReservation: s.MemoryReservation, NanoCPUs: s.NanoCPU, MemorySwap: -1}
 	if s.Memory > 0 {
 		// The engine's default for a container created with a limit. Never
 		// lowered here under the workload memory budget either: the new
@@ -355,3 +357,10 @@ func (m *Manager) AddressDetached(ctx context.Context, key string, generation ui
 	}
 	return true, nil
 }
+
+// reservationSettled is whether a container's reservation is the spec's, for
+// deciding whether to replace it (matchContainer). An engine on a kernel
+// without the soft limit zeroes the reservation (a warning only); that is not
+// a difference to replace the container for (no replace loop). The in-place
+// update (syncResources) and the drift an operator sees compare exactly.
+func reservationSettled(got, want int64) bool { return got == want || got == 0 && want > 0 }

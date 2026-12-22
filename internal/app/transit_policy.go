@@ -49,6 +49,15 @@ func (t transitRules) Accept(origin, via sfcp.Identity) bool {
 	return ok1 && ok2 && t.book.Carries(v, t.self, o, t.current)
 }
 
+// Limits: what this node's own permit lets it carry as a relay.
+func (t transitRules) Limits() sfcp.TransitLimits {
+	p, ok := t.book.PermitOf(t.self)
+	if !ok {
+		return sfcp.TransitLimits{}
+	}
+	return sfcp.TransitLimits{Rate: p.Rate, Flows: int(p.Flows)}
+}
+
 // transitRulesOf builds the rules from the committed book and directory.
 func transitRulesOf(book control.TransitPermits, dir membership.Directory, self string) transitRules {
 	rules := transitRules{book: book, self: self, nodes: map[sfcp.Identity]string{}}

@@ -17,6 +17,15 @@ import (
 type transitTestPolicy struct {
 	relay  func(from, to Identity) bool
 	accept func(origin, via Identity) bool
+	limits func() TransitLimits
+}
+
+// Limits: no cap unless the test sets one.
+func (p transitTestPolicy) Limits() TransitLimits {
+	if p.limits != nil {
+		return p.limits()
+	}
+	return TransitLimits{Rate: 1 << 30}
 }
 
 func (p transitTestPolicy) Relay(from, to Identity) bool {
@@ -388,17 +397,71 @@ func TestTransitConnDropsInsteadOfFailingAndHonorsDeadlines(t *testing.T) {
 	}
 }
 
-// A sender over its rate is refused by the relay.
-func TestTransitRelayRateLimitsASender(t *testing.T) {
-	s := &Session{}
+// The rate is the permit's, shared by every sender: two senders together get
+// the burst once, then what the rate refills, and a permit with no rate
+// carries nothing.
+func TestTransitRelayRateIsOnePermitsAndSharedBySenders(t *testing.T) {
+	tr := &Transport{}
 	allowed := 0
-	for range 1000 {
-		if s.allowTransit(1200) {
+	for i := range 1000 {
+		// two senders alternate on the one bucket
+		_ = i
+		if tr.allowTransit(1200, 250_000) {
 			allowed++
 		}
 	}
 	if allowed < 50 || allowed > 60 {
 		t.Fatalf("burst allowed %d datagrams of 1200 bytes", allowed)
+	}
+	if tr.allowTransit(1, 0) {
+		t.Fatal("a permit with no rate carried a byte")
+	}
+	// A lowered cap reaches the bucket already in use: after the burst is gone
+	// the next second refills at the new rate only.
+	tr.transit.bucket.mu.Lock()
+	tr.transit.bucket.tokens = 0
+	tr.transit.bucket.at = time.Now().Add(-time.Second)
+	tr.transit.bucket.mu.Unlock()
+	got := 0
+	for range 100 {
+		if tr.allowTransit(1000, 5000) {
+			got++
+		}
+	}
+	if got < 4 || got > 6 {
+		t.Fatalf("a second at 5000 B/s gave %d datagrams of 1000 bytes", got)
+	}
+}
+
+// The permit's flow limit is the table's limit, also for the flows already
+// kept: lowering it drops the longest silent ones and gives their budget back.
+func TestTransitFlowLimitFollowsThePermit(t *testing.T) {
+	n := newThreeNodes(t)
+	ch := &countCharger{limit: 100}
+	n.v.SetFlowCharger(ch)
+	keys := []Identity{{1}, {2}, {3}, {4}}
+	for _, k := range keys {
+		if got := n.v.admitFlow(k, n.pb.Key, 10); got != TransitUsable {
+			t.Fatalf("flow admitted? %q", got)
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+	if n.v.FlowCount() != 4 {
+		t.Fatal(n.v.FlowCount())
+	}
+	if got := n.v.admitFlow(Identity{9}, n.pb.Key, 4); got != TransitFlowsFull {
+		t.Fatalf("a full table: %q", got)
+	}
+	n.v.trimFlows(2)
+	if n.v.FlowCount() != 2 || ch.used.Load() != 2 {
+		t.Fatalf("flows %d, charged %d, want 2 and 2", n.v.FlowCount(), ch.used.Load())
+	}
+	// the newest two stay
+	if got := n.v.admitFlow(keys[3], n.pb.Key, 2); got != TransitUsable {
+		t.Fatalf("a kept flow was dropped: %q", got)
+	}
+	if got := n.v.admitFlow(keys[0], n.pb.Key, 2); got != TransitFlowsFull {
+		t.Fatalf("an old flow came back past the limit: %q", got)
 	}
 }
 

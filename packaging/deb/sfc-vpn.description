@@ -1,0 +1,9 @@
+sfvd serves the VPN seats of a Seafield Cluster node with WireGuard. It
+only asks sfcd (over /run/sfc/vpnd.sock) which seats to serve and which client
+keys may enter; it holds this node's VPN server key and nothing else of
+the cluster. It runs as its own user, sfvd, with only the capabilities it
+needs, and keeps its key in /var/lib/sfvd (mode 0700).
+.
+The package never restarts sfcd or sfed, and they never restart it. If sfvd
+stops, only the VPN seats of this node stop. The package installs the unit
+but neither enables nor starts it: systemctl enable --now sfvd.

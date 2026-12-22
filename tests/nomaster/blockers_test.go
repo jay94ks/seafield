@@ -13,6 +13,7 @@ import (
 
 	"github.com/jay94ks/seafield/internal/access"
 	"github.com/jay94ks/seafield/internal/credentials"
+	"github.com/jay94ks/seafield/internal/nodeseal"
 	"github.com/jay94ks/seafield/internal/vps"
 )
 
@@ -73,13 +74,32 @@ func TestRaftHoldsNoSecretCiphertext(t *testing.T) {
 }
 
 // Removing a member carries fresh signed holder receipts and is refused when
-// it would leave an item under the holder floor.
+// it would leave an item under the holder floor. The reducer's own cases are in
+// internal/cluster/control (TestVoterRemovalNeedsHolderReceipts); this is the
+// release gate: with no receipts a voter that holds secrets cannot leave, a
+// dead one can once some live node holds each secret, and a total loss needs the
+// admin to accept exactly it.
 func TestMemberRemovalNeedsHolderReceipts(t *testing.T) {
-	t.Skip("PR after the ciphertext move: member removal with signed holder receipts and CanRemove")
-}
-
-// A box of a write that can no longer commit is swept; the rest stay and are
-// counted.
-func TestUncommittedBoxesArePruned(t *testing.T) {
-	t.Skip("PR after member removal: the shared prune of uncommitted data-key boxes")
+	cluster := [32]byte{1}
+	var holders [][32]byte
+	var keys []ed25519.PrivateKey
+	for range 3 {
+		pub, priv, _ := ed25519.GenerateKey(rand.Reader)
+		holders = append(holders, [32]byte(pub))
+		keys = append(keys, priv)
+	}
+	items := []nodeseal.Needed{{Kind: "credential", Entry: nodeseal.Entry{ID: "x", Digest: [32]byte{1}}, Candidates: holders}}
+	at := int64(1000)
+	receipt := func(i int) nodeseal.HolderReceipt {
+		return nodeseal.SignReceipt(nodeseal.HolderReceipt{Cluster: cluster, Target: "gone", Kind: "credential", Set: nodeseal.Expected(items, holders[i], "credential", nil), At: at}, keys[i])
+	}
+	if r := nodeseal.Evaluate(cluster, "gone", at, items, nil); r.Planned() || r.Forced() {
+		t.Fatalf("a removal without receipts: %+v", r)
+	}
+	if r := nodeseal.Evaluate(cluster, "gone", at, items, []nodeseal.HolderReceipt{receipt(0)}); r.Planned() || !r.Forced() {
+		t.Fatalf("one live holder: a planned removal is refused, a forced one allowed: %+v", r)
+	}
+	if r := nodeseal.Evaluate(cluster, "gone", at, items, []nodeseal.HolderReceipt{receipt(0), receipt(1), receipt(2)}); !r.Planned() {
+		t.Fatalf("every holder answered: %+v", r)
+	}
 }

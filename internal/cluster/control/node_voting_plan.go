@@ -16,6 +16,9 @@ type NodeVotingPlan struct {
 	Blockers                                                    []NodeBlocker
 	VotersBefore, VotersAfter, QuorumAfter, FaultToleranceAfter int
 	PendingOperation                                            string `json:",omitempty"`
+	// Holders is the evidence the leader collected for the demotion
+	// (holder_check.go); the signed operation carries it.
+	Holders *HolderEvidence `json:",omitempty"`
 }
 
 func nodeBlockerCode(blockers []NodeBlocker) state.Code {

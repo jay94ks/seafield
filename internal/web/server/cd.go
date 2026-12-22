@@ -235,7 +235,7 @@ func cdPolicy(raw json.RawMessage) (deployment.DeliveryDeclaration, error) {
 // cdPath checks an override path (deployment.AllowedAppOverride).
 func cdPath(path []string) error {
 	if !deployment.AllowedAppOverride(path) {
-		return invalid("path: services.<service>.<field> (image, command, entrypoint, user, stop_signal, stop_grace_period, cpus, mem_limit, dns, dns_search, logging), services.<service>.environment.<KEY> or services.<service>.healthcheck.<field>")
+		return invalid("path: services.<service>.<field> (image, command, entrypoint, user, stop_signal, stop_grace_period, cpus, mem_limit, mem_reservation, dns, dns_search, logging), services.<service>.environment.<KEY> or services.<service>.healthcheck.<field>")
 	}
 	return nil
 }

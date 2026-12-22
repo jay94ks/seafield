@@ -4,6 +4,7 @@ package deployment
 
 import (
 	"bytes"
+	"cmp"
 	"crypto/sha256"
 	"encoding/base32"
 	"encoding/json"
@@ -847,9 +848,28 @@ func compileOnce(c Compose, policy access.Catalog, ctx PlanningContext, move *Vo
 			// / DefaultMemory).
 			cpu, _ := nanoCPU(s.CPUs)
 			memory, _ := byteSize(s.Memory)
+			// mem_reservation is what the node keeps for the container; mem_limit
+			// is still the cap. It never exceeds the limit, and without a limit
+			// never the cap an unlimited container gets here.
+			reservation := uint64(0)
+			if s.MemoryReservation != "" {
+				var e error
+				if reservation, e = byteSize(s.MemoryReservation); e != nil || reservation < MinMemoryReservation || memory != 0 && reservation > memory || memory == 0 && n.DefaultMemory != 0 && reservation > n.DefaultMemory {
+					return Blueprint{}, inputError("INVALID_MEMORY_RESERVATION", id)
+				}
+			}
 			tmpfsBudget := memory
 			if memory == 0 {
 				tmpfsBudget = n.DefaultMemory // the cap an unlimited container gets (0 = none)
+			}
+			// A reservation no longer bounds the limit, so the limit is bounded
+			// here: one container never gets more than an unlimited one would on
+			// this node for this tenant (DefaultMemory; the node's capacity for
+			// the tenant when that is 0).
+			if reservation != 0 && memory != 0 {
+				if limitCap := cmp.Or(n.DefaultMemory, n.Capacity.Memory); memory > limitCap {
+					return Blueprint{}, inputError("MEMORY_LIMIT_ABOVE_CAP", id)
+				}
 			}
 			if _, err := s.TmpfsMounts(int64(tmpfsBudget)); err != nil {
 				return Blueprint{}, inputError("INVALID_TMPFS", id)
@@ -860,20 +880,23 @@ func compileOnce(c Compose, policy access.Catalog, ctx PlanningContext, move *Vo
 			// An unlimited dimension needs room on the node for this tenant:
 			// a limit of 0 there means none may run, never "no cap" (the
 			// recipe reads a cap of 0 as none).
-			if cpu == 0 && n.Capacity.CPU <= n.Used.CPU || memory == 0 && n.Capacity.Memory <= n.Used.Memory {
+			if cpu == 0 && n.Capacity.CPU <= n.Used.CPU || memory == 0 && reservation == 0 && n.Capacity.Memory <= n.Used.Memory {
 				return Blueprint{}, inputError("NODE_CAPACITY", id)
 			}
 			if s.RootMode() && !n.RootGranted {
 				return Blueprint{}, inputError("ROOT_GRANT_REQUIRED", id)
 			}
 
-			s.CPUs, s.Memory = "", ""
+			s.CPUs, s.Memory, s.MemoryReservation = "", "", ""
 			if cpu != 0 {
 				s.CPUs = new(big.Rat).SetFrac(new(big.Int).SetUint64(cpu), big.NewInt(1e9)).FloatString(9)
 				s.CPUs = strings.TrimRight(strings.TrimRight(s.CPUs, "0"), ".")
 			}
 			if memory != 0 {
 				s.Memory = new(big.Int).SetUint64(memory).String()
+			}
+			if reservation != 0 {
+				s.MemoryReservation = new(big.Int).SetUint64(reservation).String()
 			}
 			s, e = replicaAddresses(b, ctx, instance, s, c.Networks, borrowed, addresses)
 			if e != nil {

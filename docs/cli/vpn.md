@@ -21,7 +21,7 @@ VPN에 붙는 사용자 접속 키를 등록하고 본다. 키는 사용자가 *
 
 | 명령 | 하는 일 |
 |---|---|
-| `sfcli --tenant T vpn app put APP --network NET --pool CIDR --users A,B --gateways N1[,N2] [--anchors N3] [--egress ADDR,...]` | 가상 앱을 만들거나 선언을 통째로 바꾼다. 풀은 IPv4 /16~/29이고, 사용자는 계정 이름, 입구와 anchor는 정회원 노드 이름이다. egress는 앱 수준 허용 목록(단일 주소·도메인)이다 |
+| `sfcli --tenant T vpn app put APP --network NET --pool CIDR --users A,B --gateways N1[,N2] [--anchors N3] [--egress ADDR,...]` | 가상 앱을 만들거나 선언을 통째로 바꾼다. 풀은 IPv4 /16~/29이고, 사용자는 계정 이름, 입구와 anchor는 정회원 노드 이름이다. egress는 앱 수준 허용 목록(단일 주소·도메인)이다. 선언은 막지 않고, 입구 노드의 sfvd가 꺼져 있거나 아직 보고하지 않았거나 WireGuard를 지원하지 않으면 stderr에 `warning: gateway NODE: …`로 알린다(시스템 관리자만 그 노드의 상태를 물을 수 있어서, 아니면 말없이 건너뛴다) |
 | `sfcli --tenant T vpn app delete APP` | 지운다. 키가 주소를 잡고 있으면 거절한다 |
 | `sfcli [--tenant T] vpn app ls` | 가상 앱을 본다. 시스템 관리자는 `--tenant` 없이 전부, 그 밖에는 `--tenant`가 필요하다 |
 

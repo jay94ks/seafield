@@ -163,7 +163,7 @@ node.yaml `firewall.managed: true`인 노드로 들어오는 연결 규칙을 �
 
 | 명령 | 하는 일 |
 |---|---|
-| `node quota show NODE` | 지금 한도. `-o json`이면 모든 값 |
+| `node quota show NODE` | 지금 한도와, 그 노드가 알린 RAM·swap으로 클러스터가 계산한 워크로드 메모리 예산(시스템 예약, 워크로드 RAM·swap 예산, 지금 예약된 양, 각 값이 관리자가 정한 것인지 계산값인지). 노드가 아직 하드웨어를 알리지 않았으면 `not reported yet`. 계산은 플래너와 같은 `membudget.Derive`·`Merge`다. `-o json`은 한도 값 그대로다 |
 | `node quota set NODE --cpu 8 --memory 16GiB [--swap 8GiB]` | CPU 코어 수(소수 가능), 메모리(RAM), 그 위에 더 쓸 swap |
 
 관리자가 한도를 정하지 않은 노드는 가진 것을 모두 쓴다. 그 노드의 기본 한도는 CPU와 메모리(RAM과 swap)를 sfc가 따로 세지 않고, 나머지 한도는 위 괄호 안의 값이다. 기본 한도는 Raft에 쓰지 않고 구성원 정보로 모든 노드가 같게 계산한다(`show`의 `set by`가 `server default`, revision 0). 관리자가 `set`을 하면 그 값으로 바뀐다. swap을 일부만 쓰게 하려면 `--swap`으로 정한다(예: swap 16G 중 8G만: `--memory 7262MiB --swap 8GiB`). 작업이 예약할 수 있는 메모리는 `--memory`와 `--swap`의 합이다.

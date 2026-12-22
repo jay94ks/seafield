@@ -78,6 +78,14 @@ var (
 		if page.Items == nil {
 			page.Items = []control.ResourceEntry{}
 		}
+		if q.Tenant == "" {
+			// node-wide limits are on this page only: add each node's budget
+			book, err := s.Policy.NodeHardwareBook(view.State)
+			if err != nil {
+				return api.ResourcesPage{}, "unavailable"
+			}
+			resources.AttachMemory(page.Items, book)
+		}
 		if code := s.resourceDNSRead(ctx, view, session, page.Items); code != "ok" {
 			return api.ResourcesPage{}, code
 		}

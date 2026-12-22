@@ -55,10 +55,17 @@ jobs:
       # The real-node tests start sfcd, which needs root for netlink
       # (nftables, TUN), tmpfs mounts and network namespaces. Without root they
       # fail or skip, so run the suite as root on the throwaway runner.
-      - run: sudo --preserve-env=GOCACHE,GOMODCACHE,GOPATH,GOFLAGS env "PATH=$PATH" go test -p 2 -timeout 50m ./...
+      # SFC_TEST_REAL_ENGINE / SFC_TEST_REAL_IMAGE are read by one test only,
+      # internal/app TestRealMemoryLowFollowsReservation: a real container on the
+      # runner's Docker with a memory reservation, memory.low read back from its
+      # cgroup (and after an in-place update). The image is pinned by digest
+      # (registry.k8s.io/pause 3.10) and pulled by the test.
+      - run: sudo --preserve-env=GOCACHE,GOMODCACHE,GOPATH,GOFLAGS,SFC_TEST_REAL_ENGINE,SFC_TEST_REAL_IMAGE env "PATH=$PATH" go test -p 2 -timeout 50m ./...
         env:
           GOCACHE: /tmp/go-cache
           GOMODCACHE: /tmp/go-mod
+          SFC_TEST_REAL_ENGINE: "1"
+          SFC_TEST_REAL_IMAGE: registry.k8s.io/pause@sha256:ee6521f290b2168b6e0935a181d4cff9be1ac3f505666ef0e3c98fae8199917a
 
   web:
     if: github.event_name != 'pull_request'

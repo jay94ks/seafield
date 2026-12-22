@@ -3,7 +3,7 @@
 #
 # layout.sh PART PREFIX DEST BUILD [WEB_BUNDLE]: install one package's files
 # under DEST as they land on a server with PREFIX (devel/design/install-packages.md 4).
-#   PART        sfcli | sfcd | sfc-web-image
+#   PART        sfcli | sfcd | sfc-vpn | sfc-web-image
 #   PREFIX      /usr (deb, rpm) or /usr/local (archive)
 #   BUILD       build.sh's OUT (bin/, ENGINE_NOTICES); the source tree is the
 #               working directory (LICENSE, NOTICE, THIRD_PARTY_NOTICES in BUILD)
@@ -70,6 +70,25 @@ sfcd)
 	doc sfcd LICENSE NOTICE
 	install -m 0644 "$build/sfcd-notices" "$root/share/doc/sfcd/THIRD_PARTY_NOTICES"
 	rm -f "$build/sfcd-notices"
+	;;
+sfc-vpn)
+	# sfvd serves the VPN seats of this node and only asks sfcd. It is its own
+	# package, so installing, upgrading or restarting it never touches sfcd or
+	# sfed, and the other way round.
+	install -D -m 0755 "$build/bin/sfvd" "$root/lib/sfc/bin/sfvd"
+	if [ "$prefix" = /usr ]; then
+		units=$dest/usr/lib/systemd/system
+	else
+		units=$root/share/sfc/systemd
+	fi
+	install -d -m 0755 "$units"
+	sed "s|@LIBDIR@|$lib|g" "$here/systemd/sfvd.service.in" >"$units/sfvd.service"
+	chmod 0644 "$units/sfvd.service"
+	install -d -m 0755 "$root/share/doc/sfc-vpn"
+	cat "$build/THIRD_PARTY_NOTICES" 3rd-party/wireguard/LICENSE >"$build/sfc-vpn-notices"
+	doc sfc-vpn LICENSE NOTICE
+	install -m 0644 "$build/sfc-vpn-notices" "$root/share/doc/sfc-vpn/THIRD_PARTY_NOTICES"
+	rm -f "$build/sfc-vpn-notices"
 	;;
 sfc-web-image)
 	[ -f "$web" ] || { echo "layout.sh: sfc-web-image needs the signed bundle archive" >&2; exit 2; }

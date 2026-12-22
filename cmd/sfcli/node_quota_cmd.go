@@ -8,6 +8,7 @@ import (
 	"math"
 
 	"github.com/jay94ks/seafield/internal/cli"
+	"github.com/jay94ks/seafield/internal/cluster/control"
 	"github.com/jay94ks/seafield/internal/tenancy"
 )
 
@@ -22,14 +23,23 @@ func nodeQuotaCommandTree(g *globals) *cli.Command {
 }
 
 func nodeLimits(c *cli.Context, g *globals, s *session) (map[string]tenancy.NodeLimit, error) {
+	out, _, err := nodeLimitsAndMemory(c, g, s)
+	return out, err
+}
+
+// nodeLimitsAndMemory also returns each node's workload memory budget the
+// cluster derived from what the node reported.
+func nodeLimitsAndMemory(c *cli.Context, g *globals, s *session) (map[string]tenancy.NodeLimit, map[string]*control.NodeMemoryView, error) {
 	rows, _, err := readResources(c, g, s, "")
 	out := map[string]tenancy.NodeLimit{}
+	memory := map[string]*control.NodeMemoryView{}
 	for _, e := range rows {
 		if e.Limit != nil && e.Limit.Tenant == "" {
 			out[e.Limit.Node] = *e.Limit
+			memory[e.Limit.Node] = e.Memory
 		}
 	}
-	return out, err
+	return out, memory, err
 }
 
 func nodeQuotaShowCommand(g *globals) *cli.Command {
@@ -51,7 +61,7 @@ func nodeQuotaShowCommand(g *globals) *cli.Command {
 				return err
 			}
 			shown := g.nodeShown(c, s, node)
-			limits, err := nodeLimits(c, g, s)
+			limits, memories, err := nodeLimitsAndMemory(c, g, s)
 			if err != nil {
 				return err
 			}
@@ -59,22 +69,24 @@ func nodeQuotaShowCommand(g *globals) *cli.Command {
 			if !ok {
 				return fmt.Errorf("node %s has no node-wide limit; set one with: sfcli node quota set %s --cpu N --memory SIZE", shown, shown)
 			}
-			return cli.Print(c.Out, g.output.Format(), v, func() cli.Rows { return nodeLimitRows(v) })
+			return cli.Print(c.Out, g.output.Format(), v, func() cli.Rows { return nodeLimitRows(v, memories[node]) })
 		},
 	}
 }
 
-func nodeLimitRows(v tenancy.NodeLimit) cli.Rows {
+func nodeLimitRows(v tenancy.NodeLimit, m *control.NodeMemoryView) cli.Rows {
 	r := cli.Rows{Header: []string{"limit", "value"}}
 	if v.Default {
-		// no administrator limit: the server uses everything it has
+		// no administrator limit: the quota counts nothing, and the
+		// workload memory budget below is what the node derives
 		r.Add("cpu", "all")
-		r.Add("memory", "all (RAM and swap)")
+		r.Add("memory", "no quota limit (see the workload budget below)")
 	} else {
 		r.Add("cpu", cores(v.Capacity.CPU))
 		r.Add("memory", cli.Size(v.Capacity.Memory-v.Swap))
 		r.Add("swap", cli.Size(v.Swap))
 	}
+	memoryRows(&r, m)
 	r.Add("networks", v.Networks)
 	r.Add("consumers", v.MaxConsumers)
 	r.Add("packet queue", fmt.Sprintf("%d packets, %s", v.PacketQueuePackets, cli.Size(v.PacketQueueBytes)))
@@ -205,4 +217,26 @@ func nodeQuotaSetCommand(g *globals) *cli.Command {
 			return nil
 		}),
 	}
+}
+
+// memoryRows adds the workload memory budget of a node: what it has, what is
+// kept for the system, what workloads may reserve and what is reserved.
+func memoryRows(r *cli.Rows, m *control.NodeMemoryView) {
+	if m == nil || !m.Reported {
+		r.Add("workload memory", "not reported yet")
+		return
+	}
+	set := func(on bool) string {
+		if on {
+			return " (set by an administrator)"
+		}
+		return " (derived)"
+	}
+	r.Add("node RAM", cli.Size(m.RAM))
+	r.Add("node swap", cli.Size(m.Swap))
+	r.Add("system reserve", cli.Size(m.Reserve).String()+set(m.ReserveSet))
+	r.Add("workload RAM budget", cli.Size(m.RAMBudget).String()+set(m.RAMSet))
+	r.Add("workload swap budget", cli.Size(m.SwapBudget).String()+set(m.SwapSet))
+	r.Add("reserved RAM", cli.Size(m.Reserved))
+	r.Add("reserved swap", cli.Size(m.SwapReserved))
 }

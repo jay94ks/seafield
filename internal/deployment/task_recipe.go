@@ -74,6 +74,12 @@ func (b Blueprint) taskRecipe(service string, m TaskMaterial, owner string) (Com
 	if err != nil || memory != 0 && memory < 16<<20 || memory > math.MaxInt64 {
 		return s, workload.ContainerSpec{}, workload.ErrProcess
 	}
+	// mem_reservation: what the node keeps for the container (memory.low); the
+	// limit above stays the cap.
+	reservation, err := byteSize(s.MemoryReservation)
+	if err != nil || reservation > math.MaxInt64 || memory != 0 && reservation > memory {
+		return s, workload.ContainerSpec{}, workload.ErrProcess
+	}
 	cpu, err := nanoCPU(s.CPUs)
 	if s.CPUs == "" {
 		cpu = n.DefaultCPU
@@ -81,7 +87,7 @@ func (b Blueprint) taskRecipe(service string, m TaskMaterial, owner string) (Com
 	if err != nil || cpu > math.MaxInt64 {
 		return s, workload.ContainerSpec{}, workload.ErrProcess
 	}
-	result := workload.ContainerSpec{ResourceKeys: lifecycle.OwnIdentityTransitions(n.ResourceKeys), Writable: (s.Standalone || s.RootMode()) && s.ReadOnly != nil && !*s.ReadOnly, TTY: s.TTY, StdinOpen: s.StdinOpen, Init: s.Init, Schema: 1, Node: owner, Image: s.Image, Memory: int64(memory), NanoCPU: int64(cpu), Bridge: m.Network.Key, BridgeGeneration: m.Network.Generation}
+	result := workload.ContainerSpec{ResourceKeys: lifecycle.OwnIdentityTransitions(n.ResourceKeys), Writable: (s.Standalone || s.RootMode()) && s.ReadOnly != nil && !*s.ReadOnly, TTY: s.TTY, StdinOpen: s.StdinOpen, Init: s.Init, Schema: 1, Node: owner, Image: s.Image, Memory: int64(memory), MemoryReservation: int64(reservation), NanoCPU: int64(cpu), Bridge: m.Network.Key, BridgeGeneration: m.Network.Generation}
 	result.SecretSocket = want.Socket != nil
 	result.Logging = s.Logging.Clone()
 	result.Ports = slices.Clone(s.Ports)

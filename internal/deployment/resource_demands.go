@@ -52,7 +52,7 @@ func stepNeed(s Step) (workload.Resources, error) {
 		}
 		need.CPU, err = nanoCPU(v.CPUs)
 		if err == nil {
-			need.Memory, err = byteSize(v.Memory)
+			need.Memory, err = reservedMemory(v)
 		}
 	case "registry":
 		var v RegistryDeclaration
@@ -192,3 +192,28 @@ func plannedAddressAllowed(b Blueprint, ctx PlanningContext, s Step, address net
 	}
 	return true
 }
+
+// reservedMemory is the memory a service reserves on its node: mem_reservation
+// when it has one, else mem_limit (the reservation of a container without it is
+// its limit, as before). The planner and the node count this, so the node
+// budget, the tenant quota and the swap allowance (membudget) agree.
+func reservedMemory(v ComposeService) (uint64, error) {
+	limit, err := byteSize(v.Memory)
+	if err != nil {
+		return 0, err
+	}
+	if v.MemoryReservation == "" {
+		return limit, nil
+	}
+	reservation, err := byteSize(v.MemoryReservation)
+	if err != nil || reservation < MinMemoryReservation || limit != 0 && reservation > limit {
+		return 0, ErrInputs
+	}
+	return reservation, nil
+}
+
+// MinMemoryReservation is the engine's minimum: below 6 MiB (6291456 bytes) the
+// engine refuses to create the container ("Minimum memory reservation allowed
+// is 6MB", moby daemon_unix.go), which would fail on the node after the old
+// task is already being replaced, so planning refuses it.
+const MinMemoryReservation = 6 << 20

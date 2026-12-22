@@ -634,6 +634,7 @@ func Open(c config.Node) (*Runtime, error) {
 		}
 		service.NodeDrainPlanner = r.nodeDrainPlan
 		service.NodeForceProbe = r.nodeForceProbe
+		service.HolderEvidence = r.holderEvidence
 		service.NodeDiagnostics = r.nodeDiagnostics
 		service.NodeLogs = r.nodeLogs
 		service.ClusterImages = r.clusterImagesQuery

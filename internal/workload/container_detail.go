@@ -148,6 +148,7 @@ func containerDetail(s ContainerSpec, id engine.Identity, got container.InspectR
 	drift(hostInit(h) != s.Init, "init")
 	drift(h.Privileged, "privileged")
 	drift(h.Memory != s.Memory, "memory")
+	drift(h.MemoryReservation != s.MemoryReservation, "memory_reservation")
 	drift(h.NanoCPUs != s.NanoCPU, "cpus")
 	drift(len(h.CapAdd) != 0 || !sameCaps(h.CapDrop, s.capDrop()), "capabilities")
 	drift(!s.privilegesMatch(&container.HostConfig{SecurityOpt: h.SecurityOpt, CapDrop: s.capDrop()}), "security_options")

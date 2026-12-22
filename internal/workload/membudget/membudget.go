@@ -85,12 +85,17 @@ func Allowance(limit, budget uint64) uint64 {
 }
 
 // For returns the soft limits of a workload with a memory limit. A limit of
-// 0 (none) has none.
-func For(limit uint64, b Budget) Soft {
+// 0 (none) has none. memory.high sits below the limit; the swap allowance is a
+// share of the reservation (0 = the limit), the same number the planner counts
+// against the node's swap budget.
+func For(limit, reservation uint64, b Budget) Soft {
 	if limit == 0 {
 		return Soft{}
 	}
-	s := Soft{High: limit - limit/highDivisor, Swap: Allowance(limit, b.Swap)}
+	if reservation == 0 || reservation > limit {
+		reservation = limit
+	}
+	s := Soft{High: limit - limit/highDivisor, Swap: Allowance(reservation, b.Swap)}
 	if s.Swap >= swapHighDivisor {
 		s.SwapHigh = s.Swap - s.Swap/swapHighDivisor
 	}

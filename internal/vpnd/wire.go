@@ -29,6 +29,11 @@ const (
 	// it, and reports what it holds (its public key, version and protocols).
 	OpCommand = "command"
 	OpReport  = "report"
+	// OpPackets turns the connection into the packet stream of the udp seat on
+	// Port: after the answer, both sides send frames of a 16-bit length and an
+	// IP packet (internal/vpnd/packets) until one closes. sfvd has no kernel
+	// TUN; wireguard-go reads and writes these packets.
+	OpPackets = "packets"
 )
 
 // Reason codes of a refused Allowed answer. They are logged on the sfvd side
@@ -64,6 +69,8 @@ type Request struct {
 	Failed    string   `json:"failed,omitempty"`
 	SFVD      string   `json:"sfvd,omitempty"`
 	Protocols []string `json:"protocols,omitempty"`
+	// Port names the seat of a packets request (a node has one seat per port).
+	Port uint16 `json:"port,omitempty"`
 }
 
 // Response is what sfcd answers. Error carries a refusal of the whole request

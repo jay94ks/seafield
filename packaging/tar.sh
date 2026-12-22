@@ -17,7 +17,7 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 name=sfc_${version}_linux_${arch}
 stage=$work/$name
-parts=(sfcli sfcd)
+parts=(sfcli sfcd sfc-vpn)
 [ -n "$web" ] && parts+=(sfc-web-image)
 for p in "${parts[@]}"; do
 	"$here/layout.sh" "$p" /usr/local "$work/root" "$build" "$web"

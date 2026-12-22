@@ -151,6 +151,9 @@ func (r *Runtime) collectReport(ctx context.Context) (workload.Report, error) {
 		report.Node = n
 		return report, nil
 	}
+	// protected is the sum of this node's explicit reservations (memory.low of
+	// the workloads slice); a container without mem_reservation has none.
+	protected := uint64(0)
 	for _, item := range listed.Items {
 		actual, e := r.docker.ContainerInspect(ctx, item.ID)
 		if e != nil || actual.Container.HostConfig == nil {
@@ -161,10 +164,21 @@ func (r *Runtime) collectReport(ctx context.Context) (workload.Report, error) {
 		if host.NanoCPUs < 0 || host.Memory < 0 || uint64(host.NanoCPUs) > math.MaxUint64-n.Used.CPU || uint64(host.Memory) > math.MaxUint64-n.Used.Memory {
 			return report, workload.ErrPlacement
 		}
-		n.Used.CPU += uint64(host.NanoCPUs)
-		n.Used.Memory += uint64(host.Memory)
+		// A container uses its reservation when it has one, else its limit: the
+		// same number the planner counts (deployment.reservedMemory). An engine
+		// that zeroed the reservation (no soft limit in the kernel) still counts
+		// as the spec says, or the node would look fuller than the plan.
 		key := item.Labels["org.sfc.key"]
 		t, known := g.Tasks[key]
+		reservation := usedMemory(host.Memory, host.MemoryReservation, t.MemoryReservation)
+		if reservation < 0 || uint64(reservation) > math.MaxUint64-n.Used.Memory {
+			return report, workload.ErrPlacement
+		}
+		n.Used.CPU += uint64(host.NanoCPUs)
+		n.Used.Memory += uint64(reservation)
+		if host.MemoryReservation > 0 {
+			protected += uint64(host.MemoryReservation)
+		}
 		if !known || t.Node != r.owner || t.Lifecycle.Released() || r.workload == nil {
 			n.Ready = false
 			continue
@@ -199,7 +213,7 @@ func (r *Runtime) collectReport(ctx context.Context) (workload.Report, error) {
 		n.Capacity.Memory = budgetCapacity(n.Capacity.Memory, n.Used.Memory, b)
 		// Best effort, written again every report: the slice appears with
 		// the first container and a failed write must not stop the report.
-		_, _ = writeSliceBudget(b)
+		_, _ = writeSliceBudget(b, protected)
 	}
 	report.Node = n
 	return report, nil
@@ -290,4 +304,17 @@ func (r *Runtime) reportFor(owner string) (workload.Report, error) {
 		return report, fmt.Errorf("stored report: %w", err)
 	}
 	return report, nil
+}
+
+// usedMemory is the memory a container counts against its node: its reservation
+// when it has one (the engine's, else the spec's when the engine zeroed it),
+// else its limit.
+func usedMemory(limit, held, specHeld int64) int64 {
+	if held == 0 {
+		held = specHeld
+	}
+	if held > 0 && (limit == 0 || held < limit) {
+		return held
+	}
+	return limit
 }

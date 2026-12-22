@@ -144,6 +144,17 @@ func verifyComposeOperationCLI(t *testing.T, ctx context.Context, home, root str
 	}
 	checkCLI := func() {
 		t.Helper()
+		// A node publishes its seal key once, a moment after it joins (and asks
+		// again while no app leader is current), so a joined or recovered node
+		// may still write it. That is one real change, not a query mutating
+		// state: take the baseline only after the index has been quiet.
+		quiet := time.Now()
+		last := view().Index()
+		for deadline := time.Now().Add(30 * time.Second); time.Since(quiet) < 3*time.Second && time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
+			if now := view().Index(); now != last {
+				last, quiet = now, time.Now()
+			}
+		}
 		before := view().Index()
 		var status struct {
 			Status    string                   `json:"status"`

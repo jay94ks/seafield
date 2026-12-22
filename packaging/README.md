@@ -25,8 +25,10 @@ SFC_RELEASE_KEY=$(cat test.key) make candidate VERSION=v0.1.0-rc.1 SFC_VERIFY='-
 |---|---|---|
 | `sfcli` | `/usr/bin/sfcli`, `/usr/share/sfc/SKILL.md` | 없음 |
 | `sfcd` | `/usr/lib/sfc/bin/`의 `sfcd`, `sfed`, `sfe-runc`, `sfe-init`(tini, 컨테이너 `init: true`용), 전용 `containerd`·`containerd-shim-runc-v2`·`runc`, `/usr/bin/sfcd` 링크, 유닛 `sfcd.service`·`sfed.service`, node.yaml 예시, 오류 페이지 그림 `/usr/share/sfc/static/img/` | `sfcli` 같은 버전 |
+| `sfc-vpn` | `/usr/lib/sfc/bin/sfvd`(VPN 데몬), 유닛 `sfvd.service`. deb·tar.gz만(rpm 없음) | 없음(사용자는 필수 패키지 `passwd`의 `useradd`로 만든다). `sfcd`는 Recommends(다른 버전과도 계약 버전만 맞으면 된다) |
 | `sfc-web-image` | `/usr/lib/sfc/images/sfc-web/` (서명된 OCI layout) | `sfcd` 같은 버전 |
 
+- `sfc-vpn`은 `sfcd`·`sfed`와 따로 설치·업그레이드·다시 시작한다. 설치·업그레이드는 `sfvd`만 다시 시작하고(`try-restart`, 돌고 있을 때만) `sfcd`·`sfed`는 건드리지 않으며, `sfcd` 패키지도 `sfvd`를 건드리지 않는다(컨테이너 시험이 두 방향을 모두 확인한다). `sfvd`는 `sfvd` 사용자(패키지가 만든다)로 돌고, 필요한 capability(`CAP_NET_BIND_SERVICE`만, 커널 TUN을 쓰지 않으므로 `CAP_NET_ADMIN`과 `/dev/net/tun`은 없다)만 가지며, 서버 키는 `/var/lib/sfvd`(0700)에 있다. purge도 그 디렉터리와 사용자는 지우지 않는다(키를 잃으면 그 노드 입구의 모든 클라이언트가 설정을 다시 받아야 한다). `sfcd`와 계약 버전이 다르면 `sfcd`가 `sfvd`의 요청을 이유(두 버전)와 함께 거절하고, `sfvd`는 그 이유를 한 번 로그하며 계속 묻는다. 그 노드의 VPN 자리만 서비스되지 않고 다른 것은 그대로다.
 - Docker Engine, 시스템 `containerd`·`runc` 패키지에 의존하지 않는다. sfed는 `/usr/lib/sfc/bin`의 containerd·runc만 쓴다(sfed.service의 `PATH`, `SFE_RUNC`).
 - 패키지는 다른 패키지를 지우거나 바꾸지 않는다. `Conflicts`·`Breaks`·`Replaces`·`Obsoletes`가 없고, 설치 스크립트는 패키지 관리자를 부르지 않는다. 호스트가 지키라는 기본 패키지(`iproute2`, `isc-dhcp*`, `initscripts`, `systemd-resolved`, `dhcpcd-base`, `systemd-networkd`)와 그에 의존하는 패키지를 지우지 않고, 없으면 새로 깔지도 않는다. `check-scripts.sh`가 빌드 때마다 확인한다.
 - 처음 설치할 때 유닛을 켜거나 시작하지 않는다. 업그레이드 때는 돌고 있는 것만 다시 시작한다(`systemctl try-restart sfed sfcd`). 제거하면 sfcd를 멈추고 `sfcd engine-stop`으로 그 서버의 컨테이너와 sfed를 멈춘 뒤 두 유닛을 끈다. purge(deb)나 erase(rpm)도 `/etc/sfc`, `/var/lib/sfc`, `/etc/sfe`, `/var/lib/sfe`는 지우지 않는다.
@@ -35,7 +37,7 @@ SFC_RELEASE_KEY=$(cat test.key) make candidate VERSION=v0.1.0-rc.1 SFC_VERIFY='-
 
 ## 바이너리 manifest
 
-`sfc-binaries_<버전>_linux_<arch>.json`은 패키지가 설치하는 실행 파일 전부(`sfcd`, `sfcli`, `sfed`, `sfe-runc`, `sfe-init`, `containerd`, `containerd-shim-runc-v2`, `runc`)의 sha256 digest다. 릴리스 키가 SHA256SUMS와 같은 방식으로 서명해 `.json.sig`를 붙인다(`tools/clusterapp-bundle sign-file`). 노드에 깔린 바이너리가 그 릴리스의 것인지 소스 트리에서 확인할 수 있다.
+`sfc-binaries_<버전>_linux_<arch>.json`은 패키지가 설치하는 실행 파일 전부(`sfcd`, `sfcli`, `sfvd`, `sfed`, `sfe-runc`, `sfe-init`, `containerd`, `containerd-shim-runc-v2`, `runc`)의 sha256 digest다. 릴리스 키가 SHA256SUMS와 같은 방식으로 서명해 `.json.sig`를 붙인다(`tools/clusterapp-bundle sign-file`). 노드에 깔린 바이너리가 그 릴리스의 것인지 소스 트리에서 확인할 수 있다.
 
 ```sh
 go run ./tools/clusterapp-bundle verify-binaries -builtin \

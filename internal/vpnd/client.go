@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net"
 )
 
@@ -104,3 +105,53 @@ func (c Client) Report(ctx context.Context, r Request) error {
 	_, err := c.call(ctx, r)
 	return err
 }
+
+// Packets opens the packet stream of the udp seat on port. The returned
+// connection carries frames (internal/vpnd/packets) in both directions; the
+// caller closes it. An error is sfcd's refusal or a failed connection.
+func (c Client) Packets(ctx context.Context, port uint16) (net.Conn, error) {
+	conn, err := c.Dial(ctx)
+	if err != nil {
+		return nil, err
+	}
+	// Only the answer is bounded by ctx; the stream outlives it.
+	stop := context.AfterFunc(ctx, func() { conn.Close() })
+	fail := func(err error) (net.Conn, error) {
+		stop()
+		conn.Close()
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return nil, err
+	}
+	if err = json.NewEncoder(conn).Encode(Request{Version: Version, Op: OpPackets, Port: port}); err != nil {
+		return fail(err)
+	}
+	dec := json.NewDecoder(conn)
+	var rs Response
+	if err = dec.Decode(&rs); err != nil {
+		return fail(err)
+	}
+	if rs.Error != "" {
+		return fail(errors.New(rs.Error))
+	}
+	if !stop() {
+		conn.Close()
+		return nil, ctx.Err()
+	}
+	// The decoder may have read frame bytes ahead of the answer.
+	r := io.MultiReader(dec.Buffered(), conn)
+	var nl [1]byte // the answer's own line end is not a frame byte
+	if _, err := io.ReadFull(r, nl[:]); err != nil || nl[0] != '\n' {
+		conn.Close()
+		return nil, errors.New("vpnd: the packets answer is not one line")
+	}
+	return &readAhead{Conn: conn, r: r}, nil
+}
+
+type readAhead struct {
+	net.Conn
+	r io.Reader
+}
+
+func (r *readAhead) Read(b []byte) (int, error) { return r.r.Read(b) }

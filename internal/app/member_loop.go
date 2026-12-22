@@ -146,6 +146,7 @@ func (r *Runtime) memberStepLoop() *wait.Loop {
 			ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 			defer cancel()
 			r.advanceBuiltinVault(ctx)
+			r.upkeepDataKeys(ctx)
 			return wait.Result{}, nil
 		}},
 		{name: "leader-members", leaderOnly: true, run: func(ctx context.Context, view cluster.View, d membership.Directory) (wait.Result, error) {

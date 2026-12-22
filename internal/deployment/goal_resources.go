@@ -101,7 +101,7 @@ func DecodeGoalResources(cluster [32]byte, key string, o state.Object) (GoalReso
 			}
 			need.CPU, err = nanoCPU(s.CPUs)
 			if err == nil {
-				need.Memory, err = byteSize(s.Memory)
+				need.Memory, err = reservedMemory(s)
 			}
 		} else {
 			var r RegistryDeclaration

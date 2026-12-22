@@ -151,12 +151,12 @@ func (r *Runtime) workloadMemoryStatus() *WorkloadMemory {
 }
 
 // softMemoryLimits is the soft limits of a new container with memory limit.
-func (r *Runtime) softMemoryLimits(limit uint64) (membudget.Soft, bool) {
+func (r *Runtime) softMemoryLimits(limit, reservation uint64) (membudget.Soft, bool) {
 	b, ok := r.memoryBudget()
 	if !ok {
 		return membudget.Soft{}, false
 	}
-	return membudget.For(limit, b), true
+	return membudget.For(limit, reservation, b), true
 }
 
 // budgetCapacity is the memory capacity a node reports: what workloads may

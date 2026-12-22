@@ -322,6 +322,13 @@ func (c *Compose) normalize() error {
 		if memory > 0 {
 			s.Memory = strconv.FormatUint(memory, 10)
 		}
+		if s.MemoryReservation != "" {
+			reservation, e := byteSize(s.MemoryReservation)
+			if e != nil || reservation < MinMemoryReservation || memory != 0 && reservation > memory {
+				return inputError("INVALID_MEMORY_RESERVATION", "services."+name)
+			}
+			s.MemoryReservation = strconv.FormatUint(reservation, 10)
+		}
 		for dep, rule := range s.DependsOn {
 			if rule.Condition == "" {
 				rule.Condition = "service_started"

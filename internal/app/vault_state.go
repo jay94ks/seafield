@@ -25,4 +25,6 @@ type vaultState struct {
 	approvalLife   sync.RWMutex
 	approvals      *reconcile.Journal
 	approvalBudget *credentials.Budget
+	// hand is the state of the data key hand-overs and their upkeep (data_keys_upkeep.go).
+	hand dataHandState
 }

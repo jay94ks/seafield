@@ -141,6 +141,10 @@ func removePlanShape(p control.NodeRemovePlan) map[string]any {
 	if p.PendingOperation != "" {
 		out["pendingOperation"] = p.PendingOperation
 	}
+	if p.Holders != nil && len(p.Holders.Unchecked) > 0 {
+		// The kinds of per-node secrets whose holders this removal does not check.
+		out["holdersUnchecked"] = p.Holders.Unchecked
+	}
 	return out
 }
 
@@ -273,7 +277,7 @@ func (s *Server) handleDemoteNode(w http.ResponseWriter, r *http.Request, ws *we
 		if err != nil {
 			return "", nil, 0, "", err
 		}
-		return sfc.ActionDemoteNode, control.NodeSelection{ID: node}, expectedOr(req.Expected, p.Expected), "node/" + node, nil
+		return sfc.ActionDemoteNode, control.NodeSelection{ID: node, Holders: p.Holders}, expectedOr(req.Expected, p.Expected), "node/" + node, nil
 	})
 }
 
@@ -308,7 +312,8 @@ func (s *Server) handleRotateNodeIdentity(w http.ResponseWriter, r *http.Request
 // forceToken: what a forced-removal plan says, without its probe and read
 // position.
 func forceToken(p control.NodeForcePlan) string {
-	p.Probe, p.Index, p.RootRevision = nil, 0, 0
+	// The receipts are signed fresh on every read; they are not what the plan says.
+	p.Probe, p.Index, p.RootRevision, p.Holders = nil, 0, 0, nil
 	return planToken(p)
 }
 
@@ -344,6 +349,9 @@ func (s *Server) handleForceRemoveNode(w http.ResponseWriter, r *http.Request, w
 		OpID      string `json:"opId"`
 		Plan      string `json:"plan"`
 		Operation string `json:"operation,omitempty"`
+		// AcceptLoss accepts losing secrets no live node holds, kind by kind,
+		// exactly as the refusal counted them.
+		AcceptLoss map[string]int `json:"acceptLoss,omitempty"`
 	}
 	if !readJSON(w, r, &req) {
 		return
@@ -364,7 +372,14 @@ func (s *Server) handleForceRemoveNode(w http.ResponseWriter, r *http.Request, w
 		if p.Probe == nil {
 			return "", nil, 0, "", &httpErr{http.StatusConflict, "not-forceable", "sfcd gave no removal probe for this node"}
 		}
-		return sfc.ActionForceRemoveNode, control.NodeForceChange{ID: node, Operation: op, Epoch: p.Epoch, Probe: *p.Probe}, p.Expected, "node/" + node, nil
+		holders := p.Holders
+		if len(req.AcceptLoss) > 0 {
+			if holders == nil {
+				holders = &control.HolderEvidence{}
+			}
+			holders.AcceptLoss = req.AcceptLoss
+		}
+		return sfc.ActionForceRemoveNode, control.NodeForceChange{ID: node, Operation: op, Epoch: p.Epoch, Probe: *p.Probe, Holders: holders}, p.Expected, "node/" + node, nil
 	})
 }
 

@@ -46,8 +46,23 @@ type Manager struct {
 	want    []vpnd.Seat
 	ctx     context.Context
 
+	// opening holds the seats sfcd named whose device did not open, with when
+	// to try again. They are retried with a growing wait (up to
+	// MaxOpenRetry) without waiting for sfcd's seat list to change.
+	opening map[string]*openFail
+
 	lmu  sync.Mutex
 	last map[string]string
+}
+
+// MaxOpenRetry is the longest wait between two tries to open a seat's device.
+const MaxOpenRetry = 30 * time.Second
+
+type openFail struct {
+	why   string
+	tries int
+	wait  time.Duration
+	next  time.Time
 }
 
 // failed logs a failed ask once per distinct reason; ok logs the recovery.
@@ -170,8 +185,9 @@ func sleep(ctx context.Context, d time.Duration) {
 // Run serves until ctx ends.
 func (m *Manager) Run(ctx context.Context) error {
 	m.mu.Lock()
-	m.seats, m.ctx = map[string]*seat{}, ctx
+	m.seats, m.ctx, m.opening = map[string]*seat{}, ctx, map[string]*openFail{}
 	m.mu.Unlock()
+	go m.retryOpen(ctx)
 	go m.watchLease(ctx)
 	go m.watchHandshakes(ctx)
 	var after uint64
@@ -212,6 +228,11 @@ func (m *Manager) apply(ctx context.Context, want []vpnd.Seat) {
 		}
 		m.start(ctx, w)
 	}
+	for id := range m.opening {
+		if !keep[id] {
+			delete(m.opening, id) // sfcd dropped it: nothing to retry
+		}
+	}
 	for id, s := range m.seats {
 		if !keep[id] {
 			s.cancel()
@@ -247,16 +268,60 @@ func (m *Manager) start(ctx context.Context, w vpnd.Seat) {
 	dev, err := m.Open(w.Port, m.Private, func(key, endpoint string) { m.unknown(s, key, endpoint) })
 	if err != nil {
 		s.cancel()
-		m.Logf("seat %s (%s/%s): the device did not open: %v", w.ID, w.Tenant, w.App, err)
+		m.openFailed(w, err)
 		return
 	}
 	s.dev = dev
 	m.seats[w.ID] = s
-	m.Logf("seat %s (%s/%s) is served on udp %d", w.ID, w.Tenant, w.App, w.Port)
+	if f := m.opening[w.ID]; f != nil {
+		delete(m.opening, w.ID)
+		m.Logf("seat %s (%s/%s) is served on udp %d: the device opened after %d failed tries", w.ID, w.Tenant, w.App, w.Port, f.tries)
+	} else {
+		m.Logf("seat %s (%s/%s) is served on udp %d", w.ID, w.Tenant, w.App, w.Port)
+	}
 	if w.Anchor == "" {
 		m.noAnchorLine(s)
 	}
 	go m.keysLoop(s.ctx, s)
+}
+
+// openFailed records a failed open and says so once: on the first failure,
+// and again only when the reason changes. The retry itself is silent.
+func (m *Manager) openFailed(w vpnd.Seat, err error) {
+	f := m.opening[w.ID]
+	if f == nil {
+		f = &openFail{wait: m.retry()}
+		m.opening[w.ID] = f
+		m.Logf("seat %s (%s/%s): the device did not open: %v; trying again with a growing wait (up to %s)", w.ID, w.Tenant, w.App, err, MaxOpenRetry)
+	} else {
+		f.wait = min(f.wait*2, MaxOpenRetry)
+		if f.why != err.Error() {
+			m.Logf("seat %s (%s/%s): the device still does not open, now because: %v", w.ID, w.Tenant, w.App, err)
+		}
+	}
+	f.tries++
+	f.why = err.Error()
+	f.next = m.Now().Add(f.wait)
+}
+
+// retryOpen opens again the seats sfcd named whose device failed to open (a
+// port that was busy for a moment, say). Without it such a seat stayed closed
+// until sfcd's seat list changed for some other reason.
+func (m *Manager) retryOpen(ctx context.Context) {
+	for ctx.Err() == nil {
+		sleep(ctx, m.retry())
+		m.mu.Lock()
+		if !m.keyless && ctx.Err() == nil {
+			for _, w := range m.want {
+				f := m.opening[w.ID]
+				if _, open := m.seats[w.ID]; open || f == nil || m.Now().Before(f.next) {
+					continue
+				}
+				m.start(m.ctx, w)
+			}
+		}
+		m.mu.Unlock()
+	}
 }
 
 // keysLoop follows the allowed key set of the seat's app. An answer is the

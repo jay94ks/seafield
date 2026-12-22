@@ -225,3 +225,41 @@ func (p PacketPolicy) inbound(local, sender [32]byte, network, endpoint [16]byte
 	}
 	return nil
 }
+
+// UserOutbound judges a packet a virtual owner's user sent in at this node
+// (the anchor side of a VPN): the source is an endpoint of virtual, the
+// destination belongs to the same or a bridged network, container or another
+// user (a user is one virtual container: users of one app, or of two apps in
+// one network, reach each other as containers do). A destination on this very
+// node is allowed: the packet is written to the TUN, where the kernel delivers
+// it.
+func (p PacketPolicy) UserOutbound(virtual [32]byte, network [16]byte, mtu int, packet []byte) (Endpoint, error) {
+	src, dst, err := PacketAddresses(packet)
+	a, source := p.byAddress[src]
+	b, target := p.byAddress[dst]
+	if err != nil || mtu < 1280 || len(packet) > mtu || !source || !target || a.Owner != virtual || !p.crosses(network, a.Network, b.Network) {
+		return Endpoint{}, ErrPolicy
+	}
+	return b, nil
+}
+
+// InboundTo is Inbound for a node that also serves virtual owners: a packet
+// for an endpoint of an owner serves reports true is taken here (and handed to
+// that owner's delivery) as a packet for this node is. serves may be nil. A
+// packet from a user to a user is taken the same way: it is delivered here, and
+// never sent on.
+func (p PacketPolicy) InboundTo(local, sender [32]byte, network, endpoint [16]byte, mtu int, packet []byte, serves func(owner [32]byte) bool) error {
+	src, dst, err := PacketAddresses(packet)
+	a, source := p.byAddress[src]
+	b, target := p.byAddress[dst]
+	if err != nil || mtu < 1280 || len(packet) > mtu || !source || !target || a.Owner != sender || sender == local || !p.crosses(network, a.Network, b.Network) || b.ID != endpoint {
+		return ErrPolicy
+	}
+	if b.Owner == local {
+		return nil
+	}
+	if serves != nil && serves(b.Owner) {
+		return nil
+	}
+	return ErrPolicy
+}

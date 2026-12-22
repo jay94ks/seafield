@@ -338,6 +338,9 @@ func loadCompose(raw []byte, root *yaml.Node, standalone ...bool) (Compose, erro
 		if nodeField(n, "mem_limit") != nil {
 			v.Memory = fmt.Sprint(int64(s.MemLimit))
 		}
+		if nodeField(n, "mem_reservation") != nil {
+			v.MemoryReservation = fmt.Sprint(int64(s.MemReservation))
+		}
 		if nodeField(n, "environment") != nil {
 			v.Environment = Environment{}
 			for k, value := range s.Environment {

@@ -21,6 +21,8 @@ type NodeForceChange struct {
 	ID, Operation string
 	Epoch         uint64
 	Probe         lifecycle.RemovalProbe
+	// Holders are the remaining voters' receipts and the loss the admin accepts.
+	Holders *HolderEvidence `json:",omitempty"`
 }
 type NodeForcePlan struct {
 	NodeRemovePlan

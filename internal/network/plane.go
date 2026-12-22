@@ -45,6 +45,10 @@ type PacketPlan struct {
 	// reader and receive/write paths keep serving already admitted traffic.
 	Admit func(context.Context, []byte) error
 	Relay func(Endpoint, [16]byte, []byte) error
+	// Virtual holds the virtual owners (VPN apps) whose users' addresses are
+	// endpoints of Policy. An entry's key is never a peer, a wire key or this
+	// node: such an entry is left out when the plan is published.
+	Virtual map[[32]byte]VirtualPlan
 }
 
 // PacketGate only reads an already published, durably coordinated flow view.
@@ -88,6 +92,8 @@ type PacketPlane struct {
 	receiving sync.RWMutex
 	flowIO    sync.RWMutex
 	err       error
+	// users is live: the candidate each user address last came through.
+	users virtualMemory
 	// dropLogged is when a dropped packet was last logged (plane_drops.go).
 	dropLogged atomic.Int64
 }
@@ -103,7 +109,29 @@ func (p *PacketPlane) SetPlan(plan PacketPlan) {
 	for key, local := range plan.LocalOwners {
 		copy.LocalOwners[key] = local
 	}
+	for owner, v := range plan.Virtual {
+		if _, peer := plan.Peers[owner]; peer || owner == p.local || owner == plan.WireKey || owner == ([32]byte{}) {
+			continue
+		}
+		if _, member := v.Candidates[owner]; member {
+			continue
+		}
+		cands := make(map[[32]byte]PacketPeer, len(v.Candidates))
+		for key, peer := range v.Candidates {
+			if key == p.local || key == ([32]byte{}) {
+				continue
+			}
+			peer.Across = maps.Clone(peer.Across)
+			cands[key] = peer
+		}
+		v.Candidates = cands
+		if copy.Virtual == nil {
+			copy.Virtual = map[[32]byte]VirtualPlan{}
+		}
+		copy.Virtual[owner] = v
+	}
 	p.plan.Store(&copy)
+	p.users.prune(p.local, &copy)
 	if _, bound := plan.Gate.(PacketBindingGate); p.spec.RoutePolicy != nil && (plan.Gate == nil || !bound) {
 		p.fail(ErrPolicy)
 	}
@@ -298,14 +326,23 @@ func (p *PacketPlane) read() {
 			p.noteOutboundDrop(plan, b[:n], "no endpoint")
 			continue
 		}
-		peer, known := plan.Peers[target.Owner]
-		if !local && !known {
-			p.noteOutboundDrop(plan, b[:n], "no peer for destination owner "+short(target.Owner[:]))
-			continue
-		}
-		if !local && !p.carries(peer, nil, target.Network) {
-			p.noteOutboundDrop(plan, b[:n], "the path to the destination's server is not current")
-			continue
+		if _, virtual := plan.Virtual[target.Owner]; virtual && !local {
+			// A user of a VPN app: the route (a candidate here or a peer)
+			// is chosen when the packet is sent, from the same plan.
+			if _, deliver, why := p.virtualRoute(plan, target.Owner, packetDst(b[:n]), target.Network); deliver == nil && why != "" {
+				p.noteOutboundDrop(plan, b[:n], why)
+				continue
+			}
+		} else {
+			peer, known := plan.Peers[target.Owner]
+			if !local && !known {
+				p.noteOutboundDrop(plan, b[:n], "no peer for destination owner "+short(target.Owner[:]))
+				continue
+			}
+			if !local && !p.carries(peer, nil, target.Network) {
+				p.noteOutboundDrop(plan, b[:n], "the path to the destination's server is not current")
+				continue
+			}
 		}
 		identity, allowed := p.outboundIdentity(plan, target, b[:n])
 		if !allowed {
@@ -412,42 +449,49 @@ func (p *PacketPlane) outboundIdentity(plan *PacketPlan, target Endpoint, packet
 // followed by PacketBarrier joins all previously admitted final IO without
 // stopping this plane or the policy's unrelated flows.
 func (p *PacketPlane) forwardPacket(target Endpoint, local bool, original [16]byte, packet []byte) {
+	p.sendReply(p.forwardLocked(target, local, original, packet))
+}
+
+// forwardLocked is forwardPacket under the plane's lock; what a virtual
+// owner's delivery asks to send back is returned, to be sent without it.
+func (p *PacketPlane) forwardLocked(target Endpoint, local bool, original [16]byte, packet []byte) (reply []byte) {
 	p.flowIO.RLock()
 	defer p.flowIO.RUnlock()
 	plan := p.plan.Load()
 	identity, allowed := p.outboundIdentity(plan, target, packet)
 	if p.ctx.Err() != nil || !allowed || identity != original {
-		return
+		return nil
 	}
 	current, currentLocal, err := p.outboundTarget(plan, packet)
 	if currentLocal != local {
-		return
+		return nil
 	}
 	if err != nil || current != target {
-		return
+		return nil
 	}
 	// The frame names the receiver's plane: across an open virtual bridge
 	// the destination's network, unless the receiver is in this one too.
-	kind := uint8(1)
-	if p.spec.RoutePolicy != nil {
-		kind = 2
-	}
 	if local {
 		_ = plan.Relay(target, identity, packet)
-		return
+		return nil
 	}
-	peer, known := plan.Peers[target.Owner]
-	if !known || !p.carries(peer, nil, target.Network) {
-		return
+	var peer PacketPeer
+	if _, virtual := plan.Virtual[target.Owner]; virtual {
+		var deliver func([]byte) []byte
+		var why string
+		if peer, deliver, why = p.virtualRoute(plan, target.Owner, packetDst(packet), target.Network); why != "" {
+			return nil
+		} else if deliver != nil {
+			return deliver(packet)
+		}
+	} else {
+		var known bool
+		if peer, known = plan.Peers[target.Owner]; !known || !p.carries(peer, nil, target.Network) {
+			return nil
+		}
 	}
-	wire := plan.WireKey
-	if wire == ([32]byte{}) {
-		wire = p.local
-	}
-	tag := plan.Policy.FrameNetwork(p.network, target)
-	frame := sfcp.Frame{Purpose: sfcp.Packet, Kind: kind, Fields: []sfcp.Field{{Tag: 1, Required: true, Value: wire[:]}, {Tag: 2, Required: true, Value: tag[:]}, {Tag: 3, Required: true, Value: identity[:]}, {Tag: 4, Required: true, Value: packet}}}
-	// Drop on failure; never retry packets or fall back to a reliable stream.
-	_ = peer.Session.SendPacket(p.ctx, frame)
+	_ = p.sendFrame(plan, peer, target, identity, packet)
+	return nil
 }
 
 // PacketBarrier requires the caller to have durably closed the original flow
@@ -502,8 +546,15 @@ func (p *PacketPlane) admitted(s *sfcp.Session, f sfcp.Frame) bool {
 	if expectedWire == ([32]byte{}) {
 		expectedWire = owner
 	}
+	if _, virtual := plan.Virtual[owner]; virtual {
+		// A user's packet comes from a committed candidate of the app,
+		// whichever one this node thinks is current: the session's own key
+		// must be one of them.
+		peer, known = plan.Virtual[owner].Candidates[wire]
+		expectedWire = wire
+	}
 	endpoint, valid := p.packetEndpoint(plan, owner, f)
-	return valid && known && expectedWire == wire && p.carries(peer, s, source.Network) && [32]byte(f.Fields[0].Value) == wire && [16]byte(f.Fields[1].Value) == p.network && plan.Policy.Inbound(p.local, owner, p.network, endpoint, p.spec.MTU, f.Fields[3].Value) == nil && p.permitted(plan, owner, false, f.Fields[3].Value)
+	return valid && known && expectedWire == wire && p.carries(peer, s, source.Network) && [32]byte(f.Fields[0].Value) == wire && [16]byte(f.Fields[1].Value) == p.network && plan.Policy.InboundTo(p.local, owner, p.network, endpoint, p.spec.MTU, f.Fields[3].Value, plan.serves) == nil && p.permitted(plan, owner, false, f.Fields[3].Value)
 }
 
 // carries reports whether peer's session may carry this network's packets
@@ -633,17 +684,41 @@ func (p *PacketPlane) write() {
 }
 
 func (p *PacketPlane) writePacket(b queuedPacket) error {
+	reply, err := p.writeLocked(b)
+	// what a virtual owner's delivery asked to send back goes out after the
+	// plane's lock is let go
+	p.sendReply(reply)
+	return err
+}
+
+func (p *PacketPlane) writeLocked(b queuedPacket) ([]byte, error) {
 	p.flowIO.RLock()
 	defer p.flowIO.RUnlock()
 	if b.local && !p.admittedLocal(b.frame) || !b.local && !p.admitted(b.session, b.frame) || p.ctx.Err() != nil {
-		return nil
+		return nil, nil
 	}
-	n, err := p.io.Write(b.frame.Fields[3].Value)
+	packet := b.frame.Fields[3].Value
+	if src, dst, err := PacketAddresses(packet); err == nil && !b.local {
+		plan := p.plan.Load()
+		if e, ok := plan.Policy.byAddress[src]; ok && b.session != nil {
+			if _, virtual := plan.Virtual[e.Owner]; virtual {
+				// admitted: the sender is a committed candidate, so this is
+				// where the user's address last came through.
+				p.users.remember(src, [32]byte(b.session.Peer().Key))
+			}
+		}
+		if e, ok := plan.Policy.byAddress[dst]; ok && plan.serves(e.Owner) {
+			// For a user of a VPN app: the anchor's return path takes it, not
+			// the TUN. It is delivered here or dropped, never sent on.
+			return plan.Virtual[e.Owner].Deliver(packet), nil
+		}
+	}
+	n, err := p.io.Write(packet)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	if n != len(b.frame.Fields[3].Value) {
-		return io.ErrShortWrite
+	if n != len(packet) {
+		return nil, io.ErrShortWrite
 	}
-	return nil
+	return nil, nil
 }

@@ -32,15 +32,25 @@ func hostMemory() (membudget.Host, bool) {
 const slicePath = "/sys/fs/cgroup/" + workload.WorkloadsSlice
 
 // writeSliceBudget sets memory.high and memory.swap.high of the workloads
-// slice to the node's budget. The slice exists once systemd has made it for
-// the first container; until then there is nothing to set (false).
-func writeSliceBudget(b membudget.Budget) (bool, error) { return writeBudgetTo(slicePath, b) }
+// slice to the node's budget, and memory.low to the node's explicit
+// reservations, never above the budget (workloads are never protected against
+// sfcd and sfed's reserve). The slice exists once systemd has made it for the
+// first container; until then there is nothing to set (false).
+func writeSliceBudget(b membudget.Budget, protected uint64) (bool, error) {
+	return writeBudgetTo(slicePath, b, protected)
+}
 
-func writeBudgetTo(dir string, b membudget.Budget) (bool, error) {
+// sliceLow is the slice's memory.low: the reservations, capped by the budget.
+func sliceLow(b membudget.Budget, protected uint64) uint64 { return min(protected, b.RAM) }
+
+func writeBudgetTo(dir string, b membudget.Budget, protected uint64) (bool, error) {
 	if _, err := os.Stat(dir); err != nil {
 		return false, nil
 	}
 	if err := writeIfChanged(filepath.Join(dir, "memory.high"), b.RAM); err != nil {
+		return true, err
+	}
+	if err := writeIfChanged(filepath.Join(dir, "memory.low"), sliceLow(b, protected)); err != nil {
 		return true, err
 	}
 	err := writeIfChanged(filepath.Join(dir, "memory.swap.high"), b.Swap)

@@ -51,11 +51,13 @@ type ContainerSpec struct {
 	// Attachments are the Task's networks after the primary one above.
 	Attachments     []TaskAttachment `json:",omitempty"`
 	Memory, NanoCPU int64
-	Lifecycle       schema.Lifecycle
-	Process         *Process      `json:",omitempty"`
-	Inputs          *InputRef     `json:",omitempty"`
-	Tmpfs           []Tmpfs       `json:",omitempty"`
-	Volumes         []VolumeMount `json:",omitempty"`
+	// MemoryReservation is the soft reservation (cgroup memory.low); 0 = none.
+	MemoryReservation int64 `json:",omitempty"`
+	Lifecycle         schema.Lifecycle
+	Process           *Process      `json:",omitempty"`
+	Inputs            *InputRef     `json:",omitempty"`
+	Tmpfs             []Tmpfs       `json:",omitempty"`
+	Volumes           []VolumeMount `json:",omitempty"`
 	// RemoteVolumes are shared Volumes whose home is another server.
 	RemoteVolumes []RemoteVolumeMount `json:",omitempty"`
 	Readiness     *HTTPReadiness      `json:",omitempty"`
@@ -85,16 +87,17 @@ type ContainerSpec struct {
 // A nil Healthcheck or Logging was not recorded (a Created from before they
 // changed in place): the spec's own value stands for it.
 type CreatedSettings struct {
-	Memory, NanoCPU int64
-	Stop            *engine.StopPolicy      `json:",omitempty"`
-	Readiness       *HTTPReadiness          `json:",omitempty"`
-	Healthcheck     *container.HealthConfig `json:",omitempty"`
-	Logging         *LogPolicy              `json:",omitempty"`
+	Memory, NanoCPU   int64
+	MemoryReservation int64                   `json:",omitempty"`
+	Stop              *engine.StopPolicy      `json:",omitempty"`
+	Readiness         *HTTPReadiness          `json:",omitempty"`
+	Healthcheck       *container.HealthConfig `json:",omitempty"`
+	Logging           *LogPolicy              `json:",omitempty"`
 }
 
 // Settings are s's current in-place settings.
 func (s ContainerSpec) Settings() CreatedSettings {
-	c := CreatedSettings{Memory: s.Memory, NanoCPU: s.NanoCPU, Stop: s.Stop, Readiness: s.Readiness, Logging: s.Logging.Clone()}
+	c := CreatedSettings{Memory: s.Memory, MemoryReservation: s.MemoryReservation, NanoCPU: s.NanoCPU, Stop: s.Stop, Readiness: s.Readiness, Logging: s.Logging.Clone()}
 	if s.Process != nil {
 		c.Healthcheck = cloneHealth(s.Process.Healthcheck)
 	}
@@ -104,7 +107,7 @@ func (s ContainerSpec) Settings() CreatedSettings {
 // withSettings is s with c's settings; a nil Healthcheck or Logging keeps
 // s's own.
 func (s ContainerSpec) withSettings(c CreatedSettings) ContainerSpec {
-	s.Memory, s.NanoCPU, s.Stop, s.Readiness = c.Memory, c.NanoCPU, c.Stop, c.Readiness
+	s.Memory, s.MemoryReservation, s.NanoCPU, s.Stop, s.Readiness = c.Memory, c.MemoryReservation, c.NanoCPU, c.Stop, c.Readiness
 	if c.Healthcheck != nil && s.Process != nil {
 		p := *s.Process
 		p.Healthcheck = cloneHealth(c.Healthcheck)
@@ -241,7 +244,7 @@ func validRunImage(image, digest string) bool {
 
 func DecodeContainer(value string) (ContainerSpec, error) {
 	s, err := schema.Decode[ContainerSpec]([]byte(value))
-	if err != nil || s.Schema != 1 || s.Node == "" || s.Bridge == "" || s.BridgeGeneration == 0 || s.Memory != 0 && s.Memory < 16<<20 || s.Memory < 0 || s.NanoCPU < 0 || s.Process == nil && len(s.Command) == 0 || len(s.Command) > 128 || len(s.Env) > 128 || !s.Lifecycle.Valid() {
+	if err != nil || s.Schema != 1 || s.Node == "" || s.Bridge == "" || s.BridgeGeneration == 0 || s.Memory != 0 && s.Memory < 16<<20 || s.Memory < 0 || s.MemoryReservation < 0 || s.MemoryReservation != 0 && s.Memory != 0 && s.MemoryReservation > s.Memory || s.NanoCPU < 0 || s.Process == nil && len(s.Command) == 0 || len(s.Command) > 128 || len(s.Env) > 128 || !s.Lifecycle.Valid() {
 		return s, ErrPlacement
 	}
 	if s.Process != nil && (s.Command != nil || s.Env != nil || s.Process.Validate() != nil) {
@@ -259,7 +262,7 @@ func DecodeContainer(value string) (ContainerSpec, error) {
 	if s.Stop != nil && (s.Process == nil || s.Stop.Validate() != nil) {
 		return s, engine.ErrStopPolicy
 	}
-	if c := s.Created; c != nil && (c.Memory < 0 || c.Memory != 0 && c.Memory < 16<<20 || c.NanoCPU < 0 || c.Stop != nil && (s.Process == nil || c.Stop.Validate() != nil) || c.Healthcheck != nil && (s.Process == nil || ValidateHealthcheck(c.Healthcheck) != nil || len(c.Healthcheck.Test) == 0) || c.Logging != nil && c.Logging.Validate() != nil) {
+	if c := s.Created; c != nil && (c.Memory < 0 || c.Memory != 0 && c.Memory < 16<<20 || c.MemoryReservation < 0 || c.NanoCPU < 0 || c.Stop != nil && (s.Process == nil || c.Stop.Validate() != nil) || c.Healthcheck != nil && (s.Process == nil || ValidateHealthcheck(c.Healthcheck) != nil || len(c.Healthcheck.Test) == 0) || c.Logging != nil && c.Logging.Validate() != nil) {
 		return s, ErrPlacement
 	}
 	if _, err = engine.StopPolicyFromSpec(value); err != nil {
@@ -331,7 +334,7 @@ type DockerDriver struct {
 	// (memory.high, swap allowance). nil, or false: none, the container
 	// is made as before. Set by the Runtime once the cluster has the
 	// workload-memory-budget feature.
-	SoftMemory func(limit uint64) (membudget.Soft, bool)
+	SoftMemory func(limit, reservation uint64) (membudget.Soft, bool)
 	// softHeld is, under softMu, when a container whose soft limits failed
 	// to change may be tried again.
 	soft *softHold
@@ -491,9 +494,9 @@ func (d *DockerDriver) options(ctx context.Context, s ContainerSpec, id engine.I
 	}
 	config.ExposedPorts = exposed
 	config.Tty, config.OpenStdin = s.TTY, s.StdinOpen
-	host := &container.HostConfig{Mounts: mounts, Tmpfs: tmpfsMounts(s.Tmpfs), NetworkMode: container.NetworkMode(l.NetworkID), ReadonlyRootfs: !s.Writable, RestartPolicy: container.RestartPolicy{Name: "no"}, Init: initFlag(s.Init), CapDrop: s.capDrop(), SecurityOpt: s.securityOpt(), Resources: container.Resources{Memory: s.Memory, NanoCPUs: s.NanoCPU}}
+	host := &container.HostConfig{Mounts: mounts, Tmpfs: tmpfsMounts(s.Tmpfs), NetworkMode: container.NetworkMode(l.NetworkID), ReadonlyRootfs: !s.Writable, RestartPolicy: container.RestartPolicy{Name: "no"}, Init: initFlag(s.Init), CapDrop: s.capDrop(), SecurityOpt: s.securityOpt(), Resources: container.Resources{Memory: s.Memory, MemoryReservation: s.MemoryReservation, NanoCPUs: s.NanoCPU}}
 	host.PortBindings = published
-	if soft, ok := d.softMemory(s.Memory); ok {
+	if soft, ok := d.softMemory(s.Memory, s.MemoryReservation); ok {
 		// Every workload, limited or not, runs in the workloads slice, whose
 		// own memory.high is the node's budget: this is what keeps an
 		// unlimited container out of the system reserve.
@@ -518,6 +521,9 @@ func (d *DockerDriver) options(ctx context.Context, s ContainerSpec, id engine.I
 }
 
 func (d *DockerDriver) matchContainer(ctx context.Context, got container.InspectResponse, s ContainerSpec, id engine.Identity, leases []network.BridgeLease, files []InputFile) bool {
+	if got.HostConfig != nil {
+		noteReservationIgnored(id.Name, got.HostConfig.MemoryReservation, s.MemoryReservation)
+	}
 	volumeMounts, err := d.specMounts(s)
 	if err != nil {
 		return false
@@ -540,7 +546,7 @@ func (d *DockerDriver) matchContainer(ctx context.Context, got container.Inspect
 	} else if got.Config != nil && (!reflect.DeepEqual(got.Config.Cmd, command) || !reflect.DeepEqual(got.Config.Env, env)) {
 		return false
 	}
-	if got.Config == nil || got.HostConfig == nil || got.State == nil || got.NetworkSettings == nil || !id.Matches(got.Name, got.Config.Labels) || got.ID == "" || got.Config.Image != image || got.HostConfig.Memory != s.Memory || got.HostConfig.NanoCPUs != s.NanoCPU || got.HostConfig.ReadonlyRootfs == s.Writable || got.Config.Tty != s.TTY || got.Config.OpenStdin != s.StdinOpen || hostInit(got.HostConfig) != s.Init || got.HostConfig.Privileged || got.HostConfig.NetworkMode != container.NetworkMode(networkID) || len(got.HostConfig.Binds) != 0 || !matchResolvedTaskMounts(got, files, len(s.Volumes)+len(s.RemoteVolumes), volumeMounts) || !matchTmpfs(got, s.Tmpfs) {
+	if got.Config == nil || got.HostConfig == nil || got.State == nil || got.NetworkSettings == nil || !id.Matches(got.Name, got.Config.Labels) || got.ID == "" || got.Config.Image != image || got.HostConfig.Memory != s.Memory || !reservationSettled(got.HostConfig.MemoryReservation, s.MemoryReservation) || got.HostConfig.NanoCPUs != s.NanoCPU || got.HostConfig.ReadonlyRootfs == s.Writable || got.Config.Tty != s.TTY || got.Config.OpenStdin != s.StdinOpen || hostInit(got.HostConfig) != s.Init || got.HostConfig.Privileged || got.HostConfig.NetworkMode != container.NetworkMode(networkID) || len(got.HostConfig.Binds) != 0 || !matchResolvedTaskMounts(got, files, len(s.Volumes)+len(s.RemoteVolumes), volumeMounts) || !matchTmpfs(got, s.Tmpfs) {
 		return false
 	}
 	if !matchPublishedPorts(s.Ports, got) {
@@ -1015,7 +1021,7 @@ func (m *Manager) AttachRootPolicy(allowed func(tenant string) bool) error {
 // AttachSoftMemory is Runtime assembly, before the module loop runs any
 // Step: the soft memory limits of new containers (nil until the cluster has
 // the workload-memory-budget feature).
-func (m *Manager) AttachSoftMemory(soft func(limit uint64) (membudget.Soft, bool)) error {
+func (m *Manager) AttachSoftMemory(soft func(limit, reservation uint64) (membudget.Soft, bool)) error {
 	if soft == nil || m.driver.SoftMemory != nil {
 		return ErrPlacement
 	}
@@ -1353,11 +1359,11 @@ func initFlag(on bool) *bool {
 // hostInit is whether the container runs the engine's init (nil is off).
 func hostInit(h *container.HostConfig) bool { return h.Init != nil && *h.Init }
 
-func (d *DockerDriver) softMemory(limit int64) (membudget.Soft, bool) {
+func (d *DockerDriver) softMemory(limit, reservation int64) (membudget.Soft, bool) {
 	if d.SoftMemory == nil {
 		return membudget.Soft{}, false
 	}
-	return d.SoftMemory(uint64(max(limit, 0)))
+	return d.SoftMemory(uint64(max(limit, 0)), uint64(max(reservation, 0)))
 }
 
 // WorkloadsSlice is the cgroup parent of every container made under the
@@ -1392,4 +1398,17 @@ func withSoftLabels(labels map[string]string, s membudget.Soft) map[string]strin
 		out[labelMemorySwapHigh] = strconv.FormatUint(s.SwapHigh, 10)
 	}
 	return out
+}
+
+// noteReservationIgnored logs, once per change, that the engine holds no
+// reservation for a container whose spec has one (an engine on a kernel without
+// the soft memory limit zeroes it with a warning): the container is not
+// replaced for it, but it has no memory.low protection.
+func noteReservationIgnored(name string, got, want int64) {
+	key := "memory-reservation/" + name
+	if got == 0 && want > 0 {
+		logsub.Changed(logsub.Engine, key, "container %s: the engine holds no memory reservation (a kernel without the soft memory limit zeroes it), so it has no memory.low protection", name)
+		return
+	}
+	logsub.ClearChanged(logsub.Engine, key)
 }
