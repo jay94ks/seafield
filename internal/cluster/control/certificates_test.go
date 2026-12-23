@@ -26,11 +26,17 @@ import (
 
 func controlCertificate(t *testing.T, f *nodeStorageFixture, serial int64, request string) certstore.Certificate {
 	t.Helper()
+	return controlCertificateFor(t, f, serial, request, "shop.example")
+}
+
+// controlCertificateFor is controlCertificate for the names given.
+func controlCertificateFor(t *testing.T, f *nodeStorageFixture, serial int64, request string, names ...string) certstore.Certificate {
+	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}
-	template := &x509.Certificate{SerialNumber: big.NewInt(serial), DNSNames: []string{"shop.example"}, NotBefore: time.Unix(1, 0), NotAfter: time.Unix(100+serial, 0), KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}}
+	template := &x509.Certificate{SerialNumber: big.NewInt(serial), DNSNames: names, NotBefore: time.Unix(1, 0), NotAfter: time.Unix(100+serial, 0), KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}}
 	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
 	if err != nil {
 		t.Fatal(err)

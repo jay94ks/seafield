@@ -68,6 +68,23 @@ func Without(id string, features ...string) Option {
 	}
 }
 
+// Gateway turns node id's ingress module on with an external gateway that
+// listens for plain HTTP on the node's own address, port 80 (the tree's
+// default port group), so a test can reach an app's ingress line from
+// outside. Use it with the line's node: id.
+func Gateway(id string) Option {
+	return func(n *Node) {
+		if n.ID != id {
+			return
+		}
+		host, _, err := net.SplitHostPort(n.Config.Node.Listen)
+		if err != nil {
+			panic(err)
+		}
+		enginefake.EnableIngress(&n.Config, "gateways:\n  external:\n    enabled: true\n    addresses: ["+host+"]\n    ports: [80]\n    listeners:\n      - id: http\n        address: "+host+":80\n")
+	}
+}
+
 // Cluster is an initialized managed cluster: node-0 ran init, the others
 // joined by invitation and were promoted to voters. The bootstrap key is
 // enrolled as system administrator "admin" (user ID "u-admin").

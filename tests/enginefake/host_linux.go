@@ -5,7 +5,9 @@ package enginefake
 import (
 	"fmt"
 	"net"
+	"net/http"
 	"os/exec"
+	"runtime"
 	"slices"
 	"strconv"
 	"syscall"
@@ -38,6 +40,9 @@ type sandbox struct {
 	cmd *exec.Cmd
 	// links counts the container's interfaces (eth0, eth1, ...).
 	links int
+	// stops end the servers Serve started in the namespace: a socket keeps
+	// its namespace alive, so they must close with the container.
+	stops []func()
 }
 
 // hostHandle is a netlink handle in the node's namespace. Close it.
@@ -231,6 +236,9 @@ func (e *Engine) stopSandbox(c *ctr) {
 	if c.sandbox == nil {
 		return
 	}
+	for _, stop := range c.sandbox.stops {
+		stop()
+	}
 	_ = c.sandbox.cmd.Process.Kill()
 	_ = c.sandbox.cmd.Wait()
 	c.sandbox = nil
@@ -242,4 +250,75 @@ func (c *ctr) sandboxOf() (int, string) {
 		return 0, ""
 	}
 	return c.sandbox.pid(), c.sandbox.key()
+}
+
+// Serve starts an HTTP server inside running container ref's network
+// namespace, listening on addr ("ip:port" or ":port"), so a test can answer
+// where an app's service would. It needs host mode and a running container.
+// stop closes the server (the namespace's end closes it too).
+func (e *Engine) Serve(ref, addr string, h http.Handler) (stop func(), err error) {
+	e.mu.Lock()
+	c := e.lookupContainer(ref)
+	key := ""
+	if c != nil && c.sandbox != nil {
+		key = c.sandbox.key()
+	}
+	e.mu.Unlock()
+	if key == "" {
+		return nil, fmt.Errorf("enginefake: container %q is not running in a namespace (host mode, started)", ref)
+	}
+	ns, err := netns.GetFromPath(key)
+	if err != nil {
+		return nil, err
+	}
+	defer ns.Close()
+	// A thread joins the container's namespace only for the listen call; the
+	// socket stays in it.
+	type result struct {
+		l   net.Listener
+		err error
+	}
+	done := make(chan result, 1)
+	go func() {
+		runtime.LockOSThread()
+		orig, err := netns.Get()
+		if err != nil {
+			done <- result{nil, err}
+			runtime.UnlockOSThread()
+			return
+		}
+		defer orig.Close()
+		if err = netns.Set(ns); err != nil {
+			done <- result{nil, err}
+			runtime.UnlockOSThread()
+			return
+		}
+		l, err := net.Listen("tcp", addr)
+		if back := netns.Set(orig); back != nil {
+			// The thread cannot be reused: leave it locked so it ends with the goroutine.
+			if l != nil {
+				_ = l.Close()
+			}
+			done <- result{nil, back}
+			return
+		}
+		runtime.UnlockOSThread()
+		done <- result{l, err}
+	}()
+	r := <-done
+	if r.err != nil {
+		return nil, r.err
+	}
+	srv := &http.Server{Handler: h}
+	go func() { _ = srv.Serve(r.l) }()
+	stop = func() { _ = srv.Close() }
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if c := e.lookupContainer(ref); c != nil && c.sandbox != nil && c.sandbox.key() == key {
+		c.sandbox.stops = append(c.sandbox.stops, stop)
+	} else {
+		stop() // the container ended while the server started
+		return nil, fmt.Errorf("enginefake: container %q ended while its server started", ref)
+	}
+	return stop, nil
 }

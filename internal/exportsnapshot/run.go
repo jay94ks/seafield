@@ -33,7 +33,10 @@ type Options struct {
 	// call is done. Verify compares the bundle with that second moment, so a
 	// fact added or removed during the export is caught. Required unless Check.
 	Fresh func(ctx context.Context) (exportbundle.Source, error)
-	// Check reads and seals nothing: it reports what an export would carry.
+	// Check writes nothing: it reports what an export would carry. With a
+	// sealer and a fresh read it also runs the whole seal and the one-to-one
+	// read-back against Recipient and drops the result, so a key that will not
+	// be used again proves the export works before the new cluster exists.
 	Check bool
 }
 
@@ -88,7 +91,21 @@ func Run(ctx context.Context, src exportbundle.Source, sealer exportbundle.Seale
 			}
 			rep.Counts[k] = len(ids)
 		}
-		return rep, errors.Join(refused...)
+		if len(refused) != 0 || sealer == nil || o.Fresh == nil {
+			return rep, errors.Join(refused...)
+		}
+		b, _, err := exportbundle.Export(ctx, src, sealer, o.BundleID, o.Recipient)
+		if err != nil {
+			return rep, err
+		}
+		again, err := o.Fresh(ctx)
+		if err != nil {
+			return rep, err
+		}
+		if err := exportbundle.Verify(ctx, again, b); err != nil {
+			return rep, err
+		}
+		return rep, nil
 	}
 	b, _, err := exportbundle.Export(ctx, src, sealer, o.BundleID, o.Recipient)
 	if err != nil {

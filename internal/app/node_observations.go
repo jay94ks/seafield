@@ -495,7 +495,7 @@ func (r *Runtime) publishTaskMeasurement(v cluster.View, app control.AppView, st
 	if status.TaskFact == nil || stage.Result == nil || stage.Command == nil {
 		return nil
 	}
-	task := observability.Task{Tenant: app.Tenant, App: app.App, Deployment: app.Deployment, Key: stage.Command.Key, Native: status.NativeID, Generation: stage.Result.Generation, Revision: stage.Result.Revision, Fact: *r.reportedTaskFact(status.TaskFact), StartedAt: status.StartedAt}
+	task := observability.Task{Tenant: app.Tenant, App: app.App, Deployment: app.Deployment, Key: stage.Command.Key, Native: status.NativeID, Generation: stage.Result.Generation, Revision: stage.Result.Revision, Fact: status.TaskFact.Clone(), StartedAt: status.StartedAt}
 	if status.Exit != nil {
 		code := int64(status.Exit.Code)
 		task.ExitCode = &code

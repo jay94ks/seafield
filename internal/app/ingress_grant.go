@@ -240,7 +240,7 @@ func (r *Runtime) ingressConnect(ctx context.Context, s *sfcp.Session, raw []byt
 		b, _ := json.Marshal(grantReply{Code: code})
 		return nil, b, nil
 	}
-	peer := s.Peer()
+	peer := r.currentPeer(s)
 	var q grantRequest
 	if !peer.Member || peer.ID == "" || len(raw) > maxGrantRequest || json.Unmarshal(raw, &q) != nil || q.Schema != 1 {
 		return nil, nil, sfcp.ErrAdmission

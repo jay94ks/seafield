@@ -185,3 +185,21 @@ func TestRunWithoutAFreshReadRefuses(t *testing.T) {
 		t.Fatal("wrote anyway")
 	}
 }
+
+func TestCheckWithASealerRunsTheWholeSealAndReadBackAndWritesNothing(t *testing.T) {
+	pub, _, _ := exportseal.GenerateKey()
+	out := filepath.Join(t.TempDir(), "bundle")
+	rep, err := Run(context.Background(), fixture(), fakeSeal{rev: 5}, Options{BundleID: "b1", Recipient: pub, Fingerprint: Fingerprint(pub), Check: true, Out: out, Fresh: fresh(fixture())})
+	if err != nil || rep.Written || rep.Counts["secrets"] != 1 {
+		t.Fatalf("rep=%+v err=%v", rep, err)
+	}
+	if _, e := os.Stat(out); e == nil {
+		t.Fatal("--check wrote")
+	}
+	// A secret that moved while the check sealed it is caught, as in a real export.
+	_, err = Run(context.Background(), fixture(), fakeSeal{rev: 6}, Options{BundleID: "b1", Recipient: pub, Fingerprint: Fingerprint(pub), Check: true, Fresh: fresh(fixture())})
+	var ch *exportbundle.ErrChanged
+	if !errors.As(err, &ch) {
+		t.Fatalf("err=%v", err)
+	}
+}

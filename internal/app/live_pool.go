@@ -29,13 +29,32 @@ func (r *Runtime) liveBackendsActive() bool {
 	return r.Engine().ClusterFeatures().Has(buildinfo.MemberIngressLiveBackendsV1)
 }
 
+// currentPeer is the session's peer judged by the cluster view now. A
+// session keeps the policy it was admitted with (Session.Peer): one opened
+// before this node's view named the peer a member says it is none for as long
+// as the connection lives, so a receiver of member traffic that is useless
+// without membership (backend reports, the gateway grant) asks the view
+// again. A key the view does not name gets nothing from it: the answer is the
+// admitted peer.
+func (r *Runtime) currentPeer(s *sfcp.Session) sfcp.Peer {
+	peer := s.Peer()
+	if peer.Member {
+		return peer
+	}
+	if current, ok := r.Mesh.Peer(peer.Key); ok && current.Key == peer.Key && current.Member {
+		current.ID = cmp.Or(current.ID, peer.ID)
+		return current
+	}
+	return peer
+}
+
 // receiveBackendReport is the gateway side of a KindBackendReport: the node
 // running a task reports its backend. Only a cluster member may report, and
 // only as itself (the report's Owner is the session's peer, never taken from
 // the body). Which generations count is decided when the pool is ranked
 // against the order Raft keeps, not here.
 func (r *Runtime) receiveBackendReport(s *sfcp.Session, raw []byte) error {
-	peer := s.Peer()
+	peer := r.currentPeer(s)
 	var report ingress.BackendReport
 	refuse := func(format string, args ...any) error {
 		logsub.Changed(logsub.Ingress, fmt.Sprintf("live-report-in/%x", peer.Key[:8]), "backend report from %x refused: "+format, append([]any{peer.Key[:4]}, args...)...)

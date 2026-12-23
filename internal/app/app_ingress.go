@@ -25,10 +25,13 @@ func managedIngressID(key string, generation uint64, spec ingress.Spec) string {
 }
 
 func (r *Runtime) reconcileManagedIngress(v cluster.View, p control.ResourceProjection, apps control.Apps) (uint64, error) {
+	// A node reports the backends of the tasks it owns whether or not it runs
+	// an ingress itself: the gateway is another node, and a worker without the
+	// ingress module is the usual owner.
+	r.reportLiveBackends(p)
 	if r.ingress == nil {
 		return 0, nil
 	}
-	r.reportLiveBackends(p)
 	grantFailures := r.reconcileGrantInstances(v, p)
 	var observedFloor uint64
 	var failures error

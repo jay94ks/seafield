@@ -19,6 +19,7 @@ import (
 	"github.com/jay94ks/seafield/internal/cluster"
 	"github.com/jay94ks/seafield/internal/cluster/control"
 	"github.com/jay94ks/seafield/internal/exportbundle"
+	"github.com/jay94ks/seafield/internal/exportseal"
 	"github.com/jay94ks/seafield/internal/exportsnapshot"
 	"github.com/jay94ks/seafield/internal/userauth"
 	"github.com/jay94ks/seafield/internal/userauth/api"
@@ -43,13 +44,15 @@ written. Give the import key and the fingerprint the new cluster showed for
 it; the export refuses if they do not match. If anything changed while the export ran, it
 fails and writes nothing: run it again.
 
---check reads the snapshot and prints what an export would carry. It seals
-nothing and writes nothing.`,
+--check reads the snapshot, prints what an export would carry and runs the
+whole seal and the one-to-one read-back; it writes nothing. Without
+--import-key it seals to a throwaway key made in memory and dropped, so an
+operator can dry-run before the new cluster exists.`,
 		Flags: func(fs *flag.FlagSet) {
 			fs.StringVar(&out, "out", "", "empty or new `directory` to write the bundle to")
-			fs.StringVar(&recipient, "import-key", "", "import public key: 64 hex digits, or a `file` holding them")
+			fs.StringVar(&recipient, "import-key", "", "import public key: 64 hex digits, or a `file` holding them (not needed with --check)")
 			fs.StringVar(&fingerprint, "import-key-fingerprint", "", "fingerprint the new cluster printed for that key")
-			fs.BoolVar(&check, "check", false, "print what would be exported; seal and write nothing")
+			fs.BoolVar(&check, "check", false, "print what would be exported and run the seal and read-back against a throwaway key; write nothing")
 		},
 		Run: func(c *cli.Context, args []string) error {
 			if len(args) != 0 {
@@ -58,9 +61,24 @@ nothing and writes nothing.`,
 			if out == "" && !check {
 				return cli.Usagef("give --out")
 			}
-			rcpt, err := parseImportKey(recipient)
-			if err != nil {
-				return cli.Usagef("%v", err)
+			var rcpt [32]byte
+			if check && recipient == "" {
+				// A dry run needs no real key: seal to one that exists only in
+				// this process and is dropped with it.
+				pub, priv, err := exportseal.GenerateKey()
+				if err != nil {
+					return err
+				}
+				defer priv.Destroy()
+				rcpt = pub
+				if fingerprint == "" {
+					fingerprint = exportsnapshot.Fingerprint(pub)
+				}
+			} else {
+				var err error
+				if rcpt, err = parseImportKey(recipient); err != nil {
+					return cli.Usagef("%v", err)
+				}
 			}
 			s, err := g.open(c)
 			if err != nil {

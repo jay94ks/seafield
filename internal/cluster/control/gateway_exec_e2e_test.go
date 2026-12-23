@@ -318,6 +318,16 @@ func TestGatewayViaGrantGoalIsListedAfterExecution(t *testing.T) {
 	if len(page.Mappings) != 1 || page.Mappings[0].Key != key || !page.Mappings[0].Spec.ViaGrant {
 		t.Fatalf("the list does not show the gateway's goal %s: %+v", key, page.Mappings)
 	}
+	// The gateway node answers the same read about itself, naming its own
+	// node: that is where the row's running state comes from.
+	node := page.Mappings[0].Node
+	own, err := f.p.IngressPage(f.s, f.session, 2, IngressQuery{Tenant: "tenant", Key: key, Node: node, Part: "mappings"})
+	if err != nil {
+		t.Fatal("the gateway node refuses the tenant's read of its own goal:", err)
+	}
+	if len(own.Mappings) != 1 || own.Mappings[0].Key != key {
+		t.Fatalf("the gateway node does not show its goal %s: %+v", key, own.Mappings)
+	}
 }
 
 // Once an applied entry used app-ingress-defaults, a server's default node

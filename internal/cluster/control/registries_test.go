@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/jay94ks/seafield/internal/access"
+	"github.com/jay94ks/seafield/internal/certstore"
 	"github.com/jay94ks/seafield/internal/cluster/state"
 	"github.com/jay94ks/seafield/internal/ingress"
 	"github.com/jay94ks/seafield/internal/ingress/tree"
@@ -463,9 +464,31 @@ func TestIngressNodeReadsCertificateOfRegisteredDomainWithoutRoute(t *testing.T)
 	f.apply("admin", "set-node-gateways", 0, NodeGatewaysChange{Node: "node-a", External: &external, Evidence: &evidence}, state.Applied)
 	read("no route, feature off", false, false)
 	read("no route, feature on", true, true)
-	deep := q
-	deep.Host = "a.www.shop.example"
-	if _, err := f.p.CertificateMaterialWith(f.s, owner, deep, 3, true); err == nil {
-		t.Fatal("a name two labels under the domain is not held without a route")
+	// A name deeper than one label is held when the certificate covers it: the
+	// record of several names, the exact name and a wildcard each do; one the
+	// certificate does not cover is refused.
+	readDeep := func(label, host string, cert certstore.Certificate, domainCert, want bool) {
+		t.Helper()
+		d := CertificateMaterialRead{Schema: 2, Cluster: f.p.Cluster, Consumer: owner, Certificate: cert.Digest(), ID: cert.Metadata.ID, Host: host, At: 3}
+		got, err := f.p.CertificateMaterialWith(f.s, owner, d, 3, domainCert)
+		if want && (err != nil || got.Digest() != cert.Digest()) || !want && err == nil {
+			t.Fatal(label, err)
+		}
 	}
+	two := controlCertificateFor(t, f, 2, fmt.Sprintf("user-%d", f.next+1), "other.example", "my.stg.shop.example")
+	f.apply("admin", "put-certificate", 0, CertificatePut{two}, state.Applied)
+	wild := controlCertificateFor(t, f, 3, fmt.Sprintf("user-%d", f.next+1), "*.stg.shop.example")
+	f.apply("admin", "put-certificate", 0, CertificatePut{wild}, state.Applied)
+	readDeep("exact deep name, second name of the certificate", "my.stg.shop.example", two, true, true)
+	readDeep("same, feature off", "my.stg.shop.example", two, false, false)
+	readDeep("wildcard of the delegated label", "ss.stg.shop.example", wild, true, true)
+	readDeep("wildcard, a name it does not cover", "a.b.stg.shop.example", wild, true, false)
+	readDeep("name under no registered domain", "my.stg.other.example", two, true, false)
+	// The delegated host is placed on another node: no key here.
+	book2, err := f.p.IngressTree(f.s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.apply("admin", IngressTreeChangeAction, book2.Roots[IngressClusterScope], IngressTreeChange{Scope: IngressClusterScope, Ops: []tree.Op{ingressOp(t, tree.OpPlacementSet, "stg.shop.example", tree.PlacementValue{Kind: tree.PointHost, Placement: []tree.Place{{Node: "elsewhere"}}})}}, state.Applied)
+	readDeep("delegated host placed on another node", "my.stg.shop.example", two, true, false)
 }

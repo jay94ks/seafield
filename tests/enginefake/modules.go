@@ -30,3 +30,9 @@ func module(body string) config.Module {
 	}
 	return config.Module{Enabled: true, Body: *doc.Content[0]}
 }
+
+// EnableIngress turns the node's ingress module on (it is off by default).
+// body is the module's YAML after "enabled: true" (empty for the defaults).
+func EnableIngress(n *config.Node, body string) {
+	n.Modules["ingress"] = module("enabled: true\n" + body)
+}
