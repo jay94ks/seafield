@@ -19,7 +19,6 @@ DiskUsage 순서다. SDK가 사용 중/shared/internal/frontend로 보고한 항
 긍정 RPC를 지우지 않는다. 두 단계의 양수 ACK만 합산하고 int64를 넘는 ACK는 그
 stream을 불명/실패로 정산해 보존 가능한 prefix를 유지한다.
 
-이 경계의 공유 정책 승인·주기 수락/예약·idle scheduler 연결은 RQ6의 남은 작업이다.
 현재 사용자 조회는 저장된 관측을 읽으며 새 daemon/정리 작업을 생성하지 않는다.
 
 ### 빌드 종료 pass
@@ -70,5 +69,4 @@ Cleanup = {Schema:1,Cache:[32],Job:[32],Steps:[{
 전까지 cache 참조를 반환하지 않는다. 기존 journal/JSON에서 optional Cleanup이 없으면
 원 형식을 유지한다. idle 재관측·수동 선택 prune와 주기 정리는
 이 빌드 종료 경로와 별도로 연결한다.
-
 

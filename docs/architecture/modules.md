@@ -1,6 +1,6 @@
 # 모듈·소유권 설계
 
-이 문서는 Go 내부 package의 책임과 상태·자원 소유권을 설명한다. package 분리가 별도 데몬/서비스/DB를 강제하지 않는다. 전환 결과와 검증 환경의 범위는 [Go 구현 결과](go-rewrite-outcome.md)를 따른다.
+이 문서는 Go 내부 package의 책임과 상태·자원 소유권을 설명한다. package 분리가 별도 데몬/서비스/DB를 강제하지 않는다.
 
 `observability`는 서명된 측정 DTO·CPU delta·승인된 파일시스템 측정만 담당한다. `app`이 현재 멤버/로컬 자원과 SDK에 연결하고 관측 DB를 소유하며, `control`은 현재 사용자/tenant/node/root 권한으로 공개 projection을 만든다. 이 package에 합의·배치·실행 권한이나 별도 데몬을 두지 않는다. [관측 경계](../reference/node-observations.md)를 따른다.
 
@@ -83,7 +83,7 @@ Task의 native Bridge/관리 망 참조를 읽는 경계는 `deployment.ResolveT
 | Ingress 운영/인증서 참조·내구 대여 | 해당 노드 ingress 단일 writer | 자기 노드 원본; 비밀은 복제하지 않음 |
 | 개인키·설치용 주소·CLI 설정 | 해당 설치의 로컬 소유 | 클러스터 복제 제외 |
 
-기존 control/mgmt/node/ighttp의 **논리 저장 소유권**은 보존한다. 고정 구성에 따라 bbolt FSM/모듈 DB와 raft-boltdb 전용 log/stable 파일을 사용한다. Raft log와 FSM DB를 분리하면 둘 사이 원자성을 가정하지 않고 재생으로 복구한다.
+기존 control/mgmt/node/ighttp의 **논리 저장 소유권**은 보존한다. bbolt FSM/모듈 DB와 raft-boltdb 전용 log/stable 파일을 사용한다. Raft log와 FSM DB를 분리하면 둘 사이 원자성을 가정하지 않고 재생으로 복구한다.
 
 일반 노드도 승인된 non-voter로 같은 관리 FSM과 요청 메타데이터를 복제한다. 개인키/운영 원본은 제외하며 voter만 정족수에 포함한다. 별도 projection/체인 복제 계층을 만들지 않는다.
 
@@ -99,8 +99,7 @@ Task의 native Bridge/관리 망 참조를 읽는 경계는 `deployment.ResolveT
 
 ## CIDR/IPAM·내장 DNS
 
-CIDR/IPAM·DNS 계약은 network 모듈이 클러스터 전역 CIDR·tenant/node 소유권과 주소/참조를 통제하고, 실제 컨테이너 주소는 Docker IPAM/SDK로 설정하도록 한다. DNS는 담당 sfcd 내부에서 제공하며 별도 노드 컨테이너/daemon을 만들지 않는다. 공유 설정/주소 예약·owner CAS는 cluster, 실제 socket/query/TTL·native pin 정산은 network owner가 담당한다. 질의/cache는 로컬이고 질의마다 Raft를 쓰지 않는다. route는 양측 승인·방향/port·원 flow/native 참조를 검증하며 실제 packet provenance와 peer boot를 별도로 확인한다. CIDR/gateway/owner·DNS/운영 한도는 실행 중 명시 관리 CAS와 원 정산/새 generation으로 전환한다. DHCP 서버·UDP67·외부 client·DHCP lease/guard/전용 RPC는 범위에서 제외한다.
-
+network 모듈이 클러스터 전역 CIDR·tenant/node 소유권과 주소/참조를 통제하고, 실제 컨테이너 주소는 Docker IPAM/SDK로 설정하도록 한다. DNS는 담당 sfcd 내부에서 제공하며 별도 노드 컨테이너/daemon을 만들지 않는다. 공유 설정/주소 예약·owner CAS는 cluster, 실제 socket/query/TTL·native pin 정산은 network owner가 담당한다. 질의/cache는 로컬이고 질의마다 Raft를 쓰지 않는다. route는 양측 승인·방향/port·원 flow/native 참조를 검증하며 실제 packet provenance와 peer boot를 별도로 확인한다. CIDR/gateway/owner·DNS/운영 한도는 실행 중 명시 관리 CAS와 원 정산/새 generation으로 전환한다. DHCP 서버·UDP67·외부 client·DHCP lease/guard/전용 RPC는 범위에서 제외한다.
 
 <a id="후속-secret-group과-승인"></a>
 
@@ -108,30 +107,27 @@ CIDR/IPAM·DNS 계약은 network 모듈이 클러스터 전역 CIDR·tenant/node
 
 Secret Group 계약은 cluster→tenant root→다단 Group→Secret의 접근 경계·ordered source 병합과 앱 배포 시 필요한 Group별 최초1회 검증을 정의한다. cluster는 tree/권한/참조·시점/사실/대상의 서명 승인/폐기를, secrets owner는 보호 입력·공급자/verifier·원문/keyset·mount 수명을 담당한다. 승인 서명은 provider 복호화 키나 전역 bearer 권한이 아니며 현재 정책/대상과 함께 검사한다. 원문/비밀번호/verifier는 Raft에 복제하지 않는다. CLI는 보호 입력을 실제 provider에 전달하고 원 write의 내구 결과·공유 publish를 정산한다. 앱의 원격 Secret 소비도 원 Binding·현재 permit과 owner 수명에 결합한다.
 
-
 <a id="후속-단일-파일-배포내장-cd"></a>
 
 ## 앱 배포·내장 CD
 
 [app.yaml](app-and-cluster-spec.md)은 tenant의 이름 있는 앱 묶음·서비스 배치·관리 network/Secret 참조·Volume/앱 delivery 정책을 담는다. CLI와 daemon은 compose-go parser와 같은 계획/Inventory/Execution 코어를 사용한다. network/CIDR/IPAM/DNS·Group metadata·tenant registry/trust/route 변경은 관리 명령으로 실행하며 앱 CD에 합치지 않는다. [내장 CD](../mechanisms/delivery.md)는 cluster 관리 API를 소비하는 조정 경계다. 고정 Git source의 fetch/auth·후보 게시·승인/sync·runtime override·실패 복구와 자동 정책을 같은 앱 실행기에 연결한다. 앱/source/operation/inventory는 Raft 권위, 실제 운영 자원/journal은 원 모듈 owner가 유지한다. Git 읽기/정규 계획은 외부 효과와 분리하며 현재 승인/권한·과반수 확정 뒤에만 Desired를 변경한다. Argo CD의 필요한 동작을 참고하되 자체 명세를 사용하며 UI는 후속 범위다.
 
-
 <a id="후속-tenant사용자-격리"></a>
 
 ## tenant·사용자 격리
 
-tenant·사용자 계약은 네 기능 모듈에 tenant-qualified 자원·권한·예산을 적용한다. cluster가 user/membership/system admin·전역 CIDR 예약·양측 route 승인·tenant별 image trust를 확정하고, password/private-key/token 사용자 인증은 node Member/Raft/Tunnel admission과 분리한다. 한 user는 여러 tenant의 역할을 가지며 system admin은 membership 없이 모든 tenant를 관리한다. 일반 사용자 API와 native endpoint/Ingress/flow 모두 tenant 경계를 검사한다. tenant별 daemon/Raft나 임의 Docker socket 접근을 제공하지 않는다.
+네 기능 모듈에 tenant-qualified 자원·권한·예산을 적용한다. cluster가 user/membership/system admin·전역 CIDR 예약·양측 route 승인·tenant별 image trust를 확정하고, password/private-key/token 사용자 인증은 node Member/Raft/Tunnel admission과 분리한다. 한 user는 여러 tenant의 역할을 가지며 system admin은 membership 없이 모든 tenant를 관리한다. 일반 사용자 API와 native endpoint/Ingress/flow 모두 tenant 경계를 검사한다. tenant별 daemon/Raft나 임의 Docker socket 접근을 제공하지 않는다.
 
 Secret은 cluster→tenant root→다단 Group→Secret으로 격리한다. private registry는 `sfcd`가 직접 서비스하는 tenant별 OCI HTTP endpoint다. 노드 owner가 원 retained Volume writer와 TLS/인가·요청/upload 수명을 관리하고, workload의 기존 Volume/종료 정산을 재사용한다. 별도 registry 컨테이너나 bootstrap 이미지를 요구하지 않는다. tenant별 신뢰 registry/repository는 생성 시 Docker Hub만으로 초기화하고 cache/create/CD까지 적용한다. 생성한 registry의 자동 신뢰는 없다. 전체 FSM을 가진 신뢰 node의 복제와 tenant 사용자에게 허가한 조회를 구분한다.
 
 외부 registry의 참조 선택은 순수 `images` 코어(source.go), 실제 OCI 읽기는 `registryclient`, 로컬 이미지 사용/적재는 기존 `engine`이 맡는다. registryclient는 별도 daemon/DB/cache가 아닌 호출별 I/O 경계이며 현재 권한은 control·원 Secret Binding에서 판정한다. tenant CA·자격을 해당 클라이언트에만 적용하고 검증한 원 platform manifest/config·압축 layer graph를 태그 없는 OCI+Docker tar stream으로 기존 Docker SDK에 적재한다. 원 manifest와 config만 정확한 native ID로 조회하며 legacy store의 config ID 또는 containerd store의 manifest ID를 기존 Process에 고정한다. 앱 Goal/Process·원 Task/사용 참조는 기존 workload가 소유한다. [외부 registry](../reference/external-registries.md)의 현재 연결·수락 범위를 따른다.
 
-
 <a id="후속-bootstrapruntime-node-운영"></a>
 
 ## 이미지 빌드 컨텍스트의 내부 경계
 
-이미지 빌드의 내부 `imagebuild`는 컨텍스트 경로/ZIP·part/seal/expiry와 scope/CAS, Dockerfile 의존과 digest 고정 정책을 담당한다. 파일 어댑터는 기존 observations DB와 등록 저장 root의 descriptor를 빌리고 bytes를 Raft에 넣지 않는다. `control`이 현재 사용자/tenant·원 operation/참조를 확정하고 `app`이 RootManager pin·유한 builder와 종료를 연결하는 책임이다. 이는 공개 명령 지원을 선언하는 API 표가 아니며 연결/수락 조건은 RQ6 계획에서 구분한다.
+이미지 빌드의 내부 `imagebuild`는 컨텍스트 경로/ZIP·part/seal/expiry와 scope/CAS, Dockerfile 의존과 digest 고정 정책을 담당한다. 파일 어댑터는 기존 observations DB와 등록 저장 root의 descriptor를 빌리고 bytes를 Raft에 넣지 않는다. `control`이 현재 사용자/tenant·원 operation/참조를 확정하고 `app`이 RootManager pin·유한 builder와 종료를 연결하는 책임이다.
 
 ## bootstrap·runtime node 운영
 
@@ -139,11 +135,10 @@ bootstrap 계약은 독립 init/대상 cluster join을 명시 선택하고 자�
 
 실행 중 node 추가/삭제/격리/복귀는 cluster가 현재 권한·구성/과반수와 내구 operation으로 조정하고 각 모듈은 원 native/flow/writer/lease/관측을 정산한다. 가입은 승인된 non-voter로 동기화한 뒤 명시 promote로 투표권을 부여한다. 격리는 vote 구성 제거가 아니며 아직 차단되지 않은 원 node를 Isolated로 보고하지 않는다. 삭제도 실제 owner closure와 원 Raft RemoveServer 결과를 확인한다. 기존 cluster의 단절을 새 standalone/원 데이터 초기화로 바꾸지 않는다. 설치·운영 명령은 [Quick-start](../quick.md)를 따른다.
 
-
 ## 컨테이너 lifecycle과 스크립트 실행
 
-lifecycle 계약의 scheduler/내장 Docker 검사·JavaScript runner는 workload 기능 모듈 안에 둔다. cluster는 tenant named script/리비전·실행 정책·공유 artifact ref와 원 operation을 관리하며, deployment는 app/service mapping과 같은 Inventory/Execution을 사용한다. 스크립트는 접속 검사와 결과별 부가 동작을 커스텀하고, 담당 sfcd는 검사 결과·앱 목표/정책에 따라 Docker SDK로 시작/종료/재시작을 결정한다. source cache·run journal은 각 node owner가 운영하고 원 upload/사용 참조를 정산한 뒤 회수한다. 별도 합의/배포 실행기·외부 실행 daemon을 두지 않는다.
+lifecycle의 scheduler/내장 Docker 검사·JavaScript runner는 workload 기능 모듈 안에 둔다. cluster는 tenant named script/리비전·실행 정책·공유 artifact ref와 원 operation을 관리하며, deployment는 app/service mapping과 같은 Inventory/Execution을 사용한다. 스크립트는 접속 검사와 결과별 부가 동작을 커스텀하고, 담당 sfcd는 검사 결과·앱 목표/정책에 따라 Docker SDK로 시작/종료/재시작을 결정한다. source cache·run journal은 각 node owner가 운영하고 원 upload/사용 참조를 정산한 뒤 회수한다. 별도 합의/배포 실행기·외부 실행 daemon을 두지 않는다.
 
 ## 제품 계약과 샘플 앱
 
-PHP + MySQL은 app.yaml로 배포할 수 있는 샘플 조합이다. 제품은 임의 서비스 이름/이미지·노드/포트·mount/Secret·일반 의존/health와 원 작업/자원 수명을 소비한다. PHP/PDO·SQL 문장/DB 초기화·3306/DB 데이터 경로는 샘플 이미지/fixture와 앱 선언의 책임이다. 실제 샘플의 SQL/HTTP 성공은 해당 경로의 근거이며 모든 앱의 호환/성능 보장이 아니다. 현재 source/Task/native permit 경계와 입력/fixture 매핑에 따라 범용 검사와 샘플 판정을 나눈다.
+PHP + MySQL은 app.yaml로 배포할 수 있는 샘플 조합이다. 제품은 임의 서비스 이름/이미지·노드/포트·mount/Secret·일반 의존/health와 원 작업/자원 수명을 소비한다. PHP/PDO·SQL 문장/DB 초기화·3306/DB 데이터 경로는 샘플 이미지/fixture와 앱 선언의 책임이다. 실제 샘플의 SQL/HTTP 성공은 해당 경로의 근거이며 모든 앱의 호환/성능 보장이 아니다. 현재 source/Task/native permit 경계에 따라 범용 검사와 샘플 판정을 나눈다.

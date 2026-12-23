@@ -33,7 +33,7 @@ sfcli app down shop
 
 - `--no-wait`: 노드가 받기만 하면 돌아온다.
 - `--wait-timeout 15m`: 기다리는 시간. 넘기면 종료 코드 4로 돌아오지만 배포는 계속된다.
-- 기다리는 동안 healthy가 아닌 이유가 바뀔 때마다 `waiting: TASK_EXITED api on jay2 (exit 2)`처럼 한 줄씩 적는다. 컨테이너가 시작조차 못 하거나(`TASK_FAILED`) 30초 넘게 계속 0이 아닌 코드로 끝나면(`TASK_EXITED`) 기다리지 않고 그 이유를 적은 뒤 종료 코드 1로 돌아온다(결과를 모르는 4가 아니다). 배포는 그대로이니 `sfcli app logs APP SERVICE`로 원인을 보고 app.yaml을 고쳐 다시 배포하거나 `sfcli app down APP`으로 내린다.
+- 기다리는 동안 healthy가 아닌 이유가 바뀔 때마다 `waiting: TASK_EXITED api on node-b (exit 2)`처럼 한 줄씩 적는다. 컨테이너가 시작조차 못 하거나(`TASK_FAILED`) 30초 넘게 계속 0이 아닌 코드로 끝나면(`TASK_EXITED`) 기다리지 않고 그 이유를 적은 뒤 종료 코드 1로 돌아온다(결과를 모르는 4가 아니다). 배포는 그대로이니 `sfcli app logs APP SERVICE`로 원인을 보고 app.yaml을 고쳐 다시 배포하거나 `sfcli app down APP`으로 내린다.
 - Ctrl-C는 기다리기만 멈추고 배포를 멈추지 않는다.
 - 끊긴 작업은 `sfcli op show ID`로 확인하고 `sfcli op resume ID`로 같은 작업을 이어 간다. 새 배포를 보내지 않는다.
 - `--id ID`로 ID를 직접 정할 수 있다. 같은 ID로 다시 실행하면 새로 보내지 않고 그 작업을 이어 가거나 결과를 보여 준다.

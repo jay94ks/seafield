@@ -1,4 +1,4 @@
-## 외부 이미지 저장소 로그인 (sfcd 실제 계약, REQ-17)
+## 외부 이미지 저장소 로그인
 
 캔버스 RegistryExternal 탭(목록, 추가, 자격 교체, 읽을 노드 연결, 로그인 시험, 쓰는 곳)에 쓴다. 계약은 `docs/reference/external-registries.md`다. 저장소 정의(source)에는 보관함 참조만 있고 자격 원문은 어디에도 없다. 정의 검사, 보관함 읽기, 권한, 기록 CAS는 sfcd가 맡는다. 읽기는 테넌트 Read 권한, 변경과 로그인 시험은 저장소 관리 권한이 필요하다(노드 연결은 그 노드의 Deploy 권한도). 시각은 Unix 초다. 변경은 모두 `{op}`를 돌려주고, expected를 안 보내면 행의 `revision`(새 ID는 0)을 쓴다.
 

@@ -1,6 +1,6 @@
 # upstream DNS 단계 설정
 
-망 밖 이름을 물어볼 노드(upstream DNS)를 클러스터·테넌트·앱 단계에서 정하는 화면의 API다. 규칙과 결정은 설계에 있고, 코드는 [dns_upstreams.go](../../../internal/web/server/dns_upstreams.go)에 있다. 판정(권한, 금지, 한도)은 sfcd가 한다. 웹은 서명 전에 같은 판정을 한 번 미리 돌려 실수를 바로 알린다.
+망 밖 이름을 물어볼 노드(upstream DNS)를 클러스터·테넌트·앱 단계에서 정하는 화면의 API다. 코드는 [dns_upstreams.go](../../../internal/web/server/dns_upstreams.go)에 있다. 판정(권한, 금지, 한도)은 sfcd가 한다. 웹은 서명 전에 같은 판정을 한 번 미리 돌려 실수를 바로 알린다.
 
 - 아래 단계는 물려받은 목록 뒤에 주소를 더한다. 목록을 통째로 바꾸지 않는다.
 - 금지는 어느 단계에서 걸든 이긴다. 실제 목록 = 이어 붙인 목록 − 모든 단계의 금지.

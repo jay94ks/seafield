@@ -6,5 +6,5 @@
 
 provider는 member-only 최신 `app-input-read-permit`으로 현재 consumer binding/권한/Group 승인·전체 원 source·read-set·자기 profile key/revision/Values 역할을 조회 전후에 검사한다. 이 관리 응답에는 public leaf/reference/profile만 있고 원문이나 설치 URL/token은 없다. caller가 provider와 다르거나 Secret이 원 선택에 없으면 거부한다. consumer는 현재 write profile의 node/key를 따라 직접 연결하며 일반 relay/임의 주소/다른 HTTP RPC로 우회하지 않는다.
 
-기존 secrets.Fetched의 일반 JSON 직렬화 거부를 유지한다. 전용 private encoder만 값 인코딩을 허용하고 응답 크기·원 요청·ReadSet·정규 형식을 검사한다. 중복/미지 field·비정규 표현을 거부하고 임시 body/값을 사용 후 지운다. provider 값 읽기는 부작용 없는 read이며 새 Secret write/승인이나 Task 재제출을 발생시키지 않는다. 실제 소비자는 기존 Materialize/ProjectionStore·원 Task/참조 수명을 사용한다. 현재 검증 범위와 원 실패는 HISTORY를 따른다.
+기존 secrets.Fetched의 일반 JSON 직렬화 거부를 유지한다. 전용 private encoder만 값 인코딩을 허용하고 응답 크기·원 요청·ReadSet·정규 형식을 검사한다. 중복/미지 field·비정규 표현을 거부하고 임시 body/값을 사용 후 지운다. provider 값 읽기는 부작용 없는 read이며 새 Secret write/승인이나 Task 재제출을 발생시키지 않는다. 실제 소비자는 기존 Materialize/ProjectionStore·원 Task/참조 수명을 사용한다.
 

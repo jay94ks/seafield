@@ -152,6 +152,11 @@ type Service struct {
 	// signed check of an old cluster's volume (SFCP adopt-check; the node asks
 	// itself when it is this one).
 	AdoptChecker func(context.Context, api.AdoptCheckQuery, [32]byte) (api.AdoptCheckReply, error)
+	// ArchiveKeyReader asks the owner node of an archive for its package
+	// header's boxes; a refusal is a fixed symbolic code. ArchiveKeyPutter gives
+	// it the sealed data key.
+	ArchiveKeyReader func(context.Context, control.VolumeArchiveKeyRow) (api.VolumeArchiveKeyRead, string, error)
+	ArchiveKeyPutter func(context.Context, control.VolumeArchiveKeyRow, api.VolumeArchiveKeyPut) (api.VolumeArchiveKeyDone, string, error)
 	// VPNKeyer starts, looks at or cancels a command of the server key (or shows it)
 	// of the node whose current key is the given one (SFCP vpn-key; the node
 	// keeps the request in memory).

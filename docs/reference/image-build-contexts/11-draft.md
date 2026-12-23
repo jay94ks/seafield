@@ -1,6 +1,6 @@
 ## draft 파일 조각 전송
 
-같은 `build-draft`의 Kind=`file-part`, `file-status`, `file-seal`과 optional `DraftResponse.File`을 사용한다. 새 socket/transport·Raft body 복제·DB를 만들지 않는다. 한 파일은500,000,000 bytes 이하이고 각 조각은24,576 bytes, 마지막은 잔여 길이다. 빈 파일은 기존 inline edit로 처리한다. 이 경로도 RQ6 마지막 실행 검증 전이며 freeze→보존 version 게시를 뜻하지 않는다.
+같은 `build-draft`의 Kind=`file-part`, `file-status`, `file-seal`과 optional `DraftResponse.File`을 사용한다. 새 socket/transport·Raft body 복제·DB를 만들지 않는다. 한 파일은500,000,000 bytes 이하이고 각 조각은24,576 bytes, 마지막은 잔여 길이다. 빈 파일은 기존 inline edit로 처리한다.
 
 | Kind | 요청의 추가 필드 | 응답과 효과 |
 |---|---|---|
@@ -18,5 +18,4 @@
 # 큰 파일은 조각으로 보낸다. 끊기면 같은 --id로 다시 실행해 남은 조각만 보낸다.
 sfcli build draft put editable data/payload.bin ./payload.bin --id put-payload
 ```
-
 

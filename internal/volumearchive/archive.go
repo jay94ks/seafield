@@ -11,6 +11,7 @@ package volumearchive
 
 import (
 	"crypto/ed25519"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"regexp"
@@ -46,7 +47,30 @@ const AdminKeyLabel = "volume-archive-admin"
 
 // Context is the sealing context of archive id: its data key opens only for
 // this archive in this cluster.
+//
+// This is the form of schema 1 packages (0.1.2.x): the ID alone, which two
+// volumes of one cluster can share. Schema 2 packages use BoundContext.
 func Context(id string) string { return "volume-archive/" + id }
+
+// BoundContext is the sealing context of a schema 2 package: it names the
+// archive's committed binding (which includes its scope), so a box of another
+// archive, or of the same ID in another scope, never opens as this one. A hex
+// digest is longer than any ID, so the two forms cannot collide.
+func BoundContext(binding [32]byte) string {
+	return "volume-archive/" + hex.EncodeToString(binding[:])
+}
+
+// ContextOf is the sealing context m was written with.
+func (m Manifest) ContextOf() string {
+	if m.Schema >= 2 {
+		return BoundContext(m.Binding)
+	}
+	return Context(m.ID)
+}
+
+// IDOnlyContext reports whether m's box is bound by the archive ID alone (a
+// schema 1 package).
+func (m Manifest) IDOnlyContext() bool { return m.Schema < 2 }
 
 // Manifest describes one package. It holds no file names or data.
 type Manifest struct {
@@ -57,9 +81,12 @@ type Manifest struct {
 	Tar         volumes.ArchiveReceipt
 	DataBytes   uint64   // size of data.mdbk
 	DataDigest  [32]byte // SHA-256 of data.mdbk
-	Node        [32]byte // the node that wrote it
-	At          int64
-	Signature   []byte `json:",omitempty"`
+	// Binding is the digest of the committed archive binding the package was made
+	// for (schema 2; zero in schema 1). The committed row checks it.
+	Binding   [32]byte `json:",omitzero"`
+	Node      [32]byte // the node that wrote it
+	At        int64
+	Signature []byte `json:",omitempty"`
 }
 
 // ManifestBytes is what the writing node signs.
@@ -77,7 +104,7 @@ func Sign(m Manifest, key ed25519.PrivateKey) Manifest {
 
 // Check validates m's shape and its signature by m.Node.
 func (m Manifest) Check(o volumes.ArchiveOptions) error {
-	if m.Schema != 1 || !ValidID(m.ID) || !m.Compression.Valid() || m.Tar.Validate(o) != nil || m.DataBytes == 0 || m.DataDigest == ([32]byte{}) || m.At <= 0 || len(m.Signature) != ed25519.SignatureSize {
+	if m.Schema != 1 && m.Schema != 2 || !ValidID(m.ID) || !m.Compression.Valid() || m.Tar.Validate(o) != nil || m.Schema == 2 && m.Binding == ([32]byte{}) || m.Schema == 1 && m.Binding != ([32]byte{}) || m.DataBytes == 0 || m.DataDigest == ([32]byte{}) || m.At <= 0 || len(m.Signature) != ed25519.SignatureSize {
 		return ErrPackage
 	}
 	if !ed25519.Verify(ed25519.PublicKey(m.Node[:]), ManifestBytes(m), m.Signature) {

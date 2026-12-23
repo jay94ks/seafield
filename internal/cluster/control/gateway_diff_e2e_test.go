@@ -17,6 +17,7 @@ import (
 	"github.com/jay94ks/seafield/internal/buildinfo"
 	"github.com/jay94ks/seafield/internal/cluster/state"
 	"github.com/jay94ks/seafield/internal/deployment"
+	"github.com/jay94ks/seafield/internal/ingress"
 )
 
 // gatewayDiffFixture is the lab shape: the tenant holds only node-a and
@@ -72,17 +73,23 @@ func gatewayDiffFixtureOnly(t *testing.T, onlyA bool) (*backupCoreFixture, ed255
 // local gateway listeners, the way `sfcli node gateway set` does.
 func setNodeGateways(t *testing.T, f *backupCoreFixture, name string, key ed25519.PrivateKey) {
 	t.Helper()
-	configuration := gatewayPortConfiguration(false)
+	setNodeGatewaysWith(t, f, name, key, gatewayPortConfiguration(false))
+}
+
+// setNodeGatewaysWith is setNodeGateways with the configuration to commit,
+// replacing an earlier one of the node.
+func setNodeGatewaysWith(t *testing.T, f *backupCoreFixture, name string, key ed25519.PrivateKey, configuration ingress.GatewayConfiguration) {
+	t.Helper()
 	book, err := f.p.IngressManagement(f.s)
 	if err != nil {
 		t.Fatal(err)
 	}
 	previous, _ := book.NodeGateways(name)
-	id := "gateway-" + name
-	evidence := NodeGatewaysEvidence{Cluster: f.p.Cluster, Reporter: [32]byte(key.Public().(ed25519.PublicKey)), Node: name, Request: id, User: "admin", Key: f.session.Key, Epoch: f.s.ModuleEpoch(), Expected: 0, At: 2, Previous: previous.Configuration, Configuration: configuration}
+	id := fmt.Sprintf("gateway-%s-%d", name, previous.Revision)
+	evidence := NodeGatewaysEvidence{Cluster: f.p.Cluster, Reporter: [32]byte(key.Public().(ed25519.PublicKey)), Node: name, Request: id, User: "admin", Key: f.session.Key, Epoch: f.s.ModuleEpoch(), Expected: previous.Revision, At: 2, Previous: previous.Configuration, Configuration: configuration}
 	evidence.Signature = ed25519.Sign(key, NodeGatewaysEvidenceBytes(evidence))
 	q := NodeGatewaysChange{Node: name, External: &configuration.External, Local: &configuration.Local, Evidence: &evidence}
-	raw, err := ChangeBytes("set-node-gateways", "admin", 0, q)
+	raw, err := ChangeBytes("set-node-gateways", "admin", previous.Revision, q)
 	if err != nil {
 		t.Fatal(err)
 	}

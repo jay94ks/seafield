@@ -62,10 +62,6 @@ const (
 // purpose like Packet: never a stream.
 const Transit Purpose = 25
 
-// reservedTransitLoad is reserved for transit load reports (a later step);
-// nothing else may take it.
-const reservedTransitLoad uint8 = KindOwn + 5 // Observation: transit load report
-
 // codec checks frames against the purpose table.
 var codec = wire.Rules(func(p Purpose, kind uint8) (wire.Rule, bool) {
 	k, ok := kindOf(p, kind)

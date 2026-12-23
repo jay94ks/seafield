@@ -4,12 +4,19 @@ package ingress
 
 import (
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
 	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/pem"
 	"errors"
+	"math/big"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -142,6 +149,48 @@ func TestUnroutedRegisteredDomainServesItsOwnCertificate(t *testing.T) {
 	}
 }
 
+// A deep name under a registered domain with a certificate handshakes with
+// that certificate through the real gateway's admit judgment, and shows the
+// cluster's page; a name outside every registered domain gets the fallback.
+func TestDeepNameUnderARegisteredDomainServesItsCertificate(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	m, err := Open(ctx, filepath.Join(t.TempDir(), "ingress.db"), boundaryDependencies{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+	m.SetTree(1, treeApply(t, tree.Tree{}, treeOp(t, tree.OpDomainAdd, "example.test", tree.DomainValue{})), treeTestResolver)
+	m.SetDomainCert(true)
+	cert := namedCertificate(t, "my.stg.example.test")
+	source := fileCertificateSource(cert)
+	m.SetCertificateSource(func(ctx context.Context, host string, previous []CertificateVersion) ([]CertificateVersion, error) {
+		if host != "my.stg.example.test" {
+			return nil, errors.New("no certificate")
+		}
+		return source(ctx, host, previous)
+	})
+	g := &sharedGateway{manager: m, kind: "external", definition: Listener{ID: "web", Address: "10.0.0.1:443", TLS: true}}
+	config := m.dynamicCertificateConfig(func(_ *tls.ClientHelloInfo, name string) error {
+		if g.registeredApex(name) {
+			return errUnroutedDomain
+		}
+		return errUnknownHost
+	})
+	if !g.registeredApex("my.stg.example.test") {
+		t.Fatal("a deep name is a registered host")
+	}
+	if leaf, err := handshake(t, config, "my.stg.example.test"); err != nil || leaf.Leaf.Subject.CommonName != "my.stg.example.test" {
+		t.Fatal("the deep name must answer with its own certificate", err)
+	}
+	if leaf, err := handshake(t, config, "api.stg.example.test"); err != nil || leaf.Leaf.Subject.CommonName != "invalid" {
+		t.Fatal("a deep name without a certificate gets the fallback", err)
+	}
+	if leaf, err := handshake(t, config, "other.zip"); err != nil || leaf.Leaf.Subject.CommonName != "invalid" {
+		t.Fatal("an unregistered name gets the fallback", err)
+	}
+}
+
 func TestRegisteredHostNeedsTheFeature(t *testing.T) {
 	m := &Manager{}
 	m.SetTree(1, treeApply(t, tree.Tree{}, treeOp(t, tree.OpDomainAdd, "novelnote.zip", tree.DomainValue{})), treeTestResolver)
@@ -150,7 +199,34 @@ func TestRegisteredHostNeedsTheFeature(t *testing.T) {
 		t.Fatal("off without the cluster feature")
 	}
 	m.SetDomainCert(true)
-	if !g.registeredApex("novelnote.zip") || !g.registeredApex("www.novelnote.zip") || g.registeredApex("a.www.novelnote.zip") || g.registeredApex("8bt.xyz") {
-		t.Fatal("a registered domain or one label under it only")
+	if !g.registeredApex("novelnote.zip") || !g.registeredApex("www.novelnote.zip") || !g.registeredApex("my.stg.novelnote.zip") || g.registeredApex("8bt.xyz") {
+		t.Fatal("a registered domain or any name under it, nothing else")
 	}
+}
+
+// namedCertificate is a self-signed certificate for one name, on disk.
+func namedCertificate(t *testing.T, name string) Certificate {
+	t.Helper()
+	pub, key, e := ed25519.GenerateKey(rand.Reader)
+	if e != nil {
+		t.Fatal(e)
+	}
+	template := &x509.Certificate{SerialNumber: big.NewInt(2), Subject: pkix.Name{CommonName: name}, DNSNames: []string{name}, NotBefore: time.Now().Add(-time.Minute), NotAfter: time.Now().Add(time.Hour), KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}}
+	der, e := x509.CreateCertificate(rand.Reader, template, template, pub, key)
+	if e != nil {
+		t.Fatal(e)
+	}
+	pk, e := x509.MarshalPKCS8PrivateKey(key)
+	if e != nil {
+		t.Fatal(e)
+	}
+	d := t.TempDir()
+	c := Certificate{filepath.Join(d, "cert.pem"), filepath.Join(d, "key.pem")}
+	if e = os.WriteFile(c.CertFile, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0600); e != nil {
+		t.Fatal(e)
+	}
+	if e = os.WriteFile(c.KeyFile, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: pk}), 0600); e != nil {
+		t.Fatal(e)
+	}
+	return c
 }

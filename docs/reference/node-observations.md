@@ -49,7 +49,7 @@ system 행의 `Admin`은 주소·역할·버전, 호스트 CPU/메모리, 중복
 
 `volumes` 행의 `UsedBytes?`·`UsageObservedAt?`는 Raft 상태가 아닌 소유 노드의 관측이다. 소유 노드는 관측 주기(30초)마다 자기가 소유한 수렴된 볼륨 중 **하나만** 잰다. 표본이 없는 볼륨을 먼저 재고, 없으면 5분이 지난 가장 오래된 표본을 다시 잰다. 나머지 표본은 새 envelope `At`으로 다시 서명해 보낸다. 측정은 `volume-usage`와 같은 제한 스캐너(항목 100,000·깊이 64·10초)와 단일 스캔 잠금을 쓴다. 잠금이 바쁘거나 한도를 넘거나 스캔이 끝나지 않으면 표본을 만들지 않는다.
 
-보고 원천은 `volume/<Scope.Key()>`이고 payload는 `Volume:{Key,Binding,Entries,Files,Directories,LogicalBytes,AllocatedBytes,ScannedAt}`다. Binding은 그 볼륨의 NativeBinding(서명된 NativeReady digest)이다. 같은 볼륨의 더 오래된 ScannedAt은 저장된 새 표본을 덮지 않는다.
+보고 원천은 `volume/<Scope.Key>`이고 payload는 `Volume:{Key,Binding,Entries,Files,Directories,LogicalBytes,AllocatedBytes,ScannedAt}`다. Binding은 그 볼륨의 NativeBinding(서명된 NativeReady digest)이다. 같은 볼륨의 더 오래된 ScannedAt은 저장된 새 표본을 덮지 않는다.
 
 `volumes` 조회는 다음 조건을 모두 만족하는 표본만 행에 붙인다. UsedBytes는 AllocatedBytes이고 UsageObservedAt은 ScannedAt(Unix 밀리초)이다.
 

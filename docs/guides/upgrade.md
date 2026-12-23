@@ -44,14 +44,14 @@
 5. 바꾸는 동안 `sfcli cluster upgrade status`로 노드별 버전과 기능, 클러스터가 지금 쓸 수 있는 기능, 노드마다 모자란 기능을 본다.
 
    ```text
-   Connected to jay2 (sfcd 0.1.4)
+   Connected to node-b (sfcd 0.1.4)
    Versions are mixed: 0.1.3 ×1, 0.1.4 ×2
    The cluster can use: network-transit-v1
 
    NODE  VERSION  FEATURES                                LACKS
-   jay2  0.1.4    network-transit-v1,network-transit-v2   -
-   jay3  0.1.4    network-transit-v1,network-transit-v2   -
-   jay4  0.1.3    network-transit-v1                      network-transit-v2
+   node-b  0.1.4    network-transit-v1,network-transit-v2   -
+   node-c  0.1.4    network-transit-v1,network-transit-v2   -
+   node-d  0.1.3    network-transit-v1                      network-transit-v2
    ```
 
 6. 모든 노드를 바꾼 뒤 같은 명령에서 `LACKS`가 모두 `-`이고 섞인 버전 줄이 없는지 본다.

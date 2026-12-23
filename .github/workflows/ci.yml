@@ -50,7 +50,7 @@ jobs:
           chmod o+x /home/runner /home/runner/work "$(dirname "$GITHUB_WORKSPACE")"
           chmod -R o+rX "$GITHUB_WORKSPACE"
           sudo apt-get update -qq
-          sudo apt-get install -y -qq openssh-server
+          sudo apt-get install -y -qq openssh-server nftables
           sudo systemctl start ssh
       # The real-node tests start sfcd, which needs root for netlink
       # (nftables, TUN), tmpfs mounts and network namespaces. Without root they
@@ -60,11 +60,14 @@ jobs:
       # runner's Docker with a memory reservation, memory.low read back from its
       # cgroup (and after an in-place update). The image is pinned by digest
       # (registry.k8s.io/pause 3.10) and pulled by the test.
-      - run: sudo --preserve-env=GOCACHE,GOMODCACHE,GOPATH,GOFLAGS,SFC_TEST_REAL_ENGINE,SFC_TEST_REAL_IMAGE env "PATH=$PATH" go test -p 2 -timeout 50m ./...
+      - run: sudo --preserve-env=GOCACHE,GOMODCACHE,GOPATH,GOFLAGS,SFC_TEST_REAL_ENGINE,SFC_TEST_REAL_IMAGE,SFC_TEST_VPN env "PATH=$PATH" go test -p 2 -timeout 50m ./...
         env:
           GOCACHE: /tmp/go-cache
           GOMODCACHE: /tmp/go-mod
           SFC_TEST_REAL_ENGINE: "1"
+          # tests/clusterfixture VPN tests: fail, not skip, when this runner
+          # cannot run them (root, /dev/net/tun, nft).
+          SFC_TEST_VPN: "1"
           SFC_TEST_REAL_IMAGE: registry.k8s.io/pause@sha256:ee6521f290b2168b6e0935a181d4cff9be1ac3f505666ef0e3c98fae8199917a
 
   web:

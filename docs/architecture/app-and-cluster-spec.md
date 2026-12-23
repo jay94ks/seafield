@@ -1,6 +1,6 @@
 # app.yaml과 tenant 설정 입력 명세
 
-관리 DNS 정책/앱 이름 등록의 세부 계약은 관리 망 DNS를 따른다. 노드 정책은 명시 `configure-network-dns` 관리 변경, 추가 서비스 이름은 앱 attachment의 `aliases`다. 기본 이름은 `<service>.<app>`이고 주소는 원 Task/주소 예약 세대에서 파생한다. 현재 소비 capability가 연결되지 않은 aliases 계획은 거부하며 단순 설정 저장을 실제 DNS 준비로 취급하지 않는다.
+ 노드 정책은 명시 `configure-network-dns` 관리 변경, 추가 서비스 이름은 앱 attachment의 `aliases`다. 기본 이름은 `<service>.<app>`이고 주소는 원 Task/주소 예약 세대에서 파생한다. 현재 소비 capability가 연결되지 않은 aliases 계획은 거부하며 단순 설정 저장을 실제 DNS 준비로 취급하지 않는다.
 
 명령별 적용대상·권한·로컬 등록/원격 변경·원 결과/재개의 구분은 [명령어 적용대상표](command-targets.md)를 따른다.
 
@@ -12,11 +12,11 @@ app.yaml artifact의 전송 준비는 실행 수락과 구분한다. upload 요�
 
 앱 종료도 선언 파일 재적용과 구분한다. 새 app down은 현재 수락 Origin의 DownTarget을 Target으로 서명해(down CAS 경계는 노드가 Change로 정한다) 동일 선언을 종료한다. 자동 관측으로 바뀐 root/Inventory revision은 원 read point로 보존하되 새 배포/이관 Origin·다른 종료·미래 좌표·현재 cleanup 권한 부재는 거부한다. 기존 Retire/실제 종료·참조 반환 코어를 사용하며 수락을 Gone으로 표시하지 않는다. 과거 Target 없는 원 요청은 strict CAS·bytes/서명/결과를 유지하고 자동 대체하지 않는다.
 
-서비스별 `stop_grace_period`/`stop_signal`은 lifecycle 종료 정책을 따른다. 문자열 grace는 유한0–24시간·초 단위 올림/기본10초이며 signal은 명시 override 또는 원 이미지/SIGTERM 상속이다. 정책은 Task/Process/recipe에 고정해 일반 종료·retirement·Volume 정산에서 함께 사용한다. 원 Stop 전송 표식을 내구 보존하고 timeout 뒤 재전송/강제 삭제로 덮지 않는다. 실제 종료·Volume writer fence는 엔진이 원 native ID로 확인한다.
+문자열 grace는 유한0–24시간·초 단위 올림/기본10초이며 signal은 명시 override 또는 원 이미지/SIGTERM 상속이다. 정책은 Task/Process/recipe에 고정해 일반 종료·retirement·Volume 정산에서 함께 사용한다. 원 Stop 전송 표식을 내구 보존하고 timeout 뒤 재전송/강제 삭제로 덮지 않는다. 실제 종료·Volume writer fence는 엔진이 원 native ID로 확인한다.
 
 서비스의 `init: true`는 엔진의 init(tini)을 PID 1로 띄워 좀비 프로세스를 거두고 신호를 전달한다. 기본은 `false`이며 앱 서비스와 단독 컨테이너 모두 받는다. 값을 바꾸면 컨테이너를 새로 만든다(중단 있는 교체). 이미 있는 컨테이너의 Init이 비어 있으면 `false`와 같다. 클러스터 앱은 이 값을 쓰지 않는다. `init: true`를 쓰는 앱은 배치될 노드가 모두 이 칸을 아는 빌드일 때 배포한다.
 
-node 저장 root와 `node-fixed` Volume의 계약은 노드 저장/고정 Volume을 따른다. root는 system admin의 node 관리 명령, fixed Volume은 tenant 관리 명령의 사전 등록, 앱은 external 이름 참조만 사용한다. host path·node/storage 등록을 app.yaml에 넣지 않으며 없는 fixed를 managed 빈 Volume으로 생성하지 않는다.
+ root는 system admin의 node 관리 명령, fixed Volume은 tenant 관리 명령의 사전 등록, 앱은 external 이름 참조만 사용한다. host path·node/storage 등록을 app.yaml에 넣지 않으며 없는 fixed를 managed 빈 Volume으로 생성하지 않는다.
 
 ## app.yaml: tenant의 이름 있는 앱 묶음
 
@@ -30,7 +30,7 @@ Compose 스타일의 `name/services/networks/volumes/secrets` 구조를 사용�
 | Volume 정의/기존 Volume 참조·mount·retain/단일 writer·보호 정책 | 앱이 생성할 자원과 빌려 쓸 자원의 소유권을 구분. backup/restore/이관·기존 데이터 삭제는 명시 작업 |
 | 기존 Secret/Group의 순서 있는 선택·고정 공급 참조·파일/환경 변수 projection | [공급 계약](../reference/secret-delivery.md). Group/Secret 생성·ACL/비밀번호·값 입력/교체와 분리. 기존 보호 Group별 승인과 현재 권한을 요구 |
 | 앱 Ingress·서비스 DNS 등록 요청·앱 CD 정책 | 허가된 network/zone/노드 예산 안에서 앱 endpoint를 게시. tenant DNS/IPAM 정책·registry/trust·route를 관리하지 않음 |
-| 앱/서비스 lifecycle·inline JavaScript script·named script 참조 | lifecycle 계약. builtin은 직접 구현하며 script는 QuickJS(WebAssembly)로 실행. tenant named registry·실행/캐시 정책을 앱으로 변경하지 않음. 선언 parser는 제품 Program 코어로 shape/scope·기존 DAG를 검사한다. 고정 계획/source selection·Task projection과 실제 staging/runner 준비를 구분하며 담당 노드의 live capability가 없으면 배포를 명시 거부 |
+| 앱/서비스 lifecycle·inline JavaScript script·named script 참조 | builtin은 직접 구현하며 script는 QuickJS(WebAssembly)로 실행. tenant named registry·실행/캐시 정책을 앱으로 변경하지 않음. 선언 parser는 제품 Program 코어로 shape/scope·기존 DAG를 검사한다. 고정 계획/source selection·Task projection과 실제 staging/runner 준비를 구분하며 담당 노드의 live capability가 없으면 배포를 명시 거부 |
 
 network 이름은 단순 표시 문자열이 아니라 현재 tenant의 관리 객체 참조다. SFCP 기반 TUN 망 자체도 이름 있는 클러스터 관리 자원으로 먼저 정의하며, 참여 노드·CIDR/pool·TUN/Bridge·경로와 운영 상한은 관리 영역이 소유한다. 앱은 그 이름으로 연결하고 사용 참조만 소유한다. 계획 시 서비스별 node에 해당하는 pool/owner·source revision/generation을 고정하고 수락/사용 시 재검사한다. 같은 논리 망이 여러 노드의 CIDR을 포함해도 이름을 해석해 정확한 node-local 권위를 선택한다. 없는 이름을 암묵 생성하거나 다른 tenant/동명 객체로 대체하지 않는다.
 
@@ -38,9 +38,9 @@ network 이름은 단순 표시 문자열이 아니라 현재 tenant의 관리 �
 
 새 입력은 `x-sfc.nodes/vault/routing/registries`와 network의 `driver/x-sfc`를 빈 값/null인 경우에도 거부한다. network는 기존 이름의 참조이며 `external: false`를 허용하지 않는다. `external`을 생략해도 참조로 정규화한다. CLI `config/plan`과 daemon의 새 계획·수락, CD의 새 파일/Git 후보는 같은 app 입력 계약을 사용한다. 새 `up --plan`도 앱 계약의 artifact만 수락한다.
 
-schema1의 새 artifact에는 `InputKind: app`을 명시한다. 단독 컨테이너 뒤의 프로그레시브 앱(앱의 경량 버전)은 `InputKind: progressive`이고, 이 값과 `Progressive` 표시는 클러스터만 정한다(app.yaml에 적으면 거절, 설계). 표시만으로 권한을 부여하지 않으며 현재 재컴파일로 선언과 그래프의 일치를 확인한다. 기존 표시 없는 artifact는 과거 수락 작업의 원 조회/재개·Raft 재생·checkpoint 복구에 보존한다. 과거 artifact를 새로운 앱 제출로 수락하거나 원 작업을 새 ID로 바꾸지 않는다.
+schema1의 새 artifact에는 `InputKind: app`을 명시한다. 단독 컨테이너 뒤의 프로그레시브 앱(앱의 경량 버전)은 `InputKind: progressive`이고, 이 값과 `Progressive` 표시는 클러스터만 정한다(app.yaml에 적으면 거절). 표시만으로 권한을 부여하지 않으며 현재 재컴파일로 선언과 그래프의 일치를 확인한다. 기존 표시 없는 artifact는 과거 수락 작업의 원 조회/재개·Raft 재생·checkpoint 복구에 보존한다. 과거 artifact를 새로운 앱 제출로 수락하거나 원 작업을 새 ID로 바꾸지 않는다.
 
-자동 이름 해석은 tenant catalog에서 서비스 배치 노드의 정확한 member를 선택한다. 관리 TUN 계약의 논리 이름 하나가 여러 node-local pool/owner에 연결되며, 앱 참조는 원 Bridge/TUN source의 revision/generation·해시와 group 구성을 고정한다. 기존 단일-owner network도 정확한 이름/노드/source로 읽는다. 후보가 없거나 중복·drain·변경 중이면 오류이며 native 이름만으로 채택하지 않는다. catalog/앱 metadata 수락은 native 준비 성공이 아니고 실제 borrow/현재 read-back과 별도로 판정한다.
+자동 이름 해석은 tenant catalog에서 서비스 배치 노드의 정확한 member를 선택한다. 관리 TUN의 논리 이름 하나가 여러 node-local pool/owner에 연결되며, 앱 참조는 원 Bridge/TUN source의 revision/generation·해시와 group 구성을 고정한다. 기존 단일-owner network도 정확한 이름/노드/source로 읽는다. 후보가 없거나 중복·drain·변경 중이면 오류이며 native 이름만으로 채택하지 않는다. catalog/앱 metadata 수락은 native 준비 성공이 아니고 실제 borrow/현재 read-back과 별도로 판정한다.
 
 ### 서비스의 호스트 포트 직접 공개
 
@@ -98,7 +98,7 @@ Task 범위 lifecycle 검사는 모든 replica에 적용한다. 기존 app 범�
 
 ## tenant 설정: 그룹 명령과 자원 파일
 
-tenant가 클러스터를 쓰는 데 필요한 설정(망·DNS, route, 구성원, 허용 노드, 한도 등)은 app.yaml에 넣지 않고 그룹 명령으로 바꾼다. 복잡한 자원 하나는 파일 하나(`network.yaml` 등), 단순한 자원은 옵션이다. 같은 파일을 다시 적용해도 결과가 같다. 명령과 파일 형식은 [sfc 명령](../cli/README.md)과 CLI 명령과 파일 형식을 따른다. 아직 그룹 명령으로 옮기지 않은 action은 `manage apply`의 typed 변경 하나로 보낸다. 옛 partial `cluster.yaml`과 `manage cluster`는 없다.
+tenant가 클러스터를 쓰는 데 필요한 설정(망·DNS, route, 구성원, 허용 노드, 한도 등)은 app.yaml에 넣지 않고 그룹 명령으로 바꾼다. 복잡한 자원 하나는 파일 하나(`network.yaml` 등), 단순한 자원은 옵션이다. 같은 파일을 다시 적용해도 결과가 같다. 명령과 파일 형식은 [sfc 명령](../cli/README.md)을 따른다. 아직 그룹 명령으로 옮기지 않은 action은 `manage apply`의 typed 변경 하나로 보낸다. 옛 partial `cluster.yaml`과 `manage cluster`는 없다.
 
 - 파일에 없는 객체를 지우지 않는다. 삭제는 정확한 대상에 대한 명시 명령과 수명 정산을 요구한다.
 - 현재 인증 user/session·tenant·CAS·quorum을 같은 관리 코어가 검사한다. tenant 명령으로 system admin 권한·node 가입/투표 권한을 얻지 않는다.
@@ -110,7 +110,6 @@ app.yaml과 tenant 설정은 include·자동 merge 관계가 아니다. tenant �
 ## 범용 명세와 샘플 값
 
 이 명세의 서비스·이미지·노드/포트·mount·Secret 키·health/의존 조건은 앱 입력이다. PHP/MySQL 예시의 이름/경로·SQL 준비/데이터 판정은 샘플 요구이며 parser·배포/이관 코어의 고정 특례가 아니다. 다른 앱도 같은 자원 소유권·이름 참조·원 operation/정산 계약을 사용한다. 앱별 구현은 이미지/fixture 또는 지원되는 명시 lifecycle 검사에 둔다.
-
 
 ## 서비스 로그 설정 — RV4 구현 중·검증 전
 
@@ -124,14 +123,14 @@ app.yaml과 tenant 설정은 include·자동 merge 관계가 아니다. tenant �
 
 ## 외부 이름 확인 서버와 바깥 연결 — 입력만, 적용 전
 
-`x-sfc.dns: {upstreams, deny}`와 `x-sfc.egress`는 앱 최상위에만 둔다(단독 컨테이너 포함). 키 모양과 규칙은 사용자 yaml 형식을 따른다.
+`x-sfc.dns: {upstreams, deny}`와 `x-sfc.egress`는 앱 최상위에만 둔다(단독 컨테이너 포함).
 
 - `upstreams`는 클러스터 → 테넌트 목록 뒤에 더할 주소 또는 주소:포트(기본 포트 53)이며 최대 4개, 순서대로 쓴다. `deny`는 주소·주소:포트·대역이며 최대 32개다.
 - `egress`는 IPv4 주소 하나, 도메인, 맨 앞 한 칸 와일드카드(`*.example.com`)의 목록이다. 도메인은 소문자로 바꾸고 끝의 점을 뗀다.
 - 사설·예약 대역, 이름으로 쓴 upstream, egress의 대역·`host:port`·IPv6는 `INVALID_FIELD`로 거절하고, 자세한 내용(`PRIVATE_ENTRY`, `RESERVED_ENTRY`, `INVALID_ENTRY`, `ENTRY_LIMIT`)을 경로 뒤에 적는다.
 - 빈 블록과 빈 목록은 키가 없는 것과 같다. 서비스 수준의 두 키는 `INVALID_FIELD`다.
 
-`egress`의 주소 항목은 그 앱 Task가 도는 서버의 바깥 연결 표(`sfc_egress`)에 들어간다. 앱은 클러스터·작업 공간·앱 세 허용 목록 중 하나에 들고 어느 금지 목록에도 걸리지 않는 대상에만 나간다. 앱 목록은 주소 하나와 도메인만 받고 범위(`0.0.0.0/0` 포함)는 받지 않는다. 범위는 클러스터·작업 공간 목록에만 있고, 작업 공간 목록의 넓은 대역(`0.0.0.0/0` 등)은 공개 주소 부분만 열며, 사설 대역은 클러스터 목록이 연 것만 열린다. 도메인 항목은 그 서버의 sfcd가 풀어 둔 주소를 그 레코드의 TTL 동안만 연다(10초보다 짧으면 10초, 1시간보다 길면 1시간). 주소는 두 가지 때에 들어온다. 하나는 앱이 망 DNS로 그 도메인을 물었을 때이고, sfcd가 답을 보내기 전에 주소를 커널 집합에 넣고 답의 TTL을 커널이 쥔 시간보다 길지 않게 낮춘다. 다른 하나는 와일드카드가 아닌 도메인을 sfcd가 직접 다시 물을 때이고, 레코드가 끝나기 조금 전에 묻는다. 묻는 곳은 그 앱의 upstream 목록(클러스터·작업 공간·앱)이고, 목록이 비면 묻지 않고 풀기 실패로 본다. 실패한 도메인은 주소가 없는 것으로 보고 1초에서 60초까지 점점 늦춰 다시 묻는다. 작업 공간·앱 단계 도메인이 사설 주소로 풀리면 그 주소는 열지 않는다. 금지 목록에 대역이나 도메인이 새로 들어오면 그 대상으로 이미 열린 연결도 끊는다. 캐시는 서버 메모리에만 있고, 커널 집합 항목은 sfcd가 멈춰도 제 시간이 지나면 빠진다. x-sfc.dns의 실제 적용은 공통 계약을 따라 이어서 들어간다.
+`egress`의 주소 항목은 그 앱 Task가 도는 서버의 바깥 연결 표(`sfc_egress`)에 들어간다. 앱은 클러스터·작업 공간·앱 세 허용 목록 중 하나에 들고 어느 금지 목록에도 걸리지 않는 대상에만 나간다. 앱 목록은 주소 하나와 도메인만 받고 범위(`0.0.0.0/0` 포함)는 받지 않는다. 범위는 클러스터·작업 공간 목록에만 있고, 작업 공간 목록의 넓은 대역(`0.0.0.0/0` 등)은 공개 주소 부분만 열며, 사설 대역은 클러스터 목록이 연 것만 열린다. 도메인 항목은 그 서버의 sfcd가 풀어 둔 주소를 그 레코드의 TTL 동안만 연다(10초보다 짧으면 10초, 1시간보다 길면 1시간). 주소는 두 가지 때에 들어온다. 하나는 앱이 망 DNS로 그 도메인을 물었을 때이고, sfcd가 답을 보내기 전에 주소를 커널 집합에 넣고 답의 TTL을 커널이 쥔 시간보다 길지 않게 낮춘다. 다른 하나는 와일드카드가 아닌 도메인을 sfcd가 직접 다시 물을 때이고, 레코드가 끝나기 조금 전에 묻는다. 묻는 곳은 그 앱의 upstream 목록(클러스터·작업 공간·앱)이고, 목록이 비면 묻지 않고 풀기 실패로 본다. 실패한 도메인은 주소가 없는 것으로 보고 1초에서 60초까지 점점 늦춰 다시 묻는다. 작업 공간·앱 단계 도메인이 사설 주소로 풀리면 그 주소는 열지 않는다. 금지 목록에 대역이나 도메인이 새로 들어오면 그 대상으로 이미 열린 연결도 끊는다. 캐시는 서버 메모리에만 있고, 커널 집합 항목은 sfcd가 멈춰도 제 시간이 지나면 빠진다.
 
 ## 단독 컨테이너 입력
 

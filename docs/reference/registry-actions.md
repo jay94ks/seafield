@@ -1,6 +1,6 @@
 # Registry 시작·정지 미리보기
 
-현재 RQ4 연결 단계이며 마지막 실행 검증 전이다. 기존 내장 registry의 `start-registry`·`stop-registry` action을 사용한다. 별도 실행기나 데이터 삭제 경로를 만들지 않는다.
+기존 내장 registry의 `start-registry`·`stop-registry` action을 사용한다. 별도 실행기나 데이터 삭제 경로를 만들지 않는다.
 
 ```sh
 sfcli --tenant team-a --reason '이미지 저장소 점검' registry stop private   # stopped까지 기다린다
@@ -47,7 +47,7 @@ sfcli op show start-private-43
 
 ## ingress 자리 (`registry/forward:v1`)
 
-클러스터 밖의 `docker login`·`push`·`pull`은 인그레스 트리의 registry 자리로 들어온다(인그레스 트리 설계 "registry 자리"). 예전의 registry 기록 `Ingress`와 `set-registry-ingress`는 없다. 자리는 `ingress-tree-change`의 `routable-set` op로 만들고, Routable은 `registry/forward:v1`이다.
+클러스터 밖의 `docker login`·`push`·`pull`은 인그레스 트리의 registry 자리로 들어온다. 예전의 registry 기록 `Ingress`와 `set-registry-ingress`는 없다. 자리는 `ingress-tree-change`의 `routable-set` op로 만들고, Routable은 `registry/forward:v1`이다.
 
 | 항목 | 내용 |
 |---|---|
@@ -57,7 +57,7 @@ sfcli op show start-private-43
 | 없는 registry | 지웠거나 없는 registry는 `INGRESS_REGISTRY_UNKNOWN` |
 | Limits·BlobLimits | `{TimeoutMS, IdleMS, ResponseMS, BodyBytes, Requests}`. 범위는 TimeoutMS 1~86400000, IdleMS 1000~3600000이고 ResponseMS 이상, ResponseMS 1~600000, BodyBytes 1~64GiB, Requests 0~1024(0은 listener 예산). `BlobLimits`는 `/v2/<저장소>/blobs/uploads/…`와 `/v2/<저장소>/blobs/<digest>`, `Limits`는 그 밖(토큰, manifest, 목록) |
 
-빠진 묶음은 `registryroute.DefaultLimits`다(Jay 2026-11-29 03:53–03:56 KST). blob 전송은 6시간·무전송 2분·응답 header 60초·min(registry blob 크기, 64GiB), 그 밖은 앱 route 기본값(30초, 60초, 10초, 8MiB)이다. 웹 `registries` 행의 `ingressDefaults`가 이 값이다.
+빠진 묶음은 `registryroute.DefaultLimits`다. blob 전송은 6시간·무전송 2분·응답 header 60초·min(registry blob 크기, 64GiB), 그 밖은 앱 route 기본값(30초, 60초, 10초, 8MiB)이다. 웹 `registries` 행의 `ingressDefaults`가 이 값이다.
 
 검사는 그 자리를 바꾸는 변경에서만 한다. 자리를 만든 뒤 registry의 `Authority`를 바꾸거나 registry를 지우면 자리는 남고 대상이 없다.
 

@@ -99,4 +99,4 @@ owner가 다른 노드이면 ingress가 원 Session·Body·사용자 proof를 �
 
 웹의 이미지 push·내장 layer GET은 기존 HTTPS OCI API를 계속 쓴다. `Specification.Blobs.BlobBytes`는 단일 blob/요청 한도, TotalBytes는 보존 전체 한도다. 10GiB push를 허용하려면 이 한도와 tenant Volume 여유를 명시해야 한다. manifest는 별도의 Metadata.ManifestBytes 한도를 쓴다. 큰 blob을 manifest/일반 User 응답 한도로 자르지 않는다.
 
-blob 바이트를 옮기는 요청(`/blobs/` 아래 GET·PATCH·PUT)은 RequestTimeoutMS(100~300000ms)를 "읽기·쓰기 사이 무소식 한도"로 보고, 한 요청 전체는 6시간까지 허용한다(느린 큰 레이어 push/pull). 그 밖의 HTTP 요청(manifest·태그·토큰 등)은 RequestTimeoutMS 안에 끝나야 한다. 같은 blob을 다시 내려줄 때는 파일이 그대로(inode·크기·mtime)이면 전체 digest 재계산을 건너뛴다(푸시 확정 때나 앞선 읽기에서 이미 검사한 파일). PATCH 조각은 각각 그 한도·현재 자격을 따르고, 마지막 확정은 전체 digest를 검사한다. 기존 push lease·upload 복구·GC 경합 규칙을 유지한다. 크기 설정의 허용은 실제10GiB 저장/전송 성공의 증명이 아니며, 완료 근거는 RQ6 검증에서 구분한다.
+blob 바이트를 옮기는 요청(`/blobs/` 아래 GET·PATCH·PUT)은 RequestTimeoutMS(100~300000ms)를 "읽기·쓰기 사이 무소식 한도"로 보고, 한 요청 전체는 6시간까지 허용한다(느린 큰 레이어 push/pull). 그 밖의 HTTP 요청(manifest·태그·토큰 등)은 RequestTimeoutMS 안에 끝나야 한다. 같은 blob을 다시 내려줄 때는 파일이 그대로(inode·크기·mtime)이면 전체 digest 재계산을 건너뛴다(푸시 확정 때나 앞선 읽기에서 이미 검사한 파일). PATCH 조각은 각각 그 한도·현재 자격을 따르고, 마지막 확정은 전체 digest를 검사한다. 기존 push lease·upload 복구·GC 경합 규칙을 유지한다.

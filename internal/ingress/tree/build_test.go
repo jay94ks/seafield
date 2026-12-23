@@ -290,7 +290,7 @@ func TestCertificateHolderDomainApexWithoutRoute(t *testing.T) {
 		{"novelnote.zip", "vps1", nil, false},                                   // no gateway
 		{"novelnote.zip", "vps1", map[string][]uint16{"external": {80}}, false}, // not a secured port
 		{"www.novelnote.zip", "vps1", tls, true},                                // one label under it
-		{"a.www.novelnote.zip", "vps1", tls, false},                             // not deeper
+		{"a.www.novelnote.zip", "vps1", tls, true},                              // any depth
 		{"8bt.xyz", "vps1", tls, false},                                         // not registered
 		{"placed.zip", "vps1", tls, false},                                      // outside the Placement
 		{"placed.zip", "jay2", tls, true},
@@ -307,7 +307,57 @@ func TestCertificateHolderDomainApexWithoutRoute(t *testing.T) {
 	if v.CertificateHolder("novelnote.zip", "vps1", tls) {
 		t.Fatal("the route-bound judgment must stay as it was")
 	}
-	if !v.RegisteredHost("novelnote.zip") || !v.RegisteredHost("www.novelnote.zip") || v.RegisteredHost("a.www.novelnote.zip") || v.RegisteredHost("8bt.xyz") {
-		t.Fatal("a registered domain or one label under it only")
+	if !v.RegisteredHost("novelnote.zip") || !v.RegisteredHost("www.novelnote.zip") || !v.RegisteredHost("a.www.novelnote.zip") || v.RegisteredHost("8bt.xyz") || v.RegisteredHost("zip") {
+		t.Fatal("a registered domain or any name under it, nothing else")
+	}
+}
+
+// A name deep under a registered domain (my.stg.novelnote.zip) is judged by the
+// nearest host point at or above it: a delegated host's own Placement limits
+// who holds the key; a requested (Pending) or disabled point limits nothing.
+func TestCertificateHolderDomainDeepNames(t *testing.T) {
+	tr := Tree{Points: map[string]Point{}, Slots: map[string]Slot{}}
+	host := func(h string, f func(*Point)) {
+		a := Address{Host: h}
+		p := Point{ID: PointID(PointHost, a), Kind: PointHost, Address: a, Domain: h == "novelnote.zip"}
+		if f != nil {
+			f(&p)
+		}
+		tr.Points[p.ID] = p
+	}
+	host("novelnote.zip", nil)
+	host("stg.novelnote.zip", func(p *Point) { p.Placement = []Place{{Node: "jay2"}} })
+	host("api.stg.novelnote.zip", func(p *Point) { p.Pending, p.Placement = true, []Place{{Node: "vps1"}} })
+	host("files.stg.novelnote.zip", func(p *Point) { p.Disabled, p.Placement = &Disabled{Hold: 1}, []Place{{Node: "vps1"}} })
+	host("free.novelnote.zip", nil)
+	host("off.novelnote.zip", func(p *Point) { p.Disabled, p.Placement = &Disabled{Hold: 1}, []Place{{Node: "jay2"}} })
+	host("stg2.novelnote.zip", func(p *Point) { p.Placement = []Place{{Node: "jay2"}} })
+	host("files.stg2.novelnote.zip", func(p *Point) { p.Disabled, p.Placement = &Disabled{Hold: 1}, []Place{{Node: "vps1"}} })
+	v := Build(tr)
+	tls := map[string][]uint16{"external": {443}}
+	for _, c := range []struct {
+		host, node string
+		gateways   map[string][]uint16
+		want       bool
+	}{
+		{"my.stg.novelnote.zip", "jay2", tls, true},  // the delegated host's Placement names it
+		{"my.stg.novelnote.zip", "vps1", tls, false}, // a node outside that Placement
+		{"my.stg.novelnote.zip", "jay2", nil, false}, // not a gateway
+		{"a.b.my.stg.novelnote.zip", "jay2", tls, true},
+		{"api.stg.novelnote.zip", "vps1", tls, false},    // Pending widens nothing
+		{"api.stg.novelnote.zip", "jay2", tls, true},     // the enclosing Placement still holds
+		{"files.stg.novelnote.zip", "vps1", tls, false},  // disabled widens nothing
+		{"files.stg.novelnote.zip", "jay2", tls, false},  // outside the disabled point's own Placement too
+		{"files.stg2.novelnote.zip", "vps1", tls, false}, // disabled on vps1 under stg2 on jay2: neither
+		{"files.stg2.novelnote.zip", "jay2", tls, false},
+		{"x.off.novelnote.zip", "jay2", tls, true}, // disabled on jay2 with an unplaced domain: only jay2
+		{"x.off.novelnote.zip", "vps1", tls, false},
+		{"x.free.novelnote.zip", "vps1", tls, true}, // no Placement anywhere: any gateway node
+		{"x.free.novelnote.zip", "vps1", nil, false},
+		{"x.other.zip", "vps1", tls, false}, // unregistered
+	} {
+		if v.CertificateHolderDomain(c.host, c.node, c.gateways) != c.want {
+			t.Error(c)
+		}
 	}
 }

@@ -1,4 +1,4 @@
-# 관리 변경 (UI-A1)
+# 관리 변경
 
 `sfcli manage apply`의 변경 파일로 할 수 있는 일을 화면 조작만으로 하게 하는 끝점이다. 동작과 칸 정의는 sfcd가 받는 입력 형식에서 그대로 뽑으므로 따로 맞출 목록이 없다. 코드는 [ops_actions.go](../../../internal/web/server/ops_actions.go)와 [input_catalog.go](../../../internal/cluster/control/input_catalog.go)에 있다.
 

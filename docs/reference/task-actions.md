@@ -1,6 +1,6 @@
 # Task 하나 재시작
 
-현재 RQ4 구현을 연결 중이며 마지막 통합 검증 전이다. UI는 이 문서의 노드·CLI 계약을 소비하며 별도 작업에서 구현한다.
+UI는 이 문서의 노드·CLI 계약을 소비하며 별도 작업에서 구현한다.
 
 ```sh
 sfcli --tenant team-a app restart shop web

@@ -45,21 +45,38 @@ func (p transitTestPolicy) Accept(origin, via Identity) bool {
 	return p.accept == nil || p.accept(origin, via)
 }
 
+// setTunnel grants every node's policy of the others (and the relay's) the
+// tunnel permission, which path control needs.
+func (n *threeNodes) setTunnel(on bool) { n.tunnel.Store(on) }
+
 // threeNodes stands a, relay v and b as members: a and b each hold a direct
 // session with v (they dialed it) and none with each other. b records the
 // reports that reach it.
 type threeNodes struct {
 	a, v, b    *Transport
 	pa, pv, pb Peer
-	got        chan string
-	viaOf      chan string
+	// v2 is a second relay (newThreeNodesTwoRelays), nil otherwise.
+	v2    *Transport
+	pv2   Peer
+	got   chan string
+	viaOf chan string
 	// setEndpoint changes the endpoint every node's lookup gives for key.
 	setEndpoint func(key Identity, endpoint string)
+	tunnel      atomic.Bool
 }
 
-func newThreeNodes(t *testing.T) *threeNodes {
+func newThreeNodes(t *testing.T) *threeNodes { return newMesh(t, false) }
+
+// newThreeNodesTwoRelays adds a second relay, "relay2", that a and b dialed too.
+func newThreeNodesTwoRelays(t *testing.T) *threeNodes { return newMesh(t, true) }
+
+func newMesh(t *testing.T, second bool) *threeNodes {
 	t.Helper()
-	ids := make([]*identity.Identity, 3)
+	count := 3
+	if second {
+		count = 4
+	}
+	ids := make([]*identity.Identity, count)
 	for i := range ids {
 		id, err := identity.Create(t.TempDir())
 		if err != nil {
@@ -68,14 +85,20 @@ func newThreeNodes(t *testing.T) *threeNodes {
 		ids[i] = id
 	}
 	peers := map[Identity]Peer{}
-	names := []string{"node-a", "relay", "node-b"}
+	names := []string{"node-a", "relay", "node-b", "relay2"}
 	for i, id := range ids {
 		k := Identity(id.Public)
 		peers[k] = Peer{ID: names[i], Policy: Policy{Key: k, Member: true, Respond: true, Report: true, Read: true}}
 	}
 	var mu sync.RWMutex
-	lookup := func(key Identity) (Peer, bool) { mu.RLock(); defer mu.RUnlock(); p, ok := peers[key]; return p, ok }
 	n := &threeNodes{got: make(chan string, 8), viaOf: make(chan string, 8)}
+	lookup := func(key Identity) (Peer, bool) {
+		mu.RLock()
+		defer mu.RUnlock()
+		p, ok := peers[key]
+		p.Policy.Tunnel = n.tunnel.Load()
+		return p, ok
+	}
 	n.setEndpoint = func(key Identity, endpoint string) {
 		mu.Lock()
 		defer mu.Unlock()
@@ -92,8 +115,15 @@ func newThreeNodes(t *testing.T) *threeNodes {
 		return tr
 	}
 	n.a, n.v, n.b = mk(0), mk(1), mk(2)
-	if err := n.v.Listen("127.0.0.1:0"); err != nil {
-		t.Fatal(err)
+	relays := []*Transport{n.v}
+	if second {
+		n.v2 = mk(3)
+		relays = append(relays, n.v2)
+	}
+	for _, r := range relays {
+		if err := r.Listen("127.0.0.1:0"); err != nil {
+			t.Fatal(err)
+		}
 	}
 	// a and b listen too, but nobody knows where until a test says so.
 	for _, tr := range []*Transport{n.a, n.b} {
@@ -107,13 +137,28 @@ func newThreeNodes(t *testing.T) *threeNodes {
 	peers[pv.Key] = pv
 	mu.Unlock()
 	n.pa, n.pv, n.pb = peers[Identity(ids[0].Public)], pv, peers[Identity(ids[2].Public)]
+	if second {
+		mu.Lock()
+		pv2 := peers[Identity(ids[3].Public)]
+		pv2.Endpoint = n.v2.Addr().String()
+		peers[pv2.Key] = pv2
+		n.pv2 = pv2
+		mu.Unlock()
+	}
 	// The reach reports are routed the way the app does; everything else on b
 	// is recorded for the tests.
-	for _, tr := range []*Transport{n.a, n.v} {
+	reporters := []*Transport{n.a, n.v}
+	if second {
+		reporters = append(reporters, n.v2)
+	}
+	for _, tr := range reporters {
 		tr := tr
 		if err := tr.OnReport(func(_ context.Context, s *Session, kind uint8, payload []byte) error {
-			if kind == KindReachReport {
+			switch kind {
+			case KindReachReport:
 				return tr.AcceptReach(s, payload)
+			case KindTransitLoad:
+				return tr.AcceptTransitLoad(s, payload)
 			}
 			return nil
 		}); err != nil {
@@ -123,6 +168,9 @@ func newThreeNodes(t *testing.T) *threeNodes {
 	if err := n.b.OnReport(func(_ context.Context, s *Session, kind uint8, payload []byte) error {
 		if kind == KindReachReport {
 			return n.b.AcceptReach(s, payload)
+		}
+		if kind == KindTransitLoad {
+			return n.b.AcceptTransitLoad(s, payload)
 		}
 		n.got <- s.Peer().ID + ":" + string(payload)
 		n.viaOf <- s.Via()
@@ -135,6 +183,11 @@ func newThreeNodes(t *testing.T) *threeNodes {
 	for _, tr := range []*Transport{n.a, n.b} {
 		if _, err := tr.Dial(ctx, pv); err != nil {
 			t.Fatal(err)
+		}
+		if second {
+			if _, err := tr.Dial(ctx, n.pv2); err != nil {
+				t.Fatal(err)
+			}
 		}
 	}
 	return n
@@ -367,11 +420,10 @@ func TestTransitConnDropsInsteadOfFailingAndHonorsDeadlines(t *testing.T) {
 	tr := &Transport{self: self, peers: map[Identity]*peerState{}}
 	c := newTransitConn(tr)
 	node := Identity{4}
-	if n, err := c.WriteTo([]byte("x"), transitAddr{node}); n != 1 || err != nil {
+	if n, err := c.WriteTo([]byte("x"), transitAddr{Node: node}); n != 1 || err != nil {
 		t.Fatalf("write with no route: %d %v", n, err)
 	}
-	c.setRoute(node, Identity{5})
-	if n, err := c.WriteTo([]byte("x"), transitAddr{node}); n != 1 || err != nil {
+	if n, err := c.WriteTo([]byte("x"), transitAddr{node, Identity{5}}); n != 1 || err != nil {
 		t.Fatalf("write with a route and no session: %d %v", n, err)
 	}
 	if n, err := c.WriteTo([]byte("x"), &net.UDPAddr{}); n != 1 || err != nil {
@@ -384,17 +436,17 @@ func TestTransitConnDropsInsteadOfFailingAndHonorsDeadlines(t *testing.T) {
 		t.Fatalf("read past its deadline: %v", err)
 	}
 	_ = c.SetReadDeadline(time.Time{})
-	if !c.deliver(node, []byte("hello")) {
+	if !c.deliver(node, Identity{5}, []byte("hello")) {
 		t.Fatal("deliver")
 	}
 	buf := make([]byte, 16)
-	if n, from, err := c.ReadFrom(buf); err != nil || string(buf[:n]) != "hello" || from.(transitAddr).Node != node {
+	if n, from, err := c.ReadFrom(buf); err != nil || string(buf[:n]) != "hello" || from.(transitAddr).Node != node || from.(transitAddr).Via != (Identity{5}) {
 		t.Fatalf("read: %d %v %v", n, from, err)
 	}
 	// The queue is bounded: a flood is dropped, not held.
 	accepted := 0
 	for range transitQueue * 2 {
-		if c.deliver(node, []byte("x")) {
+		if c.deliver(node, Identity{5}, []byte("x")) {
 			accepted++
 		}
 	}
@@ -502,16 +554,9 @@ func TestTransitRouteIsNotChangedByAnotherRelaysDatagram(t *testing.T) {
 	n.waitUsable(t, n.a)
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	if _, err := n.a.DialVia(ctx, n.pb, n.pv); err != nil {
+	via, err := n.a.DialVia(ctx, n.pb, n.pv)
+	if err != nil {
 		t.Fatal(err)
-	}
-	conn := func() *transitConn {
-		n.a.transit.mu.Lock()
-		defer n.a.transit.mu.Unlock()
-		return n.a.transit.conn
-	}
-	if via, ok := conn().route(n.pb.Key); !ok || via != n.pv.Key {
-		t.Fatal("no route through the relay", ok)
 	}
 	// b reaches a directly and plays a relay of its own: it names itself as
 	// the origin of a datagram it "relays", through a peer a does not accept.
@@ -531,8 +576,8 @@ func TestTransitRouteIsNotChangedByAnotherRelaysDatagram(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitForMsg(t, "the refusal to be counted", func() bool { return n.a.TransitDropCount(TransitRelayDenied) > before })
-	if via, ok := conn().route(n.pb.Key); !ok || via != n.pv.Key {
-		t.Fatal("another peer's datagram changed the route", via == n.pb.Key)
+	if !via.live() || n.a.viaSession(n.pb.Key, n.pv.Key) != via {
+		t.Fatal("another peer's datagram disturbed the session through the relay")
 	}
 }
 
@@ -711,5 +756,450 @@ func TestTransitStreamsNeedControlAndEndWhenItIsWithdrawn(t *testing.T) {
 		if _, err = stream.Read(make([]byte, 1)); err == nil {
 			t.Fatal("the open stream still works after control was withdrawn")
 		}
+	}
+}
+
+// A relay reports its load to the nodes with a flow through it, live only; a
+// node believes the report only from a member's direct session, and a
+// malformed one is refused.
+func TestARelayReportsItsLoadToTheNodesWithFlowsThroughIt(t *testing.T) {
+	oldEvery, oldStale := transitLoadEvery, transitLoadStale
+	transitLoadEvery, transitLoadStale = 100*time.Millisecond, 2*time.Second
+	t.Cleanup(func() { transitLoadEvery, transitLoadStale = oldEvery, oldStale })
+	n := newThreeNodes(t)
+	rate := uint32(10000)
+	for _, tr := range []*Transport{n.a, n.v, n.b} {
+		tr.SetTransitPolicy(transitTestPolicy{limits: func() TransitLimits { return TransitLimits{Rate: rate} }})
+	}
+	n.waitUsable(t, n.a)
+	if _, ok := n.a.RelayLoad(n.pv.Key); ok {
+		t.Fatal("a load before any flow went through the relay")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	s, err := n.a.DialVia(ctx, n.pb, n.pv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = s.Report(ctx, KindWorkloadReport, []byte("one")); err != nil {
+		t.Fatal(err)
+	}
+	<-n.got
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		if _, ok := n.a.RelayLoad(n.pv.Key); ok {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the node with a flow through the relay got no load report")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if load, _ := n.a.RelayLoad(n.pv.Key); load < 0 || load > 1 {
+		t.Fatalf("load %v out of range", load)
+	}
+	// Stale reports are not used.
+	n.a.transit.loads.Store(n.pv.Key, relayLoad{load: 500, at: time.Now().Add(-time.Minute)})
+	if _, ok := n.a.RelayLoad(n.pv.Key); ok {
+		t.Fatal("a stale load report is used")
+	}
+	// A report over a transit session or a malformed one is refused.
+	if err = n.b.AcceptTransitLoad(s, []byte(`{"schema":1,"load":10}`)); !errors.Is(err, ErrAdmission) {
+		t.Fatalf("a report over a transit session: %v", err)
+	}
+	direct := n.a.directSession(n.pv.Key)
+	if direct == nil {
+		t.Fatal("no direct session to the relay")
+	}
+	for _, bad := range []string{`{"schema":2,"load":10}`, `{"schema":1,"load":1001}`, `{"schema":1,"load":-1}`, `x`} {
+		if err = n.a.AcceptTransitLoad(direct, []byte(bad)); !errors.Is(err, ErrFrame) {
+			t.Fatalf("%s: %v", bad, err)
+		}
+	}
+}
+
+func (n *threeNodes) waitUsableVia(t *testing.T, from *Transport, via Peer) {
+	t.Helper()
+	deadline := time.Now().Add(15 * time.Second)
+	for from.TransitStatus(via.Key) != TransitUsable {
+		if time.Now().After(deadline) {
+			t.Fatalf("transit through %s never became usable", via.ID)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+// relay carries control, relay2 user packets only.
+func twoRelayPolicies(n *threeNodes) {
+	carry := func(relay, peer Identity, f TransitFrame) TransitReason {
+		if relay == n.pv2.Key && f.Network == nil && f.Purpose != PathControl {
+			return TransitClassDenied
+		}
+		return TransitUsable
+	}
+	for _, tr := range []*Transport{n.a, n.v, n.v2, n.b} {
+		tr.SetTransitPolicy(transitTestPolicy{carry: carry})
+	}
+}
+
+// Transit sessions are kept per (peer, relay): two relays to one peer are two
+// sessions at once, the peer's channel is only ever a session through a relay
+// that carries control, and ending the control one does not hand the channel to
+// the user-packet-only one.
+func TestTransitSessionsAreKeptPerPeerAndRelay(t *testing.T) {
+	n := newThreeNodesTwoRelays(t)
+	twoRelayPolicies(n)
+	n.waitUsableVia(t, n.a, n.pv)
+	n.waitUsableVia(t, n.a, n.pv2)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	s2, err := n.a.DialVia(ctx, n.pb, n.pv2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s1, err := n.a.DialVia(ctx, n.pb, n.pv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s1 == s2 || s1.Via() != "relay" || s2.Via() != "relay2" {
+		t.Fatalf("one session for two relays: %q %q", s1.Via(), s2.Via())
+	}
+	if again, _ := n.a.DialVia(ctx, n.pb, n.pv2); again != s2 {
+		t.Fatal("a second dial through the same relay opened another session")
+	}
+	if n.a.viaSession(n.pb.Key, n.pv.Key) != s1 || n.a.viaSession(n.pb.Key, n.pv2.Key) != s2 {
+		t.Fatal("viaSession names the wrong session")
+	}
+	channel := func() *Session {
+		n.a.mu.Lock()
+		defer n.a.mu.Unlock()
+		return n.a.channelOf(n.pb.Key)
+	}
+	// Opened first, the user-packet-only session was never the channel.
+	if c := channel(); c != s1 {
+		t.Fatalf("the channel is not the session through the relay that carries control: %v", c)
+	}
+	// Control is refused on the user-packet-only session, packets pass.
+	if err = s2.Report(ctx, KindWorkloadReport, []byte("x")); err == nil {
+		t.Fatal("control went through a user-packet-only relay")
+	}
+	_ = s1.conn.CloseWithError(0, "test")
+	deadline := time.Now().Add(5 * time.Second)
+	for channel() != nil && time.Now().Before(deadline) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if channel() != nil {
+		t.Fatal("the user-packet-only session became the channel")
+	}
+	if !s2.live() {
+		t.Fatal("ending one session ended the other")
+	}
+}
+
+// A transit session no path choice used is closed after transitIdleClose; one
+// that is the peer's channel stays; the node keeps at most transitSessionCap.
+func TestTransitSessionsAreClosedWhenIdleAndCapped(t *testing.T) {
+	oldEvery, oldIdle, oldCap := transitLoadEvery, transitIdleClose, transitSessionCap
+	transitLoadEvery, transitIdleClose = 50*time.Millisecond, 300*time.Millisecond
+	t.Cleanup(func() { transitLoadEvery, transitIdleClose, transitSessionCap = oldEvery, oldIdle, oldCap })
+	n := newThreeNodesTwoRelays(t)
+	twoRelayPolicies(n)
+	n.waitUsableVia(t, n.a, n.pv)
+	n.waitUsableVia(t, n.a, n.pv2)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	s1, err := n.a.DialVia(ctx, n.pb, n.pv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s2, err := n.a.DialVia(ctx, n.pb, n.pv2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for s2.live() && time.Now().Before(deadline) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if s2.live() {
+		t.Fatal("an unused transit session was not closed")
+	}
+	if !s1.live() {
+		t.Fatal("the channel was closed as idle")
+	}
+	// The cap: with one session kept, a session through another relay is
+	// refused with a reason in the node's status, not dropped silently.
+	transitSessionCap = 1
+	if _, err = n.a.DialVia(ctx, n.pb, n.pv2); err == nil {
+		t.Fatal("a session above the cap was opened")
+	}
+	if n.a.TransitReasonOf(n.pb.Key) != TransitSessionsFull {
+		t.Fatalf("the status says %q", n.a.TransitReasonOf(n.pb.Key))
+	}
+}
+
+// Both ends dialing the same (peer, relay) at once keep one session by the
+// tie rule of direct sessions, and both ends choose the same.
+func TestBothEndsDialingThroughTheSameRelayKeepOneSession(t *testing.T) {
+	n := newThreeNodes(t)
+	for _, tr := range []*Transport{n.a, n.v, n.b} {
+		tr.SetTransitPolicy(allowAll())
+	}
+	n.waitUsable(t, n.a)
+	n.waitUsable(t, n.b)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	var wg sync.WaitGroup
+	for _, d := range []struct {
+		from *Transport
+		to   Peer
+	}{{n.a, n.pb}, {n.b, n.pa}} {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, _ = d.from.DialVia(ctx, d.to, n.pv)
+		}()
+	}
+	wg.Wait()
+	time.Sleep(300 * time.Millisecond)
+	sa, sb := n.a.viaSession(n.pb.Key, n.pv.Key), n.b.viaSession(n.pa.Key, n.pv.Key)
+	if sa == nil || sb == nil {
+		t.Fatal("no session")
+	}
+	if sa.initiator(n.a.LocalKey()) != sb.initiator(n.b.LocalKey()) {
+		t.Fatal("the two ends chose different sessions of the pair")
+	}
+}
+
+// A permit change closes only the sessions of the relay it concerns.
+func TestWithdrawingControlOfOneRelayClosesOnlyItsSessions(t *testing.T) {
+	n := newThreeNodesTwoRelays(t)
+	var denied atomic.Bool
+	carry := func(relay, peer Identity, f TransitFrame) TransitReason {
+		if relay == n.pv.Key && f.Network == nil && denied.Load() {
+			return TransitClassDenied
+		}
+		return TransitUsable
+	}
+	for _, tr := range []*Transport{n.a, n.v, n.v2, n.b} {
+		tr.SetTransitPolicy(transitTestPolicy{carry: carry})
+	}
+	n.waitUsableVia(t, n.a, n.pv)
+	n.waitUsableVia(t, n.a, n.pv2)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	s1, err := n.a.DialVia(ctx, n.pb, n.pv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s2, err := n.a.DialVia(ctx, n.pb, n.pv2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range []*Session{s1, s2} {
+		if err = s.Report(ctx, KindWorkloadReport, []byte("x")); err != nil {
+			t.Fatal(err)
+		}
+		<-n.got
+	}
+	denied.Store(true)
+	n.a.recheckTransit()
+	deadline := time.Now().Add(5 * time.Second)
+	for s1.live() && time.Now().Before(deadline) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if s1.live() || !s2.live() {
+		t.Fatalf("session through the changed relay live=%v, the other live=%v", s1.live(), s2.live())
+	}
+}
+
+// Any frame of a transit session counts as use, sent or received, so an end
+// that only receives does not close a session the other end sends on.
+func TestAReceivedFrameCountsAsUseOfATransitSession(t *testing.T) {
+	n := newThreeNodes(t)
+	for _, tr := range []*Transport{n.a, n.v, n.b} {
+		tr.SetTransitPolicy(allowAll())
+	}
+	n.waitUsable(t, n.a)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	s, err := n.a.DialVia(ctx, n.pb, n.pv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.usedAt.Store(0)
+	if err = s.Report(ctx, KindWorkloadReport, []byte("x")); err != nil {
+		t.Fatal(err)
+	}
+	<-n.got
+	bs := n.b.viaSession(n.pa.Key, n.pv.Key)
+	if bs == nil {
+		t.Fatal("no session at b")
+	}
+	bs.usedAt.Store(0)
+	if err = s.Report(ctx, KindWorkloadReport, []byte("y")); err != nil {
+		t.Fatal(err)
+	}
+	<-n.got
+	if bs.usedAt.Load() == 0 {
+		t.Fatal("a frame b received did not count as use")
+	}
+}
+
+// Control added to a relay's permit makes its live session eligible as the
+// peer's channel at the next recheck.
+func TestControlAddedToAPermitMakesTheSessionTheChannel(t *testing.T) {
+	n := newThreeNodesTwoRelays(t)
+	var control atomic.Bool
+	carry := func(relay, peer Identity, f TransitFrame) TransitReason {
+		if relay == n.pv2.Key && f.Network == nil && f.Purpose != PathControl && !control.Load() {
+			return TransitClassDenied
+		}
+		return TransitUsable
+	}
+	for _, tr := range []*Transport{n.a, n.v, n.v2, n.b} {
+		tr.SetTransitPolicy(transitTestPolicy{carry: carry})
+	}
+	n.waitUsableVia(t, n.a, n.pv2)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	s2, err := n.a.DialVia(ctx, n.pb, n.pv2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	channel := func() *Session {
+		n.a.mu.Lock()
+		defer n.a.mu.Unlock()
+		return n.a.channelOf(n.pb.Key)
+	}
+	if channel() != nil {
+		t.Fatal("a user-packet-only session is the channel")
+	}
+	control.Store(true)
+	n.a.recheckTransit()
+	if channel() != s2 {
+		t.Fatal("a session whose relay now carries control did not become the channel")
+	}
+}
+
+// The session cap is for what path choices open: the control default is exempt.
+// Two relays' dials do not wait for each other, and their reasons are kept apart.
+func TestTransitCapDialsAndReasonsPerRelay(t *testing.T) {
+	n := newThreeNodesTwoRelays(t)
+	for _, tr := range []*Transport{n.a, n.v, n.v2, n.b} {
+		tr.SetTransitPolicy(allowAll())
+	}
+	n.waitUsableVia(t, n.a, n.pv)
+	n.waitUsableVia(t, n.a, n.pv2)
+	old := transitSessionCap
+	transitSessionCap = 0
+	t.Cleanup(func() { transitSessionCap = old })
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	if _, err := n.a.DialVia(ctx, n.pb, n.pv); err == nil {
+		t.Fatal("a path-choice session above the cap was opened")
+	}
+	if n.a.TransitReasonVia(n.pb.Key, n.pv.Key) != TransitSessionsFull || n.a.TransitReasonVia(n.pb.Key, n.pv2.Key) != TransitUsable {
+		t.Fatal("the reason is not kept per relay")
+	}
+	n.a.noteTransitVia(n.pb.Key, n.pv2.Key, TransitNoRoute)
+	if n.a.TransitReasonVia(n.pb.Key, n.pv.Key) != TransitSessionsFull || n.a.TransitReasonVia(n.pb.Key, n.pv2.Key) != TransitNoRoute {
+		t.Fatal("one relay's reason overwrote the other's")
+	}
+	// A hanging dial through one relay does not hold up the other relay.
+	n.a.mu.Lock()
+	rec := n.a.ensurePeer(n.pb.Key)
+	rec.viaDial = map[Identity]chan struct{}{n.pv.Key: make(chan struct{})}
+	n.a.mu.Unlock()
+	cctx := context.WithValue(ctx, controlDialKey{}, true)
+	if _, err := n.a.DialVia(cctx, n.pb, n.pv2); err != nil {
+		t.Fatalf("the control default was refused or held up: %v", err)
+	}
+	n.a.mu.Lock()
+	delete(rec.viaDial, n.pv.Key)
+	n.a.mu.Unlock()
+}
+
+// PathControl is what a sampled path needs to live: it is not use, so a
+// session no user traffic uses still goes idle.
+func TestPathControlDoesNotCountAsUseOfATransitSession(t *testing.T) {
+	n := newThreeNodes(t)
+	for _, tr := range []*Transport{n.a, n.v, n.b} {
+		tr.SetTransitPolicy(allowAll())
+	}
+	n.waitUsable(t, n.a)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	s, err := n.a.DialVia(ctx, n.pb, n.pv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.usedAt.Store(0)
+	if err = s.Admit(Frame{Purpose: PathControl, Kind: 1}, PathControl, false); err != nil && AdmissionReason(err) == AdmitTransit {
+		t.Fatal(err)
+	}
+	if s.usedAt.Load() != 0 {
+		t.Fatal("PathControl counted as use")
+	}
+	if err = s.Report(ctx, KindWorkloadReport, []byte("x")); err != nil {
+		t.Fatal(err)
+	}
+	<-n.got
+	if s.usedAt.Load() == 0 {
+		t.Fatal("a report did not count as use")
+	}
+}
+
+// A session through a relay may be sampled below the direct floor (1280) down
+// to 576, with the limit taken from what the two ends signed; a direct session
+// keeps its floor.
+func TestAPathThroughARelayMayBeSampledBelow1280(t *testing.T) {
+	n := newThreeNodes(t)
+	n.setTunnel(true)
+	for _, tr := range []*Transport{n.a, n.v, n.b} {
+		tr.SetTransitPolicy(allowAll())
+	}
+	for _, tr := range []*Transport{n.a, n.b} {
+		if err := tr.OnPath(func(context.Context, *Session, []byte, int) error { return nil }, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	n.waitUsable(t, n.a)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	s, err := n.a.DialVia(ctx, n.pb, n.pv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	scope := []byte("scope")
+	pair, err := s.ObservePath(ctx, scope, 1100)
+	if err != nil {
+		t.Fatalf("a via path at 1100: %v", err)
+	}
+	if pair.MTU() != 1100 || pair.Limit() < 1100 || s.PathLimit(pair) < 1100 || s.PathLimit(pair) > pair.Limit() {
+		t.Fatalf("mtu %d limit %d live limit %d", pair.MTU(), pair.Limit(), s.PathLimit(pair))
+	}
+	if !s.PathCurrent(pair) {
+		t.Fatal("the via path is not current")
+	}
+	// A shrink lowers the limit at once and the path is no longer current.
+	s.path.mu.Lock()
+	was := s.path.mtu
+	s.path.mtu = 1000
+	s.path.mu.Unlock()
+	if got := s.PathLimit(pair); got >= 1000 || s.PathCurrent(pair) {
+		t.Fatalf("after a shrink: limit %d current %v", got, s.PathCurrent(pair))
+	}
+	s.path.mu.Lock()
+	s.path.mtu = was
+	s.path.mu.Unlock()
+	if _, err = s.ObservePath(ctx, scope, 500); err == nil {
+		t.Fatal("a via path below 576 was sampled")
+	}
+	direct := n.a.directSession(n.pv.Key)
+	if direct == nil {
+		t.Fatal("no direct session")
+	}
+	if _, err = direct.ObservePath(ctx, scope, 1100); err == nil {
+		t.Fatal("a direct path below 1280 was sampled")
 	}
 }

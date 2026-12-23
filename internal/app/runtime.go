@@ -646,6 +646,8 @@ func Open(c config.Node) (*Runtime, error) {
 		service.NodeKeyStatus = r.nodeKeyStatus
 		service.NodeDirs = r.nodeDirs
 		service.AdoptChecker = r.requestAdoptCheck
+		service.ArchiveKeyReader = r.readArchiveKey
+		service.ArchiveKeyPutter = r.putArchiveKey
 		service.VPNKeyer = r.requestVPNKey
 		service.CertificateBodies = r.certificateBodyOf
 		service.NodeDiskChanger = r.nodeDiskChange
@@ -731,6 +733,9 @@ func Open(c config.Node) (*Runtime, error) {
 		return nil, err
 	}
 	if err = r.serveAdoptCheck(); err != nil {
+		return nil, err
+	}
+	if err = r.serveArchiveKey(); err != nil {
 		return nil, err
 	}
 	if err = r.serveVPNKey(); err != nil {

@@ -59,19 +59,56 @@ func validSample(p PathSample, cluster [32]byte, from, to Identity, scope []byte
 	return sampleProblem(p, cluster, from, to, scope, mtu, request) == ""
 }
 
+// The smallest MTU a path may be sampled for: a direct path carries the
+// network's own MTU, which is at least the IPv6 minimum; a session through a
+// relay carries what the inner QUIC leaves (1123 until the inner size is fit),
+// so it may be sampled lower, down to the IPv4 minimum datagram.
+const (
+	directPathFloor = 1280
+	viaPathFloor    = 576
+)
+
+// pathFloor is the smallest MTU s may be sampled for.
+func (s *Session) pathFloor() int {
+	if s.via != "" {
+		return viaPathFloor
+	}
+	return directPathFloor
+}
+
+// Limit is the largest IP packet the path carries now: the smaller of what
+// each end signed. Use PathLimit for the live value.
+func (p PathPair) Limit() int {
+	return min(p.local.Budget.IPBytes, p.remote.Budget.IPBytes)
+}
+
+// PathLimit is the path's limit now: this end's current budget, so a path
+// that shrank lowers it at once, and what the other end signed.
+func (s *Session) PathLimit(p PathPair) int {
+	b, err := s.PacketBudget()
+	if err != nil {
+		return 0
+	}
+	return min(b.IPBytes, p.remote.Budget.IPBytes)
+}
+
 // A peer's sample may be stamped up to access.ClockSkew() ahead of
 // or behind this server's clock: servers that are not exactly in sync must
 // not refuse each other's samples.
 // sampleProblem names the first check a path sample fails, as a fixed string
 // for the server failure log; "" means the sample is valid.
 func sampleProblem(p PathSample, cluster [32]byte, from, to Identity, scope []byte, mtu int, request [32]byte) string {
+	return sampleProblemFloor(p, cluster, from, to, scope, mtu, request, directPathFloor)
+}
+
+func sampleProblemFloor(p PathSample, cluster [32]byte, from, to Identity, scope []byte, mtu int, request [32]byte, floor int) string {
 	now := time.Now().UnixMilli()
 	switch {
 	case len(scope) == 0 || len(scope) > 1024 || p.Schema != 1 || p.Cluster != cluster || !bytes.Equal(p.Scope, scope) || p.Request != request:
 		return "scope"
 	case p.From != from || p.To != to:
 		return "keys"
-	case p.MTU != mtu || mtu < 1280 || mtu > 65535:
+	case p.MTU != mtu || mtu < floor || mtu > 65535:
 		return "mtu"
 	case p.At <= 0:
 		return "time"
@@ -104,7 +141,7 @@ func readPathSample(f Frame) (PathSample, error) {
 	return schema.Decode[PathSample](f.Fields[0].Value)
 }
 func (s *Session) samplePath(ctx context.Context, scope []byte, mtu int, request [32]byte) (PathSample, error) {
-	if len(scope) == 0 || len(scope) > 1024 || mtu < 1280 || mtu > 65535 {
+	if len(scope) == 0 || len(scope) > 1024 || mtu < s.pathFloor() || mtu > 65535 {
 		return PathSample{}, ErrBudget
 	}
 	b, err := s.WaitPacketBudget(ctx, mtu)
@@ -127,7 +164,7 @@ func (t *Transport) OnPath(authorize func(context.Context, *Session, []byte, int
 		if err != nil || f.Kind != 1 {
 			return pathStep("frame", ErrAdmission)
 		}
-		if problem := sampleProblem(p, t.cluster, s.peer.Key, t.LocalKey(), p.Scope, p.MTU, [32]byte{}); problem != "" {
+		if problem := sampleProblemFloor(p, t.cluster, s.peer.Key, t.LocalKey(), p.Scope, p.MTU, [32]byte{}, s.pathFloor()); problem != "" {
 			return pathStep("peer-sample-"+problem, ErrAdmission)
 		}
 		if err = authorize(ctx, s, p.Scope, p.MTU); err != nil {
@@ -180,7 +217,7 @@ func (s *Session) ObservePath(ctx context.Context, scope []byte, mtu int) (PathP
 		return PathPair{}, CallCause(err)
 	}
 	reply, err := readPathSample(ack)
-	if err != nil || !validSample(reply, s.transport.cluster, s.peer.Key, s.transport.LocalKey(), scope, mtu, pathDigest(p)) {
+	if err != nil || sampleProblemFloor(reply, s.transport.cluster, s.peer.Key, s.transport.LocalKey(), scope, mtu, pathDigest(p), s.pathFloor()) != "" {
 		return PathPair{}, ErrAdmission
 	}
 	pair := PathPair{local: p, remote: reply}

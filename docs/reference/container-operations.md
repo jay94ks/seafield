@@ -82,7 +82,7 @@ sfcli --tenant team-a app clear-logs shop web          # 확인을 묻는다
 sfcli --tenant team-a app clear-logs shop -y           # 앱 전체, 묻지 않음
 ```
 
-`app clear-logs`와 `standalone clear-logs`는 User Method `logs-clear`(`control.LogsClear{Tenant, Selection}`) 하나를 보낸다. 받은 노드가 모든 멤버 노드에 나눠 보내고, 각 노드가 자기 상태로 Deploy를 확인한 뒤 자기 로그 보관소에서 지운다. Raft 명령이 아니고 컨테이너를 다시 만들지 않는다. 답은 노드별 `{Node, Code, Containers, Removed}`이며, CLI는 지우지 못한 노드가 있으면 그 수를 알리고 1로 끝난다(설계).
+`app clear-logs`와 `standalone clear-logs`는 User Method `logs-clear`(`control.LogsClear{Tenant, Selection}`) 하나를 보낸다. 받은 노드가 모든 멤버 노드에 나눠 보내고, 각 노드가 자기 상태로 Deploy를 확인한 뒤 자기 로그 보관소에서 지운다. Raft 명령이 아니고 컨테이너를 다시 만들지 않는다. 답은 노드별 `{Node, Code, Containers, Removed}`이며, CLI는 지우지 못한 노드가 있으면 그 수를 알리고 1로 끝난다.
 
 지워진 컨테이너의 로그는 각 노드의 node.yaml `logs`대로 자동으로 지운다. 기본값은 7일 뒤 지우고, 보관소가 디스크의 5%(1GiB–20GiB)를 넘으면 가장 오래전에 지워진 컨테이너의 로그부터 지운다. 앱·서비스별 기간은 app.yaml `x-sfc.logs.keep`으로 바꾼다. 살아 있는 컨테이너의 로그는 이렇게 지우지 않는다.
 
@@ -116,7 +116,7 @@ sfcli --tenant team-a app stats shop web --watch --interval 2s -o json
 
 `-o json` watch는 표본마다 Container Result JSON 한 줄(NDJSON)을 출력한다. follow JSON은 최초 실제 TTY/driver/Target Result 한 줄 뒤 stdout/stderr SessionRecord JSON을 출력하며 Data는 base64다. 일반 follow는 실제 출력 채널을 사용하고 TTY 원 로그는 합쳐진 stdout이다. 단발 Query의 `--max-bytes`는 watch 표본별 상한이며 follow 전체 누적량의 제한이 아니다. 스트림은 최대16KiB 데이터 chunk·유한 backpressure와 쓰기 기한을 적용한다. CLI의 접속 timeout은 수립 예산이고 전체 감시 시간을 제한하지 않는다. 현재 권한/원 대상·session 만료·idle/취소는 계속 적용한다.
 
-Unix와 네트워크 SFCP은 [purpose15 메시지 명세](unix-sockets/21-purpose15.md)를 사용한다. 접속 노드와 Docker owner가 다르면 원 사용자 intent/서명을 보존한 member relay로 전달하고 owner가 현재 quorum 허가를 재검사한다. 입력/출력 본문은 Raft/결과 DB에 보관하지 않는다. 구현/검증 완료 여부는 MILESTONES/HISTORY의 근거를 따른다.
+Unix와 네트워크 SFCP은 [purpose15 메시지 명세](unix-sockets/21-purpose15.md)를 사용한다. 접속 노드와 Docker owner가 다르면 원 사용자 intent/서명을 보존한 member relay로 전달하고 owner가 현재 quorum 허가를 재검사한다. 입력/출력 본문은 Raft/결과 DB에 보관하지 않는다.
 
 ## 로그 페이지의 원 구간
 

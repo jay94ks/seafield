@@ -1,6 +1,6 @@
 # 설치 패키지
 
-Seafield Cluster의 deb·tar.gz를 만드는 정의다. 0.1.0은 rpm을 내지 않는다(Jay 2026-12-09). `rpm/` 정의는 0.1.0 뒤에 다시 검토할 때까지 남겨 두고, `make packages`와 릴리스는 쓰지 않는다. 설계는 설치 패키지 설계(`devel/design/install-packages.md`)에 있다. 모든 빌드는 Docker 컨테이너 안에서 하고, 나온 패키지 파일만 꺼낸다. 빌드 이미지는 배포하지 않지만 그 Dockerfile은 여기 있으니 누구나 같은 패키지를 다시 만들 수 있다.
+Seafield Cluster의 deb·tar.gz를 만드는 정의다. 배포 형식은 deb와 tar.gz다. 모든 빌드는 Docker 컨테이너 안에서 하고, 나온 패키지 파일만 꺼낸다. 빌드 이미지는 배포하지 않지만 그 Dockerfile은 여기 있으니 누구나 같은 패키지를 다시 만들 수 있다.
 
 ```sh
 make notices                       # dist/THIRD_PARTY_NOTICES (go-licenses)

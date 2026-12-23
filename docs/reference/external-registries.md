@@ -49,7 +49,7 @@ User typed method `external-registries`는 `Params:{Tenant,After?}`를 받는다
 
 ## 작업 공간별 클러스터 저장소 끄기
 
-클러스터 관리자가 등록한 클러스터 외부 저장소(`Spec.Tenant`가 빈 값)는 모든 작업 공간에서 켜져 있다. 작업 공간의 저장소 관리자(ManageRegistry)는 자기 작업 공간에서만 끌 수 있다(설계 1c).
+클러스터 관리자가 등록한 클러스터 외부 저장소(`Spec.Tenant`가 빈 값)는 모든 작업 공간에서 켜져 있다. 작업 공간의 저장소 관리자(ManageRegistry)는 자기 작업 공간에서만 끌 수 있다.
 
 ```json
 {
@@ -129,7 +129,6 @@ owner는 원 source 세대를 로컬에서 fence하고, 진행 중인 Secret fet
 노드 간 source work는 `external-registry-work:{Selection:{Tenant,ID,Generation},At}`이며 `{Reader,Inputs:{ReadSet,Entries},Index,Epoch}`를 owner에게만 반환한다. 기존 SecretFetch의 `AppInputFetch`에 선택 `ExternalRegistry:{Tenant,ID,Generation}`를 사용한다. 이 경우 Move·Task·Binding digest는 비우고 Binding.At, Consumer, MinimumIndex, ReadSet, Realm, Secret은 정확한 현재 허가를 따른다. 이 메시지를 관리 Unix listener의 일반 사용자 읽기로 노출하지 않는다.
 
 `sfcli image usages --source ID`/User `image-usages`의 ExternalSource selector는 이 정의에 매칭되는 현재 tenant의 앱/Task·보존 버전 참조를 읽는다. 비활성/삭제 후에도 같은 source 선택 코어가 원 정의를 보존하여 사용처가 익명으로 사라지지 않는다. 승인된 Secret reader의 현재 성공 여부나 실제 컨테이너 생존 count와는 별개의 선언 참조다. [행과 페이지 명세](image-usages.md)를 따른다.
-
 
 ## 실제 이미지 받기 결과 조회
 

@@ -16,7 +16,7 @@ sfcd는 세션 목록을 따로 두지 않는다. 각 노드의 [최근 로그�
 {"items":[
   {"id":"s3f1e…","current":true,"method":"password","credential":"password",
    "at":"2026-11-27T08:01:02.345Z","expiresAt":"2026-11-27T09:01:02Z",
-   "client":"Mozilla/5.0 …","address":"203.0.113.5","source":"unix-uid:0","node":"jay2"}],
+   "client":"Mozilla/5.0 …","address":"203.0.113.5","source":"unix-uid:0","node":"node-b"}],
  "missing":[]}
 ```
 

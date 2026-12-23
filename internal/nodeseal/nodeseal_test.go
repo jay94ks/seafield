@@ -356,3 +356,35 @@ func TestAHolderOpensItsOwnBoxWithEveryOtherHolderGone(t *testing.T) {
 		t.Fatal("a node that is no holder has a box")
 	}
 }
+
+// A box an administrator's tool sealed to a node opens only on that node, for
+// that item and sender.
+func TestSealToOpensOnlyForItsItemSenderAndNode(t *testing.T) {
+	a, err := NewKey(bytes.Repeat([]byte{1}, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := NewKey(bytes.Repeat([]byte{2}, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	it := Item{Kind: "archive-key", ID: "x", Revision: 1}
+	from := [32]byte{9}
+	box, err := SealTo(it, from, a.Public(), []byte("k"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := a.OpenFrom(it, from, box)
+	if err != nil || string(got) != "k" {
+		t.Fatal("the target cannot open it", err)
+	}
+	if _, err := b.OpenFrom(it, from, box); err == nil {
+		t.Fatal("another node opened it")
+	}
+	if _, err := a.OpenFrom(Item{Kind: "archive-key", ID: "y", Revision: 1}, from, box); err == nil {
+		t.Fatal("opened for another item")
+	}
+	if _, err := a.OpenFrom(it, [32]byte{8}, box); err == nil {
+		t.Fatal("opened for another sender")
+	}
+}

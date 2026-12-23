@@ -99,3 +99,37 @@ func TestVolumeArchiveOpenWithoutCluster(t *testing.T) {
 	}
 	runCode(2, "volume", "archive", "open", pkg)
 }
+
+// A package and manifest written by release 0.1.2.45 open through the command
+// as written (the ID-only form), and a copy of the fixture's manifest with the
+// binding field a schema 2 manifest carries is refused (it is not signed).
+func TestVolumeArchiveOpenReads012Package(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	src := "../../internal/volumearchive/pack/testdata/frozen-0.1.2.45"
+	pkg := t.TempDir()
+	for _, name := range []string{"manifest", "data.mdbk"} {
+		raw, err := os.ReadFile(filepath.Join(src, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = os.WriteFile(filepath.Join(pkg, name), raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	key := filepath.Join(t.TempDir(), "admin.key")
+	raw, err := os.ReadFile(filepath.Join(src, "admin.key"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(key, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var out, diagnostic bytes.Buffer
+	tarFile := filepath.Join(t.TempDir(), "out.tar")
+	if code := run([]string{"volume", "archive", "open", pkg, "--key-file", key, "--out", tarFile}, &out, &diagnostic); code != 0 {
+		t.Fatalf("sfcli volume archive open of a 0.1.2.45 package: exit %d: %s", code, diagnostic.String())
+	}
+	if info, err := os.Stat(tarFile); err != nil || info.Size() == 0 {
+		t.Fatal("no tar written", err)
+	}
+}

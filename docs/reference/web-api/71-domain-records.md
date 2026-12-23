@@ -1,6 +1,6 @@
 # 도메인 레코드 (Domain → Record → Slot)
 
-클러스터가 "이 도메인에 이런 레코드가 있어야 한다"를 기록하고, 웹 데몬이 그 기록대로 DNS 공급자를 맞춘다. sfcd 계약은 도메인 레코드 설계(book `control/dns-records`, 기능 `dns-records-v1`)이고, 결정은 `/mnt/project-files/design/dns-records-slots.md`다. 레코드 하나는 이름(Name)과 종류(Kind), TTL 하나, 값 칸(Slot) 여러 개다. 값 칸은 손으로 적은 값(`manual`)이거나 노드를 가리킨다(`sourceNode`, 그 노드의 외부 접속 주소를 따라간다).
+클러스터가 "이 도메인에 이런 레코드가 있어야 한다"를 기록하고, 웹 데몬이 그 기록대로 DNS 공급자를 맞춘다. 레코드 하나는 이름(Name)과 종류(Kind), TTL 하나, 값 칸(Slot) 여러 개다. 값 칸은 손으로 적은 값(`manual`)이거나 노드를 가리킨다(`sourceNode`, 그 노드의 외부 접속 주소를 따라간다).
 
 기존 [공급자 레코드 화면](22-dns-ui-54-56.md)(`/dns/domains/{domain}/records`, plan/apply)은 그대로 두고, 이 모델에 없는 레코드("관리 안 됨")에만 쓴다.
 
@@ -40,15 +40,15 @@
       "id": "www", "name": "www", "kind": "host-v4", "ttl": 300,
       "slots": [
         {"id": "a", "manual": true, "sourceText": "203.0.113.10", "resolved": ["203.0.113.10"]},
-        {"id": "n1", "manual": false, "sourceNode": "jay2", "resolved": ["198.51.100.7"]},
-        {"id": "n2", "manual": false, "sourceNode": "jay3", "resolved": [], "unresolved": "node-no-address"}
+        {"id": "n1", "manual": false, "sourceNode": "node-b", "resolved": ["198.51.100.7"]},
+        {"id": "n2", "manual": false, "sourceNode": "node-c", "resolved": [], "unresolved": "node-no-address"}
       ],
       "publish": {"state": "in-sync", "ttl": 300, "values": ["198.51.100.7", "203.0.113.10"]}
     }
   ],
   "publish": {"state": "in-sync", "provider": "cf-main", "syncedAt": 1764567600},
   "unmanaged": [{"name": "mail", "type": "MX", "ttl": 3600, "values": ["10 mx.example.net."]}],
-  "nodeChoices": [{"node": "jay2", "v4": ["198.51.100.7"], "v6": []}],
+  "nodeChoices": [{"node": "node-b", "v4": ["198.51.100.7"], "v6": []}],
   "bookRoot": 41
 }
 ```

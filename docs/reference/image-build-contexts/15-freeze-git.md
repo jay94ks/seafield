@@ -35,5 +35,4 @@ Reclaimed=true는 기존 내구 tombstone으로 archive 본문 삭제가 확인�
 
 두 CLI는 원 결과 JSON만 출력하고 게시용 ChangeDocument를 만들지 않는다. FROZEN/SAVED는
 종료 코드0, 나머지 위 상태는 출력 후3이다. 현재 권한·서명/전송 오류는 오류로 반환한다.
-이 연결은 RQ6 마지막 실행 검증 전이다.
 

@@ -13,6 +13,7 @@
 package vpnforward
 
 import (
+	"errors"
 	"fmt"
 	"net/netip"
 	"sync"
@@ -28,7 +29,9 @@ const (
 	ReasonBadPacket   = "the datagram is not a whole IP packet"
 	ReasonForeignSrc  = "the source address is not a reserved address of the virtual app"
 	ReasonNoEntrance  = "no entrance is known for the destination address"
-	ReasonInject      = "the network plane refused the packet"
+	ReasonInject      = "the network plane could not take the packet"
+	ReasonNoPlane     = "the virtual app has no running packet plane on this node: its users' packets are dropped"
+	ReasonPolicy      = "the network plane's policy refused the packet (source or destination not allowed for the app, no current path to an anchor candidate, or larger than the network's size): dropped"
 	ReasonKind        = "the datagram kind does not fit this direction"
 )
 
@@ -46,6 +49,21 @@ type Rules interface {
 // the source address.
 type Injector interface {
 	Inject(app [32]byte, src netip.Addr, packet []byte) error
+}
+
+// InjectRefused is an Injector error that carries one of the fixed reasons
+// (never packet bytes, addresses or keys), so the anchor can log why.
+type InjectRefused struct{ Why string }
+
+func (e *InjectRefused) Error() string { return e.Why }
+
+// injectReasonOf is the fixed reason an injection failed for.
+func injectReasonOf(err error) string {
+	var r *InjectRefused
+	if errors.As(err, &r) {
+		return r.Why
+	}
+	return ReasonInject
 }
 
 // Link sends datagrams; *sfcp.Transport is one.
@@ -146,7 +164,7 @@ func (a *Anchor) accept(entrance sfcp.Identity, app [32]byte, packet []byte) {
 	}
 	if err := a.inj.Inject(app, src, packet); err != nil {
 		a.count(&a.stats.Inject)
-		logsub.Changed(logsub.Network, "vpn-forward/inject", "%s", ReasonInject)
+		logsub.Changed(logsub.Network, "vpn-forward/inject", "%s", injectReasonOf(err))
 		return
 	}
 	a.remember(app, src, entrance)

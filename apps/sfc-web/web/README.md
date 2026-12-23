@@ -1,6 +1,6 @@
 # sfc-web 화면 (web)
 
-sfc-web 데몬이 정적 파일로 내보내는 React + TypeScript(Vite) 화면입니다. 화면 설계는 `devel/design/web-ui-plan.md`, `devel/design/web-ui-screens.md`, API 계약은 `docs/reference/web-api.md`를 따릅니다.
+sfc-web 데몬이 정적 파일로 내보내는 React + TypeScript(Vite) 화면입니다. API 계약은 `docs/reference/web-api.md`를 따릅니다.
 
 ## 실행
 
@@ -25,7 +25,7 @@ npm test             # 변환 계층 단위 시험
 | `src/api/mock/` | 목업 모드 응답. 계약과 같은 경로·모양·오류. 새로고침하면 처음 상태로 돌아간다(등록한 브라우저 키만 남음) |
 | `src/api/streams.ts` | 컨테이너 스트림. 로그·top·stats는 fetch로 SSE를 읽고(다시 잇기에 백그라운드 헤더), 터미널은 WebSocket. 목업은 `src/api/mock/streams.ts` |
 | `src/components/ContainerConsole.tsx` | 컨테이너 하나의 로그·자원 사용·프로세스·터미널(xterm, 따로 불러옴) |
-| `src/lib/appGraph.ts` | app.yaml ⇄ 그래프 모델 변환·검사·자동 정렬(UI-39). 원문 문서를 고쳐 써서 그래프가 모르는 필드·주석은 그대로 남는다 |
+| `src/lib/appGraph.ts` | app.yaml ⇄ 그래프 모델 변환·검사·자동 정렬. 원문 문서를 고쳐 써서 그래프가 모르는 필드·주석은 그대로 남는다 |
 | `src/components/graph/` | 그래프 편집기(Rete.js v2, 따로 불러옴). 블록 위치는 `/layout`(웹 bbolt)에 저장 |
 | `src/components/OpPanel.tsx` | 변경 보내기(`POST /ops`, 전용 끝점)와 결과 불명 처리(결과 조회·재개, 배포 단계 정산 뒤 이어 가기) |
 | `src/auth/` | 세션, 브라우저 개인키(Ed25519, 암호 문구로 암호화해 localStorage) |

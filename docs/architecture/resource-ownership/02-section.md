@@ -25,7 +25,7 @@ networks:
 
 앱 down/prune는 앱 컨테이너·listener·서비스 등록과 빌린 자원의 사용 참조를 정산한다. 마지막 앱이 종료되어도 관리 망 자체를 자동 삭제하지 않는다. 관리 망 삭제는 별도 요청으로 Drain한 뒤 원 주소 예약/query/flow·사용 참조·native 종료를 확인한다. Group/공유 Volume도 같은 소유권 원칙을 적용하며 앱 전용 Volume의 실제 데이터는 retain/명시 삭제 규칙을 따른다.
 
-lifecycle의 내장 검사와 JavaScript 검사 실행(sfcd 안 QuickJS WASM, 노드 전체 동시 실행·메모리 예산 안)·원 참조 경계는 D6 명세를 따른다. 선언 parser의 shape/scope/DAG 검사와 실제 수락·소비 경계를 구분한다. lifecycle 배포는 실제 inline staging/준비와 runner capability 연결 전까지 명시 거부하며 원 내부 source 사실을 앱에서 주입할 수 없다.
+선언 parser의 shape/scope/DAG 검사와 실제 수락·소비 경계를 구분한다. lifecycle 배포는 실제 inline staging/준비와 runner capability 연결 전까지 명시 거부하며 원 내부 source 사실을 앱에서 주입할 수 없다.
 
 스크립트 Probe FD는 해당 run의 로컬 위임이며 복사한 Request/결과만으로 다른 Task/native 자원 권한을 얻지 않는다.
 
@@ -42,4 +42,3 @@ Volume 이관 취소는 원 operation의 양쪽 정산 증거를 관리한다. s
 이관 보존본은 완료된 move의 source와 원 삭제 의도를 지정한 별도 `delete-retained-volume`/CLI 작업으로 정산한다. 같은 Volume FSM의 SourceDeletion과 원 native A2·signed NativeRemoved를 사용한다. 원 source의 spec/key/물리 generation·삭제 revision이 맞는 실제 Remove/Gone 뒤에만 해당 Retained/Original 예약을 반환한다. 현재 owner/consumer·다른 보존본·과거 job/서명/digest·Used native 이력과 fence는 유지한다. pending/Unknown·없는 journal/단절은 완료가 아니며 앱 down/CD가 자동 삭제하지 않는다. 현재 Volume 삭제는 모든 보존본의 정산과 기존 앱 종료/참조 반환 조건을 별도로 따른다.
 
 대상 활성 사실은 원 목표의 사용 형태를 따른다. writable/readonly mount는 원 Task/Binding/consumer와 실제 Running으로 확인한다. 다중 readonly 선언은 모든 공유 참조를 대조하고 정해진 원 consumer로 보고한다. 원 목표에 mount가 없는 Volume만 별도 Idle 사실을 허용하며 공유 consumer0·원 native/activation/Start 및 pin 정산·실제 Engine 연결 container0을 모두 확인한다. Idle을 위해 가짜 Task/consumer를 만들지 않으며 target native·보존 source의 소유권/물리 예약·fence는 동일하게 유지한다.
-

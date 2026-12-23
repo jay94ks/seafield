@@ -263,3 +263,14 @@ func TestAnotherSendFailureDropsLikeALostPacket(t *testing.T) {
 		t.Fatalf("sent %v reply %v", sent, reply)
 	}
 }
+
+// The log says why the plane did not take a packet, by fixed text; anything
+// else keeps the general text.
+func TestInjectRefusalsHaveTheirOwnReasons(t *testing.T) {
+	if got := injectReasonOf(&InjectRefused{Why: ReasonNoPlane}); got != ReasonNoPlane {
+		t.Fatal(got)
+	}
+	if got := injectReasonOf(errors.New("write: broken pipe 10.9.0.5")); got != ReasonInject {
+		t.Fatalf("an unknown error must not put its text in the log: %q", got)
+	}
+}

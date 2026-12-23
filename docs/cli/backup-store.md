@@ -7,13 +7,13 @@
 ```sh
 sfcli backup-store list                      # 모든 저장소(시스템 관리자)
 sfcli backup-store list --usable-by shop     # shop 테넌트가 고를 수 있는 저장소
-sfcli backup-store show jay2/disk2
-sfcli backup-store add jay2/disk2 --path /mnt/disk2/backups --all-tenants --keep 7
-sfcli backup-store add jay2/team --path /mnt/disk2/team --allow-tenant shop --allow-tenant payments
-sfcli backup-store set jay2/disk2 --keep 14
-sfcli backup-store set jay2/default --all-tenants=false --add-tenant shop
-sfcli backup-store set jay2/team --remove-tenant payments
-sfcli backup-store remove jay2/team
+sfcli backup-store show node-b/disk2
+sfcli backup-store add node-b/disk2 --path /mnt/disk2/backups --all-tenants --keep 7
+sfcli backup-store add node-b/team --path /mnt/disk2/team --allow-tenant shop --allow-tenant payments
+sfcli backup-store set node-b/disk2 --keep 14
+sfcli backup-store set node-b/default --all-tenants=false --add-tenant shop
+sfcli backup-store set node-b/team --remove-tenant payments
+sfcli backup-store remove node-b/team
 sfcli volume backup create shop/data --max-size 10GiB --store disk2
 ```
 

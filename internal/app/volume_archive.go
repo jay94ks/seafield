@@ -496,7 +496,7 @@ func (r *Runtime) packArchive(ctx context.Context, view cluster.View, j control.
 		}
 		bounded := &boundWriter{w: out, left: b.Bound()}
 		var e error
-		m, key, e = pack.PackKey(ctx, root, bounded, o, pack.Params{ID: b.ID, Scope: b.Scope, Compression: b.Compression, Recipients: [][32]byte{b.Admin}})
+		m, key, e = pack.PackKey(ctx, root, bounded, o, pack.Params{ID: b.ID, Scope: b.Scope, Compression: b.Compression, Recipients: [][32]byte{b.Admin}, Binding: b.Digest()})
 		if errors.Is(e, volumes.ErrArchive) || errors.Is(e, volumearchive.ErrPackage) {
 			return errors.Join(e, archiveFailure("pack-failed"))
 		}

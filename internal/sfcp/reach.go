@@ -324,6 +324,7 @@ func (t *Transport) dialFallback(ctx context.Context, peer Peer, direct error) (
 		t.noteTransit(peer.Key, TransitNoRoute)
 		return nil, direct
 	}
+	ctx = context.WithValue(ctx, controlDialKey{}, true)
 	for _, via := range candidates {
 		s, err := t.DialVia(ctx, peer, via)
 		if err != nil {

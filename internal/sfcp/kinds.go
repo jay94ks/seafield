@@ -38,7 +38,9 @@ const (
 	KindAppRenewal uint8 = KindOwn + 3 // an unchanged app observation's renewal, to the leader
 	// KindOwn + 4 carried alarms to the members in reach until they moved
 	// to the Topic channel (alm family); it is not reused.
-	// KindOwn + 5 is reserved for transit load reports.
+	// KindTransitLoad is a relay's load, sent every few seconds to the nodes
+	// that have flows through it (transit_load.go). Live only, no Raft.
+	KindTransitLoad uint8 = KindOwn + 5
 	// KindOwn+7 was KindBackendReport (a live ingress backend, to its gateway
 	// node), removed in 0.2.0: backends go over backend-sync. Never reuse it.
 	KindHoldSync uint8 = KindOwn + 6 // the leader's live hold entry, to every other voter
@@ -49,5 +51,5 @@ const (
 
 // ReportKind reports whether kind is an Observation report kind.
 func ReportKind(kind uint8) bool {
-	return kind >= KindWorkloadReport && kind <= KindAppRenewal || kind == KindHoldSync || kind == KindReachReport
+	return kind >= KindWorkloadReport && kind <= KindAppRenewal || kind == KindTransitLoad || kind == KindHoldSync || kind == KindReachReport
 }

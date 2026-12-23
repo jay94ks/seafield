@@ -23,6 +23,9 @@ type Params struct {
 	Scope       volumes.Scope
 	Compression volumearchive.Compression
 	Recipients  [][32]byte // cluster key, administrator key
+	// Binding is the digest of the committed archive binding. Set, the package is
+	// schema 2: its box is sealed to the binding, not to the ID alone.
+	Binding [32]byte
 }
 
 // counter hashes and counts the bytes written to the data file.
@@ -56,7 +59,11 @@ func PackKey(ctx context.Context, root *os.Root, out io.Writer, o volumes.Archiv
 		return volumearchive.Manifest{}, nil, volumearchive.ErrPackage
 	}
 	count := &counter{w: out, h: sha256.New()}
-	sealed, key, err := clusterbackup.WriteSealedKey(count, p.Recipients, clusterbackup.SealedTo{Cluster: p.Scope.Cluster, Context: volumearchive.Context(p.ID)})
+	schema, context := uint8(1), volumearchive.Context(p.ID)
+	if p.Binding != ([32]byte{}) {
+		schema, context = 2, volumearchive.BoundContext(p.Binding)
+	}
+	sealed, key, err := clusterbackup.WriteSealedKey(count, p.Recipients, clusterbackup.SealedTo{Cluster: p.Scope.Cluster, Context: context})
 	if err != nil {
 		return volumearchive.Manifest{}, nil, err
 	}
@@ -87,7 +94,7 @@ func PackKey(ctx context.Context, root *os.Root, out io.Writer, o volumes.Archiv
 	if err = sealed.Close(); err != nil {
 		return volumearchive.Manifest{}, nil, err
 	}
-	m = volumearchive.Manifest{Schema: 1, ID: p.ID, Scope: p.Scope, Compression: p.Compression, Tar: receipt, DataBytes: count.n}
+	m = volumearchive.Manifest{Schema: schema, Binding: p.Binding, ID: p.ID, Scope: p.Scope, Compression: p.Compression, Tar: receipt, DataBytes: count.n}
 	copy(m.DataDigest[:], count.h.Sum(nil))
 	return m, key, nil
 }

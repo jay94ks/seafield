@@ -1,6 +1,6 @@
 # Seafield
 
-Seafield는 sfc 노드에서 Docker Engine 대신 도는 컨테이너 엔진이다. Moby(dockerd)를 업스트림으로 두고, sfcd와 함께 노드 데몬 패키지에 들어가는 독립 데몬이다. 방향과 근거는 Seafield 검토에 있다.
+Seafield는 sfc 노드에서 Docker Engine 대신 도는 컨테이너 엔진이다. Moby(dockerd)를 업스트림으로 두고, sfcd와 함께 노드 데몬 패키지에 들어가는 독립 데몬이다.
 
 저장소에는 포크 이력을 두지 않는다. **업스트림 태그 하나 + 지울 경로 목록 + 패치 목록**만 둔다.
 

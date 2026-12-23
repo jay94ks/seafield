@@ -23,7 +23,7 @@
 
 ### ingress에 맵핑하기
 
-클러스터 밖의 `docker login`·`push`·`pull`은 인그레스 트리의 registry 자리(`registry/forward:v1`)로 들어온다. 자리는 registry `Authority`의 host·포트(secured)·경로 `/` 전체에만 둘 수 있다. `sfcli ingress registry set AUTHORITY --registry ID`로 둔다([sfcli ingress](ingress.md)). 형식은 [registry 동작](../reference/registry-actions.md)의 "ingress 자리", 설계는 인그레스 트리에 있다.
+클러스터 밖의 `docker login`·`push`·`pull`은 인그레스 트리의 registry 자리(`registry/forward:v1`)로 들어온다. 자리는 registry `Authority`의 host·포트(secured)·경로 `/` 전체에만 둘 수 있다. `sfcli ingress registry set AUTHORITY --registry ID`로 둔다([sfcli ingress](ingress.md)). 형식은 [registry 동작](../reference/registry-actions.md)의 "ingress 자리"에 있다.
 
 - host는 `--authority`의 host, 경로는 전부다. ingress가 TLS를 클러스터 인증서로 끝내고 owner 노드의 registry로 다시 TLS를 열어, registry가 낸 인증서가 보관함의 그 host 인증서와 같은지 확인한다. 토큰은 지금처럼 registry가 낸다.
 - `--authority`의 포트는 `--address`의 포트와 달라도 된다. 맵핑한 registry는 보통 `--authority registry.shop.test`(게이트웨이의 443)로 만들고 owner 노드에서는 다른 포트에 듣게 한다. 맵핑하지 않았다면 바깥에서 그 포트로 닿을 길(포트 전달 등)이 따로 있어야 한다.

@@ -189,7 +189,8 @@ var purposes = map[Purpose]purposeSpec{
 		KindAppRenewal:     report(),
 		KindHoldSync:       report(),
 		KindReachReport:    report(),
-	}, limit: 8, perPeer: 4, kindNeeds: map[uint8][]buildinfo.Range{KindReachReport: {buildinfo.From(buildinfo.NetworkTransitV1)}}},
+		KindTransitLoad:    report(),
+	}, limit: 8, perPeer: 4, kindNeeds: map[uint8][]buildinfo.Range{KindReachReport: {buildinfo.From(buildinfo.NetworkTransitV1)}, KindTransitLoad: {buildinfo.From(buildinfo.NetworkTransitV1)}}},
 	Packet: {name: "packet", shape: ShapeDatagram, kinds: map[uint8]kindSpec{
 		1: {fields: []int{32, 16, 16, -1}, budget: 65535 + 128, allow: byTunnel},
 		2: {fields: []int{32, 16, 16, -1}, budget: 65535 + 128, allow: byTunnel},
@@ -298,6 +299,13 @@ var purposes = map[Purpose]purposeSpec{
 		KindRequest:  envelope(adoptCheckBudget, byMember),
 		KindResponse: envelope(adoptCheckBudget, byMember),
 	}, limit: 16, perPeer: 4},
+	// ArchiveKey: the leader asks the owner node of a volume archive for the
+	// package header an administrator needs, or hands it the data key sealed to
+	// the node (kind 1 asks, kind 2 answers).
+	ArchiveKey: {name: "archive-key", shape: ShapeUnary, kinds: map[uint8]kindSpec{
+		KindRequest:  envelope(archiveKeyBudget, byMember),
+		KindResponse: envelope(archiveKeyBudget, byMember),
+	}, limit: 8, perPeer: 4},
 	// VPNKey: the leader asks the node that serves a VPN entrance to start,
 	// look at or cancel the command of its sfvd server key (kind 1 asks, kind 2
 	// answers).

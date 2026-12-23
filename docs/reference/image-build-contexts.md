@@ -4,7 +4,7 @@ Policy.Platforms는 허용 출력·base stage platform의 범위이고 Context.P
 출력 선택이다. 정책이 둘 다 허용하면 출력 arm64와 build stage amd64처럼 다르게 구성할 수
 있다. FROM의 실제 Source.Platform은 정책 밖으로 넓힐 수 없으며 [원 job 입력](image-build-jobs/04-owner.md)에 고정한다.
 
-이 문서는 schema1의 **컨텍스트와 관리 metadata 경계**다. 정책·컨텍스트 등록, 소유자 한정 ZIP 조각 전송·owner 확인 영수증의 수락, immutable 버전 생성 및 공개 조회를 설명한다. 실제 root pin 아래의 파일 어댑터로 전송하며 자동 만료·물리 회수/정산은 같은 owner 경계로 수행하며 Git source 확인·자동 관측과 Git archive 보관/게시 경계는 아래 절을 따른다. 자동 관측 뒤의 archive/version·build 제출은 아래 자동 빌드 절을 따른다. 전체 BuildKit/로그/cache 사용자 경로의 최종 수락은 RQ6 마지막 검증 대상이다. draft 계획/편집·파일 조각·freeze/게시의 구현 경계는 아래 절을 따른다. 따라서 컨텍스트 생성의 Applied를 실제 이미지 빌드·push 성공으로 판단하지 않는다. 연결·수락 조건을 따른다.
+이 문서는 schema1의 **컨텍스트와 관리 metadata 경계**다. 정책·컨텍스트 등록, 소유자 한정 ZIP 조각 전송·owner 확인 영수증의 수락, immutable 버전 생성 및 공개 조회를 설명한다. 실제 root pin 아래의 파일 어댑터로 전송하며 자동 만료·물리 회수/정산은 같은 owner 경계로 수행하며 Git source 확인·자동 관측과 Git archive 보관/게시 경계는 아래 절을 따른다. 자동 관측 뒤의 archive/version·build 제출은 아래 자동 빌드 절을 따른다. draft 계획/편집·파일 조각·freeze/게시의 구현 경계는 아래 절을 따른다. 따라서 컨텍스트 생성의 Applied를 실제 이미지 빌드·push 성공으로 판단하지 않는다.
 
 빌드 job의 계획/수락·조회·취소·기록 삭제와 version 사용 참조는 [job API](image-build-jobs.md)를 따른다. 실제 BuildKit 실행·Secret/push·로그/캐시 집행과 구분한다.
 

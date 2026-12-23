@@ -302,21 +302,24 @@ func (v *View) Hosts() []string {
 }
 
 // CertificateHolderDomain reports whether node may hold the TLS key for host
-// when host is a registered domain's apex, or exactly one label under it
-// (www.novelnote.zip), and no route names it: the domain's Placement, when one
-// is set (none is required), names the node, and one of the node's committed
-// gateways listens on a secured port of the domain. The certificate itself
-// must still cover host (the caller checks Serves). Deeper names are decided
-// by CertificateHolder alone.
+// when host is a registered domain, or any name under one, and no route names
+// it (the cluster's own error page answers it): the Placement of the nearest
+// host point at or above the name, else the domain's, names the node when one
+// is set (none is required), and one of the node's committed gateways listens
+// on a secured port of the domain. The certificate itself must still cover
+// host (the caller checks Serves). A host point that is only requested
+// (Pending) is skipped; a disabled one still limits (hostPlacements). Names a
+// route reaches are decided by CertificateHolder alone.
 func (v *View) CertificateHolderDomain(host, node string, gateways map[string][]uint16) bool {
 	host = strings.TrimSuffix(strings.ToLower(host), ".")
 	domain, ok := v.registeredHostDomain(host)
 	if !ok {
 		return false
 	}
-	m := Match{Chain: []string{v.Domains[domain]}}
-	if v.Placement(m) != nil && !v.Placed(m, node, "") {
-		return false
+	for _, places := range v.hostPlacements(host) {
+		if !placesName(places, node) {
+			return false
+		}
 	}
 	for _, list := range gateways {
 		for _, p := range list {
@@ -328,16 +331,52 @@ func (v *View) CertificateHolderDomain(host, node string, gateways map[string][]
 	return false
 }
 
-// registeredHostDomain is the registered domain host is, or sits exactly one
-// label under.
-func (v *View) registeredHostDomain(host string) (string, bool) {
-	if _, ok := v.Domains[host]; ok {
-		return host, true
-	}
-	if i := strings.IndexByte(host, '.'); i > 0 {
-		if _, ok := v.Domains[host[i+1:]]; ok {
-			return host[i+1:], true
+func placesName(places []Place, node string) bool {
+	for _, p := range places {
+		if p.Node == "" || p.Node == node {
+			return true
 		}
+	}
+	return false
+}
+
+// hostPlacements are the Placements that all must name a node for it to hold
+// the key of host: the nearest enabled host point at or above the name that
+// sets one (child to parent along what the tree has for it), and before it
+// the Placement of every disabled point on the way, which can only narrow:
+// turning a host off never sends its key to more nodes. A Pending point is an
+// unapproved request and is skipped. Nil when none sets one.
+func (v *View) hostPlacements(host string) [][]Place {
+	var out [][]Place
+	chain := v.match(host, 0, "/").Chain
+	for at := len(chain) - 1; at >= 0; at-- {
+		n := v.Nodes[chain[at]]
+		if n == nil || n.Point == nil || len(n.Point.Placement) == 0 || n.Point.Pending {
+			continue
+		}
+		if a := n.Point.Address; len(a.Ports) != 0 || a.Node != "" || (a.Path != "" && a.Path != "/") {
+			continue
+		}
+		out = append(out, n.Point.Placement)
+		if n.Point.Disabled == nil {
+			break
+		}
+	}
+	return out
+}
+
+// registeredHostDomain is the deepest registered domain host is, or sits
+// under at any depth.
+func (v *View) registeredHostDomain(host string) (string, bool) {
+	for h := host; h != ""; {
+		if _, ok := v.Domains[h]; ok {
+			return h, true
+		}
+		i := strings.IndexByte(h, '.')
+		if i < 0 {
+			break
+		}
+		h = h[i+1:]
 	}
 	return "", false
 }
@@ -353,8 +392,8 @@ func (v *View) CertificateHolderForDomains(covers func(host string) bool, node s
 	return false
 }
 
-// RegisteredHost reports whether host is a registered domain or exactly one
-// label under one.
+// RegisteredHost reports whether host is a registered domain or a name under
+// one, at any depth.
 func (v *View) RegisteredHost(host string) bool {
 	_, ok := v.registeredHostDomain(strings.TrimSuffix(strings.ToLower(host), "."))
 	return ok

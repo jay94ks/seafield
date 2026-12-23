@@ -247,3 +247,21 @@ func Fingerprint(pub [32]byte) string {
 	h := sha256.Sum256(pub[:])
 	return hex.EncodeToString(h[:8])
 }
+
+// SealTo seals plaintext to the node whose seal key is to, from a sender that is
+// not a node (an administrator's tool): from is the sender's public key named
+// in the box's binding. The box opens only with OpenFrom under the same item,
+// from and to.
+func SealTo(it Item, from, to [32]byte, plaintext []byte) ([]byte, error) {
+	return exportseal.Seal(to, AAD(it, from, to), plaintext)
+}
+
+// OpenFrom opens a box that SealTo made for this key. The caller clears the
+// plaintext.
+func (k *Key) OpenFrom(it Item, from [32]byte, box []byte) ([]byte, error) {
+	plain, err := exportseal.Open(k.private, AAD(it, from, k.public), box)
+	if err != nil {
+		return nil, ErrRejected
+	}
+	return plain, nil
+}

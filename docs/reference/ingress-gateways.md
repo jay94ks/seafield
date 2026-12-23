@@ -52,7 +52,7 @@ L4 네 값(`l4Connections`, `l4PerClient`, `udpFlows`, `udpPPS`)은 좌석 규�
 
 동시 요청이 가득 차면 요청은 바로 거절되지 않고 대기열에서 자리를 기다린다. 대기열이 가득 차거나 `queueWait`가 지나면 `503`과 `Retry-After`로 답한다. 이 거절 사유는 바뀔 때만 로그에 한 줄 남는다(`ingress ... refuses requests: queue-full | queue-timeout`).
 
-앱의 `x-sfc.ingress`는 줄 목록이다. 한 줄은 주소(`host`, `path`, `ports`)와 대상(`service`, `port`), 그 자리 하나의 설정이다(인그레스 트리 설계). `services`의 일반 컨테이너 선언과 이름 기반 네트워크 참조는 기존 app.yaml 계약을 따른다.
+앱의 `x-sfc.ingress`는 줄 목록이다. 한 줄은 주소(`host`, `path`, `ports`)와 대상(`service`, `port`), 그 자리 하나의 설정이다. `services`의 일반 컨테이너 선언과 이름 기반 네트워크 참조는 기존 app.yaml 계약을 따른다.
 
 ```yaml
 x-sfc:
@@ -99,14 +99,14 @@ x-sfc:
 
 앱을 배포하는 것 자체가 그 앱의 host를 ingress에 맵핑하는 허가다. 따로 host 허가를 받지 않아도 된다. 배포 때 남는 검사는 넷이다.
 
-- 테넌트 앱의 route host는 인그레스 트리가 정한다(인그레스 트리, [sfcli ingress](../cli/ingress.md)). 자기 테넌트 도메인 point 아래면 app.yaml `x-sfc.ingress` 줄이 바로 slot이 된다. 등록된 도메인 아래가 아니면 그 줄은 slot이 되지 않고 AutoStatus에 `INGRESS_DOMAIN_UNKNOWN`이 남는다. 클러스터 수준 도메인 아래 host는 `Pending` host point로 cluster manager가 `domain-approve`할 때까지 열리지 않는다. 지금 배포하면 기다리게 될 host는 `app diff` 응답의 `AppDiff.WaitingHosts`로 미리 보인다.
+- 테넌트 앱의 route host는 인그레스 트리가 정한다([sfcli ingress](../cli/ingress.md)). 자기 테넌트 도메인 point 아래면 app.yaml `x-sfc.ingress` 줄이 바로 slot이 된다. 등록된 도메인 아래가 아니면 그 줄은 slot이 되지 않고 AutoStatus에 `INGRESS_DOMAIN_UNKNOWN`이 남는다. 클러스터 수준 도메인 아래 host는 `Pending` host point로 cluster manager가 `domain-approve`할 때까지 열리지 않는다. 지금 배포하면 기다리게 될 host는 `app diff` 응답의 `AppDiff.WaitingHosts`로 미리 보인다.
 - 클러스터 앱(웹 등)이 쓰는 host는 다른 앱이 쓸 수 없다.
 
 공유 주소의 `*` 규칙은 시스템 관리자만 만든다. 앱 종료는 다른 앱의 규칙이나 공유 소켓을 제거하지 않는다.
 
 ## 경로·인증서 선택
 
-요청은 정확한 host, 긴 접미사의 `*.` 패턴, `*` 순으로 고르고 같은 host에서는 긴 prefix를 우선한다. `/admin` 규칙을 차단해도 더 짧은 `/`로 우회하지 않는다. external과 local의 규칙 표는 분리한다. 공유 주소의 TLS는 SNI로 호스트를 고르고 HTTP는 Host로 고른다. 둘이 다른 tenant를 가리키면 421이다. 맞는 호스트가 없으면 평문은 404다. 공유 TLS에서 라우트가 없는 SNI는 자체서명 폴백 인증서(CN `invalid`, 프로세스마다 메모리에서 한 번 만들고 저장하지 않는다)로 handshake를 마친 뒤 404를 받는다. 라우트는 있는데 인증서가 없는 호스트는 지금처럼 handshake를 거부(alert)한다. 클러스터 기능 `ingress-domain-cert-v1`이 켜져 있으면 등록 도메인의 apex와 그 바로 아래 한 단계 이름(`www.<도메인>`)은 라우트가 없어도 그 도메인의 인증서(있을 때)로 handshake를 마치고 404를 받는다(인증서가 없으면 위 폴백). 이 기능은 **인증서 키가 가는 범위를 넓힌다**: 라우트가 없어도 그 도메인에 secured 포트를 가진 게이트웨이 노드(도메인에 Placement가 있으면 그 Placement의 노드만)가 키를 받는다. 두 단계 이상 아래 이름은 라우트 기준 그대로다.
+요청은 정확한 host, 긴 접미사의 `*.` 패턴, `*` 순으로 고르고 같은 host에서는 긴 prefix를 우선한다. `/admin` 규칙을 차단해도 더 짧은 `/`로 우회하지 않는다. external과 local의 규칙 표는 분리한다. 공유 주소의 TLS는 SNI로 호스트를 고르고 HTTP는 Host로 고른다. 둘이 다른 tenant를 가리키면 421이다. 맞는 호스트가 없으면 평문은 404다. 공유 TLS에서 라우트가 없는 SNI는 자체서명 폴백 인증서(CN `invalid`, 프로세스마다 메모리에서 한 번 만들고 저장하지 않는다)로 handshake를 마친 뒤 404를 받는다. 라우트는 있는데 인증서가 없는 호스트는 지금처럼 handshake를 거부(alert)한다. 클러스터 기능 `ingress-domain-cert-v1`이 켜져 있으면 등록 도메인의 apex와 그 아래의 모든 깊이의 이름(`www.<도메인>`, `my.stg.<도메인>`)은 라우트가 없어도 그 도메인의 인증서(있을 때)로 handshake를 마치고 404를 받는다(인증서가 없으면 위 폴백). 이 기능은 **인증서 키가 가는 범위를 넓힌다**: 라우트가 없어도 그 도메인에 secured 포트를 가진 게이트웨이 노드가 키를 받는다. 이름 위쪽의 가장 가까운 호스트 점의 Placement가 있으면 그 노드만, 없으면 도메인의 Placement를 따른다(요청만 된 Pending 점은 건너뛴다. 꺼진 점의 Placement는 범위를 좁히기만 한다: 그 점의 Placement와 위쪽 Placement 모두에 노드가 있어야 하고, 꺼서 키가 더 많은 노드로 가는 일은 없다). 인증서 기록은 이름 하나가 아니라 모든 이름(와일드카드는 `*.` 아래 이름 기준)을 보고 판단한다. 이름에 맞는 인증서가 없으면 위 폴백이다.
 
 `tls: true`인 수신 주소는 TLS 연결마다 SNI 호스트로 보관함의 인증서를 고른다(정확한 호스트, 없으면 한 단계 `*.` 인증서). 수신 주소·규칙에 인증서 이름은 없고, 노드 파일에도 인증서 설정이 없다. SNI가 없거나 라우트가 있는 호스트의 인증서가 없으면 handshake를 거부한다(라우트가 없는 SNI는 위 폴백 인증서로 404). 같은 호스트에 키 알고리즘이 다른 인증서가 있으면 클라이언트가 받는 서명 방식에 맞춰 ECDSA를 먼저 고른다. HTTP/3는 `tls: true`일 때만 켤 수 있다. 인증서는 메모리에서 주기적으로 재확인하며 새 쌍의 검증·복호화가 실패하면 이전의 아직 유효한 쌍을 유지한다. 현재 quorum 조회에서 선택 부재·삭제·소비 권한 회수가 확인되면 만료 전이라도 기존 쌍을 제거하고 새 handshake를 거부한다. 현재 권한과 인증서 ID·공개 receipt digest가 같으면 이미 검증한 메모리 쌍을 재사용하여 반복 복호화를 피한다. 만료한 쌍은 새 handshake에 사용하지 않고 private key 참조를 회수한다. 이미 연결된 TLS 세션을 인증서 교체 때문에 끊지 않는다. 공개 관측에는 호스트·인증서 ID·만료·실패 코드만 포함한다. 보호 입력·연결 규칙은 [인증서 보관함](certificate-store.md)을 따른다.
 
@@ -140,7 +140,7 @@ ingress가 스스로 만든 오류(경로 없음 404, 백엔드 없음·용량 5
 
 - error 규칙의 `To`가 예약 대상 `@seafield`면 그 상태 코드(규칙 `Types`의 `Status`가 있으면 그 코드)의 Seafield 오류 페이지로 답한다.
 - ingress가 스스로 만든 503(백엔드 없음·용량·트리 미적용·교체 중 held)에는 `Retry-After: 5`가 붙는다. `minimal-errors-set`이 켜져 있어도 `Retry-After`는 남기는 헤더라 이 503에도 그대로 남는다(폴백 인증서의 404에는 붙지 않는다).
-- host:port에 트리 `minimal-errors-set`(오류 정보 노출 최소화)을 켜면, 그 아래 앱의 4xx·5xx는 본문과 헤더를 버리고(`WWW-Authenticate`·`Proxy-Authenticate`·`Retry-After`·`Allow`·`Content-Range`는 남긴다) 같은 상태 코드의 Seafield 오류 페이지로 답한다. 1xx·2xx·3xx와 Upgrade는 그대로이고, 걸리는 error 규칙이 있으면 규칙이 먼저다(인그레스 트리).
+- host:port에 트리 `minimal-errors-set`(오류 정보 노출 최소화)을 켜면, 그 아래 앱의 4xx·5xx는 본문과 헤더를 버리고(`WWW-Authenticate`·`Proxy-Authenticate`·`Retry-After`·`Allow`·`Content-Range`는 남긴다) 같은 상태 코드의 Seafield 오류 페이지로 답한다. 1xx·2xx·3xx와 Upgrade는 그대로이고, 걸리는 error 규칙이 있으면 규칙이 먼저다.
 
 ## 분배 정책
 

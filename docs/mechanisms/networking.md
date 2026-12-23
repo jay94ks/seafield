@@ -12,8 +12,7 @@ SFCP TUN 망은 관리 자원이다. tenant 관리 명령이 이름 있는 논�
 
 Ingress는 외부 HTTP/1.1·HTTP/2·HTTP/3 요청을 처리한다. 노드 제어·복제·터널 데이터는 SFCP 경계 안에 유지한다. 일반 TCP/UDP 포트 노출과 ACME/Certbot 자동화는 현재 MVP 이후의 확장이다.
 
-[자원표](../architecture/resource-ownership.md), [SFCP](../protocol/sfcp.md), [network.yaml](../cli/network.md)를 먼저 읽는다. 구체적인 내부 경계는 CIDR/IPAM/DNS·관리 TUN·커널 경계를 참조한다.
-
+[자원표](../architecture/resource-ownership.md), [SFCP](../protocol/sfcp.md), [network.yaml](../cli/network.md)를 먼저 읽는다.
 
 ## 앱 DNS의 이름 확인 순서
 
@@ -23,8 +22,7 @@ Ingress는 외부 HTTP/1.1·HTTP/2·HTTP/3 요청을 처리한다. 노드 제어
 
 같은 논리 서비스의 명시 replica는 여러 exact Task endpoint로 DNS 이름을 공유한다. 이름·IPAM·망 참조는 실제 종료/closure까지 보존하며, 응답에서 제외하는 것만으로 회수하지 않는다. DNS 소유 노드는 현재 WorkKey와 원 Task/native·세대/리비전, 신선한 Applied/Healthy를 대조하여 격리·실패·오래된 replica 주소를 제외한다. 다른 정상 주소는 계속 반환하고 전부 제외된 예약 이름은 NODATA로 응답한다. 원 DNS policy의 Source/Serial·주소 예약을 health polling으로 재작성하지 않으며, 현재 시각에 따른 가용성은 policy cache 밖에서 재평가한다.
 
-순차 갱신의 미교체 replica는 원 recipe·workload journal과 BindingSource 승인을 사용해 검사/복구한다. 새 목표가 성공한 것으로 표시하지 않으며, 선택된 파동의 종료 대상과 whole-app down에는 기존 fence를 유지한다. 실제 DNS/Ingress·두 노드 장애 수락은 RQ5 계획을 따른다.
-
+순차 갱신의 미교체 replica는 원 recipe·workload journal과 BindingSource 승인을 사용해 검사/복구한다. 새 목표가 성공한 것으로 표시하지 않으며, 선택된 파동의 종료 대상과 whole-app down에는 기존 fence를 유지한다.
 
 ## Replica Ingress의 listener와 backend 수명
 

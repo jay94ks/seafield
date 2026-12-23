@@ -1,6 +1,6 @@
 # 인그레스 트리
 
-인그레스의 매핑 지점(mappable)과 슬롯(slot) 기록을 읽고 바꾼다(설계 ingress-mappable-slots). 테넌트 경로는 그 테넌트 scope이고, `/cluster/ingress`는 클러스터 scope(`-`, 시스템 관리자)다. 기록은 sfcd의 것을 camelCase로 준다. op 값은 트리의 값 모양이며 camelCase로 써도 된다.
+인그레스의 매핑 지점(mappable)과 슬롯(slot) 기록을 읽고 바꾼다. 테넌트 경로는 그 테넌트 scope이고, `/cluster/ingress`는 클러스터 scope(`-`, 시스템 관리자)다. 기록은 sfcd의 것을 camelCase로 준다. op 값은 트리의 값 모양이며 camelCase로 써도 된다.
 
 | 요청 | 본문 | sfcd |
 |---|---|---|
@@ -21,7 +21,7 @@
 - 변경은 먼저 미리 본다. 거절이면 아무것도 서명하지 않고 오류를 준다. 오류 코드는 `INGRESS_*`이고, `expected`가 지났으면(`INGRESS_REVISION_STALE`) 409, 나머지는 422다.
 - `expected`를 비우면 지금 값(scope root, slot 제어는 그 slot의 `revision`)을 쓴다.
 - slot 제어는 `enable`·`switch`·`disabled-set`만 담는다. 배포가 같은 scope를 다시 써도 slot의 revision만 보므로 실패하지 않는다.
-- `routable-set`의 태그 없는 kind(예: `ingress/host`)는 클러스터의 모든 노드가 가진 가장 새 태그로 정해서 서명한다(X10). 그런 태그가 없거나 모르는 kind면 422 `INGRESS_ROUTABLE_UNKNOWN`이다.
+- `routable-set`의 태그 없는 kind(예: `ingress/host`)는 클러스터의 모든 노드가 가진 가장 새 태그로 정해서 서명한다. 그런 태그가 없거나 모르는 kind면 422 `INGRESS_ROUTABLE_UNKNOWN`이다.
 - 화면 동작은 따로 끝점을 두지 않고 모두 트리 op로 보낸다. 옛 balance PUT과 도메인 끝점은 없다(#1244).
   - 호스트를 앱이나 다른 테넌트에 맡기기: `{"op":"delegate","address":"api.example.com","value":{"kind":"host","owner":{"kind":"app","tenant":"shop","app":"php-shop"}}}`. owner kind는 `tenant`, `app`, `cluster`다.
   - 분산 방식 바꾸기: `slot-update`의 `rotation`(`{method, key?}`; `round-robin`(기본), `weighted`, `least-request`, `hash`(`key`), `random`, `failover`). 항목별 가중치·건강 검사는 `entry-update`로 그 항목만 바꾼다.

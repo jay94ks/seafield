@@ -222,7 +222,7 @@ func validArchiveBinding(b VolumeArchiveBinding) bool {
 }
 
 func validArchiveManifest(m volumearchive.Manifest, b VolumeArchiveBinding) bool {
-	return m.Check(b.Options()) == nil && m.ID == b.ID && m.Scope == b.Scope && m.Compression == b.Compression && m.Node == b.Source.Owner.Key && m.DataBytes <= b.Bound()
+	return m.Check(b.Options()) == nil && m.ID == b.ID && m.Scope == b.Scope && m.Compression == b.Compression && m.Node == b.Source.Owner.Key && m.DataBytes <= b.Bound() && (m.IDOnlyContext() || m.Binding == b.Digest())
 }
 
 func validArchiveReport(r VolumeArchiveReport, j VolumeArchive) bool {

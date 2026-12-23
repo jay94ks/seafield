@@ -118,6 +118,8 @@ type Session struct {
 	transitRefused atomic.Bool
 	// transitControl is set once a control frame passed this transit session.
 	transitControl atomic.Bool
+	// usedAt is when a path choice last used this transit session (unix ns).
+	usedAt atomic.Int64
 	// viaKey is the relay's key of a transit session (zero for a direct one).
 	viaKey Identity
 	// memberSeen is set once this session was counted as a member's
@@ -331,7 +333,14 @@ func (t *Transport) dialPath(ctx context.Context, peer Peer, via *Peer) (*Sessio
 		}
 		// A live transit session is the channel but not an answer to a dial
 		// that asks for the direct path (the retry while on transit).
-		if s := t.channelOf(peer.Key); s.live() && (s.via == "" || via != nil || ctx.Value(directOnlyKey{}) == nil) {
+		if via != nil {
+			t.mu.Unlock()
+			if s := t.viaSession(peer.Key, via.Key); s != nil {
+				s.usedAt.Store(time.Now().UnixNano())
+				return s, nil
+			}
+			t.mu.Lock()
+		} else if s := t.channelOf(peer.Key); s.live() && (s.via == "" || ctx.Value(directOnlyKey{}) == nil) {
 			t.mu.Unlock()
 			return s, nil
 		}
@@ -339,7 +348,13 @@ func (t *Transport) dialPath(ctx context.Context, peer Peer, via *Peer) (*Sessio
 			t.mu.Unlock()
 			return nil, fmt.Errorf("%w: %s has not connected to this inbound-only node", ErrNotConnected, peer.ID)
 		}
-		if wait := t.ensurePeer(peer.Key).dial; wait != nil {
+		// One dial in progress per direct path and per relay: a dial through
+		// a relay never waits behind a hanging direct dial or another relay's.
+		pending := t.ensurePeer(peer.Key).dial
+		if via != nil {
+			pending = t.ensurePeer(peer.Key).viaDial[via.Key]
+		}
+		if wait := pending; wait != nil {
 			t.mu.Unlock()
 			select {
 			case <-wait:
@@ -350,6 +365,9 @@ func (t *Transport) dialPath(ctx context.Context, peer Peer, via *Peer) (*Sessio
 		}
 		wait := make(chan struct{})
 		path := newConnectionPath()
+		if via != nil {
+			path = newFixedPath()
+		}
 		ctx, cancel := context.WithCancel(context.WithValue(ctx, pathContextKey{}, path))
 		// handshake bounds only reaching the peer. An inbound session from
 		// the peer aborts it: a node behind NAT connects out and this node
@@ -358,7 +376,14 @@ func (t *Transport) dialPath(ctx context.Context, peer Peer, via *Peer) (*Sessio
 		// at once cannot both drop their connections.
 		handshake, abort := context.WithCancel(ctx)
 		record := t.ensurePeer(peer.Key)
-		record.dial, record.abort = wait, abort
+		if via != nil {
+			if record.viaDial == nil {
+				record.viaDial = map[Identity]chan struct{}{}
+			}
+			record.viaDial[via.Key] = wait
+		} else {
+			record.dial, record.abort = wait, abort
+		}
 		t.wg.Add(1)
 		t.mu.Unlock()
 		var dialErr error
@@ -366,7 +391,11 @@ func (t *Transport) dialPath(ctx context.Context, peer Peer, via *Peer) (*Sessio
 			defer t.wg.Done()
 			defer func() {
 				t.mu.Lock()
-				record.dial, record.abort = nil, nil
+				if via != nil {
+					delete(record.viaDial, via.Key)
+				} else {
+					record.dial, record.abort = nil, nil
+				}
 				t.forgetPeer(peer.Key)
 				close(wait)
 				t.mu.Unlock()
@@ -393,13 +422,9 @@ func (t *Transport) dialPath(ctx context.Context, peer Peer, via *Peer) (*Sessio
 					return
 				}
 				t.transit.mu.Lock()
-				conn, inner := t.transit.conn, t.transit.transport
+				inner := t.transit.transport
 				t.transit.mu.Unlock()
-				conn.setRoute(peer.Key, via.Key)
-				c, err = inner.Dial(handshake, transitAddr{peer.Key}, verify, transitQUICConfig())
-				if err != nil {
-					conn.forgetRoute(peer.Key, via.Key)
-				}
+				c, err = inner.Dial(handshake, transitAddr{peer.Key, via.Key}, verify, transitQUICConfig())
 			} else {
 				address, resolveErr := resolveUDP(handshake, peer.Endpoint)
 				err = resolveErr
@@ -465,9 +490,14 @@ func (t *Transport) dialPath(ctx context.Context, peer Peer, via *Peer) (*Sessio
 			}
 			t.mu.Unlock()
 		}()
-		t.mu.Lock()
-		s := t.channelOf(peer.Key)
-		t.mu.Unlock()
+		var s *Session
+		if via != nil {
+			s = t.viaSession(peer.Key, via.Key)
+		} else {
+			t.mu.Lock()
+			s = t.channelOf(peer.Key)
+			t.mu.Unlock()
+		}
 		// The adopted channel can be the peer's inbound session rather than
 		// the one just dialed; the dial may also have been aborted for it.
 		if s.live() {
@@ -631,6 +661,12 @@ func (t *Transport) adoptSession(s *Session) {
 		p.sessions = map[*Session]struct{}{}
 	}
 	p.sessions[s] = struct{}{}
+	s.usedAt.Store(time.Now().UnixNano())
+	if !s.carriesControl() {
+		// A session through a relay that carries user packets alone is never
+		// the channel: control would be refused on it.
+		return
+	}
 	if current := p.channel; !current.live() || preferSession(s, current, t.LocalKey()) {
 		p.channel = s
 	}
@@ -656,7 +692,7 @@ func (t *Transport) releaseSession(s *Session) {
 	}
 	p.channel = nil
 	for other := range p.sessions {
-		if other.live() && (p.channel == nil || preferSession(other, p.channel, t.LocalKey())) {
+		if other.live() && other.carriesControl() && (p.channel == nil || preferSession(other, p.channel, t.LocalKey())) {
 			p.channel = other
 		}
 	}

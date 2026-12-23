@@ -2,8 +2,6 @@
 
 현재 tenant의 내장 registry 또는 승인된 외부 source의 이미지를 명시적으로 정리한다. GC는 내장 registry만 대상으로 한다. 삭제·GC 계획과 실행은 `ManageRegistry`, 결과·공개 요약 조회는 `Read` 또는 `ManageRegistry`가 필요하다. 사용자 credential의 허용 동작 목록도 각각 `delete-registry-image`·`gc-registry`를 허용해야 한다. 외부 이미지는 `--external`을 명시한다. source 정의 자체의 삭제와 이미지 삭제를 구분하며 조건별 일괄 정리는 별도 경로다.
 
-이 경로는 RQ6 마지막 검증 전이다. 아래 형식은 현재 구현 계약이며 실제 연동 완료 근거는 HISTORY와 남은 마일스톤에서 구분한다.
-
 ```sh
 sfcli --tenant payments image list private team/app
 sfcli --tenant payments image delete private team/app:stable --dry-run
@@ -92,7 +90,6 @@ registry stop/정의 교체·drain은 원 작업이 정산될 때까지 수락�
 
 원 native receipt는 같은 registry DB/Scope/작업 ID/target에 묶는다. 재게시된 같은 digest가 있어도 과거 receipt 조회가 다시 지우지 않는다. GC의 detach intent·unlink·sync·최종 결과와 push fence 반환은 원 DB에서 복구한다. 앱 종료·registry 정지가 원 이미지나 Volume 데이터를 자동으로 지우지 않는다.
 
-
 ## 외부 registry 삭제
 
 ```sh
@@ -107,7 +104,6 @@ sfcli --tenant payments image delete company team/app@sha256:<digest> --external
 - DELETE 전송 뒤 응답 유실·timeout·모호한 노드 오류는 unknown이다. 이후 GET/HEAD의 404, source 재등록, 새 작업 ID로 원 성공을 만들어내지 않는다. 확인된 원 HTTP 응답을 저장했다면 권한 회수 뒤에도 그 원 결과만 보고한다. 저장된 결과 없이 Sent만 남은 원 작업은 다시 전송하지 않으며 자동 정산되지 않는다.
 - unknown의 이미지 fence는 source 이름·tenant를 바꾸어 우회할 수 없다. 외부 publisher의 작업은 Sfc가 잠그지 못하므로 동일 digest가 나중에 재게시될 가능성을 포함해 재전송을 금지한다.
 - 자격 reader의 수명과 원격 이미지 효과는 구분한다. 실제 로컬 Secret/HTTP I/O가 join되면 source reader는 원 서명 closure로 사용 참조를 반환할 수 있고 Closed에 원 증거를 보존한다. 이 반환이 remote unknown을 정산하지 않으며 pending 이미지 target·원 job·node/원장 보존은 계속 유지한다. 같은 source의 다른 이미지를 위한 자격 회전을 원격 결과 유실 때문에 영구 봉쇄하지 않는다.
-
 
 ## 일괄 정리
 

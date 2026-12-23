@@ -53,7 +53,7 @@ overlays 또는 local-services가 없는 버전의 해당 Section 요청은 `sec
 | `Source`, `Commit`, `Automatic` | upload/cd/move·알려진 Git commit·자동 CD 여부 |
 | `OverlayDigest`, `OverlayLength` | 선택 CD 필드 overlay JSON의 digest·길이. 없으면0 |
 
-CD 원문은 선택한 Git 바이트다. 로컬 추가 서비스는 Git 원문을 수정하지 않고 `local-services` Section의 별도 YAML로 보존한다. 이 Section은 RQ5의 로컬 추가분 목표 계약이며 작성 명령과 전체 수락 검증은 진행 중이다. 과거 버전 조회를 현재 추가분으로 대체하지 않는다. 명시 field override는 별도의 overlays Section으로 보존하며 원문에 합쳐 쓰지 않는다. 일반 사용자 업로드가 CD overlay의 과거 주체/권한 기록을 임의로 붙이는 것은 거부한다. overlays에는 공개 Path·Value·Revision·Actor만 있고 native 승인·credential·가져온 Vault 값은 없다.
+CD 원문은 선택한 Git 바이트다. 로컬 추가 서비스는 Git 원문을 수정하지 않고 `local-services` Section의 별도 YAML로 보존한다. 이 Section은 로컬 추가분 계약이며 작성 명령과 전체 수락 검증은 진행 중이다. 과거 버전 조회를 현재 추가분으로 대체하지 않는다. 명시 field override는 별도의 overlays Section으로 보존하며 원문에 합쳐 쓰지 않는다. 일반 사용자 업로드가 CD overlay의 과거 주체/권한 기록을 임의로 붙이는 것은 거부한다. overlays에는 공개 Path·Value·Revision·Actor만 있고 native 승인·credential·가져온 Vault 값은 없다.
 
 이력 회수는 기존 `rotate-app-history`의 종료·quiescent·live binding 없음·원장 만료 조건을 그대로 따른다. 성공하면 보존 원문/overlay 목록도 회수하고 단조 버전 counter는 유지한다. 회수된 번호 조회는 `version-reclaimed`다. 앱 종료나 조회만으로 빌린 Volume/Secret/망과 원문을 삭제하지 않는다.
 

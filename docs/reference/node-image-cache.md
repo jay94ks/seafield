@@ -1,6 +1,6 @@
 # 노드의 미사용 이미지 캐시 정리
 
-현재 RQ4 노드·CLI 연결 단계이며 마지막 실행 검증 전이다. 이 기능은 시스템 관리자가 선택한 노드의 Docker 이미지 캐시를 계획하고, 명시한 immutable image ID들만 삭제한다. 내장 registry의 manifest/blob이나 Volume·BuildKit 캐시를 삭제하지 않는다.
+이 기능은 시스템 관리자가 선택한 노드의 Docker 이미지 캐시를 계획하고, 명시한 immutable image ID들만 삭제한다. 내장 registry의 manifest/blob이나 Volume·BuildKit 캐시를 삭제하지 않는다.
 
 ```sh
 # 각 이미지의 실제 사용 수와 수락된 참조 수를 확인한다.

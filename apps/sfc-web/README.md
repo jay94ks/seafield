@@ -1,6 +1,6 @@
 # sfc-web
 
-Seafield Cluster 웹 관리 UI를 서빙하고 화면 API(`/api/v1`)를 제공하는 데몬의 컨테이너 자료다. 이 이미지는 **cluster app image**이고, node.yaml `cluster_apps.web.enabled: true`로 켜면 sfcd가 **cluster app**(컨테이너 `sfc-cluster-app-web`)으로 띄운다(cluster apps). 웹 UI를 여는 ingress route(구현 순서 7단계)가 아직 없으므로, 아래 `docker run`은 그 전까지 개발용으로 남긴다. sfcd·sfcli CLI와 같은 Go 모듈의 별도 실행 파일 `cmd/sfc-web`으로 빌드하고, 독립 컨테이너로 돌며 호스트의 `sfcdp.sock`을 마운트받아 그 소켓으로만 sfcd와 이야기한다. 개발 흐름은 웹 개발 워크플로우, API는 [web-api](../../docs/reference/web-api.md), sfcd method 상태는 [CLUSTER_METHODS.md](CLUSTER_METHODS.md).
+Seafield Cluster 웹 관리 UI를 서빙하고 화면 API(`/api/v1`)를 제공하는 데몬의 컨테이너 자료다. 이 이미지는 **cluster app image**이고, node.yaml `cluster_apps.web.enabled: true`로 켜면 sfcd가 **cluster app**(컨테이너 `sfc-cluster-app-web`)으로 띄운다. 웹 UI를 여는 ingress route(구현 순서 7단계)가 아직 없으므로, 아래 `docker run`은 그 전까지 개발용으로 남긴다. sfcd·sfcli CLI와 같은 Go 모듈의 별도 실행 파일 `cmd/sfc-web`으로 빌드하고, 독립 컨테이너로 돌며 호스트의 `sfcdp.sock`을 마운트받아 그 소켓으로만 sfcd와 이야기한다. API는 [web-api](../../docs/reference/web-api.md).
 
 | 경로 | 내용 |
 |---|---|
@@ -68,7 +68,7 @@ docker run -d --name sfc-web \
 
 ## cluster app image 묶음 만들기
 
-sfcd가 cluster app으로 띄우려면 이미지를 OCI layout 묶음으로 sfcd 옆의 이미지 디렉터리(`sfc-web-image` 패키지면 `/usr/lib/sfc/images/sfc-web/`, tar.gz면 `/usr/local/lib/sfc/images/sfc-web/`)에 두고, sfcd가 믿는 릴리스 키로 서명한 릴리스 정보를 함께 넣는다(cluster apps 3.3절). 공식 릴리스 키가 아닌 키로 직접 빌드한 이미지를 돌릴 때는 그 공개키를 서버의 `/etc/sfc/release-keys/`에 둔다. sfcd를 다시 빌드할 필요는 없다.
+sfcd가 cluster app으로 띄우려면 이미지를 OCI layout 묶음으로 sfcd 옆의 이미지 디렉터리(`sfc-web-image` 패키지면 `/usr/lib/sfc/images/sfc-web/`, tar.gz면 `/usr/local/lib/sfc/images/sfc-web/`)에 두고, sfcd가 믿는 릴리스 키로 서명한 릴리스 정보를 함께 넣는다. 공식 릴리스 키가 아닌 키로 직접 빌드한 이미지를 돌릴 때는 그 공개키를 서버의 `/etc/sfc/release-keys/`에 둔다. sfcd를 다시 빌드할 필요는 없다.
 
 공식 릴리스는 이 묶음을 `sfc-web-image` deb·rpm 패키지와 tar.gz에 넣고, 플랫폼마다 서명된 묶음 `sfc-web-image_<태그>_linux_<arch>.tar.gz`도 따로 올린다. tar.gz로 설치한 서버에서 `tar -xzf sfc-web-image_*.tar.gz -C /usr/local/lib/sfc/images/`로 풀면 `sfc-web/`이 되고, 공식 릴리스 키는 sfcd에 들어 있으므로 키 파일을 따로 두지 않는다.
 

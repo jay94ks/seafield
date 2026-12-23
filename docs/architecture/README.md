@@ -2,7 +2,6 @@
 
 | 문서 | 설명 |
 |---|---|
-| [Go 재작성 결과](go-rewrite-outcome.md) | 실제 채택 구성·구현 결과·검증 범위와 한계 |
 | [모듈·소유권](modules.md) | 하나의 sfcd 안의 제어·네트워크·워크로드·Ingress, 공유/노드별 상태 |
 | [관리 명령과 앱 선언](commands-and-declarations.md) | 관리 작업과 지속할 앱 목표 상태의 구분 |
 | [app.yaml과 tenant 설정](app-and-cluster-spec.md) | 앱 입력과 tenant별 관리 입력의 책임 |

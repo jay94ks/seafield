@@ -1,4 +1,4 @@
-## MCP 연동 (UI-B9, W2.3a)
+## MCP 연동 (W2.3a)
 
 전부 sfc-web 몫이다. 시스템 관리자만 읽고 바꾼다(요청마다 sfcd whoami). 토큰은 봉인 저장소(`mcp-token-{name}`)에만 있고 bbolt·로그·응답에 남지 않는다(`last4`만). 도구의 응답 본문은 저장하지 않는다. 클라이언트는 Streamable HTTP(프로토콜 2025-06-18; 2025-03-26도 받음)로 `initialize` → `notifications/initialized` → `tools/list`(cursor로 10쪽, 도구 200개까지, 응답 1 MiB까지)를 부르고, JSON과 SSE 응답을 다 읽으며 `Mcp-Session-Id`를 이어 보낸다. 주소 규칙은 웹훅과 같다(https만, 사설·루프백·링크 로컬·특수 주소는 저장할 때와 접속할 때 둘 다 막고, 리다이렉트는 따르지 않음). 한 번 연결에 15초.
 

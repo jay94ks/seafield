@@ -1,6 +1,6 @@
 ## sfvd 소켓 (`/run/sfc/vpnd.sock`)
 
-sfvd(VPN 데몬)가 sfcd에게 묻는 소켓이다. 관리 소켓(`/run/sfcdp.sock`, SFCP·TLS·로그인)과 다르다: 같은 노드의 신뢰된 두 데몬 사이의 좁은 계약이고 사용자 세션이 없다. 설계: sfvd 상태 모델, 코드 `internal/vpnd`(계약), `internal/vpnd/answer`(sfcd 쪽 답), `internal/vpnd/daemon`(sfvd).
+sfvd(VPN 데몬)가 sfcd에게 묻는 소켓이다. 관리 소켓(`/run/sfcdp.sock`, SFCP·TLS·로그인)과 다르다: 같은 노드의 신뢰된 두 데몬 사이의 좁은 계약이고 사용자 세션이 없다. 코드 `internal/vpnd`(계약), `internal/vpnd/answer`(sfcd 쪽 답), `internal/vpnd/daemon`(sfvd).
 
 ### 소켓과 접근
 

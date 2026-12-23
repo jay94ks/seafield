@@ -37,7 +37,7 @@ node CLI 제한이 켜져 있으면 본인 변경에도 기존 독립 승인·�
 
 ### 명시 Task 재시작
 
-RQ4 연결 중인 [Task 재시작 계약](../../reference/task-actions.md)을 따른다.
+[Task 재시작 계약](../../reference/task-actions.md)을 따른다.
 
 | 명령/동작 | 적용대상·인증 | 원 결과/재개 |
 |---|---|---|
@@ -147,7 +147,7 @@ CD field의 원 Git 값/현재 값·ValuesPart와 history/diff의 메시지 및 
 
 내부 SFCP app-progress의 `advance-wave`는 활성 WorkKey의 원 app/operation/Inventory 보고다. 현재 원 사용자 권한과 원 파동의 실제 종료·새 세대 health를 재확인하며 사용자 승인·새 배포·Unknown 자동 재제출 권한을 추가하지 않는다. CLI/Unix 사용자는 기존 앱 배포/CD 명령과 원 결과 조회를 사용하며 AppView.Replacement로 노드별 진행을 본다.
 
-기존 plain 앱의 `app deploy`/`begin-app` 갱신은 `AppView.BeginTarget`을 원 `AppBegin.Target`에 서명·보존하여 관측 revision과 배포 의도 변경을 구분한다. 현재 권한·같은 Blueprint/원 claim/종료 CAS는 유지하고 과거 Target 없는 intent는 엄격 CAS로 재생한다. 신규 생성은 expected=0과 해당 cluster/tenant/app/deployment의 부재 지문을 고정하고 노드가 entry 부재를 확인한다. 기존 앱 갱신·CD sync·Volume move와 혼합하거나 거부 뒤 새 ID로 자동 재제출하지 않는다. 상세는 [Unix API](../../reference/unix-sockets/22-credential.md#rq5-begin-app-대상-cas)를 따른다.
+기존 plain 앱의 `app deploy`/`begin-app` 갱신은 `AppView.BeginTarget`을 원 `AppBegin.Target`에 서명·보존하여 관측 revision과 배포 의도 변경을 구분한다. 현재 권한·같은 Blueprint/원 claim/종료 CAS는 유지하고 과거 Target 없는 intent는 엄격 CAS로 재생한다. 신규 생성은 expected=0과 해당 cluster/tenant/app/deployment의 부재 지문을 고정하고 노드가 entry 부재를 확인한다. 기존 앱 갱신·CD sync·Volume move와 혼합하거나 거부 뒤 새 ID로 자동 재제출하지 않는다. 상세는 [Unix API](../../reference/unix-sockets/22-credential.md#begin-app-대상-cas)를 따른다.
 
 `registry external bind NAME --node NODE`는 User `external-registry-bind-plan`(ManageRegistry+해당 노드 Deploy의 공개 승인 계획)을 읽고, 원 `bind-external-registry`를 기존 Group 승인과 함께 보낸다(`--group-password-fd`는 그 Group 승인). CLI는 계획 전에 출처 상태(꺼짐·이미 reader 있음·정지 중)와 노드의 AdmitsWork를 읽어 이유를 먼저 말한다. `registry external check ID [--image REF]`/User `registry-login-test`는 ManageRegistry의 source owner 읽기이며 현재 source 세대·원 Secret 승인으로 제한된다. Vault 값·앱 제어·이미지 trust를 부여하지 않는다. `unbind-external-registry`는 관리 명령의 tenant cleanup action이며 실제 owner I/O 종료 전 usage를 반환하지 않는다. [입력·응답·종료 코드](../../reference/external-registries.md#앱-없는-관리-source-승인과-로그인-시험)를 따른다.
 

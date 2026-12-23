@@ -102,7 +102,7 @@ sfcli secret issuer disable node-a
 
 - 쓰기 프로필은 어느 노드가 바깥 Vault에 쓰는지다. 그 노드의 node.yaml에 그 프로필의 바깥 Vault 설정이 있어야 한다. 프로필은 트리에 붙으므로 `secret init`을 먼저 한다. `--values`는 secret 값을, `--verifiers`는 그룹 비밀번호 검증 값을 쓴다.
 - 승인 서버(`issuer`)는 그룹 비밀번호를 확인하고 승인에 서명한다.
-- 내장 보관함(바깥 Vault 없음)의 그룹 비밀번호는 voter가 확인하므로, 승인 서버도 voter로 켠다. voter마다 켜 두면 어느 voter가 검증 값을 갖고 있어도 승인할 수 있다(`sfcli secret issuer enable jay2` 등). 켜진 승인 서버가 없으면 그룹 승인을 계획하는 단계에서 거절된다.
+- 내장 보관함(바깥 Vault 없음)의 그룹 비밀번호는 voter가 확인하므로, 승인 서버도 voter로 켠다. voter마다 켜 두면 어느 voter가 검증 값을 갖고 있어도 승인할 수 있다(`sfcli secret issuer enable node-b` 등). 켜진 승인 서버가 없으면 그룹 승인을 계획하는 단계에서 거절된다.
 - 그룹 승인에는 그 테넌트가 그 노드에 한도를 갖고 있어야 한다([`sfcli tenant quota set`](tenant.md)).
 
 ## 승인 철회

@@ -17,6 +17,6 @@
 
 전체 tenant 삭제는 관리 상태의 삭제 의도와 실제 owner의 종료 보고를 연결한다. 보존 데이터의 명시 정산 정책을 따르며 다른 tenant의 앱·데이터를 종료하지 않는다.
 
-명령은 [대상표](../architecture/command-targets.md), 생성/가입 세부 설계는 bootstrap, tenant/삭제 설계는 tenant·retirement를 참조한다.
+명령은 [대상표](../architecture/command-targets.md)를 참조한다.
 
 노드의 복제/issuer 신뢰와 업무 격리·키 회수의 차이, 사용자 복수 키의 현재 계약은 [신뢰 경계](security.md)를 따른다.

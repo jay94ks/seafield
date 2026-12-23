@@ -1,6 +1,6 @@
 # 인그레스 backend 건강 상태·즉시 검사
 
-건강하지 않은 backend는 503으로 답하고, 정한 시간(slot의 재검사 시간, 기본 3분) 뒤 한 번 다시 검사한다. 이 상태는 노드 로컬이라 sfcd가 그 노드에 바로 묻는다(`ingress-health`, Raft 없음). 계약은 ingress tree 운영의 "backend 건강 상태 보기·즉시 검사"다.
+건강하지 않은 backend는 503으로 답하고, 정한 시간(slot의 재검사 시간, 기본 3분) 뒤 한 번 다시 검사한다. 이 상태는 노드 로컬이라 sfcd가 그 노드에 바로 묻는다(`ingress-health`, Raft 없음).
 
 | 요청 | 본문 | sfcd |
 |---|---|---|

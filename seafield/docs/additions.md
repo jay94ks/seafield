@@ -49,20 +49,20 @@ sfcd는 엔진 세션에서 purpose 32 `subscribe {After}`를 한 번 보낸다.
 
 - 컨테이너가 시작하면 지켜보기 시작하고 `die`·`destroy`에서 멈춘다. 이벤트 열에 빈 구간이 생기면 실행 중인 컨테이너를 다시 훑는다.
 - cgroup v2가 아니면(또는 파일이 없으면) 처음 한 번 경고를 남기고 그 컨테이너는 지켜보지 않는다. 공식 지원 Ubuntu LTS는 cgroup v2다.
-- 확인(2026-11-27, KVM Ubuntu 24.04 cgroup v2): 16MiB 제한 컨테이너가 넘치자 `changed` = `max` → `max,oom` → `oom_kill` 이벤트, 0.05 CPU 제한에서 바쁜 반복 4개가 `cpu` pressure 이벤트(some avg10 13.9→39.5)를 냈고 이벤트 열 번호는 빈틈없이 이어졌다.
+- 확인(KVM Ubuntu 24.04 cgroup v2): 16MiB 제한 컨테이너가 넘치자 `changed` = `max` → `max,oom` → `oom_kill` 이벤트, 0.05 CPU 제한에서 바쁜 반복 4개가 `cpu` pressure 이벤트(some avg10 13.9→39.5)를 냈고 이벤트 열 번호는 빈틈없이 이어졌다.
 - CPU 시간, 바이트 수처럼 커널이 알림을 주지 않는 누적값은 이 이벤트에 없다. 필요할 때 업스트림 stats API로 읽는다.
 
 ## 로그 queue
 
 패치 0006·0010·0012, `daemon/seafield/logqueue`. 로그 드라이버 이름 `seafield-queue`.
 
-엔진은 로그를 보관하지 않는다. 로그는 sfcd가 한곳에 모아 관리한다. 사용자는 거기서 지울 수 있고, sfcd는 컨테이너별 상한만큼만 남긴다. 엔진의 queue는 sfcd가 가져갈 때까지만 두는 임시 버퍼다(Jay 2026-11-27).
+엔진은 로그를 보관하지 않는다. 로그는 sfcd가 한곳에 모아 관리한다. 사용자는 거기서 지울 수 있고, sfcd는 컨테이너별 상한만큼만 남긴다. 엔진의 queue는 sfcd가 가져갈 때까지만 두는 임시 버퍼다.
 
 흐름:
 
 1. 컨테이너의 stdout·stderr 한 줄마다 번호를 붙여 `<data-root>/containers/<id>/seafield-logs/`에 쌓는다.
 2. 엔진은 "이 컨테이너 queue에 N번까지 들어 있다"는 이벤트만 낸다(컨테이너 이벤트 `seafield.logs`, 속성 `seq`). 이벤트에 로그 내용은 없다. [번호 붙은 이벤트 열](#번호-붙은-이벤트-열)로 sfcd에 간다.
-3. sfcd가 purpose 33 `bulk`로 묶음째 가져간다. 한 줄씩 가져가는 길은 없다(Jay 2026-11-27).
+3. sfcd가 purpose 33 `bulk`로 묶음째 가져간다. 한 줄씩 가져가는 길은 없다.
 4. 보관을 마친 줄은 sfcd가 purpose 34 `ack`로 알리고, 엔진은 그 줄을 지운다.
 
 이벤트 간격(과도한 이벤트로 엔진·sfcd 전체가 마비되지 않게 하려는 것):
@@ -141,7 +141,7 @@ sfcd는 엔진 세션에서 purpose 32 `subscribe {After}`를 한 번 보낸다.
 
 ## exec 프로세스 묶음 감독
 
-패치 0020, `cmd/sfe-runc`, `daemon/seafield/execsup`. sfcd의 lifecycle 검사(exec)가 시간을 넘기면 첫 프로세스만이 아니라 그 exec가 띄운 모든 프로세스를 끝내려고 더했다(Jay 2026-11-28, 0.1.0 전).
+패치 0020, `cmd/sfe-runc`, `daemon/seafield/execsup`. sfcd의 lifecycle 검사(exec)가 시간을 넘기면 첫 프로세스만이 아니라 그 exec가 띄운 모든 프로세스를 끝내려고 더했다.
 
 업스트림 exec([ContainerExecStart](https://docs.docker.com/reference/api/engine/version/v1.52/#tag/Exec/operation/ExecStart))는 첫 프로세스가 끝나면 끝난 것으로 보고, 그 프로세스가 띄운 자식은 컨테이너 안에 남는다. 업스트림에는 exec를 끝내는 API도 없다.
 

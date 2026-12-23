@@ -36,7 +36,7 @@
   - `COMPAT_TOKENS_FULL`(46): 계정이 호환 토큰(`add-compat-token`)을 20개 가지고 있다. 쓰지 않는 토큰을 지우게 이끈다.
   - `COMPAT_REFRESH_UNKNOWN`(47): pair 토큰 회전 보고(`rotate-compat-refresh`)의 refresh가 그 토큰의 지금 것도 이전 것도 아니다(다른 회전이 먼저 반영됐다). 쓰기는 없다. 사용자 op에는 나오지 않는다.
   - `COMPAT_FEDERATION_FULL`(48): 계정이 외부 JWT 교환 규칙(`add-compat-federation`)을 16개 가지고 있다. 쓰지 않는 규칙을 지우게 이끈다.
-  - `REGISTRY_VOLUME_NOT_READY`(49): 레지스트리(`put-registry`)가 가리킨 Volume이 아직 만들어지는 중(Reserved·Creating)이다. 더 이상 '그사이 바뀜'(`RECORD_CHANGED`)으로 보이지 않는다. 상태가 Ready가 된 뒤 다시 만들게 이끈다. 이 코드는 X10 항목 없이 reducer가 돌려준다.
+  - `REGISTRY_VOLUME_NOT_READY`(49): 레지스트리(`put-registry`)가 가리킨 Volume이 아직 만들어지는 중(Reserved·Creating)이다. 더 이상 '그사이 바뀜'(`RECORD_CHANGED`)으로 보이지 않는다. 상태가 Ready가 된 뒤 다시 만들게 이끈다. 이 코드는 별도 기능 항목 없이 reducer가 돌려준다.
   - `NODE_NAME_NOT_CLEANED`(50): VPS 서버 만들기(`create-vps-node`)가 제거된 노드의 이름을 썼는데, 그 노드의 기록을 노드 정리(`node cleanup`)가 아직 놓지 않았다. 정리를 먼저 하거나 다른 이름을 쓰게 이끈다. 정리가 끝난 이름은 초대와 같은 규칙으로 다시 쓸 수 있다.
   - NotMet(51): 이유 코드 대신 `resultReason`에 영어 문장(200바이트 이하, 커밋된 상태만으로 정해짐)이 온다. 영수증이 닫힌 코드(state-refusal-codes)를 실었거나 그 문장이 등록된 문장이면 `resultReasonCode`가 함께 온다(없으면 생략, 옛 기록은 문장만). 화면은 문장 뒤에 `[코드]`로 보여 주며 코드로 판단하지 않는다. 화면은 그 문장을 그대로 보여 준다. 정리되지 않은 이전 배포 위의 배포는 이 코드여도 `errorCode`가 `earlier-deployment-unsettled`, 볼륨 만들기 거절은 `VOLUME_CREATE_REFUSED`다.
   - `VOLUME_CREATE_REFUSED`(웹이 붙임): 데이터 저장소 만들기·고정 등록이 sfcd에서 결과 1로 끝났다. '그사이 다른 사람이 바꿨습니다' 대신 한도·용량, 같은 이름, 앱이 쓰는 이름을 확인하게 이끈다. sfcd가 위 `VOLUME_SIZE_REQUIRED`·`VOLUME_LIMIT_MISSING`·`VOLUME_LIMIT_OWNER_CHANGED`(33–35)를 실어 보내면 그 코드와 문구를 쓴다(R2부터).
@@ -54,7 +54,7 @@
 | `GET /ops/{id}/reason` | 그 op의 서명 원본 안에 든 사유 `{found, reason?, incident?, approvedBy?}`. 웹이 저장한 원본에서 읽는다(sfcd에 따로 읽는 method 없음). 배포 같은 묶음 op는 409 `job` |
 | `GET /ops/{id}/revert`, `POST /ops/{id}/revert` | 확정된 변경을 바꾸기 전 값으로 되돌리기([변경 되돌리기](52-ops-revert.md)). op 보기의 `revert`(`here`/`link`/`no`)가 메뉴를 켤지 알려 주고, 되돌린 op에는 `revertOf`가 붙는다 |
 
-작업 사유(REQ-9 mock, 표시용): `POST /ops`와 `{opId}`를 받는 모든 변경 끝점은 머리글 `X-SFC-Reason`(예 `autofix`)·`X-SFC-Incident`(장애 ID)를 받는다. 값은 UTF-8을 퍼센트 인코딩한 한 줄, 각 256자 이하다(아니면 400). 사유는 op digest에 들어가므로 같은 opId에 다른 사유는 409 `op-conflict`이고, 서명 원본과 함께 sfcd에 가며 op 보기의 `reason`에도 나온다. 권한 판단에는 쓰지 않는다. 배포 묶음(`/apps/deploy`)과 빌드 zip 조각은 아직 사유를 싣지 않는다.
+작업 사유(표시용): `POST /ops`와 `{opId}`를 받는 모든 변경 끝점은 머리글 `X-SFC-Reason`(예 `autofix`)·`X-SFC-Incident`(장애 ID)를 받는다. 값은 UTF-8을 퍼센트 인코딩한 한 줄, 각 256자 이하다(아니면 400). 사유는 op digest에 들어가므로 같은 opId에 다른 사유는 409 `op-conflict`이고, 서명 원본과 함께 sfcd에 가며 op 보기의 `reason`에도 나온다. 권한 판단에는 쓰지 않는다. 배포 묶음(`/apps/deploy`)과 빌드 zip 조각은 아직 사유를 싣지 않는다.
 
 확정된(`applied`/`failed`/`rejected`) 행은 기본 30일 뒤 지운다. `unknown`은 확정될 때까지 지우지 않는다.
 

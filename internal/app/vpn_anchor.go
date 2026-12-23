@@ -106,7 +106,7 @@ func (h *vpnHub) Plane(name string, p *network.PacketPlane, apps []vpnforward.An
 	}
 }
 
-var errNoVPNPlane = errors.New("the virtual app has no running packet plane on this node")
+var errNoVPNPlane = &vpnforward.InjectRefused{Why: vpnforward.ReasonNoPlane}
 
 // Inject implements vpnforward.Injector: the user's packet enters the plane of
 // the app's network as its source address's endpoint.
@@ -117,7 +117,18 @@ func (h *vpnHub) Inject(app [32]byte, src netip.Addr, packet []byte) error {
 	if p == nil {
 		return errNoVPNPlane
 	}
-	return p.InjectUser(src, packet)
+	return injectRefusal(p.InjectUser(src, packet))
+}
+
+// injectRefusal gives a plane's refusal one of the anchor's fixed reasons.
+func injectRefusal(err error) error {
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, network.ErrPolicy):
+		return &vpnforward.InjectRefused{Why: vpnforward.ReasonPolicy}
+	}
+	return err
 }
 
 // Deliver returns the plane's delivery function for app: a packet for a user

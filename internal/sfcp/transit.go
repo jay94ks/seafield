@@ -78,6 +78,8 @@ const (
 	// TransitPathMTU: the outer DATAGRAM limit is under 1244 bytes: the inner
 	// QUIC's first packet (1200 bytes) cannot be carried.
 	TransitPathMTU TransitReason = "the outer DATAGRAM limit is under 1244 bytes: the inner QUIC cannot start"
+	// TransitSessionsFull: this node keeps as many transit sessions as it may.
+	TransitSessionsFull TransitReason = "the node keeps its maximum of transit sessions"
 	// TransitNoRoute: no relay is known for the node.
 	TransitNoRoute TransitReason = "no relay is known for the node"
 	// TransitRelayDenied: the relay's policy refuses the pair.
@@ -166,14 +168,19 @@ func decodeTransit(b []byte) (kind uint8, key Identity, payload []byte, err erro
 	return b[7], key, b[40:], nil
 }
 
-// transitAddr is the address of a node as the inner QUIC sees it.
-type transitAddr struct{ Node Identity }
+// transitAddr is the address of a node as the inner QUIC sees it: the node
+// and the relay its packets go through, so the same node reached through two
+// relays is two addresses, and an answer leaves through the relay the packet
+// arrived through.
+type transitAddr struct{ Node, Via Identity }
 
 func (a transitAddr) Network() string { return "sfcp-transit" }
-func (a transitAddr) String() string  { return "transit:" + hex.EncodeToString(a.Node[:]) }
+func (a transitAddr) String() string {
+	return "transit:" + hex.EncodeToString(a.Node[:]) + "@" + hex.EncodeToString(a.Via[:])
+}
 
 type transitPacket struct {
-	from Identity
+	from transitAddr
 	data []byte
 }
 
@@ -189,48 +196,27 @@ type transitConn struct {
 	done chan struct{}
 	once sync.Once
 
-	mu     sync.Mutex
-	routes map[Identity]Identity // node -> the relay its packets leave through
-	rdl    time.Time
-	wake   chan struct{}
+	mu   sync.Mutex
+	rdl  time.Time
+	wake chan struct{}
 }
 
 func newTransitConn(t *Transport) *transitConn {
-	return &transitConn{t: t, self: t.LocalKey(), in: make(chan transitPacket, transitQueue), done: make(chan struct{}), routes: map[Identity]Identity{}, wake: make(chan struct{}, 1)}
+	return &transitConn{t: t, self: t.LocalKey(), in: make(chan transitPacket, transitQueue), done: make(chan struct{}), wake: make(chan struct{}, 1)}
 }
 
-func (c *transitConn) setRoute(node, via Identity) {
-	c.mu.Lock()
-	c.routes[node] = via
-	c.mu.Unlock()
+func (c *transitConn) note(node, via Identity, why TransitReason) {
+	c.t.noteTransitVia(node, via, why)
 }
+func (c *transitConn) clearNote(node, via Identity) { c.t.clearTransitVia(node, via) }
 
-func (c *transitConn) route(node Identity) (Identity, bool) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	via, ok := c.routes[node]
-	return via, ok
-}
-
-// forgetRoute drops the route of node when it still names via.
-func (c *transitConn) forgetRoute(node, via Identity) {
-	c.mu.Lock()
-	if c.routes[node] == via {
-		delete(c.routes, node)
-	}
-	c.mu.Unlock()
-}
-
-func (c *transitConn) note(node Identity, why TransitReason) { c.t.noteTransit(node, why) }
-func (c *transitConn) clearNote(node Identity)               { c.t.clearTransit(node) }
-
-func (c *transitConn) deliver(from Identity, payload []byte) bool {
+func (c *transitConn) deliver(from, via Identity, payload []byte) bool {
 	select {
 	case <-c.done:
 		return false
 	default:
 	}
-	p := transitPacket{from: from, data: bytes.Clone(payload)}
+	p := transitPacket{from: transitAddr{from, via}, data: bytes.Clone(payload)}
 	select {
 	case c.in <- p:
 		return true
@@ -262,7 +248,7 @@ func (c *transitConn) ReadFrom(p []byte) (int, net.Addr, error) {
 		select {
 		case pk := <-c.in:
 			n := copy(p, pk.data)
-			return n, transitAddr{pk.from}, nil
+			return n, pk.from, nil
 		case <-c.done:
 			return 0, nil, net.ErrClosed
 		case <-timeout:
@@ -283,16 +269,16 @@ func (c *transitConn) WriteTo(p []byte, addr net.Addr) (int, error) {
 	if !ok {
 		return len(p), nil
 	}
-	via, ok := c.route(a.Node)
-	if !ok {
-		c.note(a.Node, TransitNoRoute)
+	via := a.Via
+	if via == (Identity{}) {
+		c.note(a.Node, a.Via, TransitNoRoute)
 		return len(p), nil
 	}
 	if why := c.t.transitSend(via, a.Node, p); why != TransitUsable {
-		c.note(a.Node, why)
+		c.note(a.Node, a.Via, why)
 		return len(p), nil
 	}
-	c.clearNote(a.Node)
+	c.clearNote(a.Node, a.Via)
 	return len(p), nil
 }
 
@@ -300,7 +286,7 @@ func (c *transitConn) Close() error {
 	c.once.Do(func() { close(c.done) })
 	return nil
 }
-func (c *transitConn) LocalAddr() net.Addr { return transitAddr{c.self} }
+func (c *transitConn) LocalAddr() net.Addr { return transitAddr{Node: c.self} }
 func (c *transitConn) SetDeadline(t time.Time) error {
 	return c.SetReadDeadline(t)
 }
@@ -332,7 +318,12 @@ type transitState struct {
 	bucket transitBucket
 	// relayed and dropped count the datagrams this node relayed and refused.
 	relayed, dropped atomic.Uint64
-	dropReasons      sync.Map // TransitReason -> *atomic.Uint64
+	// relayedBytes counts the bytes this relay forwarded; loads is what other
+	// relays reported (transit_load.go).
+	relayedBytes atomic.Uint64
+	loads        sync.Map // Identity -> relayLoad
+	loadRunning  atomic.Bool
+	dropReasons  sync.Map // TransitReason -> *atomic.Uint64
 	// reasons is why transit to a node does not work now (Identity ->
 	// TransitReason), bounded by the members.
 	reasons sync.Map
@@ -353,6 +344,7 @@ func (t *Transport) SetTransitPolicy(p TransitPolicy) {
 	t.trimFlows(p.Limits().flowLimit())
 	t.recheckTransit()
 	t.startReach()
+	t.startTransitLoad()
 	t.wakeReach()
 }
 
@@ -372,25 +364,52 @@ func (t *Transport) transitPolicy() TransitPolicy {
 	return nil
 }
 
+// transitKey names a reason: the node it concerns and the relay (zero when it
+// concerns no particular relay), so two relays to one node keep their own.
+type transitKey struct{ node, via Identity }
+
 // noteTransit records why transit to node does not work, and logs it once per
 // change of reason (never per packet). The reason shows in the node's link
 // observation (Link.Transit).
 func (t *Transport) noteTransit(node Identity, why TransitReason) {
-	t.transit.reasons.Store(node, why)
-	logsub.Changed(logsub.SFCP, "transit/"+hex.EncodeToString(node[:6]), "sfcp transit: no transit session to %x: %s", node[:4], why)
+	t.noteTransitVia(node, Identity{}, why)
+}
+
+// noteTransitVia is noteTransit for the path through the relay via.
+func (t *Transport) noteTransitVia(node, via Identity, why TransitReason) {
+	t.transit.reasons.Store(transitKey{node, via}, why)
+	logsub.Changed(logsub.SFCP, "transit/"+hex.EncodeToString(node[:6])+"/"+hex.EncodeToString(via[:6]), "sfcp transit: no transit session to %x through %x: %s", node[:4], via[:4], why)
 }
 
 // clearTransit forgets the reason of node: transit works again.
-func (t *Transport) clearTransit(node Identity) {
-	if _, had := t.transit.reasons.LoadAndDelete(node); had {
-		logsub.ClearChanged(logsub.SFCP, "transit/"+hex.EncodeToString(node[:6]))
+func (t *Transport) clearTransit(node Identity) { t.clearTransitVia(node, Identity{}) }
+
+// clearTransitVia forgets the reason of the path through via.
+func (t *Transport) clearTransitVia(node, via Identity) {
+	if _, had := t.transit.reasons.LoadAndDelete(transitKey{node, via}); had {
+		logsub.ClearChanged(logsub.SFCP, "transit/"+hex.EncodeToString(node[:6])+"/"+hex.EncodeToString(via[:6]))
 	}
 }
 
 // TransitReasonOf is the last reason transit to node did not work, "" when it
-// works or was never tried.
+// works or was never tried. With several relays it is the reason of the one
+// with the smallest key (no particular relay first), so the answer is stable.
 func (t *Transport) TransitReasonOf(node Identity) TransitReason {
-	if v, ok := t.transit.reasons.Load(node); ok {
+	best, why := Identity{}, TransitUsable
+	found := false
+	t.transit.reasons.Range(func(k, v any) bool {
+		key := k.(transitKey)
+		if key.node == node && (!found || bytes.Compare(key.via[:], best[:]) < 0) {
+			best, why, found = key.via, v.(TransitReason), true
+		}
+		return true
+	})
+	return why
+}
+
+// TransitReasonVia is the reason the path to node through via does not work.
+func (t *Transport) TransitReasonVia(node, via Identity) TransitReason {
+	if v, ok := t.transit.reasons.Load(transitKey{node, via}); ok {
 		return v.(TransitReason)
 	}
 	return TransitUsable
@@ -530,8 +549,7 @@ func (t *Transport) transitDatagram(s *Session, b []byte) {
 		if conn == nil {
 			return
 		}
-		conn.setRoute(key, s.peer.Key)
-		conn.deliver(key, payload)
+		conn.deliver(key, s.peer.Key, payload)
 	}
 }
 
@@ -572,6 +590,7 @@ func (t *Transport) relay(s *Session, to Identity, b []byte, policy TransitPolic
 		return
 	}
 	t.transit.relayed.Add(1)
+	t.transit.relayedBytes.Add(uint64(len(b)))
 }
 
 // transitBucket limits the bytes per second a relay forwards under its
@@ -653,10 +672,7 @@ func (t *Transport) startTransit() error {
 			if !ok {
 				return ""
 			}
-			via, ok := conn.route(a.Node)
-			if !ok {
-				return ""
-			}
+			via := a.Via
 			if p, ok := t.lookup(via); ok {
 				return p.ID
 			}
@@ -670,14 +686,10 @@ func (t *Transport) startTransit() error {
 // it is not one).
 func (t *Transport) viaKeyOf(c *quic.Conn) Identity {
 	a, ok := c.RemoteAddr().(transitAddr)
-	t.transit.mu.Lock()
-	conn := t.transit.conn
-	t.transit.mu.Unlock()
-	if !ok || conn == nil {
+	if !ok {
 		return Identity{}
 	}
-	via, _ := conn.route(a.Node)
-	return via
+	return a.Via
 }
 
 // transitClosed is the reason a transit session was closed after the
@@ -716,17 +728,18 @@ func (t *Transport) recheckTransit() {
 		t.mu.Unlock()
 	}
 	drop = append(drop, withdrawn...)
+	t.repickChannels()
 	for _, s := range drop {
 		logsub.Warnf(logsub.SFCP, "sfcp transit session of %x through %x closed: %s", s.peer.Key[:4], s.viaKey[:4], transitClosed)
 		_ = s.conn.CloseWithError(0, transitClosed)
-		t.noteTransit(s.peer.Key, TransitRelayDenied)
+		t.noteTransitVia(s.peer.Key, s.viaKey, TransitRelayDenied)
 	}
 }
 
 // transitAccept gives an inner connection its path record: no kernel route,
 // the outer session's path is what carries it.
 func transitAccept(ctx context.Context, info *quic.ClientInfo) (context.Context, error) {
-	return context.WithValue(ctx, pathContextKey{}, newConnectionPath()), nil
+	return context.WithValue(ctx, pathContextKey{}, newFixedPath()), nil
 }
 
 // closeTransit closes the inner transport (transport Close).
@@ -753,7 +766,7 @@ func (t *Transport) closeTransit() error {
 // Via names the relay.
 func (t *Transport) DialVia(ctx context.Context, peer, via Peer) (*Session, error) {
 	if why := t.TransitStatus(via.Key); why != TransitUsable {
-		t.noteTransit(peer.Key, why)
+		t.noteTransitVia(peer.Key, via.Key, why)
 		return nil, &TransitError{Reason: why}
 	}
 	current, ok := t.lookupFor(peer.Key, Handshake)
@@ -761,14 +774,101 @@ func (t *Transport) DialVia(ctx context.Context, peer, via Peer) (*Session, erro
 		return nil, ErrAdmission
 	}
 	if policy := t.transitPolicy(); policy == nil || !policy.Accept(peer.Key, via.Key) {
-		t.noteTransit(peer.Key, TransitRelayDenied)
+		t.noteTransitVia(peer.Key, via.Key, TransitRelayDenied)
 		return nil, &TransitError{Reason: TransitRelayDenied}
+	}
+	// The cap is for sessions path choices open; the control default is exempt.
+	if t.viaSession(peer.Key, via.Key) == nil && ctx.Value(controlDialKey{}) == nil && t.transitSessionCount() >= transitSessionCap {
+		t.noteTransitVia(peer.Key, via.Key, TransitSessionsFull)
+		return nil, &TransitError{Reason: TransitSessionsFull}
 	}
 	s, err := t.dialPath(ctx, peer, &via)
 	if err == nil {
-		t.clearTransit(peer.Key)
+		t.clearTransitVia(peer.Key, via.Key)
 	}
 	return s, err
+}
+
+// Transit sessions are kept per (peer, relay): a flow may move between relays,
+// and networks with other settings use other relays to the same peer. A
+// session is opened only for a relay a path choice picks, and closed once no
+// choice has used it for transitIdleClose (longer than the path damping).
+var (
+	transitSessionCap = 64
+	transitIdleClose  = 60 * time.Second
+)
+
+// viaSession is the live session to peer through the relay via, nil if none;
+// of two live ones (both ends dialed at once) the preferred, so both ends use
+// the same.
+func (t *Transport) viaSession(peer, via Identity) *Session {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	p := t.peers[peer]
+	if p == nil {
+		return nil
+	}
+	var best *Session
+	for s := range p.sessions {
+		if s.via == "" || s.viaKey != via || !s.live() {
+			continue
+		}
+		if best == nil || preferSession(s, best, t.LocalKey()) {
+			best = s
+		}
+	}
+	return best
+}
+
+// controlDialKey marks a dial for the peer's control channel (the fallback of
+// a failed direct dial): the session cap does not refuse it.
+type controlDialKey struct{}
+
+// transitSessionCount is how many live transit sessions this node keeps.
+func (t *Transport) transitSessionCount() int {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	n := 0
+	for _, p := range t.peers {
+		for s := range p.sessions {
+			if s.via != "" && s.local == nil && s.live() {
+				n++
+			}
+		}
+	}
+	return n
+}
+
+// closeIdleTransit closes the transit sessions no path choice used for
+// transitIdleClose and that are not their peer's control channel. The close
+// is deliberate, so it is no lost peer.
+func (t *Transport) closeIdleTransit() {
+	now := time.Now().UnixNano()
+	var drop []*Session
+	t.mu.Lock()
+	for _, p := range t.peers {
+		for s := range p.sessions {
+			if s.via != "" && s.local == nil && s != p.channel && s.live() && now-s.usedAt.Load() > int64(transitIdleClose) {
+				drop = append(drop, s)
+			}
+		}
+	}
+	t.mu.Unlock()
+	for _, s := range drop {
+		logsub.Infof(logsub.SFCP, "sfcp transit session of %x through %x closed: no path used it", s.peer.Key[:4], s.viaKey[:4])
+		_ = s.conn.CloseWithError(0, "transit session idle")
+	}
+}
+
+// carriesControl says whether the permit of this session's relay carries
+// control traffic: only such a session may be a peer's channel (Raft and
+// control never move to a relay that carries user packets alone).
+func (s *Session) carriesControl() bool {
+	if s.via == "" || s.local != nil {
+		return true
+	}
+	p := s.transport.transitPolicy()
+	return p != nil && p.Carry(s.viaKey, s.peer.Key, TransitFrame{Purpose: Management}) == TransitUsable
 }
 
 // transitFrameDenied is the end's judgement of one frame of a transit session
@@ -812,6 +912,13 @@ func (s *Session) transitGate(f Frame, purpose Purpose) error {
 		logsub.Changed(logsub.SFCP, s.transitLogKey(), "transit session with %s refuses a frame: %s", nodeid.Label(s.peer.ID), string(why))
 		return refuseAdmission(AdmitTransit)
 	}
+	// A frame in either direction counts as use: an end that only receives
+	// must not close the session the other end sends on.
+	// PathControl and Handshake are what a session needs to live: a path that
+	// is sampled regularly must still go idle when no user traffic uses it.
+	if purpose != Handshake && purpose != PathControl {
+		s.usedAt.Store(time.Now().UnixNano())
+	}
 	if purpose != Packet && purpose != Handshake && purpose != PathControl {
 		s.transitControl.Store(true)
 	}
@@ -831,3 +938,23 @@ func (s *Session) transitGateEnded() {
 // transitSendGate judges a frame before any byte of it leaves. A refusal is a
 // definite "not sent".
 func (s *Session) transitSendGate(purpose Purpose, f Frame) error { return s.transitGate(f, purpose) }
+
+// repickChannels gives each peer the preferred live session whose relay
+// carries control as its channel: a permit that gained control makes a session
+// that was only for user packets eligible, and one that lost it stops being the
+// channel (it is closed or left as a user-packet session).
+func (t *Transport) repickChannels() {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for _, p := range t.peers {
+		var best *Session
+		for s := range p.sessions {
+			if s.live() && s.carriesControl() && (best == nil || preferSession(s, best, t.LocalKey())) {
+				best = s
+			}
+		}
+		if best != nil || p.channel != nil && !p.channel.carriesControl() {
+			p.channel = best
+		}
+	}
+}

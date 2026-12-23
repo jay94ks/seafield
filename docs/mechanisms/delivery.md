@@ -13,4 +13,4 @@ CD가 적용하는 파일은 앱 전용 `app.yaml`이다. tenant 망·저장 roo
 
 후보별 Secret 승인·실행 원 operation·현재 native와 완료/거부 영수증은 서로 구분한다. 실패나 단절 뒤 자동 새 ID로 배포하지 않으며 원 작업의 상태와 결과를 관측한다.
 
-[명령 대상표](../architecture/command-targets.md), [앱 입력](../architecture/app-and-cluster-spec.md), CD 상태/정책 세부 설계를 참조한다.
+[명령 대상표](../architecture/command-targets.md), [앱 입력](../architecture/app-and-cluster-spec.md)을 참조한다.

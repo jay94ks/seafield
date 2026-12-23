@@ -19,11 +19,11 @@
 {"items":[
   {"at":"2026-11-27T08:01:02.345Z","count":1,"ok":true,"method":"password","credential":"password",
    "session":"s3f1e…","expiresAt":"2026-11-27T09:01:02Z",
-   "client":"Mozilla/5.0 …","address":"203.0.113.5","source":"unix-uid:0","node":"jay2"},
+   "client":"Mozilla/5.0 …","address":"203.0.113.5","source":"unix-uid:0","node":"node-b"},
   {"at":"2026-11-27T07:59:40.001Z","lastAt":"2026-11-27T08:00:31.900Z","count":7,"ok":false,
    "reason":"throttled","method":"password","credential":"password",
-   "address":"203.0.113.5","source":"unix-uid:0","node":"jay2"}],
- "next":"1795766380001/jay2/9f…","missing":[],
+   "address":"203.0.113.5","source":"unix-uid:0","node":"node-b"}],
+ "next":"1795766380001/node-b/9f…","missing":[],
  "budgetLeft":4,"budgetMax":5}
 ```
 

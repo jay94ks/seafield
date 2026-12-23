@@ -1,6 +1,6 @@
 # 정족수 복구 (`sfcd recover`)
 
-voter 과반을 **영구히** 잃었을 때(디스크가 죽어 돌아오지 않는 노드) 남은 voter만으로 클러스터를 다시 세운다. 잠시 멈춘 것(정전·재부팅)이면 쓰지 않는다. 노드가 돌아오면 그대로 이어진다. 과반이 남아 있으면 이 명령은 거부하고, 잃은 노드는 `sfcli node remove --force`로 뺀다. 설계는 devel/design/cluster-backup-and-recovery.md의 B2다.
+voter 과반을 **영구히** 잃었을 때(디스크가 죽어 돌아오지 않는 노드) 남은 voter만으로 클러스터를 다시 세운다. 잠시 멈춘 것(정전·재부팅)이면 쓰지 않는다. 노드가 돌아오면 그대로 이어진다. 과반이 남아 있으면 이 명령은 거부하고, 잃은 노드는 `sfcli node remove --force`로 뺀다.
 
 ## 절차
 
@@ -8,7 +8,7 @@ voter 과반을 **영구히** 잃었을 때(디스크가 죽어 돌아오지 않
 
 ```sh
 systemctl stop sfcd
-sfcd --config /etc/sfc/node.yaml recover --voters jay2 --request-id recover-20261127
+sfcd --config /etc/sfc/node.yaml recover --voters node-b --request-id recover-20261127
 systemctl start sfcd
 ```
 

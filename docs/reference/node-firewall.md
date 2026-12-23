@@ -1,6 +1,6 @@
 # 노드 방화벽
 
-sfcd는 node.yaml이 허락한 노드에서만 그 노드로 들어오는 연결(iptables `INPUT`)을 다룬다. 운영자가 넣은 iptables 규칙은 지우지도 고치지도 않는다. 노드 규칙은 그 노드에만 저장되고 Raft를 거치지 않으며, 바꾼 기록은 서명된 이벤트로 클러스터에 남는다. 모든 노드에 같이 걸리는 [클러스터 방화벽](#클러스터-방화벽)(기본 정책과 공통 규칙)은 Raft에 둔다. 설계: devel/design/node-firewall.md.
+sfcd는 node.yaml이 허락한 노드에서만 그 노드로 들어오는 연결(iptables `INPUT`)을 다룬다. 운영자가 넣은 iptables 규칙은 지우지도 고치지도 않는다. 노드 규칙은 그 노드에만 저장되고 Raft를 거치지 않으며, 바꾼 기록은 서명된 이벤트로 클러스터에 남는다. 모든 노드에 같이 걸리는 [클러스터 방화벽](#클러스터-방화벽)(기본 정책과 공통 규칙)은 Raft에 둔다.
 
 ## node.yaml
 
@@ -140,4 +140,3 @@ sfcd는 다른 방화벽이 컨테이너·TUN 망의 전달(forward) 경로를 �
 - 읽기는 사용자 method `cluster-firewall`(`control.ClusterFirewallQuery{}` → `control.ClusterFirewallView{Schema, Firewall, MaxRules}`)과 `sfcli firewall show`다.
 
 SSH를 닫을 수 있는 변경(정책 `drop`, SSH 포트 deny)을 하기 전에, 각 노드의 `firewall.open`이 SSH를 잠그고 있는지 `sfcli node firewall show`의 잠금 규칙으로 본다. 기본값 `tcp/22`는 어디서나 열려 있다.
-

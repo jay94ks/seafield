@@ -20,10 +20,9 @@ Packet DATAGRAM은 24B frame header와 TLV 대신 고정 머리 40B를 쓴다: `
 
 관측에는 원 인증 challenge와 연결별 active path generation이 붙는다. active tuple 전환은 이전 MTU/관측 시점을 폐기하고1200B로 돌아간다. inactive/probing tuple은 활성 관측을 바꾸지 않는다. 이 관측은 서명된 양방향 Network admission·Raft 확정·상대 서비스 건강의 증거가 아니다. 로컬 커널 경로 감시/실제 감소 복구와 TUN admission은 Network가 연결해야 한다.
 
-실제 경계는 같은 인증 연결의 dial/accept 양방향1280B·1284B IP 크기 전달과 초과/종료 거부를 확인했다. 실제 TUN·커널 경로·Docker packet plane·경로 감소 시험의 성공으로 확대하지 않는다. 재검증 계획을 따른다.
+실제 경계는 같은 인증 연결의 dial/accept 양방향1280B·1284B IP 크기 전달과 초과/종료 거부를 확인했다. 실제 TUN·커널 경로·Docker packet plane·경로 감소 시험의 성공으로 확대하지 않는다.
 
 연결의 native 경로 출처는 wire 필드가 아닌 로컬 관측이다. dial 직전/accept 직후의 실제 출력 장치·원격 주소·source/gateway·MTU를 연결 수명에 보존한다. TUN 입장은 현재 native 경로와 이를 대조하고, 변경된 연결의 PMTU 탐색 결과를 재사용하지 않는다. 실제 경로 변경에 따른 연결 retire와 fresh 인증/서명 관측을 사용하며, 관측 자체가 관리 권위나 새로운 자원 생성 허가는 아니다.
-
 
 ### 원 static root의 catalog 정책 활성화
 
@@ -38,4 +37,3 @@ Management의 readonly `catalog-policy`는 latest quorum·현재 Admin rights와
 ManagedTransition은 같은 A1 원 actor/epoch/operation의 actual source config/index를 재검사한다. DirectCatalog는 원 로그 정책 선택에 서명된다. 정상 확정은 marker/Directory/receipt와 target binding/config-index를 같은 sync에 저장하며 source stop/restart 요구가 응답 유실/Unknown으로 관측될 수 있다. 이후 원 nonmember signer의 Management read는 exact result에 한정하고 get/새 submit은 거부한다. Managed=true의 node fact는 committed target의 로컬 준비/재시작용이며 shared adoption source로 수락하지 않는다. 별도 재전송/합의 경로는 없다.
 
 <a id="후속-volume-transfer-경계"></a>
-

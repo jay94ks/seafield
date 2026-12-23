@@ -192,6 +192,7 @@ package with that key when the cluster is lost.`,
 			archiveChange(g, &f, "cancel", "Stop an archive that is still packing", "cancel-volume-archive", "Cancel", "Packing"),
 			archiveChange(g, &f, "discard", "Delete an archived volume's package; the volume stays empty", "discard-volume-archive", "Discard", "Archived"),
 			volumeArchiveAdminKeyCommand(g, &f),
+			volumeArchiveRekeyCommand(g),
 			volumeArchiveOpenCommand(),
 		},
 		Run: func(c *cli.Context, args []string) error {
@@ -678,7 +679,7 @@ compared with the node that wrote it.`,
 			if err != nil {
 				return cli.ExitError{Code: 3, Err: fmt.Errorf("%s is not a sealed package", data)}
 			}
-			dataKey, err := recipient.UnsealDataKey(clusterbackup.SealedTo{Cluster: m.Scope.Cluster, Context: volumearchive.Context(m.ID)}, sealed)
+			dataKey, err := recipient.UnsealDataKey(clusterbackup.SealedTo{Cluster: m.Scope.Cluster, Context: m.ContextOf()}, sealed)
 			if err != nil {
 				return cli.ExitError{Code: 3, Err: errors.New("the key file does not open this package (another administrator key, or the package was changed)")}
 			}

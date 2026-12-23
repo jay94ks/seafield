@@ -2,7 +2,7 @@
 
 Seafield가 판단이 필요한 일을 sfcd에게 바로 묻는 경로다. 엔진 API(sfcd → Seafield)의 반대 방향이다. 내장 볼륨 드라이버, 내장 네트워크 드라이버, 이미지 원천이 이 소켓을 쓴다.
 
-## 연결 (SFCP로 바뀜, Jay 2026-11-27 17:51 KST)
+## 연결
 
 엔진(`sfed`)과 노드 데몬(`sfcd`)은 엔진 전용 소켓 하나에서 **SFCP로만** 이야기한다. 엔진 쪽은 패치 0015로 옮겼다. 아래 볼륨·네트워크 절의 HTTP 경로는 처음 설계로 뜻만 남긴 것이고, 실제 요청·답은 "op 구조체" 표가 정한다.
 
@@ -16,7 +16,7 @@ Seafield가 판단이 필요한 일을 sfcd에게 바로 묻는 경로다. 엔�
 - 상대 확인: sfcd는 받을 때 `SO_PEERCRED` uid 0 + `SO_PEERPIDFD` 실행 파일이 sfed인지, sfed는 붙은 뒤 상대가 sfcd인지 본다. 허용 경로는 `/usr/lib/sfc/bin/`, `/usr/local/lib/sfc/bin/`, `/usr/local/bin/` 아래의 그 이름.
 - fd(볼륨 mount 답)는 프레임 머리 byte 8의 fd 수(0–4)와 그 프레임의 `sendmsg`에 붙인 `SCM_RIGHTS`로 싣는다. 로컬 엔진 모드에서만 허용.
 
-엔진 전용 purpose 구역 32–47(SFCP 구조 정리 스레드와 합의). 연산은 kind가 아니라 본문의 op 이름으로 나눈다. kind는 SFCP 공통 규칙(1 요청, 2 응답, 4 조각, 16+ purpose 전용).
+엔진 전용 purpose 구역 32–47. 연산은 kind가 아니라 본문의 op 이름으로 나눈다. kind는 SFCP 공통 규칙(1 요청, 2 응답, 4 조각, 16+ purpose 전용).
 
 | purpose | 제공 | 내용 |
 |---|---|---|
@@ -27,11 +27,11 @@ Seafield가 판단이 필요한 일을 sfcd에게 바로 묻는 경로다. 엔�
 | 36 EngineNetwork | sfcd | create/created/join/leave/delete |
 | 37 EngineImage | sfcd | manifest, blob(offset부터 조각). 다른 서버에 있으면 sfcd가 mesh에서 ImageContent로 가져온다 |
 | 38 EngineExec | sfed | exec의 프로세스 묶음 전체 끝내기(cgroup.kill). [더한 것](additions.md#exec-프로세스-묶음-감독) |
-| 39 EngineDNS | sfed | 컨테이너 embedded DNS upstream 바꾸기. 패치 0026·0027(작업 목록 E1·E2) |
+| 39 EngineDNS | sfed | 컨테이너 embedded DNS upstream 바꾸기. 패치 0026·0027 |
 | 40 EngineDebug | sfed | 로그 수준을 정한 시간 동안 바꾸기, 엔진 자체 로그 링 읽기. 패치 0028(E-D3·E-D4) |
 | 41 EngineUpdate | sfed | 컨테이너를 다시 만들지 않고 healthcheck, local·json-file 로그의 max-size·max-file 바꾸기. 패치 0038(무중단 적용 Z2·Z7) |
 
-### 프레임과 본문 (SFCP 스레드와 확정, 2026-11-27)
+### 프레임과 본문
 
 - 다중화: 세션 하나 위에 스트림(`pkg/sfcp/enginemux`). listener(sfcd)가 여는 스트림은 홀수, dialer(sfed)가 여는 스트림은 짝수 ID. 스트림 끝은 kind가 아니라 머리 byte 9의 bit0 FIN, bit1 RST. 요청자가 취소하면 RST.
 - 흐름 제어: 스트림마다 256KiB 창, 읽은 만큼 purpose 47 EngineMux kind 1로 돌려준다. kind 7/8 ACK는 "저장했다" 같은 뜻이 필요할 때만.
@@ -85,11 +85,10 @@ sfcd가 부르는 것(엔진이 답함):
 | 41 | `update` | `Container string; Healthcheck *HealthConfig; LogOpts map[string]string; MemoryHigh, MemorySwapHigh *int64` (null이면 그대로. MemoryHigh·MemorySwapHigh는 양수 바이트로 cgroup v2 `memory.high`·`memory.swap.high`(5.8 미만 커널은 swap 쪽 무시), 라벨에 저장. Healthcheck `{Test:["NONE"]}`은 검사 끄기. LogOpts는 `max-size`·`max-file`만, 드라이버가 local·json-file일 때만) | `Healthcheck *HealthConfig; LogConfig {Type, Config}` (바뀐 뒤 값) |
 
 - 41 `update`: 엔진은 새 값을 컨테이너 설정에 저장하므로 inspect에 보이고, 돌고 있는 컨테이너에는 바로 적용한다. 건강 검사는 새 값으로 처음(`starting`)부터 다시 돌고, 로그는 다음 쓰기부터 새 크기·개수로 순환한다(줄어든 개수 밖의 순환 파일은 바로 지움). 멈춘 컨테이너는 저장만 하고 시작할 때 쓴다. 다른 드라이버나 다른 로그 키(compress 등)는 `invalid`로 거절하고 아무것도 바꾸지 않는다. 그런 변경은 교체다. 컨테이너 사건 `update`를 낸다. sfcd 쪽은 `engine.Client.UpdateRunning`.
-- 40 `log-level`은 sfcd가 시작·reload 때 node.yaml `diagnostics.debug`의 `engine`을 보고 보낸다. 원격으로 debug를 켜는 명령은 없다(Jay 2026-11-29 00:03–00:06 KST).
+- 40 `log-level`은 sfcd가 시작·reload 때 node.yaml `diagnostics.debug`의 `engine`을 보고 보낸다. 원격으로 debug를 켜는 명령은 없다.
 - 본문 구조체: `internal/engine`의 dns.go·debug.go. DNS 결과는 32 피드의 컨테이너 사건 `seafield.dns`(attrs `upstream`, `result` ∈ ok·nxdomain·servfail·refused·timeout·error, `rtt_ms`, `count`)이고 `engine.DNSParse`로 읽는다. 질의 이름은 싣지 않는다.
 
 - 상대가 없거나 답하지 않으면 그 요청을 쓰는 동작(볼륨 마운트, 네트워크 참여, 이미지 받기)은 실패로 끝난다. 엔진이 대신 판단하지 않는다.
-- 맡은 곳: 공개 wire 패키지(`pkg/sfcp/wire`), 로컬 엔진 모드, fd 싣기, purpose 표는 SFCP 스레드. sfed 쪽 코드와 각 purpose 처리, 엔진 사본이 같은지 보는 스크립트는 이 PR.
 
 ## 볼륨 (드라이버 이름 `sfc`)
 
@@ -98,12 +97,12 @@ sfcd가 부르는 것(엔진이 답함):
 | 엔진 호출 | 요청 | 답 |
 |---|---|---|
 | `Create(name, opts)` | `POST /v1/volumes/create {name, opts}` | `{name, created_at}`. sfcd가 미리 만든 볼륨만 받는다(엔진 API로 새 볼륨을 만들 수 없음) |
-| `Get(name)`, `List()` | `GET /v1/volumes/{name}`, `GET /v1/volumes` | `{name, created_at, status}` |
+| `Get(name)`, `List` | `GET /v1/volumes/{name}`, `GET /v1/volumes` | `{name, created_at, status}` |
 | `Mount(id)` | `POST /v1/volumes/{name}/mount {mount_id, container_id}` | `{read_only, dev, ino}` + 디렉터리 fd (아래) |
 | `Unmount(id)` | `POST /v1/volumes/{name}/unmount {mount_id}` | 204 |
 | `Remove` | `DELETE /v1/volumes/{name}` | sfcd가 지금 지워도 된다고 할 때만 204 |
 
-### Mount 답: 디렉터리 fd (볼륨 스레드와 합의, 2026-11-27)
+### Mount 답: 디렉터리 fd
 
 `Mount` 답은 경로가 아니라 sfcd가 연 디렉터리 fd다. 엔진이 경로를 다시 해석하지 않으므로 지금 Docker 앞에서 하는 bind 원천 확인(`internal/engine/bind_peer_linux.go`)이 엔진 경로에서는 필요 없다.
 
@@ -114,13 +113,12 @@ sfcd가 부르는 것(엔진이 답함):
 - 제약: sfcd와 엔진은 같은 마운트 네임스페이스에 있어야 한다(`open_tree` clone 조건). 공유 볼륨(FUSE)도 같은 방식이고, 컨테이너 접근에는 `allow_other`가 필요하다.
 - sfcd는 시작 뒤 실제 프로세스 마운트를 보는 확인(`CheckProcessBindSources`)을 당분간 유지한다.
 - 오류 본문은 `{code, message}`. `code`는 `not-ready` 또는 `not-owner`.
-- sfcd 쪽 답은 볼륨 스레드가 `engine` ops.go 표(PR #673)에 등록한다(PR #694). 엔진 쪽은 패치 0009·0015로 됨.
 
 `mount_id`는 엔진이 마운트마다 주는 값이다. 같은 `mount_id`로 다시 오면 같은 답을 준다(원 작업 규칙).
 
 ## 네트워크 (드라이버 이름 `sfc`)
 
-veth·bridge·IPAM은 업스트림 libnetwork bridge 드라이버를 그대로 쓰고, 그 위에서 단계마다 sfcd를 **동기**로 부른다. sfcd가 답하기 전에는 다음 단계로 가지 않으므로, 컨테이너가 시작할 때는 이미 TUN·라우팅·nftables가 맞춰져 있다. 아래 값은 가상 브릿지 스레드와 맞췄다(2026-11-27).
+veth·bridge·IPAM은 업스트림 libnetwork bridge 드라이버를 그대로 쓰고, 그 위에서 단계마다 sfcd를 **동기**로 부른다. sfcd가 답하기 전에는 다음 단계로 가지 않으므로, 컨테이너가 시작할 때는 이미 TUN·라우팅·nftables가 맞춰져 있다.
 
 모든 요청에 `op_id`(엔진이 같은 작업을 다시 보낼 때 같은 값)와 `boot_id`(엔진 시작마다 새 값)가 붙는다. sfcd는 이것으로 재시도인지 판단하고, 답은 적용됐다/안 됐다 중 하나로 확정한다(4xx = 적용 안 됨, 2xx = 적용됨). 엔진은 `sfc` 네트워크에 masquerade·iptables 규칙을 만들지 않는다. 전달과 NAT는 sfcd의 nft가 맡는다.
 
@@ -136,7 +134,7 @@ veth·bridge·IPAM은 업스트림 libnetwork bridge 드라이버를 그대로 �
 
 ## 이미지 원천
 
-엔진이 이미지를 받을 때 HTTP registry 대신 sfcd에 묻는다. 이미지 스레드와 맞춘 점(2026-11-27):
+엔진이 이미지를 받을 때 HTTP registry 대신 sfcd에 묻는다. 규칙은 이렇다.
 
 - 요청은 언제나 **저장소 + digest**다. 내장 registry의 blob 키와 tenant 신뢰 규칙이 저장소 기준이라, digest만으로 아무 저장소를 찾게 하지 않는다. 엔진은 `name@sha256:…` 참조에서 저장소를 그대로 넘긴다.
 - tag는 노드에서 풀지 않는다(지금처럼 배포 전에 CLI·sfcd가 digest로 확정). digest 없는 pull은 엔진이 거절한다.
@@ -157,54 +155,12 @@ sfcd는 허락한 pull에만 답한다. Task나 빌드에 쓸 이미지를 엔�
 - `invalid`: 요청이 틀렸거나 offset이 항목 크기를 넘는다.
 - `not-ready`: 원천을 지금 읽지 못했다. 다시 물어도 된다.
 
-내장 registry의 blob은 offset부터 읽는다(`Blobs.GetFrom`, `OpenGraphContentAt`). 데이터는 registry run의 owner 노드에만 있으므로 다른 노드는 원격으로 받는다. 원격 길은 기존 SFCP ImageContent를 넓혀 쓴다(SFCP 스레드와 합의, purpose 23은 다시 비움). 요청은 `{Tenant, Ref(repository@digest, PinImage로 고정), Kind manifest|blob, Digest, Offset}`이고 맨 digest만으로는 받지 않는다. 받는 쪽이 작업 공간의 저장소 사용 권한과 신뢰 규칙을 확인하고, 끝나면 전체 digest를 다시 확인한다. kind 번호는 SFCP S6에서 정한다.
+내장 registry의 blob은 offset부터 읽는다(`Blobs.GetFrom`, `OpenGraphContentAt`). 데이터는 registry run의 owner 노드에만 있으므로 다른 노드는 원격으로 받는다. 원격 길은 기존 SFCP ImageContent를 넓혀 쓴다. 요청은 `{Tenant, Ref(repository@digest, PinImage로 고정), Kind manifest|blob, Digest, Offset}`이고 맨 digest만으로는 받지 않는다. 받는 쪽이 작업 공간의 저장소 사용 권한과 신뢰 규칙을 확인하고, 끝나면 전체 digest를 다시 확인한다.
 
-## 내장 BuildKit (열린 문제)
+처리기는 전송과 묶지 않고 op 구조체를 받고 돌려주는 함수다. 본문은 위 "프레임과 본문"을 따른다.
 
-엔진의 BuildKit은 엔진 권한으로 돈다. 지금 sfcd는 빌드마다 권한 없는 짧은 buildkitd 컨테이너를 띄워 격리한다. 옮기기 전에 정할 것:
+## 사건과 로그
 
-1. 빌드별 격리·자원 제한: RUN 단계는 BuildKit이 컨테이너로 돌리므로, sfcd가 빌드마다 정한 cgroup parent(메모리·CPU·pids 상한)를 엔진에 넘기는 방식을 검토한다.
-2. 컨텍스트·비밀값: BuildKit session(`/session`, `/grpc`)으로 넘긴다. 엔진은 빌드가 켜진 노드에서만 이 경로를 연다(패치 0008). 접속은 sfcd만 된다(상대 확인).
-3. base 이미지 신뢰 경계: BuildKit이 registry에서 직접 받지 않고 sfcd가 주는 `OCIStores`와 `SourcePolicy`로만 읽는지 시험으로 확인한다.
-4. 결과: OCI exporter로 sfcd가 준 fd에 내보내고 sfcd가 registry에 게시한다. push exporter는 쓰지 않는다.
-5. 캐시: 지금은 작업별 daemon이라 tenant별로 갈린다. 엔진 캐시 하나를 공유하면 tenant별 분리·정리·사용량을 새로 설계해야 한다.
-
-## 구현 순서
-
-1. sfcd: `/run/sfe/sfcd.sock` 수신·상대 확인·purpose 표(**됨**: SFCP 스레드 PR #692 `ListenEngine`), Runtime 연결과 처리기 표(R18 PR #673). Seafield: 연결·재접속·상대 확인·SFCP 세션(**됨**: 패치 0015).
-2. 볼륨 드라이버 `sfc` (Seafield) + sfcd 볼륨 응답.
-3. 네트워크 드라이버 `sfc` + sfcd 네트워크 응답.
-4. 이미지 원천.
-5. 내장 BuildKit으로 빌드 옮기기(위 열린 문제를 정한 뒤).
-
-## 맡은 곳 (Seafield 총괄이 나눔, 2026-11-27 18:00 KST)
-
-| 일 | 맡은 스레드 |
-|---|---|
-| 엔진 패치, sfed 쪽 purpose 32–37, wire·enginemux 사본 확인, 로그 보관소(sfcd), eventbus `engine` 발행 처리기 | Seafield 엔진(총괄) |
-| `pkg/sfcp/wire`, `enginemux`, 로컬 엔진 모드, fd 싣기, purpose 표 | SFCP 구조 정리 |
-| sfcd 엔진 세션 틀: purpose 32 구독·커서(boot_id, seq)·처리기 등록표, 35/36/37 처리기 등록표, engine.Client 모으기, 종료 사실로 재시작 판단 | sfcd 구조 리팩터(R18) |
-| 35 볼륨 답(Mount fd 포함) | 볼륨·비밀값 |
-| FUSE 공유 볼륨 RootFD, FD store 인계 | 공유 데이터 저장소 |
-| 36 네트워크 답(사용자 네트워크) | 가상 브릿지 |
-| 37 이미지 답, Blobs offset 읽기, 서버 행 `Build` 필드 | 이미지·빌드 |
-| 37 클러스터 앱 이미지(`sfc-cluster-app/<app>`), 36 클러스터 앱 참여, node.yaml → daemon.json | CLI·yaml |
-| purpose 22 `engine` topic, 웹 허브, 화면 재읽기 | 웹 실시간 반영 |
-| 로그·memory·pressure·빌드·엔진 정보 화면 | 웹 프런트엔드 |
-| 백업·복구 문서(엔진 상태는 클러스터 백업에 없음) | 전체 리팩터 |
-| 가짜 엔진 어댑터를 Seafield 기준으로 | sfcd 구조 리팩터(R18) |
-| 이름·소켓 이름 변경 | 제품 이름 변경(#691) |
-
-### 엔진 기능을 더하거나 바꾸는 순서 (Jay 2026-11-28 13:29 KST)
-
-1. Seafield 총괄이 가짜 엔진 어댑터(`tests/enginefake`)에 먼저 새 동작을 넣고 시험한다.
-2. 담당 스레드는 그 가짜 어댑터를 상대로 sfcd 쪽을 구현한다.
-3. 실제 엔진 패치는 2와 함께 진행해도 된다.
-4. 기준은 언제나 실제 구현이다(Jay 13:38 KST). 가짜와 실제가 다르면 가짜를 실제에 맞춰 고친다. 가짜에만 있는 기능은 두지 않는다.
-5. 가짜 엔진은 35·36·37을 실제 sfed처럼 `ConnectSFCD`로 연 세션에서 sfcd에 묻는다(E7). 그래서 가짜 엔진을 쓰는 시험은 sfcd의 볼륨 답·네트워크 훅·이미지 표를 실제로 지난다. 요청 본문은 sfcd가 받는 정규 JSON이어야 하므로 op 구조체 필드 순서를 sfcd 쪽과 같게 둔다.
-
-처리기는 전송과 묶지 않고 op 구조체를 받고 돌려주는 함수로 쓰고, 등록은 R18 틀에 맡긴다. 본문은 위 "프레임과 본문"을 따른다.
-
-eventbus 사건(웹 실시간 반영 스레드와 합의): Topic `engine`. Kind `engine.container` {Tenant, App, Container, Node, Reasons}, Reasons ∈ start, stop, die, oom, pressure, health. Kind `engine.node` {Node, Reasons}, Reasons ∈ boot, lag, build. 값은 싣지 않고 참조만, 컨테이너마다 300ms 모아 한 번 발행. `eventbus.Event`에 `Container`, `Reasons []string` 필드를 더한다. Tenant 빈 컨테이너는 ManageCluster로 거른다. 구현: `internal/app/engine_bus.go`. `boot`는 사건의 boot가 바뀔 때, `lag`는 엔진 보기를 모두 다시 읽어야 할 때(새 boot나 사건 유실) 보낸다. `build`는 엔진이 빌드 사건을 내기 시작하면 더한다. `seafield.memory`는 `oom`으로 보낸다.
+eventbus 사건: Topic `engine`. Kind `engine.container` {Tenant, App, Container, Node, Reasons}, Reasons ∈ start, stop, die, oom, pressure, health. Kind `engine.node` {Node, Reasons}, Reasons ∈ boot, lag, build. 값은 싣지 않고 참조만, 컨테이너마다 300ms 모아 한 번 발행. `eventbus.Event`에 `Container`, `Reasons []string` 필드를 더한다. Tenant 빈 컨테이너는 ManageCluster로 거른다. 구현: `internal/app/engine_bus.go`. `boot`는 사건의 boot가 바뀔 때, `lag`는 엔진 보기를 모두 다시 읽어야 할 때(새 boot나 사건 유실) 보낸다. `build`는 엔진이 빌드 사건을 내기 시작하면 더한다. `seafield.memory`는 `oom`으로 보낸다.
 
 로그 보관소: `internal/logstore`(sfcd `StateDir/logs`). `seafield.logs` 사건과 새 boot·유실 때 컨테이너마다 33 bulk → 저장 → 34 ack. OpID·BootID는 문자열이고 각각 128바이트 이하.

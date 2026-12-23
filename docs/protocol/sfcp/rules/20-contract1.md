@@ -11,5 +11,3 @@
 | 예산/종료 | frame 최대4096B·공개 확인 동시4개·5초 handshake/IO. 한 응답 뒤 연결 종료, 뒤따른 관리 요청을 dispatch하지 않음 |
 
 client는 응답 key=실제 TLS 상대 key·nonce·node/cluster·exporter에 결합된 서명을 검증한다. 이는 해당 상대의 키 소유 확인이며 사용자 승인·노드 membership·현재 quorum을 증명하지 않는다. 최초 신뢰의 보호 TTY 확인 또는 명시 out-of-band cluster/key pin이 일치한 다음 profile/pubs 게시를 수행한다. 확인 실패/거부로 다른 endpoint/protocol이나 계정 인증을 자동 시도하지 않는다. 일반 ALPN에서는 기존 key approval을 유지하고 이 공개 경로의 key 허용을 재사용하지 않는다.
-
-

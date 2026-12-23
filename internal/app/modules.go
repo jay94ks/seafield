@@ -260,6 +260,8 @@ func (r *Runtime) openModules(c config.Node, peers map[sfcp.Identity]sfcp.Peer) 
 				return r.receiveHoldSync(ctx, s, b)
 			case sfcp.KindReachReport:
 				return r.Mesh.AcceptReach(s, b)
+			case sfcp.KindTransitLoad:
+				return r.Mesh.AcceptTransitLoad(s, b)
 			}
 			return sfcp.ErrFrame
 		}); err != nil {

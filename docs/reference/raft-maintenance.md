@@ -1,6 +1,6 @@
 # Raft 수동 snapshot·로그 압축
 
-RQ4 노드·CLI 연결은 마지막 실행 검증 전이다. UI는 이 API를 소비하며 별도 작업에서 구현한다. 수동 압축은 관리 변경을 중지하거나 원장 epoch를 교체하지 않고 각 노드의 기존 Raft SDK snapshot 기능을 실행한다.
+UI는 이 API를 소비하며 별도 작업에서 구현한다. 수동 압축은 관리 변경을 중지하거나 원장 epoch를 교체하지 않고 각 노드의 기존 Raft SDK snapshot 기능을 실행한다.
 
 ```sh
 # 기본: 설치된 voter 전체, 한 대씩, 현재 leader는 마지막
@@ -103,7 +103,7 @@ Before/After metrics는 `LogKnown,LogFileKnown,LogUsedKnown,SnapshotKnown`과 `F
 
 공유 job은 `control/raft-maintenance`에, SDK 호출 직전 Dispatch와 실제 terminal 결과는 owner private DB의 `maintenance/compact/`에 저장한다. 원 job은 미정산 node activity·원장 교체/종료의 outstanding 참조에 포함한다. 앱/tenant가 이 시스템 유지보수 자원을 소유하거나 앱 종료로 삭제하지 않는다.
 
-private 전송 기록의 동기 저장이 실패하면 SDK 호출과 설정 변경을 하지 않는다. 실제 호출은 `hashicorp/raft.Snapshot()`이며 SDK가 snapshot Persist/Close를 마친 뒤 자기 로그를 삭제한다. caller 취소·응답 유실을 완료로 처리하지 않고 실제 future를 기다린 후 설정 복원·결과 저장·서명 진행 보고를 한다. daemon 종료도 추적한 작업을 기다린다.
+private 전송 기록의 동기 저장이 실패하면 SDK 호출과 설정 변경을 하지 않는다. 실제 호출은 `hashicorp/raft.Snapshot`이며 SDK가 snapshot Persist/Close를 마친 뒤 자기 로그를 삭제한다. caller 취소·응답 유실을 완료로 처리하지 않고 실제 future를 기다린 후 설정 복원·결과 저장·서명 진행 보고를 한다. daemon 종료도 추적한 작업을 기다린다.
 
 재시작 시 원 기록과 실제 SDK snapshot 위치·보관량·설정을 대조한다. 긍정적인 동등 상태가 있으면 `ObservedRecovery`로 정산한다. 증거가 없고 원 승인도 회수됐으면 running을 임의 성공/skip으로 정산하지 않는다. 현재 원 승인이 유효한 경우 같은 operation의 멱등적인 SDK snapshot/retention 작업을 이어갈 수 있다. 새 job·새 사용자 승인으로 바꾸거나 Task Stop/Start 재전송 규칙에 일반화하지 않는다.
 

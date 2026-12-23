@@ -9,6 +9,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"io"
 	"os"
@@ -17,6 +18,7 @@ import (
 	"testing"
 
 	"github.com/jay94ks/seafield/internal/clusterbackup"
+	"github.com/jay94ks/seafield/internal/schema"
 	"github.com/jay94ks/seafield/internal/volumearchive"
 	"github.com/jay94ks/seafield/internal/workload/volumes"
 )
@@ -118,7 +120,7 @@ func dataKey(t *testing.T, r clusterbackup.Recipient, data []byte, m volumearchi
 	if err != nil || len(sealed) != 2 {
 		t.Fatal("sealed keys", len(sealed), err)
 	}
-	key, err := r.UnsealDataKey(clusterbackup.SealedTo{Cluster: m.Scope.Cluster, Context: volumearchive.Context(m.ID)}, sealed)
+	key, err := r.UnsealDataKey(clusterbackup.SealedTo{Cluster: m.Scope.Cluster, Context: m.ContextOf()}, sealed)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -286,5 +288,95 @@ func TestExtractWritesTheReceiptTar(t *testing.T) {
 		if err := Extract(fileOpener(bad), dataKey(t, k.admin, out.Bytes(), m), m, io.Discard); err == nil {
 			t.Fatal(c, "a changed package was extracted")
 		}
+	}
+}
+
+// A schema 2 package's box opens only under its own committed binding: the
+// same archive ID in another scope (another binding) cannot open it, which is
+// what lets a client refuse a box a node took from another archive. A schema 1
+// package (0.1.2.x, the form the helpers above write) still opens by ID alone.
+func TestBoundContextSeparatesArchivesWithTheSameID(t *testing.T) {
+	k := newKeys(t)
+	root, o := fixture(t)
+	scope := volumes.Scope{Cluster: [32]byte{7}, Tenant: "tenant-a", App: "shop", ID: "data", Generation: 1}
+	bindA, bindB := [32]byte{1}, [32]byte{2}
+	var out bytes.Buffer
+	m, err := Pack(context.Background(), root, &out, o, Params{ID: "daily", Scope: scope, Compression: volumearchive.None, Recipients: [][32]byte{k.admin.Public()}, Binding: bindA})
+	if err != nil || m.Schema != 2 || m.Binding != bindA || m.IDOnlyContext() {
+		t.Fatal("schema 2 expected", m.Schema, err)
+	}
+	sealed, err := clusterbackup.SealedKeys(bytes.NewReader(out.Bytes()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := k.admin.UnsealDataKey(clusterbackup.SealedTo{Cluster: scope.Cluster, Context: m.ContextOf()}, sealed); err != nil {
+		t.Fatal("its own context must open it", err)
+	}
+	for name, ctx := range map[string]string{"another binding": volumearchive.BoundContext(bindB), "the ID alone": volumearchive.Context("daily")} {
+		if _, err := k.admin.UnsealDataKey(clusterbackup.SealedTo{Cluster: scope.Cluster, Context: ctx}, sealed); err == nil {
+			t.Fatal("opened under", name)
+		}
+	}
+	// Schema 1 is still read by ID, and says so.
+	_, m1, _ := pack(t, k, volumearchive.None)
+	if m1.Schema != 1 || !m1.IDOnlyContext() || m1.ContextOf() != volumearchive.Context(m1.ID) {
+		t.Fatal("0.1.2.x form changed")
+	}
+}
+
+// A package and manifest written by release 0.1.2.45 (committed as written, by
+// that release's code, with an administrator key file) still pass this
+// build's manifest check, decode as the cluster's canonical JSON, open with the
+// administrator's key under the ID-only context, and extract. The writer and
+// reader of the other tests change together; this one cannot.
+func TestFrozenReleasePackageStillOpens(t *testing.T) {
+	dir := "testdata/frozen-0.1.2.45"
+	raw, err := os.ReadFile(dir + "/manifest")
+	if err != nil {
+		t.Fatal(err)
+	}
+	loose := volumes.ArchiveOptions{MaxBytes: 1 << 40, MaxEntries: 1_000_000, MaxDepth: 128, UID: 1, GID: 1, RootMode: 0o700}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	var m volumearchive.Manifest
+	if err := dec.Decode(&m); err != nil || m.Check(loose) != nil {
+		t.Fatal("the 0.1.2.45 manifest does not pass Check", err)
+	}
+	if m.Schema != 1 || !m.IDOnlyContext() || m.ContextOf() != volumearchive.Context("daily") {
+		t.Fatal("not read as the ID-only form")
+	}
+	if again, _ := json.Marshal(m); !bytes.Equal(again, raw) {
+		t.Fatal("re-encoding the manifest changes it: a new field is written for an old package")
+	}
+	if _, err := schema.Decode[volumearchive.Manifest](raw); err != nil {
+		t.Fatal("the cluster's canonical decoder refuses the 0.1.2.45 manifest:", err)
+	}
+	kf, err := os.ReadFile(dir + "/admin.key")
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := clusterbackup.KeyFromFile(kf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	admin, err := key.Recipient(volumearchive.AdminKeyLabel)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(dir + "/data.mdbk")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sealed, err := clusterbackup.SealedKeys(bytes.NewReader(data))
+	if err != nil {
+		t.Fatal(err)
+	}
+	dk, err := admin.UnsealDataKey(clusterbackup.SealedTo{Cluster: m.Scope.Cluster, Context: m.ContextOf()}, sealed)
+	if err != nil {
+		t.Fatal("the administrator key does not open the 0.1.2.45 box:", err)
+	}
+	var out bytes.Buffer
+	if err := Extract(fileOpener(data), dk, m, &out); err != nil || out.Len() == 0 {
+		t.Fatal("the 0.1.2.45 package does not extract", err)
 	}
 }

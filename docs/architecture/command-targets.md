@@ -68,7 +68,7 @@
 | `firewall show` / User `cluster-firewall` | 커밋된 Raft 책 `control/firewall`(클러스터 정책·공통 규칙) | system-admin ManageCluster |
 | `firewall allow/deny/update/remove/policy` / 관리 변경 `set-cluster-firewall` | Raft 책 `control/firewall`. managed 노드마다 reconcile에서 자기 체인에 반영 | system-admin ManageCluster. Expected=revision + delta, 이벤트 `cluster-firewall-changed` |
 | `backup-store list/show` / User `backup-stores` | 커밋된 Raft 책 `control/backup-stores`와 구성원마다 파생한 `NODE/default` | system-admin ManageCluster(전부), 또는 `--usable-by`로 그 테넌트 ManageVolumes(그 테넌트가 고를 수 있는 것만, 경로 없음) |
-| `backup-store add/set/remove` / 관리 변경 `add-backup-store`·`set-backup-store`·`remove-backup-store` | Raft 책 `control/backup-stores` | system-admin ManageCluster. Expected=책 revision, X10 `storage-backup-stores-v1`, 이벤트 `backup-stores-changed` |
+| `backup-store add/set/remove` / 관리 변경 `add-backup-store`·`set-backup-store`·`remove-backup-store` | Raft 책 `control/backup-stores` | system-admin ManageCluster. Expected=책 revision, `storage-backup-stores-v1`, 이벤트 `backup-stores-changed` |
 | `manage node-tenant-usage --node NODE [--after CURSOR]` | 선택 node의 tenant별 관측/예약/한도 | system-admin ManageCluster. node-summary의 TenantsNext 사용 |
 | `manage mesh-links` / `mesh links` + 같은 필터 | 전체 node 쌍 또는 tenant 허용 node 쌍 | system 관리자 상세 / tenant Read 상태 요약. 링크 재설정 없음 |
 | `manage raft-status` / `raft-status [--after CURSOR]` | 연결한 node의 로컬 합의 진단 | system-admin ManageCluster·현재 Session을 로컬 마지막 적용 catalog로 확인. 단절 시 stale, 관리 변경의 quorum 정책을 우회하지 않음 |
@@ -84,7 +84,7 @@
 
 SFCP method는 각각 `app-source`·`app-revisions`다. [형식·원문 분할·이력 회수](../reference/app-source.md)를 따른다.
 
-명령의 적용대상·입력·효과를 정의하는 기준표다. 자원의 생성/삭제 주체는 [자원표](resource-ownership.md), 파일의 책임은 [app.yaml·cluster.yaml](app-and-cluster-spec.md), 프로필 선택은 CLI 선행 계약을 함께 따른다. 실행 가능한 문법은 [현재 CLI](../configuration/cli.md)와 구현된 도움말이 기준이다. 이 표는 현재 명령과 내부 API의 책임 경계를 기술한다. 실제 후속 도구는 별도로 표시하며, 실행/완료 내역은 HISTORY, 남은 작업은 MILESTONES에서 관리한다.
+명령의 적용대상·입력·효과를 정의하는 기준표다. 자원의 생성/삭제 주체는 [자원표](resource-ownership.md), 파일의 책임은 [app.yaml·cluster.yaml](app-and-cluster-spec.md)을 함께 따른다. 실행 가능한 문법은 [현재 CLI](../configuration/cli.md)와 구현된 도움말이 기준이다. 이 표는 현재 명령과 내부 API의 책임 경계를 기술한다.
 
 ## 절 목록
 

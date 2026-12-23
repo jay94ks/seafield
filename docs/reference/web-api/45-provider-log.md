@@ -1,4 +1,4 @@
-# 공급자 진단 로그 (UI-C1, 시스템 관리자)
+# 공급자 진단 로그 (시스템 관리자)
 
 외부 DNS 공급자(Hostinger 등)와 인증 기관(Let's Encrypt 등)을 부른 기록이다. 실제 클러스터에서 생긴 문제를 그 기록만으로 진단하려고 둔다. 코드는 [provlog](../../../internal/web/provlog)와 [diag_provider_log.go](../../../internal/web/server/diag_provider_log.go)에 있다.
 

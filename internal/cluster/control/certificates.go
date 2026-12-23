@@ -337,6 +337,14 @@ func (p Policy) CertificateKeyHolder(s state.State, node [32]byte, rec certstore
 			}
 		}
 	}
-	q := CertificateMaterialRead{Schema: 2, Cluster: p.Cluster, Consumer: node, Record: rec.ID, Host: rec.Names[0]}
-	return p.certificateConsumerAllowed(s, q, rec.Covers, domainCert) == nil
+	// Any name of the record may qualify: a record of several names, or a
+	// wildcard (judged by the name it hangs under), is held by a node that
+	// serves one of them.
+	for _, name := range rec.Names {
+		q := CertificateMaterialRead{Schema: 2, Cluster: p.Cluster, Consumer: node, Record: rec.ID, Host: strings.TrimPrefix(name, "*.")}
+		if p.certificateConsumerAllowed(s, q, rec.Covers, domainCert) == nil {
+			return true
+		}
+	}
+	return false
 }

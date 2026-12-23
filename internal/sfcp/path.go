@@ -47,8 +47,12 @@ type connectionPath struct {
 	done       bool
 	generation uint64
 	observed   time.Time
-	changed    chan struct{}
-	route      nativeRoute
+	// fixed is a path whose size is set by the connection config and never
+	// discovered (the inner QUIC of a transit session): it is observed from the
+	// start and a new tuple does not reset it.
+	fixed   bool
+	changed chan struct{}
+	route   nativeRoute
 	// contact is the peer's liveness record once the connection is
 	// authenticated; every received packet touches it.
 	contact atomic.Pointer[peerContact]
@@ -58,6 +62,14 @@ func newConnectionPath() *connectionPath {
 	// RFC 9000's 1200-byte floor is conservative even when the library's
 	// default Initial size is larger or falls back after EMSGSIZE.
 	return &connectionPath{mtu: 1200, cidBytes: 20, generation: 1, changed: make(chan struct{})}
+}
+
+// newFixedPath is the path of an inner transit connection: PMTUD is off and
+// the packet size is the config's, so its budget is observed at creation.
+func newFixedPath() *connectionPath {
+	p := newConnectionPath()
+	p.fixed, p.observed, p.done = true, time.Now(), true
+	return p
 }
 func acceptPath(ctx context.Context, info *quic.ClientInfo) (context.Context, error) {
 	p := newConnectionPath()
@@ -95,6 +107,9 @@ func (p *connectionPath) RecordEvent(event qlogwriter.Event) {
 			return // An inactive or probing tuple is not the active send path.
 		}
 		p.generation++
+		if p.fixed {
+			break
+		}
 		p.mtu, p.observed, p.done = 1200, time.Time{}, false
 	case qlog.ParametersSet:
 		if e.Initiator != qlog.InitiatorRemote {

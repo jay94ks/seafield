@@ -4,6 +4,7 @@ package app
 
 import (
 	"encoding/binary"
+	"errors"
 	"net/netip"
 	"sync"
 	"testing"
@@ -295,5 +296,19 @@ func TestSnapshotWithNoVirtualAppWatchesOnlyTheAppsBook(t *testing.T) {
 		if k != control.VirtualAppsKey {
 			t.Fatalf("an idle update read %q", k)
 		}
+	}
+}
+
+func TestPlaneRefusalsAreGivenFixedReasons(t *testing.T) {
+	if injectRefusal(nil) != nil {
+		t.Fatal("no error stays none")
+	}
+	var r *vpnforward.InjectRefused
+	if err := injectRefusal(network.ErrPolicy); !errors.As(err, &r) || r.Why != vpnforward.ReasonPolicy {
+		t.Fatalf("policy refusal = %v", err)
+	}
+	h := newVPNHub()
+	if err := h.Inject([32]byte{1}, netip.MustParseAddr("10.9.0.2"), nil); !errors.As(err, &r) || r.Why != vpnforward.ReasonNoPlane {
+		t.Fatalf("no plane = %v", err)
 	}
 }

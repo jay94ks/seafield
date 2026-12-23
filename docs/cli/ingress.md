@@ -15,7 +15,7 @@ ingress는 앱 route를 노드의 공용 게이트웨이(external·local)에 붙
 
 ## 트리와 slot
 
-인그레스 트리는 도메인 → host → 포트 → 경로로 나뉘는 자리(mappable)와 그 끝의 slot으로 이뤄진다(설계). slot은 주소 `ADDR`(`host[:포트,포트][/경로]`, 예: `shop.example.com:8443/api`)로 고르고, `--slot ID`로도 고를 수 있다. 범위는 `--tenant T`(없으면 context의 테넌트)나 `--cluster`(시스템 관리자)로 정한다.
+인그레스 트리는 도메인 → host → 포트 → 경로로 나뉘는 자리(mappable)와 그 끝의 slot으로 이뤄진다. slot은 주소 `ADDR`(`host[:포트,포트][/경로]`, 예: `shop.example.com:8443/api`)로 고르고, `--slot ID`로도 고를 수 있다. 범위는 `--tenant T`(없으면 context의 테넌트)나 `--cluster`(시스템 관리자)로 정한다.
 
 | 명령 | 하는 일 |
 |---|---|

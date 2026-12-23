@@ -19,6 +19,8 @@ type peerState struct {
 	sessions map[*Session]struct{}
 	// dial is closed when the dial in progress (QUIC or Unix) ends.
 	dial chan struct{}
+	// viaDial is the dial in progress through each relay.
+	viaDial map[Identity]chan struct{}
 	// abort stops a QUIC dial still waiting for its handshake once the
 	// peer has connected to this node instead.
 	abort context.CancelFunc
@@ -61,7 +63,7 @@ func (t *Transport) ensurePeer(key Identity) *peerState {
 // forgetPeer drops key's record when nothing in it is in use. Caller holds t.mu.
 func (t *Transport) forgetPeer(key Identity) {
 	p := t.peers[key]
-	if p != nil && p.channel == nil && len(p.sessions) == 0 && p.dial == nil && p.abort == nil && p.live <= 0 && p.link == nil {
+	if p != nil && p.channel == nil && len(p.sessions) == 0 && p.dial == nil && len(p.viaDial) == 0 && p.abort == nil && p.live <= 0 && p.link == nil {
 		delete(t.peers, key)
 	}
 }
@@ -77,7 +79,7 @@ func (t *Transport) channelOf(key Identity) *Session {
 // dialing reports whether any dial is in progress. Caller holds t.mu.
 func (t *Transport) dialing() bool {
 	for _, p := range t.peers {
-		if p.dial != nil {
+		if p.dial != nil || len(p.viaDial) > 0 {
 			return true
 		}
 	}

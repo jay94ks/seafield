@@ -14,7 +14,7 @@ debug 로그를 켜는 것은 이 명령이 아니라 각 노드의 `/etc/sfc/no
 바꾸는 명령은 지금 목록의 revision을 읽고 그 revision과 바꿀 쌍만 보낸다. 그사이 다른 변경이 들어가면 거절되니 다시 실행한다. 이미 있는 권한을 또 주거나 없는 권한을 거두면 거절된다. 권한을 받을 계정은 활성 계정이어야 한다. `--id ID`로 작업 ID를 정하면 같은 ID로 다시 실행해 결과를 이어 볼 수 있다.
 
 ```
-sfcli diagnostics grant jay --node jay2 --node jay3
+sfcli diagnostics grant alice --node node-b --node node-c
 sfcli diagnostics grants
-sfcli diagnostics revoke jay --node jay3
+sfcli diagnostics revoke alice --node node-c
 ```

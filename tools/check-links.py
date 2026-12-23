@@ -9,7 +9,7 @@ Skips archives and raw verification records. Exit code 1 if a link is broken.
 import os, re, sys, unicodedata
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-SKIP = ('devel/testing/results', 'devel/archive', 'backups', '3rd-party', 'work', 'publish/overlay')  # overlay links resolve in the public tree; export.py checks them there
+SKIP = ('3rd-party', 'work', 'publish/overlay')  # overlay links resolve in the public tree; export.py checks them there
 SKIP_NAMES = {'node_modules', '.git', 'dist'}
 LINK = re.compile(r'(?<!!)\[[^\]]*\]\(([^)\s]+)\)')
 

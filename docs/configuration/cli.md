@@ -25,10 +25,9 @@ registry·이미지·빌드 명령(`sfcli registry`, `sfcli image`, `sfcli build
 
 `manage app-source --app NAME [--deployment ID] [--revision VERSION] [--section source|local-services|overlays] [--raw]`는 선택 tenant의 원문을 읽는다. `--raw`는 전체 분할 입력과 digest를 확인한 뒤 원 바이트만 출력한다. `manage app-revisions --app NAME [--deployment ID] [--after CURSOR]`는 보존 버전을 읽는다. [버전·권한·한도](../reference/app-source.md)를 따른다.
 
-CLI의 Linux user별 wallet·프로필·대상 선택은 U0/D7 명세를 따른다. 로컬 관리 끝점의 접속 권한과 wire 규칙은 [Unix 소켓 API](../reference/unix-sockets.md)를 따른다.
+ 로컬 관리 끝점의 접속 권한과 wire 규칙은 [Unix 소켓 API](../reference/unix-sockets.md)를 따른다.
 
-
-제품은 `sfcli`·`sfcd` 두 Go 실행 파일이다. 자체 설정/프로토콜/저장 schema와 제품 표시는 1이다. 고정 toolchain의 `tools/go`를 사용한다. 빌드가 의존성을 자동으로 공급하지 않는다.
+제품은 `sfcli`·`sfcd` 두 Go 실행 파일이다. 자체 설정/프로토콜/저장 schema와 제품 표시는 1이다. 빌드가 의존성을 자동으로 공급하지 않는다.
 
 ```sh
 GOPROXY=off GOSUMDB=off tools/go build -p 2 -o build/ ./cmd/sfcli ./cmd/sfcd

@@ -52,7 +52,7 @@ CLI의 `--candidate`는 `cd status`에서 읽은 정확한 후보를 명시한�
 
 `CD.Status`는 현재 반려 시 `Rejected=true`, `Operation="Rejected"`, `Rejection={Source,Candidate,Actor,Reason,CatalogRevision}`을 포함한다. 아직 소비하지 않은 승인에는 `ApprovalActor`/`ApprovalReason`을 표시한다. 실행이 승인을 소비한 뒤에도 `CD.Decision`에서 원 사용자/이유를 읽는다. 현재 정책·source·실행/health와 승인 metadata는 서로 다른 정보다.
 
-CD cursor 이벤트의 연결은 RQ4의 내구 이벤트 구현에서 같은 원 결정/후보/실행을 사용한다. 웹훅 호출과 UI는 별도 소비자 작업이다.
+CD cursor 이벤트의 연결은 내구 이벤트 구현에서 같은 원 결정/후보/실행을 사용한다. 웹훅 호출과 UI는 별도 소비자 작업이다.
 
 ## 일시정지·재개와 이전 버전
 

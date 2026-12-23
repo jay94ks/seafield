@@ -1,6 +1,6 @@
 # 홈 대시보드 요약
 
-v2 캔버스(Jay 승인 2026-11-29 12:07 KST) 보드 HomeDashboard가 한 번에 읽는 요약이다. 예전 `GET /dashboard`(노드 카드와 한 테넌트의 앱 첫 쪽)는 그대로 두고, 새 끝점을 쓴다. 코드는 [home.go](../../../internal/web/server/home.go)에 있다.
+v2 캔버스 보드 HomeDashboard가 한 번에 읽는 요약이다. 예전 `GET /dashboard`(노드 카드와 한 테넌트의 앱 첫 쪽)는 그대로 두고, 새 끝점을 쓴다. 코드는 [home.go](../../../internal/web/server/home.go)에 있다.
 
 모든 숫자는 로그인한 사용자 권한 안에서 센다. 웹은 권한을 판정하지 않는다. sfcd가 그 사용자에게 허락하지 않은 읽기(`denied`)는 그 칸이 `null`이고 `errors[]`에 남지 않는다. 그 밖의 이유로 한 칸을 읽다 실패해도 응답 전체는 실패하지 않고, 그 칸만 `null`과 `errors[]`의 한 줄(`{section, code, message}`, 예: `cluster.ingress`, `tenants.shop`)이 된다. sfcd 세션이 끝났을 때만 응답 전체가 `401`이다.
 
@@ -10,7 +10,7 @@ v2 캔버스(Jay 승인 2026-11-29 12:07 KST) 보드 HomeDashboard가 한 번에
 {"cluster":{
    "admin":true,
    "nodes":{"state":"problem","ready":3,"total":4,"warnings":1,"firstReason":{"node":"vps1","reason":"MODULE_PASS_FAILED"}},
-   "consensus":{"state":"ok","responding":3,"voters":3,"leader":"jay2","appliedAt":1795857000},
+   "consensus":{"state":"ok","responding":3,"voters":3,"leader":"node-b","appliedAt":1795857000},
    "resources":{"cpuPercent":23.5,"memUsed":12884901888,"memTotal":34359738368,"nodes":4},
    "ingress":{"state":"ok","gatewaysReady":2,"gateways":2,"rps":12.4,"errorRate":0.01,"blocks":0},
    "certificates":{"nearest":{"name":"shop.example.com","daysLeft":12},"expiringSoon":1},
@@ -20,7 +20,7 @@ v2 캔버스(Jay 승인 2026-11-29 12:07 KST) 보드 HomeDashboard가 한 번에
    "lastChange":{"what":"api","version":12,"kind":"deploy","status":"succeeded","at":1795856000,"by":"alice"}}],
  "alarms":{"items":[{"id":"…","level":"warning","scope":{"kind":"tenant","tenant":"shop"},"mine":true,"state":"new","title":"…","link":"/t/shop/apps/api","at":1795856500}],
    "more":4,"mine":2,"counts":{"all":14,"mine":2,"danger":1,"warning":5,"info":8}},
- "previousLogin":{"at":1795770840,"address":"203.0.113.7","client":"Mozilla/5.0 …","method":"password","node":"jay2"},
+ "previousLogin":{"at":1795770840,"address":"203.0.113.7","client":"Mozilla/5.0 …","method":"password","node":"node-b"},
  "errors":[],
  "asOf":"2026-11-29T03:40:00Z"}
 ```
@@ -63,7 +63,7 @@ v2 캔버스(Jay 승인 2026-11-29 12:07 KST) 보드 HomeDashboard가 한 번에
 | `title`, `link`, `at` | 사용자 언어로 만든 제목, 화면 경로, 만든 시각(Unix 초) |
 | `counts` | 같은 조건(읽지 않음 + 24시간)에서 `all`, `mine`, 수준별 수 |
 
-알림은 사용자마다 따로 저장된다. 화면은 "확인함·누가"(다른 사람이 확인한 것)를 보여 주지 않고 내 `read`만 보여 준다(웹 화면 설계 2026-11-30). 공유 확인 기록은 만들지 않는다.
+알림은 사용자마다 따로 저장된다. 화면은 "확인함·누가"(다른 사람이 확인한 것)를 보여 주지 않고 내 `read`만 보여 준다. 공유 확인 기록은 만들지 않는다.
 
 ### `previousLogin`
 

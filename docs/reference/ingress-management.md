@@ -6,7 +6,6 @@ Ingress의 앱 목표는 `app.yaml`과 기존 앱 작업이 소유한다. 조회
 
 명령과 옵션은 [sfcli ingress](../cli/ingress.md)에 있다.
 
-
 User Request는 typed method `Method:"ingresses", Params:{Node,Tenant,App,Key,Part,After,Offset}`이고, 응답은 `Data`에 IngressPage 하나다([typed method](unix-sockets/10-user.md#typed-method)). `Part`는 `mappings`(기본), `metrics`, `errors`, `blocks`다. 시스템 관리자도 현재 credential의 범위를 넘지 않으며, 그 외 사용자는 현재 Read 권한이 있는 tenant/node의 행과 집계만 받는다.
 
 Reply.Ingress는 `Schema:1,Index,Epoch,RootRevision,BlockRevision,Mappings,Nodes,Blocks,Next`다. 매핑 목록은 정렬된 key 순서의 한 행씩 반환하고, 목록 `Next`를 `--after`로 전달한다. 한 매핑 안의 `Next`는 숫자 `--offset`이며 listener/route/backend/block 상세를 각각 최대4개씩 이어 읽는다. blocks는8행씩 숫자 offset으로 이어진다. 일반 User frame의 예산 안에서 처리하며 전체 응답의 JSON은112KiB 이하이다.
@@ -32,7 +31,6 @@ Runtime.Metrics는 메모리에 최근60초를 유지한다. instance/route/back
 ## Raft 차단
 
 CLI는 `sfcli ingress block ID --scope ...`, `extend ID --for`, `unblock ID`다([사용법](../cli/ingress.md#차단)). 노드 메시지의 Block 예시:
-
 
 ```json
 {"ID":"maintenance","Scope":"route","Tenant":"team","App":"shop","Node":"node-a","Key":"ingress/app/team/shop/http","Route":"admin","Host":"shop.example","Prefix":"/admin","Response":"503","CutExisting":false,"ExpiresAt":1800000000,"Reason":"maintenance"}
@@ -62,7 +60,7 @@ blocks 조회는 원 Revision/Removed/Active/TargetMissing을 보여 준다. `--
 
 ## Tenant host 권한
 
-테넌트가 쓸 수 있는 route host는 도메인 주인과 시스템 관리자의 승인으로 정해진다(테넌트 단위 도메인, [sfcli domain](../cli/domain.md)). ingress 런타임은 테넌트마다 그 테넌트 도메인(이름과 그 아래 모든 이름)과 승인된 host 목록을 받고, 목록 밖 host의 route(승인 대기, 도메인을 잃은 route)는 열지 않는다. 같은 앱의 다른 route는 그대로 열린다. external·local 게이트웨이를 따로 허가하지 않는다. `*` route는 시스템 관리자만 쓴다. 예전 `sfcli ingress hosts`와 `set-ingress-host-policy`는 없어졌다.
+테넌트가 쓸 수 있는 route host는 도메인 주인과 시스템 관리자의 승인으로 정해진다([sfcli domain](../cli/domain.md)). ingress 런타임은 테넌트마다 그 테넌트 도메인(이름과 그 아래 모든 이름)과 승인된 host 목록을 받고, 목록 밖 host의 route(승인 대기, 도메인을 잃은 route)는 열지 않는다. 같은 앱의 다른 route는 그대로 열린다. external·local 게이트웨이를 따로 허가하지 않는다. `*` route는 시스템 관리자만 쓴다. 예전 `sfcli ingress hosts`와 `set-ingress-host-policy`는 없어졌다.
 
 배포 때 판정과 이미 수락된 앱의 관계: 도메인을 빼거나 승인을 거두어도 이미 수락된 앱·원 native 참조는 지우지 않는다. 다음 배포가 다시 판정하고, 실제 gateway는 현재 목록으로 그 route를 닫는다. 인증서의 보호 입력과 연결 규칙은 [인증서 보관함](certificate-store.md)을 따른다.
 

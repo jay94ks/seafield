@@ -23,7 +23,6 @@
 
 | SFCP `registry-credential` | 현재 user session과 명시 tenant/registry/repository·pull/push/catalog | 기존 login의 서명 proof·현재 권한과 live 원 registry run | 별도 domain/audience의 짧은 파생 자격을 보호 사용자 wire로 반환. Raft/일반 관리 출력에 저장하지 않고 SFCP session을 OCI bearer로 사용하지 않음. 사용자 CLI의 보호 전달과 앱 Task-bound pull은 별도 소비 경계 |
 
-
 | typed 관리 변경 범주 | 원격 대상·필요 권한 | app.yaml과의 관계 |
 |---|---|---|
 | user/tenant 생성·membership·trust·허용 node·가입/승격·제어 구성 | 명시 cluster/user/tenant/node. 시스템 관리자 또는 해당 정책이 허용한 주체. 투표 구성은 Raft API 안전 조건 유지 | 앱이 생성/자가 부여하지 않음 |
@@ -41,7 +40,7 @@
 | `withdraw-route` | Tenant에 지정한 관련 한쪽의 현재 ManageRoutes cleanup scope. SourceTenant/ID와 원 route revision CAS | 새 사용을 닫고 Revoking으로 보존. 원 native/flow·주소/consumer 종료 전 정책 삭제/참조 반환하지 않음 |
 | `create-virtual-bridge` | A 테넌트의 현재 ManageNetwork(양쪽 망의 모든 member node)·Networks revision. ID, A/B의 Tenant·논리 망 이름, Direction·Protocol·Ports | 같은 테넌트이면 바로 `open`, 다른 테넌트이면 A 승인만 든 `pending`. 상대 망이 없거나 `bridge-inbound`가 꺼져 있거나 바뀌는 중이면 모두 `peer-closed`(23). 같은 두 망의 브릿지가 있으면 `bridge-exists`(22), 같은 테넌트 망이 바뀌는 중이면 `network-changing`(24). native source를 쓰지 않음 |
 | `approve-virtual-bridge` | B 테넌트의 현재 ManageNetwork·Tenant(B)/Owner(A)/ID와 원 브릿지 revision CAS | B 승인을 더해 `open`. 받기가 꺼졌으면 `peer-closed`, 어느 망이든 바뀌는 중이면 `network-changing` |
-| `close-virtual-bridge` | 양쪽 중 한쪽의 현재 ManageNetwork cleanup scope·Tenant/Owner/ID와 원 브릿지 revision CAS | 대기 중이면 바로 지우고, 열린 것은 `closing`. 걸린 노드마다 node 서명 `virtual-bridge-closed` 보고(R14 ReportWork)를 모은 뒤 지움 |
+| `close-virtual-bridge` | 양쪽 중 한쪽의 현재 ManageNetwork cleanup scope·Tenant/Owner/ID와 원 브릿지 revision CAS | 대기 중이면 바로 지우고, 열린 것은 `closing`. 걸린 노드마다 node 서명 `virtual-bridge-closed` 보고(ReportWork)를 모은 뒤 지움 |
 | 걸린 브릿지와 망 폐기 | `leave-tun-network`·`network-leave` 보고의 마지막 member·`reconfigure-tun-network`의 빈 target | 걸린 브릿지가 있으면 `bridge-attached`(25)로 거절. 브릿지를 먼저 닫음 |
 | `fence-network-change` | 원 변경 generation/revision·Resources root CAS·원 member의 NetworkClosure·현재 ManageNetwork cleanup scope | 같은 Authority/Book의 주소/참조·Drain/서명을 확인해 해당 change를 fenced로 저장하고 종료된 member source만 tombstone으로 철회. 다른 member/새 target은 게시하지 않고 native proof는 관리 명령에 넣지 않음 |
 | `commit-network-change` | tenant/논리 망 이름·전체 member의 원 change generation/revision·관리 Networks revision/Resources root CAS·현재 target node/owner/session 권한 | 전체 fenced/tombstone 뒤 같은 Authority에 원 pool/archive/floor를 보존하며 target과 모든 새 Bridge/TUN source generation을 원자 게시. 관리 명령 허용, native Ready/실제 통신 재개와 구분 |
