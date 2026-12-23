@@ -23,6 +23,9 @@ import (
 )
 
 type composeOptions struct {
+	// held is the Compose file when the caller has its bytes.
+	held []byte
+
 	standalone                                      *control.StandaloneDefinition
 	container                                       *containerCLIOptions
 	method                                          string
@@ -192,6 +195,15 @@ func parseComposeDefaults(args []string, diagnostic io.Writer, defaults cliprofi
 	}
 	return o, nil
 }
+
+// document is the Compose file of the flow.
+func (o composeOptions) document() ([]byte, error) {
+	if o.held != nil {
+		return o.held, nil
+	}
+	return composeDocument(o.file.value)
+}
+
 func composeDocument(path string) ([]byte, error) {
 	if path == "" {
 		for _, name := range []string{"app.yaml", "app.yml", "docker-compose.yaml", "docker-compose.yml", "compose.yaml", "compose.yml"} {
@@ -234,10 +246,17 @@ func runCompose(ctx context.Context, args []string, client userauth.Client, targ
 }
 
 func runComposeDefaults(ctx context.Context, args []string, client userauth.Client, target sfcp.Peer, stored userauth.Stored, home string, defaults cliprofile.Selection, out, diagnostic io.Writer) int {
+	return runComposeDocument(ctx, args, nil, client, target, stored, home, defaults, out, diagnostic)
+}
+
+// runComposeDocument runs a flow whose Compose file is document; nil reads the
+// file the options name.
+func runComposeDocument(ctx context.Context, args []string, document []byte, client userauth.Client, target sfcp.Peer, stored userauth.Stored, home string, defaults cliprofile.Selection, out, diagnostic io.Writer) int {
 	o, err := parseComposeDefaults(args, diagnostic, defaults)
 	if err != nil {
 		return failure(diagnostic, err, 2)
 	}
+	o.held = document
 	if _, err := (cliprofile.Selection{Tenant: stored.TargetTenant}).CheckTenant(o.tenant.value, "", false); err != nil {
 		return failure(diagnostic, err, 2)
 	}
@@ -282,7 +301,7 @@ func runComposeDefaults(ctx context.Context, args []string, client userauth.Clie
 			}
 			artifact, err = fetchComposePlanSources(ctx, client, target, stored, tenant, sourceComposeOptions(o, parent), parent.Document, facts)
 		} else {
-			raw, readErr := composeDocument(o.file.value)
+			raw, readErr := o.document()
 			if readErr != nil {
 				return failure(diagnostic, readErr, 2)
 			}

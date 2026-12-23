@@ -307,6 +307,13 @@ func TestPlaneRefusalsAreGivenFixedReasons(t *testing.T) {
 	if err := injectRefusal(network.ErrPolicy); !errors.As(err, &r) || r.Why != vpnforward.ReasonPolicy {
 		t.Fatalf("policy refusal = %v", err)
 	}
+	// the plane's own reason is carried, still an ErrPolicy for who tests that
+	if err := injectRefusal(&network.Refused{Reason: network.RefusedNoCurrent}); !errors.As(err, &r) || r.Why != vpnforward.ReasonPlanePrefix+network.RefusedNoCurrent {
+		t.Fatalf("plane reason = %v", err)
+	}
+	if !errors.Is(&network.Refused{Reason: network.RefusedTooLarge}, network.ErrPolicy) {
+		t.Fatal("a plane refusal is no ErrPolicy")
+	}
 	h := newVPNHub()
 	if err := h.Inject([32]byte{1}, netip.MustParseAddr("10.9.0.2"), nil); !errors.As(err, &r) || r.Why != vpnforward.ReasonNoPlane {
 		t.Fatalf("no plane = %v", err)

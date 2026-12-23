@@ -37,12 +37,18 @@ import (
 // to out and its reasons to c.Err; a non-zero exit becomes cli.ExitError
 // with the same code (4: the outcome is not known yet).
 func (g *globals) composeFlow(ctx context.Context, c *cli.Context, s *session, out io.Writer, args ...string) error {
+	return g.composeDocumentFlow(ctx, c, s, nil, out, args...)
+}
+
+// composeDocumentFlow is composeFlow over a document held in memory instead of
+// a file.
+func (g *globals) composeDocumentFlow(ctx context.Context, c *cli.Context, s *session, document []byte, out io.Writer, args ...string) error {
 	tenant, err := g.Tenant(s, true)
 	if err != nil {
 		return err
 	}
 	args = append([]string{"--tenant", tenant}, args...)
-	if code := runComposeDefaults(ctx, args, s.Client, s.Target, s.Stored, s.Home, cliprofile.Selection{}, out, c.Err); code != 0 {
+	if code := runComposeDocument(ctx, args, document, s.Client, s.Target, s.Stored, s.Home, cliprofile.Selection{}, out, c.Err); code != 0 {
 		return cli.ExitError{Code: code}
 	}
 	return nil
@@ -50,8 +56,12 @@ func (g *globals) composeFlow(ctx context.Context, c *cli.Context, s *session, o
 
 // composeJSON runs a flow and decodes its JSON reply into v.
 func (g *globals) composeJSON(ctx context.Context, c *cli.Context, s *session, v any, args ...string) error {
+	return g.composeDocumentJSON(ctx, c, s, nil, v, args...)
+}
+
+func (g *globals) composeDocumentJSON(ctx context.Context, c *cli.Context, s *session, document []byte, v any, args ...string) error {
 	var buf bytes.Buffer
-	err := g.composeFlow(ctx, c, s, &buf, args...)
+	err := g.composeDocumentFlow(ctx, c, s, document, &buf, args...)
 	if err != nil {
 		// A failed flow still replies, so a caller can read the status.
 		if v != nil {
@@ -77,6 +87,7 @@ tenant. FILE defaults to app.yaml (or compose.yaml) in this directory.`,
 			appCheckCommand(g),
 			appDiffCommand(g),
 			appDeployCommand(g),
+			appUpCommand(g),
 			appDownCommand(g),
 			appDeleteCommand(g),
 			appArchiveCommand(g),
@@ -608,33 +619,48 @@ stops part way, 'sfcli op resume ID' continues the same deployment.`,
 				flow = append(flow, "--no-input")
 			}
 			warnAutomationRoutes(c, automationRoutes(file, plan))
-			ctx, cancel := g.Deadline(c)
-			var reply struct {
-				Status string        `json:"status"`
-				App    string        `json:"app"`
-				Phase  string        `json:"phase"`
-				Result *state.Result `json:"result"`
-			}
-			err = g.composeJSON(ctx, c, s, &reply, flow...)
-			cancel()
-			if err != nil && reply.Status == "rejected" && reply.Result != nil {
-				// The flow's reply goes to a buffer; say which step the server refused.
-				_, detail := changeState(*reply.Result, false)
-				fmt.Fprintf(c.Err, "the server refused the %s step: %s\n", reply.Phase, detail)
-			}
-			if err == nil && cdOn && withCD {
-				fmt.Fprintf(c.Err, "Changed the CD policy of %s; 'sfcli cd show %s' shows it.\n", name, name)
-				return g.finishAppOp(c, s, cli.Op{ID: op, Kind: "app-deploy"}, nil)
-			}
-			if err == nil && reply.Status == "accepted" && !wait.noWait {
-				fmt.Fprintf(c.Err, "Deploying %s. Waiting until it is healthy (Ctrl-C stops waiting, not the deployment).\n", reply.App)
-				wctx, wcancel := wait.context(c)
-				err = g.composeJSON(wctx, c, s, nil, "wait", "--operation", op, "-p", reply.App)
-				wcancel()
-			}
-			return g.finishAppOp(c, s, cli.Op{ID: op, Kind: "app-deploy"}, err)
+			return g.runDeploy(c, s, &wait, deployRun{app: name, op: op, flow: flow, cdOn: cdOn, withCD: withCD})
 		}),
 	}
+}
+
+// deployRun is one app's "up" flow; document, when set, is deployed in place
+// of a file.
+type deployRun struct {
+	app, op      string
+	flow         []string
+	document     []byte
+	cdOn, withCD bool
+}
+
+// runDeploy sends the flow of r, waits unless told not to, and reports what
+// became of the operation.
+func (g *globals) runDeploy(c *cli.Context, s *session, wait *appWait, r deployRun) error {
+	ctx, cancel := g.Deadline(c)
+	var reply struct {
+		Status string        `json:"status"`
+		App    string        `json:"app"`
+		Phase  string        `json:"phase"`
+		Result *state.Result `json:"result"`
+	}
+	err := g.composeDocumentJSON(ctx, c, s, r.document, &reply, r.flow...)
+	cancel()
+	if err != nil && reply.Status == "rejected" && reply.Result != nil {
+		// The flow's reply goes to a buffer; say which step the server refused.
+		_, detail := changeState(*reply.Result, false)
+		fmt.Fprintf(c.Err, "the server refused the %s step: %s\n", reply.Phase, detail)
+	}
+	if err == nil && r.cdOn && r.withCD {
+		fmt.Fprintf(c.Err, "Changed the CD policy of %s; 'sfcli cd show %s' shows it.\n", r.app, r.app)
+		return g.finishAppOp(c, s, cli.Op{ID: r.op, Kind: "app-deploy"}, nil)
+	}
+	if err == nil && reply.Status == "accepted" && !wait.noWait {
+		fmt.Fprintf(c.Err, "Deploying %s. Waiting until it is healthy (Ctrl-C stops waiting, not the deployment).\n", reply.App)
+		wctx, wcancel := wait.context(c)
+		err = g.composeJSON(wctx, c, s, nil, "wait", "--operation", r.op, "-p", reply.App)
+		wcancel()
+	}
+	return g.finishAppOp(c, s, cli.Op{ID: r.op, Kind: "app-deploy"}, err)
 }
 
 func appDownCommand(g *globals) *cli.Command {

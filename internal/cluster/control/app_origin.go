@@ -24,6 +24,12 @@ func appOriginBegin(op UserOperation, scope deployment.AppScope) (AppBegin, erro
 			return begin, ErrCatalog
 		}
 		begin = AppBegin{Tenant: move.Scope.Tenant, App: move.Scope.App, Deployment: scope.Deployment, Upload: move.App.Target.Upload, Operation: move.App.Target.Operation}
+	case AdoptAppAction:
+		q, ok := appAdoptOf(op.Change)
+		if !ok {
+			return begin, ErrCatalog
+		}
+		begin = AppBegin{Tenant: q.Tenant, App: q.App, Deployment: scope.Deployment, Upload: q.Upload, Operation: q.Operation}
 	default:
 		return begin, ErrCatalog
 	}

@@ -118,7 +118,7 @@ func (p *PacketPlane) virtualRoute(plan *PacketPlan, owner [32]byte, dst netip.A
 		tries = append(tries, v.Current)
 	}
 	if len(tries) == 0 {
-		return PacketPeer{}, nil, "no anchor is known for the virtual owner"
+		return PacketPeer{}, nil, RefusedNoAnchorKnow
 	}
 	for _, via := range tries {
 		if via == p.local {
@@ -131,7 +131,7 @@ func (p *PacketPlane) virtualRoute(plan *PacketPlan, owner [32]byte, dst netip.A
 			return cand, nil, ""
 		}
 	}
-	return PacketPeer{}, nil, "no current path to an anchor candidate"
+	return PacketPeer{}, nil, RefusedNoCurrent
 }
 
 // InjectUser puts a packet a user of a virtual owner sent in at this node on
@@ -149,24 +149,27 @@ func (p *PacketPlane) InjectUser(src netip.Addr, packet []byte) error {
 func (p *PacketPlane) injectUser(src netip.Addr, packet []byte) (reply []byte, err error) {
 	plan := p.plan.Load()
 	if plan == nil || p.ctx.Err() != nil {
-		return nil, ErrPolicy
+		return nil, &Refused{RefusedNoPlan}
 	}
 	a, known := plan.Policy.byAddress[src]
 	if !known || !plan.serves(a.Owner) {
-		return nil, ErrPolicy
+		return nil, &Refused{RefusedNotServed}
 	}
 	got, _, err := PacketAddresses(packet)
-	if err != nil || got != src {
-		return nil, ErrPolicy
+	if err != nil {
+		return nil, &Refused{RefusedBadPacket}
+	}
+	if got != src {
+		return nil, &Refused{RefusedSourceMoved}
 	}
 	target, err := plan.Policy.UserOutbound(a.Owner, p.network, p.spec.MTU, packet)
 	if err != nil {
-		return nil, err
+		return nil, plan.Policy.userRefusal(a.Owner, p.network, p.spec.MTU, packet)
 	}
 	p.flowIO.RLock()
 	defer p.flowIO.RUnlock()
 	if !p.permitted(plan, p.local, true, packet) {
-		return nil, ErrPolicy
+		return nil, &Refused{RefusedGate}
 	}
 	if target.Owner == p.local {
 		if _, err = p.io.Write(packet); err != nil {
@@ -186,7 +189,7 @@ func (p *PacketPlane) injectUser(src netip.Addr, packet []byte) (reply []byte, e
 		var deliver func([]byte) []byte
 		var why string
 		if peer, deliver, why = p.virtualRoute(plan, target.Owner, packetDst(packet), target.Network); why != "" {
-			return nil, ErrPolicy
+			return nil, &Refused{why}
 		} else if deliver != nil {
 			p.users.remember(src, p.local)
 			return deliver(packet), nil
@@ -194,7 +197,7 @@ func (p *PacketPlane) injectUser(src netip.Addr, packet []byte) (reply []byte, e
 	} else {
 		var ok bool
 		if peer, ok = plan.Peers[target.Owner]; !ok || !p.carries(peer, nil, target.Network) {
-			return nil, ErrPolicy
+			return nil, &Refused{RefusedNoPath}
 		}
 	}
 	if err = p.sendFrame(plan, peer, target, target.ID, packet); err != nil {

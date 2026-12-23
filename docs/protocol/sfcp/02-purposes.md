@@ -46,6 +46,7 @@
 | 46 | ingress-vpn | datagram | 1 (65703B), 2 (65703B) | – |  |  |
 | 47 | archive-key | unary | 1 (16KiB), 2 (16KiB) | 8 (4) |  |  |
 | 48 | vpn-live | unary | 1 (12448B), 2 (256B) | 16 (8) |  |  |
+| 49 | folder-build | bulk | 1 (128KiB), 2 (128KiB), 3 (128KiB), 4 (131136B), 5 (128KiB) | 4 | ○ | ○ |
 <!-- purposes:end -->
 
 ## purpose마다
@@ -78,6 +79,7 @@
 | 27 node-key | `app/node_key.go` | Member | 노드가 지금 넣어 둔 노드 키(넣음 여부, 지문, 만료)를 답한다. 넣기·지우기는 노드가 커밋된 view로 스스로 한다 |
 | 26 topic | `internal/sfcp/topics.go` | Member(handler가 가족 ACL 확인) | [Topic 채널](05-reports.md#topic-채널) |
 | 29 registry-push | `userauth/registry_push.go` | UserAuth, Respond | 스트림 하나가 저장소 하나. kind 1은 서명된 Begin(자격·권한은 여기서 한 번), kind 5는 Begin에 묶인 단계(have·blob·manifest·done), kind 4는 blob·manifest 본문 조각(조각마다 답 없음, 본문 끝에 한 번 답). 노드가 registry owner에 직접 쓴다 |
+| 49 folder-build | `userauth/folder_build.go` | UserAuth, Respond, 중계는 Member | 스트림 하나가 폴더 하나(`sfcli build <folder>`). kind 1은 서명된 Begin(빌드 이름·테넌트·repository·태그·Dockerfile·build arg·빌더 노드). 받은 노드가 빌더가 아니면 kind 3으로 한 번만 중계한다. kind 5는 Begin에 묶인 단계(list·piece·commit), kind 4는 압축한 1MiB 조각을 128KiB 이하로 나눈 것이다. 빌더는 가지지 않은 내용만 요청하고, 조각마다 디스크에 쓴 뒤 답한다. 마지막 commit의 서명 하나가 Begin과 폴더 해시를 묶는다. 빌더는 그때 권한과 정책을 다시 판정한다. Raft 쓰기는 없다 |
 | 43 backend-sync | `app/live_sync.go` | Member. 받는 쪽은 클러스터의 live backends 기능만 확인하고, 보내는 쪽이 상대 세션의 `backend-report-sync` 알림(canSync)을 확인한다 | 소유자 노드가 자기 live ingress 백엔드 하나 또는 전체 집합(스냅샷, 쪽 나눔)을 게이트웨이로 보내고, 게이트웨이는 항목마다 accepted/stale/superseded/parked/refused(사유)와 그 소유자 항목의 해시로 답한다. 보고의 백엔드는 그 세대를 만든 동작 id(`Action`)를 싣고, Raft 순서가 그 세대에 동작 id를 기록했으면 같은 id를 실은 보고만 받는다(다르거나 없으면 refused). 순서가 이미 더 새 세대를 올린 task의 옛 세대는 superseded(끝, 보관하지 않음), 순서가 아직 모르는 더 새 세대는 parked다. 다른 서비스의 변경은 이 쌍을 바꾸지 않으므로 멀쩡한 보고는 그대로 유효하다. 풀은 메모리 전용이고 Raft 쓰기는 없다 |
 | 44 adopt-check | `app/adopt_check.go` | Member. 받는 쪽이 요청자의 키가 현재 투표자인지 다시 확인하고, 질문의 클러스터가 자기 것인지 확인한다 | 리더가 사용자 method `adopt-check`를 받아 옛 클러스터가 남긴 엔진 볼륨 하나(`Native`, 소유자 라벨 `Owner`, 내보내기 `ExportDigest`)를 그 볼륨을 가진 노드에 묻는다. 노드는 읽기 전용으로 보고 노드 키로 서명한 `adopt.Check`를 답한다(없음·다름도 서명된 거절). 질문에 `OldRoot`가 있으면 볼륨 대신 그 옛 클러스터가 이 노드에서 멈췄는지(락·소켓)를 답한다. 노드는 만들거나 바꾸거나 지우지 않고 Raft 쓰기가 없다. 리더는 서명·노드·클러스터·내보내기를 확인한 뒤 그대로 돌려준다. 거절 사유는 바뀔 때만 로그에 남는다 |
 | 45 vpn-key | `app/vpn_key.go` | Member. 받는 쪽이 요청자의 키가 현재 투표자인지, 질문의 클러스터가 자기 것인지 확인한다 | VPN 입구 노드의 sfvd 서버 키 명령을 시작·조회·취소하고(`start` + `create`/`recreate`/`destroy`, `status`, `cancel`) sfvd가 보고한 것(공개키, 버전, 프로토콜)을 보여 준다(`show`). 사용자 method `vpn-key`(시스템 관리자)를 받은 노드와, `vpn config`가 입구마다 `show`를 물을 때 쓴다. 서버 키는 sfvd만 갖고 Raft에는 공개키도 키 id도 없다. 명령과 보고는 받은 노드의 메모리에만 있다. 답은 명령 상태(open, done, failed, cancelled, unknown)와 sfvd가 보고한 키 id·공개키·sfvd 버전·프로토콜, sfvd가 최근에 물었는지(`Online`)뿐이다 |

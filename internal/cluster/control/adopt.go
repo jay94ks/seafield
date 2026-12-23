@@ -201,6 +201,9 @@ func (p Policy) Adopted(s state.State, kind string) (map[string]AdoptedItem, err
 	if kind == "nodes" {
 		return p.AdoptedNodes(s)
 	}
+	if kind == "apps" {
+		return p.AdoptedApps(s)
+	}
 	if kind == "registries" {
 		hosted, err := p.AdoptedRegistries(s)
 		if err != nil {

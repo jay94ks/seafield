@@ -16,6 +16,7 @@ Commands:
   check       Check app.yaml without sending it
   diff        Show what deploying app.yaml would change
   deploy      Deploy app.yaml (create or update the app) and wait until it is healthy
+  up          Start apps that are down, from the file the cluster keeps
   down        Take an app down: stop and remove its containers
   delete      Delete the record of an app that is down
   archive     Archive every volume of a taken-down app
@@ -108,6 +109,24 @@ Options:
   --no-wait                           return once the server accepts the change; check later with 'sfcli op show ID'
   --plan PLAN                         deploy this saved PLAN instead of a file
   --replace-all                       when the change cannot be rolled node by node, stop every affected task at once and start the new ones (the app is down meanwhile)
+  --wait-timeout duration             stop waiting after this long (the change goes on) (default 15m0s)
+```
+
+## sfcli app up
+
+```text
+Usage: sfcli app up APP... [options]
+
+Deploys each APP from the latest file the cluster keeps for it, in the order
+given. An app that runs or is being deployed is left as it is, so the command
+can be run again after a failure; a failed or cancelled deployment is started
+again, and an app that is still going down is an error. Services that name no server go to --node, or to the
+default server recorded when the app was imported.
+
+Options:
+  --group-password-fd REALM/GROUP=FD  for scripts: read the password of REALM/GROUP=FD (cluster: /GROUP) from that open file descriptor (repeat) (default explicit protected Group descriptors)
+  --no-wait                           return once the server accepts the change; check later with 'sfcli op show ID'
+  --node SERVER                       SERVER for services that name none
   --wait-timeout duration             stop waiting after this long (the change goes on) (default 15m0s)
 ```
 

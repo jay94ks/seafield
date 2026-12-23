@@ -35,6 +35,7 @@ var (
 	ErrInvalid       = errors.New("invalid image build input")
 	ErrConflict      = errors.New("image build input changed")
 	ErrDigest        = errors.New("image build content digest mismatch")
+	ErrTooLarge      = errors.New("image build input is larger than its limit")
 	ErrStorage       = errors.New("image build storage unavailable or changed")
 	ErrExpired       = errors.New("image build upload expired")
 	ErrUsed          = errors.New("image build artifact is referenced")

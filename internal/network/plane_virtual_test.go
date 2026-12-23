@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"errors"
 	"net/netip"
 	"sync"
 	"testing"
@@ -251,14 +252,33 @@ func TestAnyCommittedCandidateInjectsAndTheAnswerComesBackThroughIt(t *testing.T
 func TestANodeThatIsNotACandidateDoesNotInjectAndForeignSourcesAreRefused(t *testing.T) {
 	r := newVirtualRig(t)
 	r.plans(r.key1, r.key1, true, false, map[[32]byte]PacketPeer{r.key1: r.xTo1, r.key2: r.xTo2})
-	if err := r.m2.InjectUser(r.user.Address, ipPacket(r.user.Address, r.container.Address)); err == nil {
-		t.Fatal("a node that is not a candidate injected")
+	why := func(err error) string {
+		var f *Refused
+		if !errors.As(err, &f) {
+			return ""
+		}
+		return f.Reason
 	}
-	if err := r.m1.InjectUser(r.container.Address, ipPacket(r.container.Address, r.user.Address)); err == nil {
-		t.Fatal("a source that is no user's address was injected")
+	err := r.m2.InjectUser(r.user.Address, ipPacket(r.user.Address, r.container.Address))
+	if err == nil || why(err) != RefusedNotServed {
+		t.Fatalf("a node that is not a candidate injected: %v", err)
 	}
-	if err := r.m1.InjectUser(r.user.Address, ipPacket(r.user2.Address, r.container.Address)); err == nil {
-		t.Fatal("a packet with another source than the claimed one was injected")
+	err = r.m1.InjectUser(r.container.Address, ipPacket(r.container.Address, r.user.Address))
+	if err == nil || why(err) != RefusedNotServed {
+		t.Fatalf("a source that is no user's address was injected: %v", err)
+	}
+	err = r.m1.InjectUser(r.user.Address, ipPacket(r.user2.Address, r.container.Address))
+	if err == nil || why(err) != RefusedSourceMoved {
+		t.Fatalf("a packet with another source than the claimed one was injected: %v", err)
+	}
+	big := ipPacket(r.user.Address, r.container.Address)
+	big = append(big, make([]byte, 2000)...)
+	binary.BigEndian.PutUint16(big[2:4], uint16(len(big)))
+	if err = r.m1.InjectUser(r.user.Address, big); why(err) != RefusedTooLarge {
+		t.Fatalf("an oversized packet: %v", err)
+	}
+	if err = r.m1.InjectUser(r.user.Address, ipPacket(r.user.Address, netip.MustParseAddr("10.77.7.7"))); why(err) != RefusedDstUnknown {
+		t.Fatalf("an unknown destination: %v", err)
 	}
 	expectNone(t, "something reached the container", func() bool { return len(r.ioX.written) > 0 })
 }

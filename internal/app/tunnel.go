@@ -876,6 +876,11 @@ func (t *tunnelInstance) Reconcile(v cluster.View, g tunnelView) (result error) 
 		}
 	}
 	encoded = append(encoded, virtualSource(plan.Virtual)...)
+	// the policy too: an endpoint added to it (a user's address) changes
+	// nothing else of the plan, and a plane kept for an unchanged source
+	// would never learn it
+	digest := plan.Policy.Digest()
+	encoded = append(encoded, digest[:]...)
 	source := sha256.Sum256(encoded)
 	if t.plane != nil && t.source == source && t.plane.Err() == nil {
 		return result

@@ -162,6 +162,7 @@ func dryRunImport(ctx context.Context, out io.Writer, t exportbundle.Target, b e
 		total += adopt[k]
 	}
 	fmt.Fprintf(out, "%d item(s) would be adopted\n", total)
+	appReport(out, b)
 	if q, ok := t.(interface {
 		StopQuestions(context.Context, exportbundle.Bundle, []exportbundle.Step) ([]stopAnswer, error)
 	}); ok {
@@ -219,6 +220,9 @@ func realImport(c *cli.Context, g *globals, dir string, kinds []string, old oldC
 		}
 	}
 	fmt.Fprintf(c.Out, "%d adopted, %d already adopted\n", adopted, skipped)
+	if err == nil {
+		appReport(c.Out, keepKinds(b, kinds))
+	}
 	return err
 }
 

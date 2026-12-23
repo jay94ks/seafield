@@ -255,6 +255,11 @@ type Service struct {
 	ImageBuildLogs     func(context.Context, control.ImageBuildLogRead) (control.ImageBuildLogPage, error)
 	ImageBuildTransfer func(context.Context, cluster.View, control.ImageBuildIOCall) (control.ImageBuildIOResult, error)
 	ImageContent       func(context.Context, control.ImageContentRead) (ImageContentSource, error)
+	// FolderBuilds takes the folders of `sfcli build <folder>`; every server
+	// relays them to the builder node.
+	FolderBuilds FolderTargetOpener
+	// folderJudge replaces the policy judgement in transport tests.
+	folderJudge func(context.Context, access.Session, FolderBuildBegin) (control.FolderBuildPlace, string)
 	// RegistryPush builds the pusher of one image push; set on servers that run workloads.
 	RegistryPush          RegistryPushOpener
 	ImageBuildBaseContent func(context.Context, control.ImageBuildBaseContentRead) (ImageContentSource, error)
@@ -332,6 +337,9 @@ func (s Service) Serve() error {
 		if err := s.Mesh.OnManagement(sfcp.ImageContent, s.handleImageContent); err != nil {
 			return err
 		}
+	}
+	if err := s.Mesh.OnManagement(sfcp.FolderBuild, s.handleFolderBuild); err != nil {
+		return err
 	}
 	if s.RegistryPush != nil {
 		if err := s.Mesh.OnManagement(sfcp.RegistryPush, s.handleRegistryPush); err != nil {

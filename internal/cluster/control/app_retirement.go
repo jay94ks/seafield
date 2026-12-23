@@ -62,6 +62,13 @@ func (p Policy) validateAppDownTarget(i deployment.Inventory, origin UserOperati
 		return nil
 	}
 	var down AppDown
+	if op.Change.Action == AdoptAppAction {
+		// An adopted app is declared and not running: nothing retires.
+		if _, active := i.Execution(); active || retiring || op.VerifyOriginal(p.Cluster) != nil {
+			return ErrCatalog
+		}
+		return nil
+	}
 	cmd, err := EntryCommand(*op)
 	scope := i.Scope()
 	expected := op.Change.Expected
@@ -120,6 +127,7 @@ func appView(entry appEntry, scope deployment.AppScope) AppView {
 		}
 	}
 	v.CD = appCDView(entry)
+	v.Adopted = entry.Adopted
 	if v.CD != nil && v.CD.Transition != nil && entry.Down == nil {
 		status := "Retiring"
 		if v.CD.Transition.Phase == "ready" {
@@ -131,6 +139,9 @@ func appView(entry appEntry, scope deployment.AppScope) AppView {
 		var down AppDown
 		if entry.Down.Change.Action == "begin-volume-move" || entry.Down.Change.Action == "drain-node" {
 			down, _, _ = moveAppRetirement(*entry.Down, i.Scope())
+		} else if entry.Down.Change.Action == AdoptAppAction {
+			q, _ := appAdoptOf(entry.Down.Change)
+			down.Operation = q.Operation
 		} else {
 			_ = canonical(entry.Down.Change.Payload, &down)
 		}

@@ -250,6 +250,15 @@ var purposes = map[Purpose]purposeSpec{
 		KindRecord:   envelope(8<<10, byUser),
 		KindChunk:    chunk(byUser),
 	}, limit: 2, local: true, longLived: true},
+	// Begin is signed (kind 1, relayed as kind 3); steps (kind 5) and chunks
+	// (kind 4) come from the user or the member relaying them.
+	FolderBuild: {name: "folder-build", shape: ShapeBulk, kinds: map[uint8]kindSpec{
+		KindRequest:  envelope(envelopeBudget, byUser),
+		KindResponse: envelope(envelopeBudget, byRespond),
+		KindRelay:    envelope(envelopeBudget, byMember),
+		KindRecord:   envelope(envelopeBudget, byAnyEnd),
+		KindChunk:    {fields: []int{8, -1, 32}, budget: FolderChunkSize + 64, allow: byAnyEnd},
+	}, limit: 4, local: true, longLived: true},
 	ImageContent:        {name: "image-content", shape: ShapeBulk, kinds: imageContentKinds(), limit: 2, local: true, longLived: true},
 	CertificateMaterial: {name: "certificate-material", shape: ShapeSensitive, kinds: sensitive(64 << 10), limit: 2},
 	VolumeFile:          {name: "volume-file", shape: ShapeBulk, kinds: userTransfer(), limit: 2, local: true, longLived: true},

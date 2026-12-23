@@ -15,7 +15,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jay94ks/seafield/internal/access"
 	"github.com/jay94ks/seafield/internal/cluster/control"
+	"github.com/jay94ks/seafield/internal/deployment"
 	"github.com/jay94ks/seafield/internal/exportbundle"
 	"github.com/jay94ks/seafield/internal/userauth/api"
 )
@@ -46,6 +48,10 @@ func newFake() *fakeNew {
 
 func (f *fakeNew) Adopted(_ context.Context, kind string) (map[string]exportbundle.Adopted, error) {
 	return f.have[kind], nil
+}
+
+func (f *fakeNew) AdoptApp(a exportbundle.Adoption) (string, string, error) {
+	return f.Change(control.AdoptAppAction, a)
 }
 
 func (f *fakeNew) Change(action string, a exportbundle.Adoption) (string, string, error) {
@@ -189,8 +195,8 @@ func TestImportTreatsAlreadyAsSuccessAndStopsOnARefusalOrAnUnsupportedKind(t *te
 		t.Fatalf("err = %v", err)
 	}
 	// A kind without an adopt command stops there and says which.
-	nb := importBundle(t, item("apps", "shop", false))
-	if _, err := exportbundle.Import(context.Background(), importTarget{send: newFake()}, nb); err == nil || !strings.Contains(err.Error(), "apps") {
+	nb := importBundle(t, item("registries", "shop", false))
+	if _, err := exportbundle.Import(context.Background(), importTarget{send: newFake()}, nb); err == nil || !strings.Contains(err.Error(), "registries") {
 		t.Fatalf("err = %v", err)
 	}
 }
@@ -226,6 +232,9 @@ type alreadyOnly struct{ *fakeNew }
 func (a alreadyOnly) Adopted(context.Context, string) (map[string]exportbundle.Adopted, error) {
 	return nil, nil
 }
+func (alreadyOnly) AdoptApp(exportbundle.Adoption) (string, string, error) {
+	return control.AdoptAlready, "", nil
+}
 func (alreadyOnly) Change(string, exportbundle.Adoption) (string, string, error) {
 	return control.AdoptAlready, "", nil
 }
@@ -237,6 +246,9 @@ type refuseWith struct {
 
 func (refuseWith) Adopted(context.Context, string) (map[string]exportbundle.Adopted, error) {
 	return nil, nil
+}
+func (r refuseWith) AdoptApp(exportbundle.Adoption) (string, string, error) {
+	return r.code, "why", nil
 }
 func (r refuseWith) Change(string, exportbundle.Adoption) (string, string, error) {
 	return r.code, "why", nil
@@ -540,5 +552,67 @@ func TestAFixedVolumeIsAskedByDirectoryAndAnImageStoreIsSkipped(t *testing.T) {
 	}
 	if len(warned) != 1 || !strings.Contains(warned[0], "image store") {
 		t.Fatalf("warnings=%v", warned)
+	}
+}
+
+// The import says what it leaves to the person: hosts under no domain of the
+// bundle, apps that were running and services with no server.
+func TestAppReport(t *testing.T) {
+	doc := "name: web\nservices:\n  api:\n    image: docker.io/library/php:8\nx-sfc:\n  ingress:\n    - {node: n, host: api.covered.test, service: api, port: 80}\n    - {node: n, host: other.example, service: api, port: 80}\n"
+	var cd control.AppAdoptedCD
+	cd.Policy.Source.Credential = "deploy-key"
+	cd.Approvers = []string{"gone"}
+	user, err := json.Marshal(access.UserAdoption{ID: "gone"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := json.Marshal(control.AppAdoptionData{Tenant: "t", App: "web", Document: doc, CD: &cd})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out strings.Builder
+	appReport(&out, exportbundle.Bundle{Items: []exportbundle.Item{{Kind: "domains", OldID: "covered.test"}, {Kind: "users", OldID: "gone", Data: user}, {Kind: "apps", OldID: "t/web", Data: data}}})
+	for _, want := range []string{"other.example (app t/web)", "apps that were running", "t/deploy-key (apps t/web)", "gone (app t/web)", "sfcli app up --tenant t web", "t/web: api"} {
+		if !strings.Contains(out.String(), want) {
+			t.Fatalf("report lacks %q:\n%s", want, out.String())
+		}
+	}
+	if strings.Contains(out.String(), "api.covered.test") {
+		t.Fatalf("a covered host is listed:\n%s", out.String())
+	}
+}
+
+// "app up" is printed only for apps it can start.
+func TestAppReportSeparatesAppsItCannotStart(t *testing.T) {
+	doc := "name: web\nservices:\n  api:\n    image: docker.io/library/php:8\n    x-sfc: {node: n}\n"
+	item := func(app string, d control.AppAdoptionData) exportbundle.Item {
+		d.Tenant, d.App, d.Document = "t", app, doc
+		data, err := json.Marshal(d)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return exportbundle.Item{Kind: "apps", OldID: "t/" + app, Data: data}
+	}
+	var out strings.Builder
+	appReport(&out, exportbundle.Bundle{Items: []exportbundle.Item{
+		item("web", control.AppAdoptionData{}),
+		item("over", control.AppAdoptionData{Overlays: []deployment.AppFieldOverlay{{Path: []string{"services", "api", "environment", "A"}, Value: []byte(`"b"`), Revision: 1, Actor: "admin"}}}),
+		item("local", control.AppAdoptionData{LocalDocument: "services:\n  extra:\n    image: docker.io/library/php:8\n    x-sfc: {node: n}\n"}),
+	}})
+	if !strings.Contains(out.String(), "sfcli app up --tenant t web\n") || !strings.Contains(out.String(), "cannot start them yet):\n  t/local\n  t/over\n") {
+		t.Fatalf("report:\n%s", out.String())
+	}
+}
+
+func TestUpStarts(t *testing.T) {
+	for status, want := range map[string]struct{ start, refused bool }{
+		"down": {true, false}, "failed": {true, false}, "closed": {true, false},
+		"succeeded": {false, false}, "planned": {false, false}, "applying": {false, false}, "verifying": {false, false},
+		"going down": {false, true}, "stopping": {false, true}, "paused": {false, true}, "unknown": {false, true},
+	} {
+		start, err := upStarts(status)
+		if start != want.start || (err != nil) != want.refused {
+			t.Fatal(status, start, err)
+		}
 	}
 }

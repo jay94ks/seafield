@@ -64,20 +64,22 @@ func appDownTarget(origin UserOperation) [32]byte {
 type appEntry struct {
 	// Standalone is the progressive app marker and its lifetime metadata
 	// (stored as "Progressive"): the app record behind a standalone container.
-	Standalone        *StandaloneMetadata  `json:"Progressive,omitempty"`
-	Local             *AppLocalGrant       `json:",omitempty"`
-	LocalEdit         *UserOperation       `json:",omitempty"`
-	CDHistory         []AppCDHistoryRecord `json:",omitempty"`
-	CDHistoryNext     uint64               `json:",omitempty"`
-	CDDecision        *AppCDDecision       `json:",omitempty"`
-	TaskRestarts      []TaskRestartRecord  `json:",omitempty"`
-	LastVersion       uint64               `json:",omitempty"`
-	Versions          []appVersion         `json:",omitempty"`
-	Inventory         deployment.Inventory
-	Origin            UserOperation
-	Down              *UserOperation               `json:",omitempty"`
-	Op                *OpMark                      `json:",omitempty"`
-	Compacted         *deployment.OperationSummary `json:",omitempty"`
+	Standalone    *StandaloneMetadata  `json:"Progressive,omitempty"`
+	Local         *AppLocalGrant       `json:",omitempty"`
+	LocalEdit     *UserOperation       `json:",omitempty"`
+	CDHistory     []AppCDHistoryRecord `json:",omitempty"`
+	CDHistoryNext uint64               `json:",omitempty"`
+	CDDecision    *AppCDDecision       `json:",omitempty"`
+	TaskRestarts  []TaskRestartRecord  `json:",omitempty"`
+	LastVersion   uint64               `json:",omitempty"`
+	Versions      []appVersion         `json:",omitempty"`
+	Inventory     deployment.Inventory
+	Origin        UserOperation
+	Down          *UserOperation               `json:",omitempty"`
+	Op            *OpMark                      `json:",omitempty"`
+	Compacted     *deployment.OperationSummary `json:",omitempty"`
+	// Adopted says the app was registered from an export (adopt-app).
+	Adopted           *AppAdopted `json:",omitempty"`
 	Delivery          *deployment.Delivery
 	DeliveryInput     *AppDeliveryInput
 	Sync, PendingSync *AppDeliverySync
@@ -99,6 +101,7 @@ type appRow struct {
 	Down          *UserOperation               `json:",omitempty"`
 	Op            *OpMark                      `json:",omitempty"`
 	Compacted     *deployment.OperationSummary `json:",omitempty"`
+	Adopted       *AppAdopted                  `json:",omitempty"`
 	Delivery      json.RawMessage              `json:",omitempty"`
 	DeliveryInput *AppDeliveryInput            `json:",omitempty"`
 	Sync          *AppDeliverySync             `json:",omitempty"`
@@ -312,7 +315,7 @@ func (p Policy) decodeAppsWith(s state.State, rd appRootRead, revision uint64, r
 		if !ok || active.ID != identity.Operation || active.Submitter != identity.Submitter || active.Epoch != identity.Epoch || executing && execution.Scope().Actor != row.Origin.Session.User {
 			return a, invariantFailure("row-operation app=" + key)
 		}
-		entry := appEntry{Standalone: row.Standalone, LocalEdit: row.LocalEdit, Local: row.Local, CDHistory: row.CDHistory, CDHistoryNext: row.CDHistoryNext, CDDecision: row.CDDecision, TaskRestarts: row.TaskRestarts, LastVersion: row.LastVersion, Versions: row.Versions, Inventory: inventory, Origin: row.Origin, Down: row.Down, Op: row.Op, Compacted: row.Compacted, Delivery: delivery, DeliveryInput: row.DeliveryInput, Sync: row.Sync, PendingSync: row.PendingSync}
+		entry := appEntry{Standalone: row.Standalone, LocalEdit: row.LocalEdit, Local: row.Local, CDHistory: row.CDHistory, CDHistoryNext: row.CDHistoryNext, CDDecision: row.CDDecision, TaskRestarts: row.TaskRestarts, LastVersion: row.LastVersion, Versions: row.Versions, Inventory: inventory, Origin: row.Origin, Down: row.Down, Op: row.Op, Compacted: row.Compacted, Adopted: row.Adopted, Delivery: delivery, DeliveryInput: row.DeliveryInput, Sync: row.Sync, PendingSync: row.PendingSync}
 		entry.views = &appEntryViews{key: entry.Inventory.ViewKey()}
 		for _, claim := range entry.Inventory.Claims() {
 			if claim.Observation != nil && !validUserRestart(entry, *claim.Observation) {
@@ -453,7 +456,7 @@ func (p Policy) appsBookWrite(s state.State, a Apps, at uint64) (appBookWrite, s
 					if versionErr != nil {
 						panic("control: untouched apps row cannot be captured: app=" + app)
 					}
-					own := appRow{Standalone: e.Standalone, LocalEdit: e.LocalEdit, Local: ownLocalGrant(e.Local), CDDecision: e.CDDecision, TaskRestarts: e.TaskRestarts, LastVersion: e.LastVersion, Versions: e.Versions, Origin: e.Origin, Down: e.Down, Op: e.Op, Compacted: e.Compacted, DeliveryInput: e.DeliveryInput, Sync: e.Sync, PendingSync: e.PendingSync}
+					own := appRow{Standalone: e.Standalone, LocalEdit: e.LocalEdit, Local: ownLocalGrant(e.Local), CDDecision: e.CDDecision, TaskRestarts: e.TaskRestarts, LastVersion: e.LastVersion, Versions: e.Versions, Origin: e.Origin, Down: e.Down, Op: e.Op, Compacted: e.Compacted, Adopted: e.Adopted, DeliveryInput: e.DeliveryInput, Sync: e.Sync, PendingSync: e.PendingSync}
 					fresh, why := p.freshAppRow(app, e, own, previous, at)
 					if why != "" || !sameAppRow(fresh, row) {
 						panic("control: untouched apps row differs from a full encode: app=" + app + " " + why)
@@ -473,7 +476,7 @@ func (p Policy) appsBookWrite(s state.State, a Apps, at uint64) (appBookWrite, s
 		if validateAppLocal(e) != nil {
 			return appBookWrite{}, "LOCAL_SERVICES app=" + app
 		}
-		row := appRow{Standalone: e.Standalone, LocalEdit: e.LocalEdit, Local: ownLocalGrant(e.Local), CDDecision: e.CDDecision, TaskRestarts: e.TaskRestarts, LastVersion: e.LastVersion, Versions: e.Versions, Origin: e.Origin, Down: e.Down, Op: e.Op, Compacted: e.Compacted, DeliveryInput: e.DeliveryInput, Sync: e.Sync, PendingSync: e.PendingSync}
+		row := appRow{Standalone: e.Standalone, LocalEdit: e.LocalEdit, Local: ownLocalGrant(e.Local), CDDecision: e.CDDecision, TaskRestarts: e.TaskRestarts, LastVersion: e.LastVersion, Versions: e.Versions, Origin: e.Origin, Down: e.Down, Op: e.Op, Compacted: e.Compacted, Adopted: e.Adopted, DeliveryInput: e.DeliveryInput, Sync: e.Sync, PendingSync: e.PendingSync}
 		if reused, ok := previous.reusableRow(key, a.entry(key)); ok {
 			if appRowReuseVerify {
 				fresh, why := p.freshAppRow(app, e, row, previous, at)
@@ -564,6 +567,11 @@ func (p Policy) authorizeApp(c access.Catalog, op UserOperation) error {
 			return c.AuthorizeSessionCleanup(op.Session, p.Cluster, p.Issuer(op.Session.Issuer), op.At, q.Tenant, access.ManageCD)
 		}
 		return c.AuthorizeSession(op.Session, p.Cluster, p.Issuer(op.Session.Issuer), op.At, q.Tenant, access.ManageCD, "")
+	case AdoptAppAction:
+		if _, ok := appAdoptOf(op.Change); !ok {
+			return access.ErrInvalid
+		}
+		return c.AuthorizeSession(op.Session, p.Cluster, p.Issuer(op.Session.Issuer), op.At, "", access.ManageCluster, "")
 	case "begin-app-upload":
 		var v AppUploadBegin
 		if canonical(op.Change.Payload, &v) != nil {
@@ -865,6 +873,8 @@ func (p Policy) reduceApps(s state.State, cmd state.Command) (map[string][]byte,
 				return nil, state.Invalid
 			}
 		}
+	case AdoptAppAction:
+		return p.reduceAppAdopt(s, a, c, op)
 	case "begin-app", "standalone-up":
 		var v AppBegin
 		if canonical(change.Payload, &v) != nil {
@@ -1062,6 +1072,24 @@ func (p Policy) reduceApps(s state.State, cmd state.Command) (map[string][]byte,
 			// while its continuation is waiting on current authority/placement.
 			return state.Refuse("a recreation of the app is still pending")
 		}
+		// The first deployment of an app registered from an export brings
+		// back its continuous delivery.
+		var restoreCD *AppAdoptedCD
+		if change.Action == "begin-app" && entry.Adopted != nil && entry.Delivery == nil && entry.Down != nil && entry.LastVersion == 1 && len(entry.Versions) == 1 {
+			restoreCD = entry.Adopted.CD
+		}
+		if restoreCD != nil {
+			first := entry.Versions[0]
+			if first.OverlayLength != 0 || first.LocalLength != 0 {
+				return state.Refuse("the app keeps local services or field overlays with its continuous delivery, which cannot be restored yet")
+			}
+			if doc := plan.OriginalDocument(); doc == nil || !bytes.Equal(doc.Body, first.Body) {
+				return state.Refuse("the first deployment of this imported app takes its stored document; start it with 'sfcli app up' before changing it")
+			}
+			if c.AuthorizeSession(op.Session, p.Cluster, p.Issuer(op.Session.Issuer), op.At, v.Tenant, access.ManageCD, "") != nil {
+				return state.Refuse("restoring the continuous delivery of this app needs the ManageCD permission")
+			}
+		}
 		if entry.Delivery != nil {
 			// A local upload never replaces the execution Git selected. A
 			// file with x-sfc.cd changes only the policy (its services are
@@ -1120,6 +1148,13 @@ func (p Policy) reduceApps(s state.State, cmd state.Command) (map[string][]byte,
 				d, attachErr := deployment.NewAcceptedDelivery(plan, entry.Inventory, c)
 				if attachErr != nil {
 					return appRefusal("continuous delivery cannot take the plan", attachErr)
+				}
+				entry.Delivery = &d
+			}
+			if restoreCD != nil {
+				d, attachErr := deployment.NewAdoptedDelivery(plan, entry.Inventory, c, restoreCD.Policy, restoreCD.Paused, restoreCD.Approvers)
+				if attachErr != nil {
+					return appRefusal("continuous delivery cannot be restored", attachErr)
 				}
 				entry.Delivery = &d
 			}
@@ -1247,6 +1282,9 @@ type AppView struct {
 	// OpenOldForm: the run is still open and began before the activation,
 	// so it keeps the old observation rules until it is brought down.
 	OpenOldForm bool `json:",omitempty"`
+	// Adopted says the app was registered from an export, and with which
+	// default server.
+	Adopted *AppAdopted `json:",omitempty"`
 }
 type AppRetirementStatus struct {
 	ID, Status string
@@ -1367,7 +1405,7 @@ var appsBook = Book{
 		"grant-cd-approver", "revoke-cd-approver", "restart-task", "begin-app-upload", "put-app-part",
 		"abort-app-upload", "begin-app", "down-app", "resume-app-retirement", "resume-app-step",
 		"rotate-app-history", "delete-app", "sync-app", "recover-app", "replan-app", "configure-app-cd",
-		"pause-app-cd", "resume-app-cd", "abandon-app-sync",
+		"pause-app-cd", "resume-app-cd", "abandon-app-sync", AdoptAppAction,
 	},
 	Authorize:   catalogScope(Policy.authorizeApp),
 	AdmitReport: Policy.admitAppsReport,

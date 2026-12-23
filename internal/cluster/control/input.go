@@ -336,6 +336,8 @@ func InputChange(raw []byte, principal string) (Change, error) {
 		payload, err = normalizedPayload[ClockSkewChange](d.Payload)
 	case "create-tenant":
 		payload, err = normalizedPayload[TenantID](d.Payload)
+	case AdoptAppAction:
+		payload, err = normalizedPayload[AppAdopt](d.Payload)
 	case AdoptVolumeAction:
 		payload, err = normalizedPayload[VolumeAdopt](d.Payload)
 	case AdoptTenantAction, AdoptUserAction, AdoptStorageAction, AdoptNetworkAction, AdoptDomainAction, AdoptRegistryAction, AdoptExternalRegistryAction, AdoptNodeAction, AdoptGroupAction, AdoptSecretAction:

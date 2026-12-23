@@ -128,6 +128,11 @@ func injectRefusal(err error) error {
 	switch {
 	case err == nil:
 		return nil
+	case errors.As(err, new(*network.Refused)):
+		var r *network.Refused
+		errors.As(err, &r)
+		// the plane's reason is one of its fixed texts
+		return &vpnforward.InjectRefused{Why: vpnforward.ReasonPlanePrefix + r.Reason}
 	case errors.Is(err, network.ErrPolicy):
 		return &vpnforward.InjectRefused{Why: vpnforward.ReasonPolicy}
 	}

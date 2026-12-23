@@ -57,7 +57,7 @@ func (a Apps) reusableRow(key string, entry appEntry) (appRow, bool) {
 }
 
 func appEntryMetadata(e appEntry) []byte {
-	raw, err := json.Marshal(appRow{Standalone: e.Standalone, LocalEdit: e.LocalEdit, Local: e.Local, CDHistory: e.CDHistory, CDHistoryNext: e.CDHistoryNext, CDDecision: e.CDDecision, TaskRestarts: e.TaskRestarts, LastVersion: e.LastVersion, Versions: e.Versions, Origin: e.Origin, Down: e.Down, Op: e.Op, Compacted: e.Compacted, DeliveryInput: e.DeliveryInput, Sync: e.Sync, PendingSync: e.PendingSync})
+	raw, err := json.Marshal(appRow{Standalone: e.Standalone, LocalEdit: e.LocalEdit, Local: e.Local, CDHistory: e.CDHistory, CDHistoryNext: e.CDHistoryNext, CDDecision: e.CDDecision, TaskRestarts: e.TaskRestarts, LastVersion: e.LastVersion, Versions: e.Versions, Origin: e.Origin, Down: e.Down, Op: e.Op, Compacted: e.Compacted, Adopted: e.Adopted, DeliveryInput: e.DeliveryInput, Sync: e.Sync, PendingSync: e.PendingSync})
 	if err != nil {
 		return nil
 	}

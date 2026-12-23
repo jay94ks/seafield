@@ -197,6 +197,10 @@ func TestAppCommandsAgainstManagedNode(t *testing.T) {
 	if code, _, _ := sfcli(t, "cd", "set", "app", "-f", "cd.yaml"); code != 2 {
 		t.Fatal("cd set still exists", code)
 	}
+	// "up" leaves a running app alone and names an app that does not exist.
+	if code, _, e := sfcli(t, "app", "up", "app", "missing"); code == 0 || !strings.Contains(e, "app is already") || !strings.Contains(e, "not started: missing") {
+		t.Fatal(code, e)
+	}
 	// Down needs confirmation; without a terminal -y gives it.
 	if code, _, e := sfcli(t, "app", "down", "app", "--no-wait"); code == 0 || !strings.Contains(e, "-y") {
 		t.Fatal(code, e)
@@ -206,6 +210,10 @@ func TestAppCommandsAgainstManagedNode(t *testing.T) {
 	}
 	if out := ok("op", "show", "first-down", "-o", "json"); !strings.Contains(out, `"kind": "app-down"`) {
 		t.Fatal(out)
+	}
+	// The app is down now: "up" deploys the file the cluster keeps.
+	if code, o, e := sfcli(t, "app", "up", "app", "--no-wait"); code != 0 || !strings.Contains(e, "app: operation ") || !strings.Contains(o, "accepted") {
+		t.Fatal(code, o, e)
 	}
 	if strings.Contains(out, "wallet secret") {
 		t.Fatal("password printed")

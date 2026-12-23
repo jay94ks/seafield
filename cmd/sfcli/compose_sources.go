@@ -100,7 +100,7 @@ func prepareComposeArtifact(ctx context.Context, o composeOptions, tenant, home 
 		if o.method == "resume" {
 			return nil, err
 		}
-		raw, err := composeDocument(o.file.value)
+		raw, err := o.document()
 		if err != nil {
 			return nil, err
 		}

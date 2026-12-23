@@ -156,6 +156,27 @@ func NewAcceptedDelivery(b Blueprint, i Inventory, catalog access.Catalog) (Deli
 	return newDelivery(b, i, catalog, b.d.Actor, *policy)
 }
 
+// NewAdoptedDelivery is NewAcceptedDelivery for the first deployment of an app
+// registered from an export: the policy, the pause and the approvers come from
+// the export, not from the document.
+func NewAdoptedDelivery(b Blueprint, i Inventory, catalog access.Catalog, policy DeliveryDeclaration, paused bool, approvers []string) (Delivery, error) {
+	d, err := newDelivery(b, i, catalog, b.d.Actor, policy)
+	if err != nil {
+		return Delivery{}, err
+	}
+	d.d.Paused = paused
+	for _, user := range approvers {
+		if _, ok := catalog.User(user); !ok {
+			return Delivery{}, inputError("CD_APPROVER_MISSING", user)
+		}
+	}
+	d.d.Approvers = slices.Clone(approvers)
+	if d.validate() != nil {
+		return Delivery{}, ErrInputs
+	}
+	return d, nil
+}
+
 func newDelivery(b Blueprint, i Inventory, catalog access.Catalog, principal string, p DeliveryDeclaration) (Delivery, error) {
 	e, active := i.Execution()
 	policy := &p

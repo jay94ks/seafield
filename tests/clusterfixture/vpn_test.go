@@ -160,7 +160,7 @@ func newVPNUsers(t *testing.T, entrances int) *vpnUsers {
 		// what the data path said, per child node (the in-process node's log is in the test output)
 		for i := 1; i < len(c.Nodes); i++ {
 			for _, l := range strings.Split(c.Nodes[i].log.text(), "\n") {
-				if strings.Contains(l, "vpn") {
+				if strings.Contains(l, "vpn") || strings.Contains(l, "packet endpoints") {
 					t.Logf("node-%d: %s", i, l)
 				}
 			}
@@ -175,7 +175,39 @@ func newVPNUsers(t *testing.T, entrances int) *vpnUsers {
 			u.b = a
 		}
 	}
+	// Both anchors must have both users in their packet policy before a test
+	// moves traffic between them: a node that lags (a slow runner) refuses a
+	// packet for an address it does not know yet. The line is the one the
+	// plane logs when its endpoints change. A node that is still without one
+	// after two minutes is a finding, and the lines it has are printed.
+	for _, node := range []int{1, 2} {
+		for _, addr := range []netip.Addr{u.a, u.b} {
+			give := time.Now().Add(2 * time.Minute)
+			for !hasEndpointLine(c.Nodes[node].log.text(), addr) {
+				if time.Now().After(give) {
+					for _, l := range strings.Split(c.Nodes[node].log.text(), "\n") {
+						if strings.Contains(l, "packet endpoints") || strings.Contains(l, "packet plane") || strings.Contains(l, "level=WARN") || strings.Contains(l, "level=ERROR") || strings.Contains(l, " WARN ") || strings.Contains(l, " ERROR ") || strings.Contains(l, "managed") {
+							t.Logf("node-%d: %s", node, l)
+						}
+					}
+					t.Fatalf("node-%d has no packet endpoint %s two minutes after the users were reserved", node, addr)
+				}
+				time.Sleep(200 * time.Millisecond)
+			}
+		}
+	}
 	return u
+}
+
+// hasEndpointLine says whether a plane's log has an "endpoints now" line that
+// adds addr.
+func hasEndpointLine(log string, addr netip.Addr) bool {
+	for _, l := range strings.Split(log, "\n") {
+		if strings.Contains(l, "packet endpoints now") && strings.Contains(l, "added [") && strings.Contains(l, addr.String()) {
+			return true
+		}
+	}
+	return false
 }
 
 // vpndClient is sfvd as the test: it asks the vpnd socket of node i.

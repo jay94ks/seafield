@@ -32,6 +32,9 @@ type adoptSender interface {
 	// ("" when it applied). An error means the outcome is not known to be a
 	// plain refusal.
 	Change(action string, a exportbundle.Adoption) (reasonCode, reason string, err error)
+	// AdoptApp sends adopt-app with its upload. A refusal comes back as its
+	// code and reason, like Change.
+	AdoptApp(a exportbundle.Adoption) (reasonCode, reason string, err error)
 	// Credential stores one sealed verifier. already says it was there.
 	Credential(ctx context.Context, q api.AdoptCredentialQuery) (already bool, err error)
 	// Check asks the node that holds an old volume for its signed check.
@@ -70,6 +73,7 @@ var adoptActions = map[string]string{
 	"secrets":  control.AdoptSecretAction,
 	// registries: the hosted action; an external one switches in Adopt.
 	"registries": control.AdoptRegistryAction,
+	"apps":       control.AdoptAppAction,
 }
 
 // importTarget is the new cluster as exportbundle.Import drives it: every item
@@ -231,9 +235,12 @@ func (t importTarget) Adopt(ctx context.Context, a exportbundle.Adoption) (strin
 	}
 	var code, why string
 	var err error
-	if a.Kind == "volumes" {
+	switch a.Kind {
+	case "volumes":
 		code, why, err = t.adoptVolume(ctx, a)
-	} else {
+	case "apps":
+		code, why, err = t.send.AdoptApp(a)
+	default:
 		code, why, err = t.send.Change(action, a)
 	}
 	switch {
@@ -455,12 +462,14 @@ func (t importTarget) adoptVolume(ctx context.Context, a exportbundle.Adoption) 
 	return t.send.Volume(a, ck, &sc)
 }
 
-// adoptRequestID is the operation ID of one item's adoption: the same item
-// (its digest covers kind, old ID and content) always sends the same
-// operation, so a run that was cut short resends it and the cluster answers
-// from the original instead of preparing a second one.
+// adoptRequestID is the operation ID of one attempt to adopt an item. Each
+// attempt has its own: a saved refusal must not answer a later run (the cluster
+// may have what was missing by then), and the cluster's record of the adoption
+// is what makes a repeat harmless (ADOPT_ALREADY).
 func adoptRequestID(a exportbundle.Adoption) string {
-	return "adopt-" + a.Digest[:min(40, len(a.Digest))]
+	var raw [4]byte
+	_, _ = rand.Read(raw[:])
+	return "adopt-" + a.Digest[:min(40, len(a.Digest))] + "-" + hex.EncodeToString(raw[:])
 }
 
 // startRequestID is the operation ID of the start of an adopted registry.

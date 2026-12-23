@@ -32,7 +32,9 @@ const (
 	ReasonNoEntrance  = "no entrance is known for the destination address"
 	ReasonInject      = "the network plane could not take the packet"
 	ReasonNoPlane     = "the virtual app has no running packet plane on this node: its users' packets are dropped"
-	ReasonPolicy      = "the network plane's policy refused the packet (source or destination not allowed for the app, no current path to an anchor candidate, or larger than the network's size): dropped"
+	ReasonPolicy      = "the network plane's policy refused the packet: dropped"
+	// ReasonPlanePrefix starts the line that gives the plane's own reason.
+	ReasonPlanePrefix = "the network plane refused a user's packet, dropped: "
 	ReasonKind        = "the datagram kind does not fit this direction"
 )
 
