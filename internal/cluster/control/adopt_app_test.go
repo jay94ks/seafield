@@ -163,6 +163,14 @@ func TestAdoptAppDeploymentID(t *testing.T) {
 // app and expects code.
 func deployAdopted(t *testing.T, f *backupCoreFixture, app, doc, id string, code state.Code) appEntry {
 	t.Helper()
+	entry, _ := beginAdopted(t, f, app, doc, id, code, nil)
+	return entry
+}
+
+// beginAdopted is deployAdopted that also returns the reply to the begin and
+// lets a test change the request before it is signed.
+func beginAdopted(t *testing.T, f *backupCoreFixture, app, doc, id string, code state.Code, edit func(*AppBegin)) (appEntry, state.Result) {
+	t.Helper()
 	apps, err := f.p.Apps(f.s)
 	if err != nil {
 		t.Fatal(err)
@@ -175,17 +183,28 @@ func deployAdopted(t *testing.T, f *backupCoreFixture, app, doc, id string, code
 	if err != nil {
 		t.Fatal("plan:", err)
 	}
+	decoded, err := deployment.DecodeBlueprint(plan)
+	if err != nil {
+		t.Fatal(err)
+	}
 	f.apply(id+"-begin", "begin-app-upload", 0, AppUploadBegin{Tenant: "tenant", App: app, Deployment: app, ID: id, Length: len(plan), Digest: sha256.Sum256(plan)}, state.Applied)
 	for index, start := 0, 0; start < len(plan); index, start = index+1, start+deployment.ArtifactPartBytes {
 		f.apply(fmt.Sprintf("%s-part-%d", id, index), "put-app-part", uint64(index+1), AppUploadPart{Tenant: "tenant", ID: id, Index: index, Data: plan[start:min(len(plan), start+deployment.ArtifactPartBytes)]}, state.Applied)
 	}
-	_, command := signedBeginCAS(t, f, id, entry.Inventory.Revision(), f.s.Object(AppsKey).Revision, AppBegin{Tenant: "tenant", App: app, Deployment: app, Upload: id, Operation: "op-" + id})
-	applyDownCAS(t, f, command, code)
+	begin := AppBegin{Tenant: "tenant", App: app, Deployment: app, Upload: id, Operation: "op-" + id, DefaultNode: decoded.CDDefaultNode()}
+	if begin.Local, err = BeginLocal(decoded); err != nil {
+		t.Fatal(err)
+	}
+	if edit != nil {
+		edit(&begin)
+	}
+	_, command := signedBeginCAS(t, f, id, entry.Inventory.Revision(), f.s.Object(AppsKey).Revision, begin)
+	result := applyDownCAS(t, f, command, code)
 	if apps, err = f.p.Apps(f.s); err != nil {
 		t.Fatal(err)
 	}
 	entry, _ = apps.lookup("tenant/" + app)
-	return entry
+	return entry, result
 }
 
 // The first deployment of an app with continuous delivery brings the policy,

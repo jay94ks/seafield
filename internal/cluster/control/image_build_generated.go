@@ -18,11 +18,23 @@ type generatedBuildArchive struct {
 	Expected, CreatedAt, ExpiresAt uint64
 }
 
+// generatedBuildAction reports whether action publishes an archive the builder
+// node already keeps.
+func generatedBuildAction(action string) bool {
+	return action == "publish-build-draft" || action == "publish-build-git" || action == "publish-build-zip"
+}
+
 // Decode source-specific signed evidence once. Authority remains the creator's
 // UserOperation; node evidence never creates a version independently.
 func generatedBuildPublication(op UserOperation) (generatedBuildArchive, bool) {
 	var out generatedBuildArchive
 	switch op.Change.Action {
+	case "publish-build-zip":
+		var q ImageBuildZIPPublish
+		if canonical(op.Change.Payload, &q) != nil || !q.Saved.Valid() || q.Tenant != q.Saved.Scope.Tenant || q.Context != q.Saved.Scope.Context || q.Saved.Plan.Creator != op.Session.User {
+			return out, false
+		}
+		out = generatedBuildArchive{Scope: q.Saved.Scope, Fact: q.Saved.Fact, Kind: "upload", Expected: q.Saved.Plan.ContextRevision, CreatedAt: q.Saved.Plan.CreatedAt, ExpiresAt: q.Saved.Plan.ExpiresAt}
 	case "publish-build-draft":
 		var q ImageBuildDraftPublish
 		if canonical(op.Change.Payload, &q) != nil || !q.Frozen.Valid() || q.Tenant != q.Frozen.Scope.Tenant || q.Context != q.Frozen.Scope.Context || q.Frozen.Plan.Creator != op.Session.User {

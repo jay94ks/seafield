@@ -1,0 +1,133 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Wed, 23 Dec 2026 12:34:42 +0000
+Subject: [PATCH 45/45] sfcd: answer not-ready at once during restore when sfcd
+ is not up
+
+sfcd opens its socket only after the engine answers, so when the first dial
+found none, no session can appear before the restore ends; waiting for one
+on every call only delays the start. restartBlocked starts what failed.
+
+
+diff --git a/daemon/command/daemon.go b/daemon/command/daemon.go
+index cdbf8f4..dbf1489 100644
+--- a/daemon/command/daemon.go
++++ b/daemon/command/daemon.go
+@@ -411,8 +411,10 @@ func (cli *daemonCLI) start(ctx context.Context) (retErr error) {
+ 	// (it opens the engine socket only after the engine answers), so do not
+ 	// wait for it: restartBlocked starts the ones that failed once it is up.
+ 	waitCtx, cancelWait := context.WithTimeout(ctx, sfcdFirstDial)
++	restored := func() {}
+ 	if !sfcdClient.WaitFirstDial(waitCtx) {
+ 		log.G(ctx).Info("seafield: sfcd is not up yet; containers that need it start once it is")
++		restored = sfcdClient.NoSessionWait()
+ 	}
+ 	cancelWait()
+ 
+@@ -420,6 +422,7 @@ func (cli *daemonCLI) start(ctx context.Context) (retErr error) {
+ 	if err != nil {
+ 		return errors.Wrap(err, "failed to start daemon")
+ 	}
++	restored()
+ 	monitorCtx, stopMonitor := context.WithCancel(context.WithoutCancel(ctx))
+ 	defer stopMonitor()
+ 	monitor.Start(monitorCtx, d, feed)
+diff --git a/daemon/seafield/sfcd/client.go b/daemon/seafield/sfcd/client.go
+index 11e9d33..dd28b6a 100644
+--- a/daemon/seafield/sfcd/client.go
++++ b/daemon/seafield/sfcd/client.go
+@@ -20,6 +20,7 @@
+ 	"net"
+ 	"os"
+ 	"sync"
++	"sync/atomic"
+ 	"time"
+ 
+ 	"github.com/containerd/log"
+@@ -149,6 +150,8 @@ type Client struct {
+ 	tried    chan struct{} // closed once the first dial has an outcome
+ 	once     sync.Once
+ 
++	noWait atomic.Bool // see NoSessionWait
++
+ 	connect func(ctx context.Context) (net.Conn, error) // tests
+ }
+ 
+@@ -285,6 +288,15 @@ func (c *Client) WaitFirstDial(ctx context.Context) bool {
+ 	return c.Connected()
+ }
+ 
++// NoSessionWait makes calls answer not-ready at once while there is no
++// session, until the returned function is called. It is for the engine's
++// restore when the first dial found no sfcd: sfcd opens its socket only after
++// the engine answers, so no session can come up before the restore ends.
++func (c *Client) NoSessionWait() (end func()) {
++	c.noWait.Store(true)
++	return func() { c.noWait.Store(false) }
++}
++
+ // Connected reports whether a session is up now.
+ func (c *Client) Connected() bool {
+ 	c.mu.Lock()
+@@ -459,7 +471,11 @@ func (c *Client) open(ctx context.Context, p wire.Purpose, op string, req Reques
+ 	if len(b) > MaxRequest {
+ 		return nil, &Error{Result: NotApplied, Code: Invalid, Message: "request too large"}
+ 	}
+-	wait, cancel := context.WithTimeout(ctx, 5*time.Second)
++	d := 5 * time.Second
++	if c.noWait.Load() {
++		d = 0 // a session that is up is still used
++	}
++	wait, cancel := context.WithTimeout(ctx, d)
+ 	s, err := c.session(wait)
+ 	cancel()
+ 	if err != nil {
+diff --git a/daemon/seafield/sfcd/client_test.go b/daemon/seafield/sfcd/client_test.go
+index 8abc81d..5827543 100644
+--- a/daemon/seafield/sfcd/client_test.go
++++ b/daemon/seafield/sfcd/client_test.go
+@@ -224,3 +224,44 @@ func TestWaitFirstDial(t *testing.T) {
+ 		t.Fatalf("no socket waited %v", d)
+ 	}
+ }
++
++// While NoSessionWait is in force a call without a session answers at once;
++// with a session it goes through, and afterwards calls wait again.
++func TestNoSessionWait(t *testing.T) {
++	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
++	defer cancel()
++	c := New(filepath.Join(t.TempDir(), "sfcd.sock"), nil)
++	end := c.NoSessionWait()
++	start := time.Now()
++	_, err := c.Call(ctx, Volume, "get", &Request{OpID: "get:1"}, &Reply{})
++	var e *Error
++	if !errors.As(err, &e) || e.Code != NotReady || time.Since(start) > time.Second {
++		t.Fatalf("after %v: %v", time.Since(start), err)
++	}
++	// a session that is up is used all the same
++	up, srv := pair(t)
++	defer up.NoSessionWait()()
++	if !up.WaitFirstDial(ctx) {
++		t.Fatal("no session")
++	}
++	asked := make(chan struct{})
++	go func() {
++		if _, err := srv.Accept(); err == nil {
++			close(asked)
++		}
++		srv.Close()
++	}()
++	_, _ = up.Call(ctx, Volume, "get", &Request{OpID: "get:up"}, &Reply{})
++	select {
++	case <-asked:
++	case <-ctx.Done():
++		t.Fatal("the session that is up was not used")
++	}
++	end()
++	short, stop := context.WithTimeout(ctx, 1200*time.Millisecond)
++	defer stop()
++	start = time.Now()
++	if _, err = c.Call(short, Volume, "get", &Request{OpID: "get:2"}, &Reply{}); err == nil || time.Since(start) < time.Second {
++		t.Fatalf("answered after %v: %v", time.Since(start), err)
++	}
++}

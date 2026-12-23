@@ -114,6 +114,8 @@ func InputChange(raw []byte, principal string) (Change, error) {
 		payload, err = normalizedPayload[ImageBuildUploadSelection](d.Payload)
 	case "publish-build-draft":
 		payload, err = normalizedPayload[ImageBuildDraftPublish](d.Payload)
+	case "publish-build-zip":
+		payload, err = normalizedPayload[ImageBuildZIPPublish](d.Payload)
 	case "publish-build-git":
 		payload, err = normalizedPayload[ImageBuildGitPublish](d.Payload)
 	case "upload-build-zip":

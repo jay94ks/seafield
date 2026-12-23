@@ -71,6 +71,14 @@ func StoredGeneratedArtifacts(db Transactions, root nodestorage.Reference, tenan
 				return nil
 			}
 			switch {
+			case raw != nil && strings.HasPrefix(string(key), "zip-"):
+				var h nativeZIPSave
+				if len(raw) > 16<<10 || json.Unmarshal(raw, &h) != nil || !h.valid() || !bytes.Equal(key, zipSaveKey(h.Plan.Tenant, h.Plan.ID)) || h.Plan.Root != root {
+					return ErrStorage
+				}
+				if h.Scope != nil {
+					return consider(string(key), GeneratedArtifact{Scope: *h.Scope, ZIP: &h.Plan})
+				}
 			case raw != nil && strings.HasPrefix(string(key), "git-"):
 				var h nativeGitSave
 				if len(raw) > 16<<10 || json.Unmarshal(raw, &h) != nil || !h.valid() || !bytes.Equal(key, gitSaveKey(h.Plan)) || h.Plan.Root != root {
@@ -153,7 +161,14 @@ func generatedSourceIn(parent *bolt.Bucket, a GeneratedArtifact) (original nativ
 	if parent == nil {
 		return original, nil, ErrStorage
 	}
-	if a.Git != nil {
+	if a.ZIP != nil {
+		var h nativeZIPSave
+		data := parent.Get(zipSaveKey(a.ZIP.Tenant, a.ZIP.ID))
+		if len(data) > 16<<10 || json.Unmarshal(data, &h) != nil || !h.valid() || h.Plan != *a.ZIP || h.Scope == nil || *h.Scope != a.Scope {
+			return original, nil, ErrStorage
+		}
+		original = nativeGeneratedArchive{Scope: a.Scope, Plan: a.PlanDigest(), Device: h.Device, Inode: h.Inode}
+	} else if a.Git != nil {
 		var h nativeGitSave
 		data := parent.Get(gitSaveKey(*a.Git))
 		if len(data) > 16<<10 || json.Unmarshal(data, &h) != nil || !h.valid() || h.Plan != *a.Git || h.Scope == nil || *h.Scope != a.Scope {
@@ -237,7 +252,9 @@ func putGeneratedRetirement(db Transactions, before *localUpload, next localUplo
 // after our original deleting intent is handled solely by existing Reclaim.
 func (s *Spool) generatedLocation(h localUpload, a GeneratedArtifact, binding *draftBinding) (int, string, *os.File, error) {
 	name := ""
-	if a.Git != nil {
+	if a.ZIP != nil {
+		name = zipSaveName(*a.ZIP)
+	} else if a.Git != nil {
 		name = gitSaveName(*a.Git)
 	} else {
 		name = freezeName(*a.Draft)
@@ -353,7 +370,7 @@ func (s *Spool) ReclaimGenerated(ctx context.Context, g GeneratedArchiveGrant, l
 		defer func() { err = errors.Join(err, owned.Close()) }()
 	}
 	if h.Unpublished == nil {
-		h.Unpublished = &GeneratedArchiveRetirement{Artifact: a.Digest(), ContextRevision: g.ContextRevision, PolicyRevision: g.PolicyRevision, Deleted: g.Deleted, Index: g.Index, Epoch: g.Epoch, Lease: lease, Borrowed: lease.Token != 0}
+		h.Unpublished = &GeneratedArchiveRetirement{Artifact: a.Digest(), ContextRevision: g.ContextRevision, PolicyRevision: g.PolicyRevision, Deleted: g.Deleted, Expired: g.Expired, Index: g.Index, Epoch: g.Epoch, Lease: lease, Borrowed: lease.Token != 0}
 		if err := putGeneratedRetirement(s.db, before, h); err != nil {
 			return err
 		}

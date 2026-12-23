@@ -20,23 +20,44 @@ const (
 	maxFolderPieceWire = FolderPieceBytes + 1<<10
 )
 
+// PieceEncoder compresses pieces the way a FolderReceive reads them.
+type PieceEncoder struct {
+	encoder *zstd.Encoder
+	out     []byte
+}
+
+func NewPieceEncoder() (*PieceEncoder, error) {
+	encoder, err := zstd.NewWriter(nil, zstd.WithEncoderConcurrency(1))
+	if err != nil {
+		return nil, err
+	}
+	return &PieceEncoder{encoder: encoder, out: make([]byte, 0, maxFolderPieceWire)}, nil
+}
+
+// Encode returns the compressed piece; it is valid until the next call.
+func (e *PieceEncoder) Encode(piece []byte) []byte {
+	e.out = e.encoder.EncodeAll(piece, e.out[:0])
+	return e.out
+}
+
+func (e *PieceEncoder) Close() { _ = e.encoder.Close() }
+
 // Pieces calls send with the compressed pieces of needs, in order.
 func (f *Folder) Pieces(needs []FolderNeed, send func(compressed []byte) error) error {
 	if !validNeeds(f.List, needs) {
 		return ErrInvalid
 	}
-	encoder, err := zstd.NewWriter(nil, zstd.WithEncoderConcurrency(1))
+	encoder, err := NewPieceEncoder()
 	if err != nil {
 		return err
 	}
 	defer encoder.Close()
 	piece := make([]byte, 0, FolderPieceBytes)
-	out := make([]byte, 0, maxFolderPieceWire)
 	flush := func() error {
 		if len(piece) == 0 {
 			return nil
 		}
-		out = encoder.EncodeAll(piece, out[:0])
+		out := encoder.Encode(piece)
 		piece = piece[:0]
 		return send(out)
 	}

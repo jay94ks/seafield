@@ -6,7 +6,57 @@ import (
 	"bytes"
 	"encoding/json"
 	"github.com/jay94ks/seafield/internal/cluster/state"
+	"slices"
+	"strings"
 )
+
+// heldFields lists every field an input applies, anchored or not, by path.
+func heldFields(overrides []DeliveryOverride, imported []AppFieldOverlay) []AppFieldOverlay {
+	fields := ownOverlays(imported)
+	for _, o := range overrides {
+		fields = append(fields, AppFieldOverlay{Path: o.Path, Value: o.Value, Revision: o.Revision, Actor: o.Actor})
+	}
+	slices.SortFunc(fields, func(a, b AppFieldOverlay) int { return strings.Compare(overrideName(a.Path), overrideName(b.Path)) })
+	return fields
+}
+
+// candidateHoldsRecord reports whether a candidate of the current override
+// revision carries exactly the record's fields. Anchoring an imported field
+// after the candidate was made moves it without changing what applies.
+func (d Delivery) candidateHoldsRecord(c deliveryCandidate) bool {
+	if len(c.Imported) == 0 {
+		return len(d.d.Imported) == 0 && bytes.Equal(goal(c.Overrides), goal(d.d.Overrides))
+	}
+	for _, o := range c.Overrides {
+		if !slices.ContainsFunc(d.d.Overrides, func(held DeliveryOverride) bool { return bytes.Equal(goal(held), goal(o)) }) {
+			return false
+		}
+	}
+	return bytes.Equal(goal(heldFields(c.Overrides, c.Imported)), goal(heldFields(d.d.Overrides, d.d.Imported)))
+}
+
+func documentOverlays(d *AppDocument) []AppFieldOverlay {
+	if d.Imported == nil {
+		return nil
+	}
+	return d.Imported.Overlays
+}
+
+// validImported: a field is anchored or not, never both.
+func (d Delivery) validImported() bool {
+	for i, o := range d.d.Imported {
+		value, err := overrideValue(o.Value)
+		if err != nil || !bytes.Equal(value, o.Value) || !AllowedAppOverride(o.Path) || o.Revision == 0 || o.Revision > d.d.OverrideRevision || !identifier(o.Actor) || i > 0 && overrideName(d.d.Imported[i-1].Path) >= overrideName(o.Path) {
+			return false
+		}
+		for _, anchored := range d.d.Overrides {
+			if overlapOverride(anchored.Path, o.Path) {
+				return false
+			}
+		}
+	}
+	return len(d.d.Imported) <= 128
+}
 
 func (d Delivery) validCandidate(c deliveryCandidate) bool {
 	b := Blueprint{c.Plan}
@@ -41,11 +91,11 @@ func (d Delivery) validCandidate(c deliveryCandidate) bool {
 	if err != nil {
 		return false
 	}
-	input, err = applyDeliveryOverrides(input, c.Overrides)
+	input, err = applyFieldLayers(input, c.Overrides, c.Imported)
 	if err != nil {
 		return false
 	}
-	if source := b.d.Document; source != nil && (c.Artifact.Kind != "git" && !c.Artifact.Original || !bytes.Equal(source.Body, c.Artifact.Body) || !bytes.Equal(goal(source.Overrides), goal(c.Overrides))) {
+	if source := b.d.Document; source != nil && (c.Artifact.Kind != "git" && !c.Artifact.Original || !bytes.Equal(source.Body, c.Artifact.Body) || !bytes.Equal(goal(source.Overrides), goal(c.Overrides)) || !bytes.Equal(goal(documentOverlays(source)), goal(c.Imported))) {
 		return false
 	}
 	if source := b.d.Document; source != nil && !bytes.Equal(goal(source.LocalServices), goal(c.LocalServices)) {
@@ -70,7 +120,7 @@ func (d Delivery) validate() error {
 	// owned deep copies for external consumers; making those copies here
 	// repeatedly must not compete with Raft heartbeat processing.
 	inventory := Inventory{d: r.Inventory}
-	if !d.validDecisions() || !validOverrideSet(r.Overrides, r.OverrideRevision) || !validApprovers(r.Approvers) {
+	if !d.validDecisions() || !validOverrideSet(r.Overrides, r.OverrideRevision) || !d.validImported() || !validApprovers(r.Approvers) {
 		return ErrInputs
 	}
 	for _, o := range r.Overrides {
@@ -93,7 +143,7 @@ func (d Delivery) validate() error {
 	if r.Candidate != nil && !d.validCandidate(*r.Candidate) {
 		return ErrInputs
 	}
-	if r.Candidate != nil && r.Candidate.OverrideRevision == r.OverrideRevision && !bytes.Equal(goal(r.Candidate.Overrides), goal(r.Overrides)) {
+	if r.Candidate != nil && r.Candidate.OverrideRevision == r.OverrideRevision && !d.candidateHoldsRecord(*r.Candidate) {
 		return ErrInputs
 	}
 	var model Compose

@@ -67,12 +67,22 @@ func signedSyncCAS(t *testing.T, f *backupCoreFixture, id, action string, root, 
 
 func publishSyncCASSource(t *testing.T, f *backupCoreFixture, id string, body []byte) {
 	t.Helper()
+	publishDeliverySource(t, f, "source-app", id, body)
+}
+
+// publishDeliverySource reports body as the next file read from app's source.
+func publishDeliverySource(t *testing.T, f *backupCoreFixture, app, id string, body []byte) {
+	t.Helper()
+	deliveryControlProgress := func(t *testing.T, f *backupCoreFixture, r AppDeliveryProgress, want state.Code) {
+		t.Helper()
+		deliveryProgressFor(t, f, app, r, want)
+	}
 	deliveryControlProgress(t, f, AppDeliveryProgress{Action: "fetch"}, state.Applied)
 	a, _ := f.p.Apps(f.s)
-	d, _ := a.Delivery("tenant", "source-app")
+	d, _ := a.Delivery("tenant", app)
 	ticket, _ := d.FetchTicket()
 	source := AppDeliveryInput{Ticket: ticket, Upload: id, Commit: strings.Repeat("2", 40)}
-	begin := AppUploadBegin{Tenant: "tenant", App: "source-app", Deployment: "deploy", ID: id, Length: len(body), Digest: sha256.Sum256(body)}
+	begin := AppUploadBegin{Tenant: "tenant", App: app, Deployment: d.Inventory().Scope().Deployment, ID: id, Length: len(body), Digest: sha256.Sum256(body)}
 	deliveryControlProgress(t, f, AppDeliveryProgress{Action: "input", Ticket: &ticket, Input: &source, Begin: &begin}, state.Applied)
 	for index, at := 0, 0; at < len(body); index, at = index+1, at+deployment.ArtifactPartBytes {
 		part := AppUploadPart{Tenant: "tenant", ID: id, Index: index, Data: body[at:min(at+deployment.ArtifactPartBytes, len(body))]}

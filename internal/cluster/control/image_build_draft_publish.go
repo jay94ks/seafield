@@ -49,7 +49,7 @@ func validBuildVersionOrigin(v ImageBuildVersionRecord, u ImageBuildUploadRecord
 		r := u.Automatic
 		return validAutomaticGitOrigin(u.Begin, *r, cluster) && buildJSONEqual(v.Origin, u.Begin) && v.Commit == r.Saved.Plan.Commit && v.Upload == u.Scope.Upload && v.Tenant == u.Scope.Tenant && v.Context == u.Scope.Context && v.ID == u.Version && buildJSONEqual(v.Fact, r.Saved.Fact)
 	}
-	if v.Origin.Change.Action == "publish-build-draft" || v.Origin.Change.Action == "publish-build-git" {
+	if generatedBuildAction(v.Origin.Change.Action) {
 		pub, ok := generatedBuildPublication(v.Origin)
 		return ok && pub.Commit == v.Commit && pub.Scope.Tenant == v.Tenant && pub.Scope.Context == v.Context && pub.Scope == u.Scope && pub.Scope.Upload == v.Upload && buildJSONEqual(pub.Fact, v.Fact) && buildJSONEqual(v.Origin, u.Begin)
 	}

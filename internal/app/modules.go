@@ -38,6 +38,11 @@ import (
 	"time"
 )
 
+// engineStartWait is how long sfcd's start waits for an engine that is not up:
+// after a package upgrade both restart at once, and the engine reads its
+// stored state before it serves.
+const engineStartWait = 2 * time.Minute
+
 func (r *Runtime) openModules(c config.Node, peers map[sfcp.Identity]sfcp.Peer) error {
 	var err error
 
@@ -103,7 +108,7 @@ func (r *Runtime) openModules(c config.Node, peers map[sfcp.Identity]sfcp.Peer) 
 		if err = m.Decode(&local); err != nil {
 			return err
 		}
-		ctx, cancel := context.WithTimeout(r.ctx, 30*time.Second)
+		ctx, cancel := context.WithTimeout(r.ctx, engineStartWait)
 		r.docker, err = engine.OpenWait(ctx, c.EngineEndpoint(), r.owner)
 		cancel()
 		if err != nil {

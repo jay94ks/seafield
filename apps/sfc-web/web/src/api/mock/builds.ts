@@ -746,82 +746,48 @@ export function registerBuilds(c: Ctx) {
     if (file.size > 8 * MiB) return err(413, 'too-large', 'the zip is larger than 8 MiB; upload it in chunks');
     // #215: expected는 쓰지 않는다. 같은 opId면 같은 업로드를 잇는다
     if (x.row.kind !== 'upload') return err(409, 'not-upload', 'only an upload context takes a zip');
-    return submit({ opId: query.get('opId'), size: file.size, tenant: m[0], target: `build-context/${m[1]}` }, 'upload-build-zip', () => {
+    return submit({ opId: query.get('opId'), size: file.size, tenant: m[0], target: `build-context/${m[1]}` }, 'publish-build-zip', () => {
       if (!canWrite(m[0])) return FORBIDDEN;
       newVersion(x, { ...(x.versions[0]?.files ?? { Dockerfile: 'FROM docker.io/library/alpine:3.20\nCOPY . /app\n' }), [`uploaded-${x.versions.length + 1}.txt`]: `${file.size} bytes\n` });
       bump(x);
     });
   });
-  const CHUNK = 4_177_920;
-  type ZipUp = { upload: string; context: string; tenant: string; length: number; digest: string; chunks: number; got: Set<number>; at: number };
-  const zipUps = new Map<string, ZipUp>();
-  const zipView = (u: ZipUp) => ({
-    upload: u.upload,
-    context: u.context,
-    length: u.length,
-    digest: u.digest,
-    revision: 1,
-    partBytes: 24 * 1024,
-    chunkBytes: CHUNK,
-    chunks: u.chunks,
-    missingChunks: [...Array(u.chunks).keys()].filter((n) => !u.got.has(n)),
-    complete: u.got.size === u.chunks,
-    expiresAt: iso(u.at + 24 * 3600),
-  });
-  const zipFind = (m: string[]) => {
-    const u = zipUps.get(m[2]);
-    return u && u.tenant === m[0] && u.context === m[1] ? u : undefined;
-  };
-  on('POST', '/t/:t/build-contexts/:id/zip-uploads', (m, body) => {
+  const CHUNK = 8 * 1024 * 1024;
+  const zipUps = new Map<string, { length: number; digest: string; held: number }>();
+  // 빌더 노드처럼 받은 만큼(held)만 기억한다
+  const zipRange = (m: string[], body: unknown, q: URLSearchParams, put: boolean) => {
     reader(m[0]);
     const x = find(m[0], m[1]);
     if (!x) return missingCtx();
     if (x.row.kind !== 'upload') return err(409, 'not-upload', 'only an upload context takes a zip');
-    const length = Number(body.length ?? 0);
-    const digest = String(body.digest ?? '');
-    if (!/^[0-9a-f]{64}$/.test(digest) || /^0+$/.test(digest)) return err(422, 'invalid', 'digest: sha256 of the whole zip (64 hex)');
-    if (!(length > 0 && length <= LIMITS.zipBytes)) return err(422, 'invalid', 'length: 1 byte to 500 MB');
-    const upload = `web-${String(body.opId)}`;
-    return submit({ ...body, tenant: m[0], target: `build-context/${m[1]}` }, 'begin-build-zip-upload', () => {
-      if (!canWrite(m[0])) return FORBIDDEN;
-      if (!zipUps.has(upload)) zipUps.set(upload, { upload, context: m[1], tenant: m[0], length, digest, chunks: Math.ceil(length / CHUNK), got: new Set(), at: Date.now() / 1000 });
-    });
-  });
-  on('GET', '/t/:t/build-contexts/:id/zip-uploads/:u', (m) => {
-    reader(m[0]);
-    const u = zipFind(m);
-    return u ? ok(zipView(u)) : err(404, 'not-found', 'no such upload for this build context');
-  });
-  on('PUT', '/t/:t/build-contexts/:id/zip-uploads/:u/chunks/:n', (m, body) => {
-    reader(m[0]);
-    const u = zipFind(m);
-    if (!u) return err(404, 'not-found', 'no such upload for this build context');
-    const n = Number(m[3]);
-    const blob = body as unknown as Blob;
-    const want = n === u.chunks - 1 ? u.length - n * CHUNK : CHUNK;
-    if (!(n >= 0 && n < u.chunks) || !(blob instanceof Blob) || blob.size !== want) return err(422, 'invalid', `chunk ${n}: exactly ${want} bytes`);
-    u.got.add(n);
-    return ok(zipView(u));
-  });
+    const length = Number(q.get('length') ?? 0);
+    const digest = q.get('digest') ?? '';
+    if (!/^[0-9a-f]{64}$/.test(digest) || /^0+$/.test(digest) || !(length > 0 && length <= LIMITS.zipBytes)) return err(422, 'invalid', 'length and digest (sha256 of the whole zip)');
+    const u = zipUps.get(m.join('/')) ?? { length, digest, held: 0 };
+    if (u.length !== length || u.digest !== digest) return err(409, 'id-used', 'this upload ID already names another file');
+    if (put) {
+      const offset = Number(q.get('offset') ?? -1);
+      const blob = body as Blob;
+      if (!(blob instanceof Blob) || blob.size > CHUNK) return err(422, 'invalid', `at most ${CHUNK} bytes a request`);
+      if (u.held >= offset && u.held < offset + blob.size) u.held = offset + blob.size;
+    }
+    zipUps.set(m.join('/'), u);
+    return ok({ upload: m[2], length, held: u.held, chunkBytes: CHUNK });
+  };
+  on('GET', '/t/:t/build-contexts/:id/zip-uploads/:u', (m, _body, q) => zipRange(m, undefined, q, false));
+  on('PUT', '/t/:t/build-contexts/:id/zip-uploads/:u', (m, body, q) => zipRange(m, body, q, true));
   on('POST', '/t/:t/build-contexts/:id/zip-uploads/:u/finish', (m, body) => {
     reader(m[0]);
     const x = find(m[0], m[1]);
-    const u = zipFind(m);
-    if (!x || !u) return err(404, 'not-found', 'no such upload for this build context');
-    if (u.got.size !== u.chunks) return err(409, 'incomplete', `${u.chunks - u.got.size} parts are still missing`);
-    return submit({ opId: body.opId, tenant: m[0], target: `build-context/${m[1]}` }, 'upload-build-zip', () => {
+    const key = m.join('/');
+    const u = zipUps.get(key);
+    if (!x) return missingCtx();
+    if (!u || u.held !== u.length) return err(409, 'incomplete', 'the builder node does not hold the whole zip');
+    return submit({ opId: body.opId, tenant: m[0], target: `build-context/${m[1]}` }, 'publish-build-zip', () => {
       if (!canWrite(m[0])) return FORBIDDEN;
       newVersion(x, { ...(x.versions[0]?.files ?? { Dockerfile: 'FROM docker.io/library/alpine:3.20\nCOPY . /app\n' }), [`uploaded-${x.versions.length + 1}.txt`]: `${u.length} bytes\n` });
-      zipUps.delete(u.upload);
+      zipUps.delete(key);
       bump(x);
-    });
-  });
-  on('DELETE', '/t/:t/build-contexts/:id/zip-uploads/:u', (m, body) => {
-    reader(m[0]);
-    const u = zipFind(m);
-    if (!u) return err(404, 'not-found', 'no such upload for this build context');
-    return submit({ ...body, tenant: m[0], target: `build-context/${m[1]}` }, 'abort-build-zip-upload', () => {
-      zipUps.delete(u.upload);
     });
   });
 

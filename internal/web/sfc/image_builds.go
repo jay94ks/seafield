@@ -17,12 +17,8 @@ package sfc
 //   - delete-image-build-job   control.ImageBuildSelection (ended job), Expected = Revision
 //   - prune-build-cache        control.ImageBuildCachePruneChange, Expected 0; accepted is not
 //     done: progress is image-builds Part cache-prunes.
-//   - begin-build-zip-upload   control.ImageBuildUploadBegin, Expected 0 (root CAS)
-//   - put-build-zip-part       control.ImageBuildUploadPart{Receipt from PutBuildZIPPart},
-//     Expected = the upload Revision
-//   - upload-build-zip         control.ImageBuildZIPConsume{Fact from SealBuildZIP},
-//     Expected = the upload Revision
-//   - abort-build-zip-upload   control.ImageBuildUploadSelection, Expected = the upload Revision
+//   - publish-build-zip        control.ImageBuildZIPPublish{Saved from SendZIPRange},
+//     Expected = the context revision the ZIP was saved under
 //     (fake_build_zip_real.go)
 //
 // put-build-context, delete-build-context, delete-build-version and

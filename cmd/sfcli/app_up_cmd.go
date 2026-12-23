@@ -28,7 +28,8 @@ func appUpCommand(g *globals) *cli.Command {
 given. An app that runs or is being deployed is left as it is, so the command
 can be run again after a failure; a failed or cancelled deployment is started
 again, and an app that is still going down is an error. Services that name no server go to --node, or to the
-default server recorded when the app was imported.`,
+default server recorded when the app was imported. Services and fields that an
+imported app without continuous delivery kept over its file are applied with it.`,
 		Flags: func(fs *flag.FlagSet) {
 			fs.StringVar(&node, "node", "", "`SERVER` for services that name none")
 			fs.Var(&passwords, "group-password-fd", "for scripts: read the password of `REALM/GROUP=FD` (cluster: /GROUP) from that open file descriptor (repeat)")
@@ -95,7 +96,9 @@ func (g *globals) upApp(c *cli.Context, s *session, tenant, name, node string, w
 	if err != nil {
 		return err
 	}
-	if version.OverlayLength != 0 || version.LocalLength != 0 {
+	// Services and fields kept over the file come back only for an imported
+	// app; the server attaches them to the plan.
+	if (version.OverlayLength != 0 || version.LocalLength != 0) && row.Adopted == nil {
 		return fmt.Errorf("%s keeps fields or services added over its file; 'app up' cannot apply them yet", name)
 	}
 	if node == "" && row.Adopted != nil {

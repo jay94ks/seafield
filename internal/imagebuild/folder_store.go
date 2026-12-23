@@ -271,6 +271,18 @@ func (s *FolderStore) prune(lists ...FolderList) error {
 	return nil
 }
 
+// Open reads a content of a completed transfer.
+func (r *FolderReceive) Open(digest [32]byte) (io.ReadCloser, error) {
+	if !r.Complete() {
+		return nil, ErrConflict
+	}
+	file, err := r.store.root.Open(objectName(digest))
+	if err != nil {
+		return nil, ErrStorage
+	}
+	return file, nil
+}
+
 // Materialize writes the committed transfer's folder into the empty directory
 // dir, for the build to read. Contents are copied, so the build cannot change
 // the store, and hashed on the way: a damaged one is removed and reported as

@@ -51,6 +51,8 @@ type AppBegin struct {
 	// DisableCD confirms that deploying a file without x-sfc.cd turns the
 	// app's CD off (the person said yes, or gave --force).
 	DisableCD bool `json:",omitempty"`
+	// Local is set only for the added services of an imported app.
+	Local *AppBeginLocal `json:",omitempty"`
 }
 type AppDown struct {
 	Tenant, App, Operation string
@@ -915,7 +917,12 @@ func (p Policy) reduceApps(s state.State, cmd state.Command) (map[string][]byte,
 		}
 		plan, err := deployment.DecodeBlueprint(raw)
 		scope := plan.Scope()
-		if err != nil || plan.HasDocumentOverrides() || scope.Cluster != p.Cluster || scope.Actor != change.Principal || scope.Tenant != v.Tenant || scope.App != v.App || scope.Deployment != v.Deployment || plan.CDDefaultNode() != v.DefaultNode {
+		imported := false
+		if change.Action == "begin-app" && err == nil {
+			row, ok := a.lookup(appKey(v.Tenant, v.App))
+			imported = ok && importedPlan(row, plan)
+		}
+		if err != nil || plan.HasDocumentOverrides() && !imported || scope.Cluster != p.Cluster || scope.Actor != change.Principal || scope.Tenant != v.Tenant || scope.App != v.App || scope.Deployment != v.Deployment || plan.CDDefaultNode() != v.DefaultNode {
 			return nil, state.Invalid
 		}
 		if p.imageCacheBlueprintAvailable(s, plan) != nil {
@@ -1080,15 +1087,27 @@ func (p Policy) reduceApps(s state.State, cmd state.Command) (map[string][]byte,
 		}
 		if restoreCD != nil {
 			first := entry.Versions[0]
-			if first.OverlayLength != 0 || first.LocalLength != 0 {
-				return state.Refuse("the app keeps local services or field overlays with its continuous delivery, which cannot be restored yet")
-			}
 			if doc := plan.OriginalDocument(); doc == nil || !bytes.Equal(doc.Body, first.Body) {
 				return state.Refuse("the first deployment of this imported app takes its stored document; start it with 'sfcli app up' before changing it")
 			}
 			if c.AuthorizeSession(op.Session, p.Cluster, p.Issuer(op.Session.Issuer), op.At, v.Tenant, access.ManageCD, "") != nil {
 				return state.Refuse("restoring the continuous delivery of this app needs the ManageCD permission")
 			}
+		}
+		if change.Action == "begin-app" {
+			// The stored document never runs without what the app kept
+			// over it.
+			if layers, body := importedLayers(entry); layers != nil && !importedPlan(entry, plan) {
+				if doc := plan.OriginalDocument(); doc == nil || bytes.Equal(doc.Body, body) {
+					return state.Refuse("the app's added services or fields changed since the plan; plan it again")
+				}
+			}
+		}
+		// Added services that a delivery takes are granted by this signed
+		// request, which names them.
+		named, err := BeginLocal(plan)
+		if err != nil || (named == nil) != (v.Local == nil) || named != nil && (change.Action != "begin-app" || !importedPlan(entry, plan) || named.Digest != v.Local.Digest || !slices.Equal(named.Services, v.Local.Services) || plan.OriginalDocument().LocalServices.Actor != change.Principal) {
+			return state.Refuse("the request does not name the added services the plan carries")
 		}
 		if entry.Delivery != nil {
 			// A local upload never replaces the execution Git selected. A
@@ -1157,6 +1176,19 @@ func (p Policy) reduceApps(s state.State, cmd state.Command) (map[string][]byte,
 					return appRefusal("continuous delivery cannot be restored", attachErr)
 				}
 				entry.Delivery = &d
+			}
+		}
+		if named != nil {
+			if entry.Delivery == nil {
+				return state.Refuse("the added services have no continuous delivery to keep them")
+			}
+			entry.LocalEdit = &op
+			entry.Local = &AppLocalGrant{Revision: 1, Digest: named.Digest, Services: named.Services, Origin: op}
+			if entry.Local.verify(entry.Origin, entry.Inventory.Scope(), entry.Delivery.LocalServices()) != nil {
+				return state.Refuse("the grant of the added services does not verify")
+			}
+			if p.authorizeLocalBlueprint(s, c, entry, entry.Local, plan) != nil {
+				return state.Refuse("the signer may not use what the added services need")
 			}
 		}
 		a.setEntry(key, entry)

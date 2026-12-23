@@ -23,6 +23,12 @@ func buildChangeSelection(change Change) (tenant, node string, err error) {
 			return "", "", access.ErrInvalid
 		}
 		return q.Tenant, q.Node, nil
+	case "publish-build-zip":
+		var q ImageBuildZIPPublish
+		if canonical(change.Payload, &q) != nil || !validID(q.Tenant) || !validID(q.Context) || !q.Saved.Valid() || q.Saved.Scope.Tenant != q.Tenant || q.Saved.Scope.Context != q.Context {
+			return "", "", access.ErrInvalid
+		}
+		return q.Tenant, q.Saved.Scope.Root.Node, nil
 	case "publish-build-git":
 		var q ImageBuildGitPublish
 		if canonical(change.Payload, &q) != nil || !validID(q.Tenant) || !validID(q.Context) || !q.Saved.Valid() || q.Saved.Scope.Tenant != q.Tenant || q.Saved.Scope.Context != q.Context {
@@ -138,6 +144,10 @@ func (p Policy) buildRootPlacement(s state.State, c access.Catalog, user, tenant
 	}
 	return nil
 }
+
+// StoredBytes is the room the tenant's published archives take.
+func (b ImageBuildCatalog) StoredBytes(tenant string) int64 { return b.storedBytes(tenant) }
+
 func (b ImageBuildCatalog) storedBytes(tenant string) int64 {
 	var n int64
 	for _, r := range b.Uploads {
@@ -345,6 +355,10 @@ func (p Policy) reduceImageBuilds(s state.State, cmd state.Command) (map[string]
 	case "publish-build-draft":
 		if code := p.publishBuildDraft(s, c, &b, op, put); code != state.Applied {
 			return nil, code
+		}
+	case "publish-build-zip":
+		if refusal, code := p.publishBuildZIP(s, c, &b, op, put); code != state.Applied {
+			return refusal, code
 		}
 	case "publish-build-git":
 		if code := p.publishBuildGit(s, c, &b, op, put); code != state.Applied {
@@ -582,7 +596,7 @@ func (p Policy) validateImageBuildChanges(before, after state.State, b ImageBuil
 			if actual.Reclaimed != nil && (!actual.Closed || !actual.Reclaimed.Valid(actual.Scope, actual.Version) || b.ArtifactReferenced(actual)) {
 				return ErrCatalog
 			}
-			if r.Automatic != nil || r.Begin.Change.Action == "publish-build-draft" || r.Begin.Change.Action == "publish-build-git" {
+			if r.Automatic != nil || generatedBuildAction(r.Begin.Change.Action) {
 				if r.Progress != nil {
 					return ErrCatalog
 				}
@@ -739,6 +753,7 @@ var imageBuildBook = Book{
 		"delete-build-version", "set-image-build-policy", "delete-image-build-policy",
 		"put-build-context", "delete-build-context", "begin-build-zip-upload", "put-build-zip-part",
 		"abort-build-zip-upload", "upload-build-zip", "publish-build-draft", "publish-build-git",
+		"publish-build-zip",
 	},
 	Authorize:   catalogScope(Policy.authorizeImageBuild),
 	OwnScope:    true,

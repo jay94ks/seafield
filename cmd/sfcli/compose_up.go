@@ -247,6 +247,9 @@ func runComposeUp(ctx context.Context, o composeOptions, tenant, home string, c 
 		if policy, enabled := plan.DeliveryPolicy(); enabled {
 			begin.Prune, begin.DefaultNode = policy.Sync.Prune, plan.CDDefaultNode()
 		}
+		if begin.Local, err = control.BeginLocal(plan); err != nil {
+			return failure(diagnostic, err, 4)
+		}
 	}
 	if code := phase("accept", "begin-app", intent.Expected, begin); code != 0 {
 		return code

@@ -331,8 +331,8 @@ func (c *fakeConn) apply(op UserOperation, actor string, next uint64) (bool, err
 		return true, c.applyProviders(op, actor)
 	case ActionAttachOwnedVPS, ActionDetachOwnedVPS, ActionSetOwnedVPS:
 		return true, c.applyOwnedVPS(op, actor)
-	case ActionBeginBuildZipUpload, ActionPutBuildZipPart, ActionUploadBuildZip, ActionAbortBuildZipUpload:
-		return true, c.applyRealZipUpload(op, actor, next)
+	case ActionPublishBuildZip:
+		return true, c.applyZipPublish(op, actor, next)
 	case ActionDrainNode, ActionDemoteNode, ActionRotateNodeIdentity, ActionForceRemoveNode:
 		if ok, err := c.applyNodeOpsReal(op, actor, next); ok {
 			return true, err

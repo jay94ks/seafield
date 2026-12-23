@@ -208,12 +208,16 @@ func run(args []string, out, diagnostic io.Writer) int {
 	defer func() { closeLog(logs, c) }()
 	// The ingress error pages' pictures, installed with the package.
 	errorpage.SetAssetDir(errorpage.InstalledAssetDir())
-	runtime, err := app.Open(c)
-	if err != nil {
-		return fail(diagnostic, err, 1)
-	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	runtime, err := app.OpenContext(ctx, c)
+	if err != nil {
+		if ctx.Err() != nil {
+			fmt.Fprintf(diagnostic, "sfcd stopped while starting: %v\n", err)
+			return 0
+		}
+		return fail(diagnostic, err, 1)
+	}
 	// SIGHUP (systemctl reload sfcd) applies node.yaml diagnostics only.
 	reload := make(chan os.Signal, 1)
 	signal.Notify(reload, syscall.SIGHUP)
@@ -260,8 +264,12 @@ func run(args []string, out, diagnostic io.Writer) int {
 			if err = runtime.Close(); err != nil {
 				return fail(diagnostic, err, 1)
 			}
-			runtime, err = app.Open(c)
+			runtime, err = app.OpenContext(ctx, c)
 			if err != nil {
+				if ctx.Err() != nil {
+					fmt.Fprintf(diagnostic, "sfcd stopped while starting again: %v\n", err)
+					return 0
+				}
 				return fail(diagnostic, err, 1)
 			}
 			if _, err = runtime.ResumeInstallation(ctx); err != nil {

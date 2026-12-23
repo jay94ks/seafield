@@ -5,6 +5,7 @@ package deployment
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"slices"
 	"strings"
 
@@ -152,6 +153,89 @@ func applyDeliveryOverrides(input Compose, overrides []DeliveryOverride) (Compos
 	return applyAppFieldOverlays(input, fields)
 }
 
+// applyFieldLayers applies the anchored overrides and the imported fields that
+// have no anchor yet. A path held by both is refused.
+func applyFieldLayers(input Compose, overrides []DeliveryOverride, imported []AppFieldOverlay) (Compose, error) {
+	if len(imported) == 0 {
+		return applyDeliveryOverrides(input, overrides)
+	}
+	if len(overrides) != 0 && !validOverrideSet(overrides, ^uint64(0)) {
+		return Compose{}, ErrInputs
+	}
+	fields := slices.Clone(imported)
+	for _, o := range overrides {
+		fields = append(fields, AppFieldOverlay{Path: o.Path, Value: o.Value, Revision: o.Revision, Actor: o.Actor})
+	}
+	slices.SortFunc(fields, func(a, b AppFieldOverlay) int { return strings.Compare(overrideName(a.Path), overrideName(b.Path)) })
+	return applyAppFieldOverlays(input, fields)
+}
+
+// Imported gives the fields kept with an imported app that have no anchor yet.
+func (d Delivery) Imported() []AppFieldOverlay { return ownOverlays(d.d.Imported) }
+
+func ownOverlays(v []AppFieldOverlay) []AppFieldOverlay {
+	var out []AppFieldOverlay
+	for _, o := range v {
+		out = append(out, AppFieldOverlay{Path: slices.Clone(o.Path), Value: bytes.Clone(o.Value), Revision: o.Revision, Actor: o.Actor})
+	}
+	return out
+}
+
+// importedAt is the index of the unanchored field at path, or -1.
+func (d Delivery) importedAt(path []string) int {
+	return slices.IndexFunc(d.d.Imported, func(o AppFieldOverlay) bool { return slices.Equal(o.Path, path) })
+}
+
+func (d *Delivery) dropImported(at int) {
+	d.d.Imported = slices.Delete(slices.Clone(d.d.Imported), at, at+1)
+	if len(d.d.Imported) == 0 {
+		d.d.Imported = nil
+	}
+}
+
+// anchorImported turns the imported fields the succeeded execution applied into
+// ordinary overrides, owned by the objects that execution reported. It reads
+// only the record, so every member computes the same result.
+func (d *Delivery) anchorImported(e Execution) {
+	if len(d.d.Imported) == 0 || d.d.Running == nil || e.Status() != "Succeeded" {
+		return
+	}
+	plan := d.d.Running.Candidate.Plan
+	inventory := Inventory{d: d.d.Inventory}
+	for at := 0; at < len(d.d.Imported); at++ {
+		o := d.d.Imported[at]
+		if !slices.ContainsFunc(d.d.Running.Candidate.Imported, func(applied AppFieldOverlay) bool {
+			return slices.Equal(applied.Path, o.Path) && bytes.Equal(applied.Value, o.Value)
+		}) {
+			continue
+		}
+		targets, err := overrideTargets(plan.Input, o.Path, d.d.Inventory.Tenant, d.d.Inventory.App)
+		if err != nil || len(targets) == 0 {
+			continue
+		}
+		anchored := DeliveryOverride{Path: slices.Clone(o.Path), Value: bytes.Clone(o.Value), Revision: o.Revision, Actor: o.Actor, CatalogRevision: plan.CatalogRevision}
+		for _, target := range targets {
+			i := inventory.claim(target.Key)
+			if i < 0 || inventory.d.Claims[i].Removed || inventory.d.Claims[i].Result.Generation == 0 {
+				break
+			}
+			claim := inventory.d.Claims[i]
+			anchored.Anchors = append(anchored.Anchors, DeliveryOverrideAnchor{ObjectRef{target.Key, claim.Result.Revision, claim.Result.Generation}, claim.Step.Node, claim.Step.Owner})
+		}
+		if len(anchored.Anchors) != len(targets) {
+			continue
+		}
+		next := append(ownDeliveryOverrides(d.d.Overrides), anchored)
+		slices.SortFunc(next, func(a, b DeliveryOverride) int { return strings.Compare(overrideName(a.Path), overrideName(b.Path)) })
+		if !validOverrideSet(next, d.d.OverrideRevision) {
+			continue
+		}
+		d.d.Overrides = next
+		d.dropImported(at)
+		at--
+	}
+}
+
 // These are already accepted declaration values, not authority/grant anchors.
 // The full mutation path validates DeliveryOverride before reaching this core.
 func applyAppFieldOverlays(input Compose, overrides []AppFieldOverlay) (Compose, error) {
@@ -200,7 +284,7 @@ func applyAppFieldOverlays(input Compose, overrides []AppFieldOverlay) (Compose,
 	}
 	for _, o := range overrides {
 		if _, ok := input.Services[o.Path[1]]; !ok {
-			return Compose{}, ErrInputs
+			return Compose{}, errors.Join(ErrInputs, inputError("OVERRIDE_TARGET_MISSING", overrideName(o.Path)))
 		}
 		var value yaml.Node
 		if yaml.Unmarshal(o.Value, &value) != nil || len(value.Content) != 1 {
@@ -333,6 +417,25 @@ func (d Delivery) overridePermission(c access.Catalog, actor string, o DeliveryO
 	}
 	return true
 }
+
+// importedNodes names the nodes whose Deploy permission releasing an unanchored
+// field needs: those the running plan places the path on. When they cannot be
+// told, the single empty node asks for Deploy on the tenant.
+func (d Delivery) importedNodes(path []string) []DeliveryOverrideAnchor {
+	var out []DeliveryOverrideAnchor
+	if d.d.Running != nil {
+		targets, err := overrideTargets(d.d.Running.Candidate.Plan.Input, path, d.d.Inventory.Tenant, d.d.Inventory.App)
+		if err == nil {
+			for _, t := range targets {
+				out = append(out, DeliveryOverrideAnchor{Node: t.Node})
+			}
+		}
+	}
+	if len(out) == 0 {
+		out = append(out, DeliveryOverrideAnchor{})
+	}
+	return out
+}
 func (d Delivery) overrideIdle() bool {
 	if d.d.Inventory.Retirement != nil || d.d.Transition != nil {
 		return false
@@ -372,7 +475,12 @@ func (d Delivery) PutOverride(expected, previous uint64, c access.Catalog, ctx P
 		return d, access.ErrDenied
 	}
 	index := slices.IndexFunc(d.d.Overrides, func(old DeliveryOverride) bool { return slices.Equal(old.Path, path) })
-	if index < 0 && previous != 0 || index >= 0 && d.d.Overrides[index].Revision != previous {
+	unanchored := d.importedAt(path)
+	if unanchored >= 0 {
+		if d.d.Imported[unanchored].Revision != previous {
+			return d, ErrInputs
+		}
+	} else if index < 0 && previous != 0 || index >= 0 && d.d.Overrides[index].Revision != previous {
 		return d, ErrInputs
 	}
 	n, err := d.clone()
@@ -383,6 +491,9 @@ func (d Delivery) PutOverride(expected, previous uint64, c access.Catalog, ctx P
 		n.d.Overrides = append(n.d.Overrides, o)
 	} else {
 		n.d.Overrides[index] = o
+	}
+	if unanchored >= 0 {
+		n.dropImported(unanchored)
 	}
 	n.d.OverrideRevision++
 	slices.SortFunc(n.d.Overrides, func(a, b DeliveryOverride) int { return strings.Compare(overrideName(a.Path), overrideName(b.Path)) })
@@ -406,17 +517,31 @@ func (d Delivery) ReleaseOverride(expected, revision uint64, c access.Catalog, c
 		return d, ErrInputs
 	}
 	index := slices.IndexFunc(d.d.Overrides, func(o DeliveryOverride) bool { return slices.Equal(o.Path, path) })
+	unanchored := d.importedAt(path)
 	metadataOnly := d.d.Paused && d.d.Inventory.Active == nil
-	if index < 0 || d.d.Overrides[index].Revision != revision || !d.overridePermission(c, actor, d.d.Overrides[index], metadataOnly) {
+	var held DeliveryOverride
+	switch {
+	case index >= 0:
+		held = d.d.Overrides[index]
+	case unanchored >= 0:
+		held = DeliveryOverride{Path: path, Revision: d.d.Imported[unanchored].Revision, Anchors: d.importedNodes(path)}
+	default:
+		return d, ErrInputs
+	}
+	if held.Revision != revision || !d.overridePermission(c, actor, held, metadataOnly) {
 		return d, ErrInputs
 	}
 	n, err := d.clone()
 	if err != nil {
 		return d, err
 	}
-	n.d.Overrides = slices.Delete(n.d.Overrides, index, index+1)
-	if len(n.d.Overrides) == 0 {
-		n.d.Overrides = nil
+	if index >= 0 {
+		n.d.Overrides = slices.Delete(n.d.Overrides, index, index+1)
+		if len(n.d.Overrides) == 0 {
+			n.d.Overrides = nil
+		}
+	} else {
+		n.dropImported(unanchored)
 	}
 	n.d.OverrideRevision++
 	if metadataOnly {

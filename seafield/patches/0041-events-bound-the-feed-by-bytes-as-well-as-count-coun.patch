@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: seafield <seafield@invalid>
 Date: Sat, 12 Dec 2026 17:07:00 +0000
-Subject: [PATCH 41/42] events: bound the feed by bytes as well as count, count
+Subject: [PATCH 41/45] events: bound the feed by bytes as well as count, count
  with counters, compact events.db on start
 
 

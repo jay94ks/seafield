@@ -132,7 +132,7 @@ version. For kind git, saves the configured ref's current commit; no file is
 given. A draft is saved with 'sfcli build draft freeze'.
 
 If the upload stops part way, run the same command again with the same --id
-(or 'sfcli op resume ID') to continue it.
+(or 'sfcli op resume ID'): only what the builder node does not hold is sent.
 
 Options:
   --id id  operation id; give the earlier one to continue (default: a new one)

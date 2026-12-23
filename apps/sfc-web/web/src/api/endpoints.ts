@@ -1554,10 +1554,12 @@ export const nodeActionPath = (node: string, action: 'drain' | 'demote' | 'rotat
 export const nodeDiagnosticsUrl = (node: string) => `/api/v1/nodes/${enc(node)}/diagnostics`;
 
 // ── 빌드 컨텍스트 zip 조각 올리기 ──
-export type ZipUploadView = { upload: string; context: string; length: number; digest: string; revision: number; partBytes: number; chunkBytes: number; chunks: number; missingChunks: number[] | null; complete: boolean; expiresAt?: string };
+export type ZipUploadView = { upload: string; length: number; held: number; chunkBytes: number };
+export type ZipUploadId = { upload: string; length: number; digest: string };
 export const zipUploadsPath = (t: string, id: string) => contextPath(t, id, '/zip-uploads');
-export const zipUpload = (t: string, id: string, upload: string, signal?: AbortSignal) => api.get<ZipUploadView>(`${zipUploadsPath(t, id)}/${enc(upload)}`, signal);
-export const putZipChunk = (t: string, id: string, upload: string, n: number, blob: Blob) => api.raw<ZipUploadView>('PUT', `${zipUploadsPath(t, id)}/${enc(upload)}/chunks/${n}`, blob);
+const zipRangePath = (t: string, id: string, u: ZipUploadId) => `${zipUploadsPath(t, id)}/${enc(u.upload)}?length=${u.length}&digest=${enc(u.digest)}`;
+export const zipUpload = (t: string, id: string, u: ZipUploadId, signal?: AbortSignal) => api.get<ZipUploadView>(zipRangePath(t, id, u), signal);
+export const putZipRange = (t: string, id: string, u: ZipUploadId, offset: number, blob: Blob) => api.raw<ZipUploadView>('PUT', `${zipRangePath(t, id, u)}&offset=${offset}`, blob);
 
 // ── 합의 로그 수동 압축 ──
 export interface RaftCompactNode {

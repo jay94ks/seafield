@@ -4,7 +4,9 @@ package deployment
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/json"
+	"slices"
 
 	"github.com/jay94ks/seafield/internal/access"
 )
@@ -19,6 +21,7 @@ type AppDocument struct {
 	Body            []byte
 	DefaultNode     string             `json:",omitempty"`
 	Overrides       []DeliveryOverride `json:",omitempty"`
+	Imported        *ImportedLayers    `json:",omitempty"`
 }
 
 // AppFieldOverlay retains public accepted values. It is deliberately distinct
@@ -28,6 +31,34 @@ type AppFieldOverlay struct {
 	Value    json.RawMessage
 	Revision uint64
 	Actor    string
+}
+
+// ImportedLayers is what an imported app kept over its file without continuous
+// delivery. Bringing that app up from down carries it while its newest version
+// keeps it.
+type ImportedLayers struct {
+	Local    []byte            `json:",omitempty"` // added services file
+	Overlays []AppFieldOverlay `json:",omitempty"`
+}
+
+func ownImported(l *ImportedLayers) *ImportedLayers {
+	if l == nil {
+		return nil
+	}
+	n := ImportedLayers{Local: bytes.Clone(l.Local)}
+	for _, o := range l.Overlays {
+		n.Overlays = append(n.Overlays, AppFieldOverlay{Path: slices.Clone(o.Path), Value: bytes.Clone(o.Value), Revision: o.Revision, Actor: o.Actor})
+	}
+	return &n
+}
+
+func (l *ImportedLayers) local() *LocalServicesDocument {
+	if len(l.Local) == 0 {
+		return nil
+	}
+	// Revision and actor only satisfy the services file check: these services
+	// are part of the deployment itself and have no grant of their own.
+	return &LocalServicesDocument{Revision: 1, Actor: "imported", Digest: sha256.Sum256(l.Local), Body: l.Local}
 }
 
 func RestoreAppInput(raw []byte, local *LocalServicesDocument, scope AppScope, overlays []AppFieldOverlay) (Compose, error) {
@@ -61,20 +92,62 @@ func (d AppDocument) EffectiveInput(scope AppScope) (Compose, error) {
 		applyStandaloneMode(&input, d.StandaloneMode)
 		input.Name = scope.App
 	}
-	input, err = mergeLocalServices(input, d.LocalServices, scope)
+	local, layers := d.LocalServices, []AppFieldOverlay(nil)
+	if l := d.Imported; l != nil {
+		// Added services kept with the import stand alone; kept fields may
+		// sit beside the field overrides of continuous delivery.
+		if d.StandaloneName != "" || len(l.Local) == 0 && len(l.Overlays) == 0 || len(l.Local) != 0 && (d.LocalServices != nil || len(d.Overrides) != 0) {
+			return Compose{}, ErrInputs
+		}
+		if len(l.Local) != 0 {
+			local = l.local()
+		}
+		layers = l.Overlays
+	}
+	input, err = mergeLocalServices(input, local, scope)
 	if err != nil {
 		return Compose{}, err
 	}
-	return applyDeliveryOverrides(input, d.Overrides)
+	return applyFieldLayers(input, d.Overrides, layers)
 }
 
 // CompileAppDocument retains the exact input, including comments and whitespace.
 // The existing compiler still owns normalization, authorization and all goals.
 func CompileAppDocument(raw []byte, policy access.Catalog, ctx PlanningContext) (Blueprint, error) {
-	return compileAppDocument(raw, nil, policy, ctx, nil)
+	return compileAppDocument(raw, nil, nil, policy, ctx, nil)
 }
 
-func compileAppDocument(raw []byte, overrides []DeliveryOverride, policy access.Catalog, ctx PlanningContext, move *VolumeMovePlacement, local ...*LocalServicesDocument) (Blueprint, error) {
+// CompileImportedServicesDocument compiles an imported app's stored document
+// with added services that a delivery keeps under their own grant, and the
+// fields kept beside them.
+func CompileImportedServicesDocument(raw []byte, local LocalServicesDocument, overlays []AppFieldOverlay, policy access.Catalog, ctx PlanningContext) (Blueprint, error) {
+	if len(overlays) == 0 {
+		return compileAppDocument(raw, nil, nil, policy, ctx, nil, &local)
+	}
+	return compileAppDocument(raw, nil, overlays, policy, ctx, nil, &local)
+}
+
+// CompileImportedAppDocument compiles an imported app's stored document with
+// the layers kept over it.
+func CompileImportedAppDocument(raw []byte, layers ImportedLayers, policy access.Catalog, ctx PlanningContext) (Blueprint, error) {
+	d := AppDocument{Body: raw, Imported: ownImported(&layers)}
+	input, err := d.EffectiveInput(AppScope{Tenant: ctx.Tenant, App: ctx.Project, Deployment: ctx.Deployment})
+	if err != nil {
+		return Blueprint{}, err
+	}
+	b, err := CompileApp(input, policy, ctx)
+	if err != nil {
+		return Blueprint{}, err
+	}
+	d.Body, d.DefaultNode = bytes.Clone(raw), ctx.DefaultNode
+	b.d.Document = &d
+	if _, err := b.Encode(); err != nil {
+		return Blueprint{}, err
+	}
+	return b, nil
+}
+
+func compileAppDocument(raw []byte, overrides []DeliveryOverride, imported []AppFieldOverlay, policy access.Catalog, ctx PlanningContext, move *VolumeMovePlacement, local ...*LocalServicesDocument) (Blueprint, error) {
 	if len(local) > 1 {
 		return Blueprint{}, ErrInputs
 	}
@@ -82,7 +155,11 @@ func compileAppDocument(raw []byte, overrides []DeliveryOverride, policy access.
 	if len(local) == 1 {
 		additions = local[0]
 	}
-	input, err := (AppDocument{Body: raw, Overrides: overrides, LocalServices: additions}).EffectiveInput(AppScope{Tenant: ctx.Tenant, App: ctx.Project, Deployment: ctx.Deployment})
+	var layers *ImportedLayers
+	if len(imported) != 0 {
+		layers = &ImportedLayers{Overlays: imported}
+	}
+	input, err := (AppDocument{Body: raw, Overrides: overrides, LocalServices: additions, Imported: layers}).EffectiveInput(AppScope{Tenant: ctx.Tenant, App: ctx.Project, Deployment: ctx.Deployment})
 	if err != nil {
 		return Blueprint{}, err
 	}
@@ -95,7 +172,7 @@ func compileAppDocument(raw []byte, overrides []DeliveryOverride, policy access.
 	if err != nil {
 		return Blueprint{}, err
 	}
-	b.d.Document = &AppDocument{Body: bytes.Clone(raw), DefaultNode: ctx.DefaultNode, Overrides: ownDeliveryOverrides(overrides), LocalServices: ownLocalServices(additions)}
+	b.d.Document = &AppDocument{Body: bytes.Clone(raw), DefaultNode: ctx.DefaultNode, Overrides: ownDeliveryOverrides(overrides), LocalServices: ownLocalServices(additions), Imported: ownImported(layers)}
 	if _, err := b.Encode(); err != nil {
 		return Blueprint{}, err
 	}
@@ -110,14 +187,14 @@ func (b Blueprint) OriginalDocument() *AppDocument {
 	}
 	d := *b.d.Document
 	d.Body, d.Overrides = bytes.Clone(d.Body), ownDeliveryOverrides(d.Overrides)
-	d.LocalServices = ownLocalServices(d.LocalServices)
+	d.LocalServices, d.Imported = ownLocalServices(d.LocalServices), ownImported(d.Imported)
 	return &d
 }
 
 // Only the committed Delivery core may attach historical field-owner/local overlays.
 // An ordinary user upload must supply its own original app declaration.
 func (b Blueprint) HasDocumentOverrides() bool {
-	return b.d.Document != nil && (len(b.d.Document.Overrides) != 0 || b.d.Document.LocalServices != nil)
+	return b.d.Document != nil && (len(b.d.Document.Overrides) != 0 || b.d.Document.LocalServices != nil || b.d.Document.Imported != nil)
 }
 
 func validBlueprintDocument(b Blueprint) bool {
@@ -220,7 +297,7 @@ func matchesBlueprintInput(input Compose, b Blueprint, defaultNode *string) bool
 }
 
 func CompileAppDocumentVolumeMove(raw []byte, policy access.Catalog, ctx PlanningContext, move VolumeMovePlacement) (Blueprint, error) {
-	return compileAppDocument(raw, nil, policy, ctx, &move)
+	return compileAppDocument(raw, nil, nil, policy, ctx, &move)
 }
 
 // PlanMovedDocument is PlanMoved with an exact original user document. It uses
@@ -230,5 +307,5 @@ func (d Delivery) PlanMovedDocument(raw []byte, policy access.Catalog, ctx Plann
 	if err != nil || !d.scope(policy, ctx) || d.d.Paused || !d.overrideIdle() || !d.movePolicy(input) {
 		return Blueprint{}, ErrInputs
 	}
-	return compileAppDocument(raw, d.d.Overrides, policy, ctx, &move, d.d.LocalServices)
+	return compileAppDocument(raw, d.d.Overrides, d.d.Imported, policy, ctx, &move, d.d.LocalServices)
 }

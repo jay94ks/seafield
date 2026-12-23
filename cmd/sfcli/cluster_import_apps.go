@@ -154,7 +154,7 @@ func appReport(out io.Writer, b exportbundle.Bundle) {
 	var hosts, running, unplaced []string
 	tenants := map[string][]string{}
 	credentials := map[string][]string{}
-	var layered, disabled []string
+	var disabled []string
 	off := map[string]bool{}
 	for _, it := range b.Items {
 		var u access.UserAdoption
@@ -171,15 +171,9 @@ func appReport(out io.Writer, b exportbundle.Bundle) {
 			fmt.Fprintf(out, "cannot read the app %s\n", it.OldID)
 			continue
 		}
-		over := len(d.Overlays) != 0 || d.LocalDocument != ""
-		if over {
-			layered = append(layered, it.OldID)
-		}
 		if !d.Down {
 			running = append(running, it.OldID)
-			if !over {
-				tenants[d.Tenant] = append(tenants[d.Tenant], d.App)
-			}
+			tenants[d.Tenant] = append(tenants[d.Tenant], d.App)
 		}
 		if d.CD != nil {
 			for _, id := range d.CD.Approvers {
@@ -248,7 +242,6 @@ func appReport(out io.Writer, b exportbundle.Bundle) {
 		needed = append(needed, name+" (apps "+strings.Join(apps, ", ")+")")
 	}
 	list("git credentials to set up in the node.yaml of the servers (continuous delivery cannot fetch without them):", needed)
-	list("apps that keep added services or field overlays ('app up' cannot start them yet):", layered)
 	list("approvers whose account is disabled (they stay approvers and cannot approve):", disabled)
 	list("services with no server in the document or the export (name a server when deploying):", unplaced)
 }

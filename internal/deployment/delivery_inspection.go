@@ -121,6 +121,13 @@ func (d Delivery) FieldValues(path []string) (DeliveryFieldValues, error) {
 			return out, nil
 		}
 	}
+	for _, o := range d.d.Imported {
+		if slices.Equal(o.Path, path) {
+			out.Current = PublicFieldValue{Present: true, Value: bytes.Clone(o.Value)}
+			out.Overridden, out.CurrentOrigin = true, "override-unanchored"
+			return out, nil
+		}
+	}
 	tree, err = publicComposeTree(current)
 	if err != nil {
 		return DeliveryFieldValues{}, err

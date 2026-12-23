@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: seafield <seafield@invalid>
 Date: Sun, 29 Nov 2026 07:39:23 +0000
-Subject: [PATCH 33/42] events: die says seafield.stopped-by shutdown or
+Subject: [PATCH 33/45] events: die says seafield.stopped-by shutdown or
  restore when the container did not end while the engine watched it
 
 

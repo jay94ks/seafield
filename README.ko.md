@@ -11,7 +11,7 @@
 앱을 Compose 스타일 `app.yaml` 하나로 적으면, Sfc가 서비스를 서버에 배치하고 망·Volume·Secret을 연결하고
 계속 돌아가게 유지합니다.
 
-[English README](README.md)
+[FAQ(자주 묻는 질문)](docs/ko/FAQ.md) · [English README](README.md)
 
 > **상태: 0.1.0 위의 0.1.2.x 개발 단계 사전 릴리스.** 정식 릴리스는 `major.minor.build`이고, `0.1.2.30`처럼 네 자리 버전은
 > 다음 정식 릴리스를 위해 기능과 수정을 쌓는 GitHub 사전 릴리스입니다. `major.minor`가 바뀌면 클러스터 통신 규약이나 저장

@@ -16,7 +16,7 @@
 You describe an app once in a Compose-style `app.yaml`, and Seafield Cluster places its services on servers, wires up networks,
 volumes and secrets, and keeps them running.
 
-[한국어 README](README.ko.md)
+[FAQ](docs/FAQ.md) · [한국어 README](README.ko.md)
 
 > **Status: 0.1.2.x development pre-releases on top of 0.1.0.** Formal releases are `major.minor.build`; four-part
 > versions such as `0.1.2.30` are GitHub pre-releases that build up features and fixes for the next formal release.
@@ -86,6 +86,7 @@ The full walk-through, from a single-server cluster to adding and removing serve
 | Topic | Where |
 |---|---|
 | Getting started | [docs/start/cluster.md](docs/start/cluster.md) |
+| Frequently asked questions | [FAQ](docs/FAQ.md) |
 | CLI reference | [docs/cli](docs/cli/README.md) |
 | `app.yaml` and cluster settings | [docs/architecture/app-and-cluster-spec.md](docs/architecture/app-and-cluster-spec.md) |
 | Configuration | [docs/configuration/cli.md](docs/configuration/cli.md) |

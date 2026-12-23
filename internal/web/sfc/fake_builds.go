@@ -20,7 +20,7 @@ import (
 
 // The fake's build world, which the real-contract views
 // (fake_image_builds.go, fake_build_draft.go) are made from, and what is
-// left of the REQ-19 mock: build-contexts and upload-build-zip for the
+// left of the REQ-19 mock: build-contexts and publish-build-zip for the
 // REQ-47 zip upload. No builder runs: begin-image-build checks the version
 // (Dockerfile, COPY sources, trusted FROM) and finishes at once, pushing
 // the result into the REQ-18 image list and recording cache entries.

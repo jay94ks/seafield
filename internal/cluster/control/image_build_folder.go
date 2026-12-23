@@ -21,13 +21,23 @@ type FolderBuildPlace struct {
 // node. It only reads s. The code is "ok", "denied", "no-policy" or
 // "not-builder".
 func (p Policy) FolderBuildPlace(s state.State, session access.Session, at int64, tenant, node string) (FolderBuildPlace, string) {
+	return p.folderPlace(s, session, at, "begin-image-build", tenant, node)
+}
+
+// FolderContextPlace is FolderBuildPlace for the ZIP of an upload context,
+// which needs the permission to publish it.
+func (p Policy) FolderContextPlace(s state.State, session access.Session, at int64, tenant, node string) (FolderBuildPlace, string) {
+	return p.folderPlace(s, session, at, "publish-build-zip", tenant, node)
+}
+
+func (p Policy) folderPlace(s state.State, session access.Session, at int64, action, tenant, node string) (FolderBuildPlace, string) {
 	none := FolderBuildPlace{}
 	p, err := p.Current(s)
 	if err != nil || at <= 0 || !validID(tenant) {
 		return none, "denied"
 	}
 	c, err := p.Catalog(s)
-	if err != nil || c.OperationAllowed(session, "begin-image-build") != nil || c.AuthorizeSession(session, p.Cluster, p.Issuer(session.Issuer), at, tenant, access.ManageRegistry, "") != nil {
+	if err != nil || c.OperationAllowed(session, action) != nil || c.AuthorizeSession(session, p.Cluster, p.Issuer(session.Issuer), at, tenant, access.ManageRegistry, "") != nil {
 		return none, "denied"
 	}
 	b, err := p.ImageBuilds(s)

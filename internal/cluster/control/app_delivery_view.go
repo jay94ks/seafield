@@ -159,7 +159,7 @@ func appCDView(entry appEntry) *AppCDView {
 		v.LocalServices = slices.Clone(entry.Local.Services)
 	}
 	v.Target = appSyncTarget(entry)
-	v.OverrideCount = len(d.Overrides())
+	v.OverrideCount = len(d.Overrides()) + len(d.Imported())
 	if c, exists := d.CandidateSelection(); exists {
 		v.Candidate = &c
 	}

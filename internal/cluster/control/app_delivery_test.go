@@ -65,17 +65,26 @@ func deliveryControlFixture(t *testing.T) *backupCoreFixture {
 
 func deliveryControlProgress(t *testing.T, f *backupCoreFixture, r AppDeliveryProgress, want state.Code) {
 	t.Helper()
+	deliveryProgressFor(t, f, "source-app", r, want)
+}
+
+// deliveryProgressFor is deliveryControlProgress for another app.
+func deliveryProgressFor(t *testing.T, f *backupCoreFixture, app string, r AppDeliveryProgress, want state.Code) {
+	t.Helper()
 	a, err := f.p.Apps(f.s)
 	if err != nil {
 		t.Fatal(err)
 	}
-	d, exists := a.Delivery("tenant", "source-app")
+	d, exists := a.Delivery("tenant", app)
 	if !exists {
 		t.Fatal("missing source state")
 	}
 	r.Schema, r.Kind, r.Cluster, r.Reporter = 1, "app-delivery", f.p.Cluster, [32]byte(f.node.Public().(ed25519.PublicKey))
 	r.TargetCAS = true
-	r.Tenant, r.App, r.Expected, r.RootRevision, r.Epoch, r.At = "tenant", "source-app", d.Revision(), f.s.Object(AppsKey).Revision, f.s.ModuleEpoch(), 10
+	r.Tenant, r.App, r.Expected, r.RootRevision, r.Epoch, r.At = "tenant", app, d.Revision(), f.s.Object(AppsKey).Revision, f.s.ModuleEpoch(), 10
+	if app != "source-app" {
+		r.At = 11 // not before the app's origin
+	}
 	r.Signature = ed25519.Sign(f.node, AppDeliveryProgressBytes(r))
 	cmd, err := r.Command()
 	if err != nil {

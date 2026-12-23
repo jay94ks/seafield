@@ -16,6 +16,7 @@ type deliveryCandidate struct {
 	LocalServices                     *LocalServicesDocument `json:",omitempty"`
 	LocalRevision                     uint64                 `json:",omitempty"`
 	Overrides                         []DeliveryOverride     `json:",omitempty"`
+	Imported                          []AppFieldOverlay      `json:",omitempty"`
 	OverrideRevision                  uint64                 `json:",omitempty"`
 	Artifact                          deliveryArtifact
 	Plan                              blueprintRecord
@@ -45,6 +46,7 @@ type deliveryRecord struct {
 	Transition                              *deliveryTransition         `json:",omitempty"`
 	Transitions                             []deliveryTransitionSummary `json:",omitempty"`
 	Overrides                               []DeliveryOverride          `json:",omitempty"`
+	Imported                                []AppFieldOverlay           `json:",omitempty"`
 	OverrideRevision                        uint64                      `json:",omitempty"`
 	Schema                                  uint8
 	Revision, PolicyRevision, FetchSequence uint64
@@ -315,7 +317,7 @@ func selectionCandidate(s *deliverySelection) *deliveryCandidate {
 // progressive app: same name, scope and mode. Overrides and local services
 // are app-only features.
 func (d Delivery) compileProgressive(doc AppDocument, c access.Catalog, ctx PlanningContext, a deliveryArtifact) (Blueprint, error) {
-	if a.Digest == ([32]byte{}) || len(a.Body) == 0 || len(a.Body) > 4<<20 || sha256.Sum256(a.Body) != a.Digest || !(a.Kind == "git" || a.Original) || len(d.d.Overrides) != 0 || d.d.LocalServices != nil {
+	if a.Digest == ([32]byte{}) || len(a.Body) == 0 || len(a.Body) > 4<<20 || sha256.Sum256(a.Body) != a.Digest || !(a.Kind == "git" || a.Original) || len(d.d.Overrides) != 0 || len(d.d.Imported) != 0 || d.d.LocalServices != nil {
 		return Blueprint{}, ErrInputs
 	}
 	input, err := ParseStandalone(a.Body)
@@ -357,13 +359,13 @@ func (d Delivery) compile(c access.Catalog, ctx PlanningContext, a deliveryArtif
 	}
 	var b Blueprint
 	if a.Kind == "git" || a.Original {
-		b, err = compileAppDocument(a.Body, d.d.Overrides, c, ctx, nil, d.d.LocalServices)
+		b, err = compileAppDocument(a.Body, d.d.Overrides, d.d.Imported, c, ctx, nil, d.d.LocalServices)
 	} else {
 		// Old file artifacts may have been generated from a normalized model.
 		// They remain valid execution sources, not proof of original bytes.
 		input, err = mergeLocalServices(input, d.d.LocalServices, AppScope{Tenant: ctx.Tenant, App: ctx.Project, Deployment: ctx.Deployment})
 		if err == nil {
-			input, err = applyDeliveryOverrides(input, d.d.Overrides)
+			input, err = applyFieldLayers(input, d.d.Overrides, d.d.Imported)
 		}
 		if err == nil {
 			b, err = CompileApp(input, c, ctx)
@@ -377,6 +379,7 @@ func (d Delivery) compile(c access.Catalog, ctx PlanningContext, a deliveryArtif
 	}
 	out := deliveryCandidate{Artifact: a, Plan: b.d, PolicyRevision: d.d.PolicyRevision, InventoryRevision: d.d.Inventory.Revision}
 	out.Overrides = ownDeliveryOverrides(d.d.Overrides)
+	out.Imported = ownOverlays(d.d.Imported)
 	out.OverrideRevision = d.d.OverrideRevision
 	out.LocalServices, out.LocalRevision = ownLocalServices(d.d.LocalServices), d.d.LocalRevision
 	if err = checkOverrideOwners(b, out.Overrides); err != nil {

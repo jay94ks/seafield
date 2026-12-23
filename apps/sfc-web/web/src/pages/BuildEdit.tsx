@@ -415,20 +415,20 @@ function Editor({ cur, taken, onSaved }: { cur?: BuildContext; taken: string[]; 
       if (zip.size <= ZIP_ONE_MAX) out.push({ label: tr('{name} 올리기', { name: zip.name }), path: contextPath(tenant, ctxId, '/zip'), blob: zip, method: 'PUT' });
       else
         out.push({
-          label: tr('{name} 올리기 (4 MiB 조각)', { name: zip.name }),
+          label: tr('{name} 올리기 (8 MiB 조각)', { name: zip.name }),
           path: '',
           method: 'POST',
           run: async (opId) => {
             zipStop.current = false;
             const old = loadZipSaved(tenant, ctxId);
-            if (old && !sameFile(old, zip)) await abortZip(tenant, ctxId);
+            if (old && !sameFile(old, zip)) abortZip(tenant, ctxId);
             try {
               return await chunkedZip({ tenant, ctx: ctxId, file: zip, opId, stop: () => zipStop.current, onProgress: setProg });
             } catch (e) {
               // 취소: 멈춘 뒤 노드 업로드를 버리고 저장 진행을 닫는다
               if (e instanceof ZipPaused && zipCancel.current) {
                 zipCancel.current = false;
-                await abortZip(tenant, ctxId).catch(() => undefined);
+                abortZip(tenant, ctxId);
                 setProg(undefined);
                 setTimeout(() => s.clear(), 0);
                 toast(tr('zip 올리기를 취소했습니다.'));
@@ -509,11 +509,7 @@ function Editor({ cur, taken, onSaved }: { cur?: BuildContext; taken: string[]; 
       zipStop.current = true;
       return;
     }
-    try {
-      await abortZip(tenant, ctxId);
-    } catch (e) {
-      toast(tr('업로드를 취소하지 못했습니다: {v}', { v: e instanceof ApiError ? (e.body.message ?? e.body.code) : tr('연결 오류') }));
-    }
+    abortZip(tenant, ctxId);
     setZipSaved(undefined);
     setProg(undefined);
   };
@@ -835,7 +831,7 @@ function Editor({ cur, taken, onSaved }: { cur?: BuildContext; taken: string[]; 
                 }}
               >
                 <b>{tr('컨텍스트 .zip을 끌어 놓거나 고르세요')}</b>
-                <span className="small muted">{tr('Dockerfile과 빌드에 필요한 파일(COPY · ADD 대상) 전부를 .zip 하나로 (최대 500 MB · 4 MiB 조각으로 나눠 올리고 끊기면 이어 올림 · 낱개 파일은 하나 1 MiB). 압축을 푼 맨 위가 컨텍스트 루트입니다')}</span>
+                <span className="small muted">{tr('Dockerfile과 빌드에 필요한 파일(COPY · ADD 대상) 전부를 .zip 하나로 (최대 500 MB · 8 MiB 조각으로 나눠 올리고 끊기면 이어 올림 · 낱개 파일은 하나 1 MiB). 압축을 푼 맨 위가 컨텍스트 루트입니다')}</span>
                 <label className="btn sm">
                   
                   {tr('파일 고르기')}
@@ -861,7 +857,7 @@ function Editor({ cur, taken, onSaved }: { cur?: BuildContext; taken: string[]; 
                       </span>
                     </>
                   )}
-                  <span className="small muted">{tr('4 MiB 조각으로 올립니다. 끊기거나 창을 닫아도 같은 파일을 다시 고르면 이어 올립니다. 다 올리면 노드가 풀어 파일 목록을 채웁니다.')}</span>
+                  <span className="small muted">{tr('8 MiB 조각으로 올립니다. 끊기거나 창을 닫아도 같은 파일을 다시 고르면 이어 올립니다. 다 올리면 노드가 풀어 파일 목록을 채웁니다.')}</span>
                   <div className="row" style={{ gap: 8, justifyContent: 'flex-end' }}>
                     <button type="button" className="btn sm" disabled={prog.phase !== 'send'} onClick={() => (zipStop.current = true)}>
                       

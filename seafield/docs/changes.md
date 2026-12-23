@@ -47,6 +47,8 @@
 | 0039 | 복원 전에 sfcd 세션을 30초 기다리지 않고 sfcd 소켓에 대한 첫 dial 결과만 기다림(최대 5초, 보통 수 ms). sfcd가 떠 있으면 세션이 바로 붙고, 아직 시작 중이면(소켓 없음·거절) 바로 API를 엶 | sfcd는 엔진이 `_ping`에 답한 뒤에야 엔진 소켓을 열기 때문에, 같이 시작하면 서로 30초씩 기다렸다(sfcd는 exit 1 뒤 재시작). 실패한 재시작 정책 컨테이너는 0016의 restartBlocked가 세션이 붙을 때 다시 띄운다 |
 | 0040 | 복원 때 같은 주소 pool을 가리키는 네트워크가 둘이면 끝점이 있는 네트워크, 그다음 새 네트워크가 pool을 가짐(순서 고정). 진 네트워크는 기억해 두고, 지워도 pool을 풀지 않고, 컨테이너를 붙이면 Conflict로 거절하고, inspect `Status.IPAM.Subnets`에 그 subnet이 없음 | 업스트림은 복원 순서가 무작위이고, 진 네트워크가 같은 pool ID를 그대로 들고 있어서 그것을 지우면 이긴 네트워크의 pool이 풀려 새 컨테이너가 붙지 못한다 |
 | 0042 | 소프트 메모리 한도: 라벨 `seafield.memory.high`·`seafield.memory.swap.high`(바이트)를 만들 때 cgroup v2 `memory.high`·`memory.swap.high`로 넣고, purpose 41 `update`의 `MemoryHigh`·`MemorySwapHigh`로 돌고 있는 컨테이너에도 쓴다. 값은 라벨에 남아 재시작 뒤에도 유지된다. `memory.swap.high`는 커널 5.8 이상에서만 쓰고 그 전에는 버린다(sfcd가 `memory-swap`으로 막음). 0이거나 숫자가 아닌 값은 만들기를 거절 | 엔진 API에 `memory.high` 필드가 없다. `memory.high`는 한도에서 회수·지연만 하고 죽이지 않으며, `memory.max`(API 한도)는 그대로다 |
+| 0044 | 이벤트 저장소의 개수·바이트 합계를 `events.db`에 적어 시작할 때 레코드를 읽지 않음. 합계가 없으면 writer가 저장을 계속하며 세고, 압축도 writer가 함 | 시작할 때 파일 전체를 읽으면 차가운 디스크에서 API가 늦게 열린다 |
+| 0045 | 첫 dial에서 sfcd가 없었으면 복원 중의 sfcd 호출은 세션을 기다리지 않고 바로 `not-ready` | sfcd는 엔진이 답한 뒤에야 소켓을 열어 복원 중에는 세션이 생기지 않는다 |
 
 ## 패치하지 않고 설정으로 하는 것
 

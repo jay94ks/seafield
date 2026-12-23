@@ -35,7 +35,7 @@ type opAction struct {
 // They are listed but not sent from this screen.
 var noOffer = []string{
 	"put-app-part", "begin-app-upload", "abort-app-upload",
-	"begin-build-zip-upload", "put-build-zip-part", "abort-build-zip-upload", "upload-build-zip",
+	"publish-build-zip",
 	"vault-prepare-write", "vault-dispatch-write", "vault-observe-write", "vault-publish-write", "vault-abandon-write", "vault-rotate-writes", "vault-commit-approval",
 	"volume-file-put", "volume-file-list", "volume-file-get", "volume-file-delete",
 	"open-node-shell", "issue-initial-credential", "release-reservation",

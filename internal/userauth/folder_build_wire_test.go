@@ -41,12 +41,12 @@ func (s *folderTestSink) Piece(p []byte) error {
 	return s.FolderReceive.Piece(p)
 }
 
-func (s *folderTestSink) Commit() error {
+func (s *folderTestSink) Commit() (*imagebuild.SavedZIP, error) {
 	if err := s.FolderReceive.Commit(); err != nil {
-		return err
+		return nil, err
 	}
 	*s.commits++
-	return s.Materialize(s.out)
+	return nil, s.Materialize(s.out)
 }
 
 // folderCluster is a client, the server it talks to over its Unix socket and a
@@ -283,6 +283,26 @@ func TestFolderBuildRefusesAListByItsReason(t *testing.T) {
 		var e *FolderBuildError
 		if !errors.As(err, &e) || e.Code != c.code {
 			t.Fatalf("%s: want %s, got %v", name, c.code, err)
+		}
+	}
+}
+
+func TestFolderBuildBeginNamesOneTarget(t *testing.T) {
+	now := int64(1000)
+	build := FolderBuildBegin{Schema: 1, Tenant: "tenant", ID: "one", Node: "node-a", Repository: "shop/web", Tags: []string{"1"}, Dockerfile: "Dockerfile", ExpiresAt: now + 60, Nonce: [32]byte{1}}
+	zip := FolderBuildBegin{Schema: 1, Tenant: "tenant", ID: "one", Node: "node-a", Context: "uploads", ExpiresAt: now + 60, Nonce: [32]byte{1}}
+	if !build.valid(now) || !zip.valid(now) {
+		t.Fatal("a build or a context alone must be valid")
+	}
+	neither := build
+	neither.Repository, neither.Tags, neither.Dockerfile = "", nil, ""
+	both := build
+	both.Context = "uploads"
+	tagged := zip
+	tagged.Tags = []string{"1"}
+	for name, q := range map[string]FolderBuildBegin{"neither": neither, "both": both, "context with tags": tagged} {
+		if q.valid(now) {
+			t.Fatal(name, "accepted")
 		}
 	}
 }

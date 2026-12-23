@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/jay94ks/seafield/internal/cli"
+	"github.com/jay94ks/seafield/internal/cluster/control"
 )
 
 // The command tree of devel/design/cli-and-formats.md. While the commands
@@ -30,6 +31,17 @@ type globals struct {
 	// session is for tests only: when set, withSession and opSession use it
 	// instead of logging in, and do not close it.
 	session *session
+	// zip is for tests only: when set, a context ZIP upload takes these steps
+	// in place of the server's.
+	zip *zipSteps
+}
+
+// zipSteps are the server steps of a context ZIP upload: reading the context,
+// sending the file to its builder node and publishing the saved evidence.
+type zipSteps struct {
+	context func(tenant, name string) (*control.ImageBuildContextView, error)
+	send    func(id, path string) (change, error)
+	publish func(change) error
 }
 
 func newRoot(g *globals) *cli.Command {

@@ -300,6 +300,12 @@ func checkPreparedComposePlan(home string, c Client, current access.Session, par
 			return err
 		}
 	}
+	// An imported app brought up with its layers runs them over its file too.
+	if apply := plan.OriginalDocument(); parent.Standalone == nil && apply != nil && apply.Imported != nil {
+		if doc, err = apply.EffectiveInput(plan.Scope()); err != nil {
+			return err
+		}
+	}
 	if app != plan.Scope().App || deploymentID != plan.Scope().Deployment {
 		return ErrPrivateState
 	}

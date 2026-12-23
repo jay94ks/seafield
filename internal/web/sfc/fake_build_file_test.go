@@ -27,7 +27,7 @@ func TestBuildContextFile(t *testing.T) {
 		fw.Write([]byte(body))
 	}
 	zw.Close()
-	v3 := uploadZip(t, f, alice, "zip-file", buf.Bytes())
+	v3 := uploadZip(t, alice, "zip-file", buf.Bytes())
 	var digest [32]byte
 	after := ""
 	for {

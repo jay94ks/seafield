@@ -5,6 +5,7 @@ package app
 import (
 	"context"
 	"errors"
+	"time"
 
 	"github.com/jay94ks/seafield/internal/cluster/control"
 	"github.com/jay94ks/seafield/internal/imagebuild"
@@ -15,7 +16,11 @@ import (
 // and Git stage cleanup. Shared uploads use the existing shared reclaim path.
 func (r *Runtime) collectImageBuildGenerated(ctx context.Context, book control.ImageBuildCatalog, context control.ImageBuildContextRecord, index, epoch uint64) error {
 	grantFor := func(a imagebuild.GeneratedArtifact) (imagebuild.GeneratedArchiveGrant, error) {
-		return book.GeneratedArchiveGrant(r.controlPolicy.Cluster, r.Identity.Public, a, index, epoch)
+		// A save in progress is left alone until it ends.
+		if a.ZIP != nil && r.zipSending(a.ZIP.Tenant, a.ZIP.ID) {
+			return imagebuild.GeneratedArchiveGrant{}, reconcile.ErrPending
+		}
+		return book.GeneratedArchiveGrant(r.controlPolicy.Cluster, r.Identity.Public, a, time.Now().Unix(), index, epoch)
 	}
 	key := context.Spec.Tenant + "/" + context.Spec.ID
 	if r.imageBuild.generatedAfter == nil {
@@ -72,7 +77,9 @@ func (r *Runtime) reclaimImageBuildGenerated(ctx context.Context, g imagebuild.G
 	if original == nil || !original.Returning {
 		consumer := buildArtifactConsumer(a.Scope)
 		if !held {
-			if a.Git != nil {
+			if a.ZIP != nil {
+				consumer = zipSaveConsumer(*a.ZIP)
+			} else if a.Git != nil {
 				consumer = gitSaveConsumer(*a.Git)
 			} else {
 				anchor, found, err := imagebuild.DraftStoredScope(r.reports, a.Draft.Scope)
@@ -111,4 +118,10 @@ func (r *Runtime) reclaimImageBuildGenerated(ctx context.Context, g imagebuild.G
 		}
 	}
 	return imagebuild.FinishGeneratedRetirement(r.reports, a, lease)
+}
+
+// zipSaveConsumer is the storage root consumer of a kept ZIP save, the one its
+// sealed archive uses.
+func zipSaveConsumer(plan imagebuild.ZIPSavePlan) string {
+	return buildArtifactConsumer(plan.ArchiveScope())
 }

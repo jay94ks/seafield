@@ -87,6 +87,32 @@ func startGatewayAppWith(t *testing.T, timeout time.Duration, more ...ingress.Li
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	t.Cleanup(cancel)
 	c := NewIsolated(t, ctx, 2, Gateway("node-1"))
+	host := gatewayOn(t, c, more...)
+	gatewayApp(t, c, "web.example")
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/readyz" {
+			return
+		}
+		_, _ = w.Write([]byte("hello from web"))
+	})
+	var stop func()
+	c.Wait("the responder starts in the web container", func() bool {
+		refs := c.Nodes[0].Engine.Containers(map[string]string{"org.sfc.key": "workload/task/shop/web/web"})
+		if len(refs) != 1 {
+			return false
+		}
+		var err error
+		stop, err = c.Nodes[0].Engine.Serve(refs[0], ":8080", handler)
+		return err == nil
+	})
+	t.Cleanup(stop)
+	return c, host
+}
+
+// gatewayOn makes node-1 of c a gateway and gives tenant shop the domain
+// web.example. It returns the gateway's address.
+func gatewayOn(t *testing.T, c *Cluster, more ...ingress.Listener) string {
+	t.Helper()
 	// The plan reads a node's gateways from the cluster record, which an
 	// administrator sets from the node's own preflight (set-node-gateways).
 	host, _, _ := net.SplitHostPort(c.Nodes[1].Config.Node.Listen)
@@ -109,25 +135,7 @@ func startGatewayAppWith(t *testing.T, timeout time.Duration, more ...ingress.Li
 		t.Fatal(err)
 	}
 	c.Change(0, "domain-web.example", control.IngressTreeChangeAction, book.Roots[control.IngressClusterScope], control.IngressTreeChange{Scope: control.IngressClusterScope, Ops: []tree.Op{{Op: tree.OpDomainAdd, Address: "web.example", Value: rawDomain}}})
-	gatewayApp(t, c, "web.example")
-	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/readyz" {
-			return
-		}
-		_, _ = w.Write([]byte("hello from web"))
-	})
-	var stop func()
-	c.Wait("the responder starts in the web container", func() bool {
-		refs := c.Nodes[0].Engine.Containers(map[string]string{"org.sfc.key": "workload/task/shop/web/web"})
-		if len(refs) != 1 {
-			return false
-		}
-		var err error
-		stop, err = c.Nodes[0].Engine.Serve(refs[0], ":8080", handler)
-		return err == nil
-	})
-	t.Cleanup(stop)
-	return c, host
+	return host
 }
 
 // getWeb requests web.example through the gateway at host.

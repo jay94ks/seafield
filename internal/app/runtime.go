@@ -272,7 +272,12 @@ type Runtime struct {
 	recovery           recoveryState // `sfcd recover` result the cluster has not recorded yet
 }
 
-func Open(c config.Node) (*Runtime, error) {
+func Open(c config.Node) (*Runtime, error) { return OpenContext(context.Background(), c) }
+
+// OpenContext is Open for a process that can be told to stop meanwhile: when
+// stop ends, the runtime's own context ends, which ends every wait of the
+// start, and the start fails. After OpenContext returns, stop has no effect.
+func OpenContext(stop context.Context, c config.Node) (*Runtime, error) {
 	if err := CheckClusterApps(c); err != nil {
 		return nil, err
 	}
@@ -317,6 +322,8 @@ func Open(c config.Node) (*Runtime, error) {
 	r.installation = &managedInstallation{config: original, record: installation}
 
 	r.ctx, r.cancel = context.WithCancel(context.Background())
+	unwatch := context.AfterFunc(stop, r.cancel)
+	defer unwatch()
 	ok := false
 	defer func() {
 		if !ok {
@@ -688,6 +695,7 @@ func Open(c config.Node) (*Runtime, error) {
 		service.ImageBuildDraft = r.imageBuildDraft
 		service.ImageBuildGit = r.saveImageBuildGit
 		service.ImageBuildTransfer = r.imageBuildTransfer
+		service.FolderBuilds = r.folderTarget
 		service.ImageBuildSource = r.checkImageBuildSource
 		service.ImageBuildContent = r.imageBuildContent
 		service.ImageBuildCaches = r.imageBuildCacheInventory
@@ -775,6 +783,9 @@ func Open(c config.Node) (*Runtime, error) {
 	r.profileDir = filepath.Join(c.Node.StateDir, "profiles")
 	r.memoryProfileLoop(r.profileDir)
 
+	if !unwatch() {
+		return nil, stop.Err()
+	}
 	ok = true
 	return r, nil
 }

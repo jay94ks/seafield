@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"math"
 	"slices"
+	"strings"
 
 	"github.com/jay94ks/seafield/internal/access"
 	"github.com/jay94ks/seafield/internal/cluster/lifecycle"
@@ -122,6 +123,19 @@ func captureAppVersion(entry appEntry) (appEntry, error) {
 		}
 		for _, overlay := range document.Overrides {
 			version.Overlays = append(version.Overlays, AppFieldOverlay{Path: slices.Clone(overlay.Path), Value: bytes.Clone(overlay.Value), Revision: overlay.Revision, Actor: overlay.Actor})
+		}
+		// An imported app's layers stay readable and exportable as the
+		// version's own.
+		if layers := document.Imported; layers != nil {
+			if len(layers.Local) != 0 {
+				version.LocalBody = bytes.Clone(layers.Local)
+				version.LocalRevision, version.LocalActor = 1, view.SubmittedBy
+				version.LocalDigest, version.LocalLength = sha256.Sum256(layers.Local), len(layers.Local)
+			}
+			version.Overlays = append(version.Overlays, layers.Overlays...)
+			slices.SortFunc(version.Overlays, func(a, b AppFieldOverlay) int {
+				return strings.Compare(strings.Join(a.Path, "/"), strings.Join(b.Path, "/"))
+			})
 		}
 	}
 	if len(version.Overlays) != 0 {

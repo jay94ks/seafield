@@ -53,6 +53,14 @@ func TestListenNodeAddress(t *testing.T) {
 	}); err != nil {
 		t.Fatal("late address", err)
 	}
+	// A stop ends the wait and opens no other address.
+	listenAddressWait = time.Hour
+	stopped, stop := context.WithCancel(context.Background())
+	time.AfterFunc(50*time.Millisecond, stop)
+	if err := listenNodeAddress(stopped, "192.0.2.77:7443", false, refuse("0.0.0.0:7443")); !errors.Is(err, context.Canceled) || tried[len(tried)-1] != "192.0.2.77:7443" {
+		t.Fatal("a stop did not end the wait", tried, err)
+	}
+	listenAddressWait = 20 * time.Millisecond
 	other := errors.New("permission denied")
 	if err := listenNodeAddress(context.Background(), "192.0.2.77:7443", false, func(string) error { return other }); !errors.Is(err, other) {
 		t.Fatal("another bind error fell back", err)

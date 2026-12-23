@@ -1,0 +1,474 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Wed, 23 Dec 2026 12:33:09 +0000
+Subject: [PATCH 44/45] events: keep the feed's totals in events.db, count and
+ compact in the writer
+
+Open reads only the ends of the events bucket. The record count and value
+bytes are stored in the same transaction as the records; a file without
+current totals is counted by the writer while it keeps storing, and is
+trimmed after that. Compaction runs in the writer after the count; reads
+wait while it runs.
+
+
+diff --git a/daemon/seafield/eventfeed/compact.go b/daemon/seafield/eventfeed/compact.go
+index 402d0f6..7717d1c 100644
+--- a/daemon/seafield/eventfeed/compact.go
++++ b/daemon/seafield/eventfeed/compact.go
+@@ -4,7 +4,6 @@
+ 
+ import (
+ 	"bytes"
+-	"errors"
+ 	"fmt"
+ 	"os"
+ 	"path/filepath"
+@@ -14,7 +13,7 @@
+ 	"golang.org/x/sys/unix"
+ )
+ 
+-// bbolt never shrinks a file. Open compacts events.db when it is at least
++// bbolt never shrinks a file. The writer compacts events.db, once a run, when it is at least
+ // compactMinFile and at least compactMinFree of it is free pages, and the
+ // filesystem has room for the live data plus compactMargin.
+ const (
+@@ -91,19 +90,21 @@ func sameBucket(src *bolt.DB, copyPath string) error {
+ 	defer dst.Close()
+ 	return src.View(func(st *bolt.Tx) error {
+ 		return dst.View(func(dt *bolt.Tx) error {
+-			sb, db := st.Bucket(bucket), dt.Bucket(bucket)
+-			if sb == nil || db == nil {
+-				return errors.New("events bucket missing")
+-			}
+-			sc, dc := sb.Cursor(), db.Cursor()
+-			sk, sv := sc.First()
+-			dk, dv := dc.First()
+-			for sk != nil || dk != nil {
+-				if !bytes.Equal(sk, dk) || !bytes.Equal(sv, dv) {
+-					return fmt.Errorf("record %x differs", sk)
++			for _, name := range [][]byte{bucket, metaBucket} {
++				sb, db := st.Bucket(name), dt.Bucket(name)
++				if sb == nil || db == nil {
++					return fmt.Errorf("%s bucket missing", name)
++				}
++				sc, dc := sb.Cursor(), db.Cursor()
++				sk, sv := sc.First()
++				dk, dv := dc.First()
++				for sk != nil || dk != nil {
++					if !bytes.Equal(sk, dk) || !bytes.Equal(sv, dv) {
++						return fmt.Errorf("%s record %x differs", name, sk)
++					}
++					sk, sv = sc.Next()
++					dk, dv = dc.Next()
+ 				}
+-				sk, sv = sc.Next()
+-				dk, dv = dc.Next()
+ 			}
+ 			return nil
+ 		})
+diff --git a/daemon/seafield/eventfeed/feed.go b/daemon/seafield/eventfeed/feed.go
+index 9dfac38..dbcc3a6 100644
+--- a/daemon/seafield/eventfeed/feed.go
++++ b/daemon/seafield/eventfeed/feed.go
+@@ -69,18 +69,36 @@ func defaultLimits(root string) limits {
+ 	return l
+ }
+ 
+-var bucket = []byte("events")
++// The meta bucket keeps the totals of the events bucket, written in the same
++// transaction as the records, so that Open reads only the ends of the bucket.
++// The totals name the first and last key they were taken at: where those do
++// not match the records, the records are counted again.
++var (
++	bucket     = []byte("events")
++	metaBucket = []byte("meta")
++	totalsKey  = []byte("totals") // count, value bytes, first key, last key
++)
++
++// countStep is how many records the writer counts between two stores.
++const countStep = 4096
+ 
+ // Feed is the durable event feed of one engine.
+ type Feed struct {
++	// db is replaced only by the writer's compaction, under dbMu.
++	dbMu sync.RWMutex
+ 	db   *bolt.DB
++	path string
+ 	boot string
+ 	lim  limits
+ 
+ 	// Written only by the writer goroutine (and Open before it starts): the
+ 	// stored record count and value bytes, so trimming never walks the bucket.
+-	count int
+-	size  int64
++	// While counted is false they cover the records below countFrom only, and
++	// nothing is trimmed.
++	count     int
++	size      int64
++	counted   bool
++	countFrom uint64
+ 
+ 	mu      sync.Mutex
+ 	next    uint64 // seq the next record gets
+@@ -107,23 +125,28 @@ func open(root string, lim limits) (*Feed, error) {
+ 	}
+ 	var b [8]byte
+ 	_, _ = rand.Read(b[:])
+-	f := &Feed{db: db, lim: lim, boot: hex.EncodeToString(b[:]), next: 1, wake: make(chan struct{}, 1), notify: make(chan struct{}), done: make(chan struct{})}
++	f := &Feed{db: db, path: path, lim: lim, boot: hex.EncodeToString(b[:]), next: 1, wake: make(chan struct{}, 1), notify: make(chan struct{}), done: make(chan struct{})}
+ 	err = db.Update(func(tx *bolt.Tx) error {
+ 		bk, err := tx.CreateBucketIfNotExists(bucket)
+ 		if err != nil {
+ 			return err
+ 		}
++		meta, err := tx.CreateBucketIfNotExists(metaBucket)
++		if err != nil {
++			return err
++		}
+ 		c := bk.Cursor()
+ 		if k, _ := c.Last(); k != nil {
+ 			f.next = binary.BigEndian.Uint64(k) + 1
+ 		}
+-		for k, v := c.First(); k != nil; k, v = c.Next() {
+-			f.count++
+-			f.size += int64(len(v))
+-		}
+-		// An older build kept up to keepRecords of any size: apply the bounds now.
+-		if err := f.trim(bk); err != nil {
+-			return err
++		if f.loadTotals(bk, meta) {
++			// The bounds may be lower than the run that wrote the file had.
++			if err := f.trim(bk); err != nil {
++				return err
++			}
++			if err := f.saveTotals(tx); err != nil {
++				return err
++			}
+ 		}
+ 		if k, _ := c.First(); k != nil {
+ 			f.oldest = binary.BigEndian.Uint64(k)
+@@ -134,25 +157,95 @@ func open(root string, lim limits) (*Feed, error) {
+ 		_ = db.Close()
+ 		return nil, err
+ 	}
+-	// bbolt never shrinks: when the file is mostly free pages, copy it.
+-	if size, free := fileFree(path, db); size >= compactMinFile && float64(free) >= compactMinFree*float64(size) {
+-		if err = db.Close(); err != nil {
+-			return nil, err
+-		}
+-		if cerr := compactFile(path, size-free); cerr != nil {
+-			log.Printf("eventfeed: compaction skipped, keeping the original events.db: %v", cerr)
+-		} else if after, serr := os.Stat(path); serr == nil {
+-			log.Printf("eventfeed: events.db compacted: %d -> %d bytes", size, after.Size())
+-		}
+-		if db, err = bolt.Open(path, 0o600, &bolt.Options{Timeout: time.Second}); err != nil {
+-			return nil, err
+-		}
+-		f.db = db
+-	}
+ 	go f.writer()
+ 	return f, nil
+ }
+ 
++// ends returns the first and last key of the events bucket (0: empty).
++func ends(bk *bolt.Bucket) (first, last uint64) {
++	c := bk.Cursor()
++	if k, _ := c.First(); k != nil {
++		first = binary.BigEndian.Uint64(k)
++	}
++	if k, _ := c.Last(); k != nil {
++		last = binary.BigEndian.Uint64(k)
++	}
++	return first, last
++}
++
++// loadTotals takes the stored totals if they describe the records as they are.
++// An empty bucket is counted by definition.
++func (f *Feed) loadTotals(bk, meta *bolt.Bucket) bool {
++	first, last := ends(bk)
++	if first == 0 {
++		f.counted = true
++	} else if v := meta.Get(totalsKey); len(v) == 32 &&
++		binary.BigEndian.Uint64(v[16:]) == first && binary.BigEndian.Uint64(v[24:]) == last {
++		f.count, f.size = int(binary.BigEndian.Uint64(v)), int64(binary.BigEndian.Uint64(v[8:]))
++		f.counted = true
++	}
++	return f.counted
++}
++
++func (f *Feed) saveTotals(tx *bolt.Tx) error {
++	first, last := ends(tx.Bucket(bucket))
++	v := binary.BigEndian.AppendUint64(nil, uint64(f.count))
++	v = binary.BigEndian.AppendUint64(v, uint64(f.size))
++	v = binary.BigEndian.AppendUint64(v, first)
++	v = binary.BigEndian.AppendUint64(v, last)
++	return tx.Bucket(metaBucket).Put(totalsKey, v)
++}
++
++// countSome counts the next countStep records. Records stored meanwhile have
++// higher numbers, so the walk reaches them too. After the last one it applies
++// the bounds and stores the totals.
++func (f *Feed) countSome() {
++	err := f.db.View(func(tx *bolt.Tx) error {
++		c := tx.Bucket(bucket).Cursor()
++		k, v := c.Seek(key(f.countFrom))
++		for n := 0; k != nil && n < countStep; k, v = c.Next() {
++			f.count++
++			f.size += int64(len(v))
++			f.countFrom = binary.BigEndian.Uint64(k) + 1
++			n++
++		}
++		f.counted = k == nil
++		return nil
++	})
++	if err != nil {
++		log.Printf("eventfeed: cannot count the stored records, nothing is trimmed until the next start: %v", err)
++		f.countFrom = ^uint64(0)
++		return
++	}
++	if f.counted {
++		f.store(nil)
++	}
++}
++
++// compact copies the file when it is mostly free pages (bbolt never shrinks
++// one). Reads wait while it runs.
++func (f *Feed) compact() {
++	size, free := fileFree(f.path, f.db)
++	if size < compactMinFile || float64(free) < compactMinFree*float64(size) {
++		return
++	}
++	f.dbMu.Lock()
++	defer f.dbMu.Unlock()
++	if err := f.db.Close(); err != nil {
++		log.Printf("eventfeed: compaction skipped, cannot close events.db: %v", err)
++	} else if err = compactFile(f.path, size-free); err != nil {
++		log.Printf("eventfeed: compaction skipped, keeping the original events.db: %v", err)
++	} else if after, err := os.Stat(f.path); err == nil {
++		log.Printf("eventfeed: events.db compacted: %d -> %d bytes", size, after.Size())
++	}
++	db, err := bolt.Open(f.path, 0o600, &bolt.Options{Timeout: time.Second})
++	if err != nil {
++		log.Printf("eventfeed: cannot reopen events.db, events are not stored: %v", err)
++		return
++	}
++	f.db = db
++}
++
+ // Boot names this engine run. A reader that sees it change knows the
+ // engine restarted and should re-read current state once.
+ func (f *Feed) Boot() string { return f.boot }
+@@ -197,6 +290,7 @@ func (f *Feed) writer() {
+ 	// wake has room for one signal, so an append or Close that happens
+ 	// while a batch is being stored is never lost: the writer sleeps until
+ 	// there is something to store and wakes no one while the engine is idle.
++	compacted := false
+ 	for {
+ 		f.mu.Lock()
+ 		batch := f.pending
+@@ -209,14 +303,24 @@ func (f *Feed) writer() {
+ 		if closed {
+ 			return
+ 		}
++		if !f.counted && f.countFrom != ^uint64(0) {
++			f.countSome()
++			continue
++		}
++		// Only once, and after the count: the start's trim is what frees most.
++		if !compacted {
++			compacted = true
++			f.compact()
++			continue
++		}
+ 		<-f.wake
+ 	}
+ }
+ 
+ func (f *Feed) store(batch []Record) {
++	count, size := f.count, f.size
+ 	err := f.db.Update(func(tx *bolt.Tx) error {
+ 		bk := tx.Bucket(bucket)
+-		count, size := f.count, f.size
+ 		for _, r := range batch {
+ 			v, err := json.Marshal(r)
+ 			if err != nil {
+@@ -225,15 +329,23 @@ func (f *Feed) store(batch []Record) {
+ 			if err = bk.Put(key(r.Seq), v); err != nil {
+ 				return err
+ 			}
+-			f.count++
+-			f.size += int64(len(v))
++			if f.counted {
++				f.count++
++				f.size += int64(len(v))
++			}
++		}
++		if !f.counted {
++			return nil
+ 		}
+ 		err := f.trim(bk)
+ 		if err != nil {
+-			f.count, f.size = count, size // the transaction is rolled back
++			return err
+ 		}
+-		return err
++		return f.saveTotals(tx)
+ 	})
++	if err != nil {
++		f.count, f.size = count, size // the transaction is rolled back
++	}
+ 	f.mu.Lock()
+ 	if err == nil {
+ 		_ = f.db.View(func(tx *bolt.Tx) error {
+@@ -284,6 +396,8 @@ func (f *Feed) Read(after uint64, limit int) (recs []Record, gap *Gap, changed <
+ 	if oldest > after+1 {
+ 		gap = &Gap{From: after + 1, To: oldest - 1}
+ 	}
++	f.dbMu.RLock()
++	defer f.dbMu.RUnlock()
+ 	err = f.db.View(func(tx *bolt.Tx) error {
+ 		c := tx.Bucket(bucket).Cursor()
+ 		expect := after + 1
+diff --git a/daemon/seafield/eventfeed/feed_test.go b/daemon/seafield/eventfeed/feed_test.go
+index 8a24555..8aad853 100644
+--- a/daemon/seafield/eventfeed/feed_test.go
++++ b/daemon/seafield/eventfeed/feed_test.go
+@@ -5,11 +5,13 @@
+ import (
+ 	"os"
+ 	"path/filepath"
++	"strconv"
+ 	"strings"
+ 	"testing"
+ 	"time"
+ 
+ 	eventtypes "github.com/moby/moby/api/types/events"
++	bolt "go.etcd.io/bbolt"
+ )
+ 
+ func waitStored(t *testing.T, f *Feed, n int) []Record {
+@@ -204,6 +206,10 @@ func TestOpenCompactsAMostlyFreeFile(t *testing.T) {
+ 	}
+ 	defer f.Close()
+ 	after, _ := os.Stat(path)
++	for i := 0; i < 500 && after.Size() >= before.Size()/4; i++ {
++		time.Sleep(10 * time.Millisecond)
++		after, _ = os.Stat(path)
++	}
+ 	recs, _, _, _ := f.Read(0, 100)
+ 	if after.Size() >= before.Size()/4 || len(recs) != 5 || recs[4].Seq != 800 {
+ 		t.Fatalf("size %d -> %d, %d records", before.Size(), after.Size(), len(recs))
+@@ -212,3 +218,113 @@ func TestOpenCompactsAMostlyFreeFile(t *testing.T) {
+ 		t.Fatal("temp file left")
+ 	}
+ }
++
++// A file without totals, or with totals taken at other records, is counted by
++// the writer and trimmed afterwards; records added meanwhile count once.
++func TestCountsAFileWithoutCurrentTotals(t *testing.T) {
++	for _, stale := range []bool{false, true} {
++		dir := t.TempDir()
++		f, err := open(dir, limits{records: 1 << 20, bytes: 1 << 30})
++		if err != nil {
++			t.Fatal(err)
++		}
++		n := 3*countStep + 7
++		for i := 0; i < n; i++ {
++			f.Add(eventtypes.Message{Action: "die"})
++		}
++		if err = f.Close(); err != nil {
++			t.Fatal(err)
++		}
++		db, err := bolt.Open(filepath.Join(dir, "events.db"), 0o600, nil)
++		if err != nil {
++			t.Fatal(err)
++		}
++		if err = db.Update(func(tx *bolt.Tx) error {
++			if stale { // as after a run that does not write totals
++				return tx.Bucket(bucket).Put(key(uint64(n+1)), []byte(`{"seq":`+strconv.Itoa(n+1)+`}`))
++			}
++			return tx.DeleteBucket(metaBucket)
++		}); err != nil {
++			t.Fatal(err)
++		}
++		if err = db.Close(); err != nil {
++			t.Fatal(err)
++		}
++		last := uint64(n)
++		if stale {
++			last++
++		}
++		f, err = open(dir, limits{records: 10, bytes: 1 << 30})
++		if err != nil {
++			t.Fatal(err)
++		}
++		if f.Last() != last {
++			t.Fatalf("last %d, want %d", f.Last(), last)
++		}
++		f.Add(eventtypes.Message{Action: "start"})
++		var recs []Record
++		for i := 0; i < 500; i++ {
++			recs, _, _, err = f.Read(0, n+10)
++			if err != nil {
++				t.Fatal(err)
++			}
++			if len(recs) == 10 && recs[9].Seq == last+1 {
++				break
++			}
++			time.Sleep(10 * time.Millisecond)
++		}
++		if len(recs) != 10 || recs[0].Seq != last-8 {
++			t.Fatalf("stale=%v: kept %d", stale, len(recs))
++		}
++		if err = f.Close(); err != nil {
++			t.Fatal(err)
++		}
++		// the totals are current now: the next open counts nothing
++		f, err = open(dir, limits{records: 10, bytes: 1 << 30})
++		if err != nil {
++			t.Fatal(err)
++		}
++		if err = f.Close(); err != nil {
++			t.Fatal(err)
++		}
++		if !f.counted || f.count != 10 {
++			t.Fatalf("stale=%v: counted %v count %d", stale, f.counted, f.count)
++		}
++	}
++}
++
++// A commit that fails leaves the totals as they were, so the next one stores
++// totals that match the records.
++func TestFailedCommitKeepsTheTotals(t *testing.T) {
++	f, err := open(t.TempDir(), limits{records: 1 << 20, bytes: 1 << 30})
++	if err != nil {
++		t.Fatal(err)
++	}
++	f.Add(eventtypes.Message{Action: "start"})
++	waitStored(t, f, 1)
++	st, err := os.Stat(f.path)
++	if err != nil {
++		t.Fatal(err)
++	}
++	f.db.MaxSize = int(st.Size())
++	f.mu.Lock()
++	failed := f.notify
++	f.mu.Unlock()
++	f.Add(eventtypes.Message{Action: "die", Actor: eventtypes.Actor{ID: strings.Repeat("x", 1<<20)}})
++	<-failed
++	f.db.MaxSize = 0
++	f.Add(eventtypes.Message{Action: "start"})
++	if err = f.Close(); err != nil { // stores what is queued
++		t.Fatal(err)
++	}
++	db, err := bolt.Open(f.path, 0o600, nil)
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer db.Close()
++	stored := 0
++	_ = db.View(func(tx *bolt.Tx) error { stored = tx.Bucket(bucket).Stats().KeyN; return nil })
++	if stored != 2 || f.count != 2 || f.size > 1<<16 {
++		t.Fatalf("%d records, counted %d of %d bytes", stored, f.count, f.size)
++	}
++}

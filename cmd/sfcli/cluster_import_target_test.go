@@ -12,6 +12,7 @@ import (
 	"github.com/jay94ks/seafield/internal/certstore"
 	"github.com/jay94ks/seafield/internal/cluster/lifecycle"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 
@@ -583,7 +584,7 @@ func TestAppReport(t *testing.T) {
 }
 
 // "app up" is printed only for apps it can start.
-func TestAppReportSeparatesAppsItCannotStart(t *testing.T) {
+func TestAppReportStartsAppsWithKeptFieldsAndServices(t *testing.T) {
 	doc := "name: web\nservices:\n  api:\n    image: docker.io/library/php:8\n    x-sfc: {node: n}\n"
 	item := func(app string, d control.AppAdoptionData) exportbundle.Item {
 		d.Tenant, d.App, d.Document = "t", app, doc
@@ -598,8 +599,11 @@ func TestAppReportSeparatesAppsItCannotStart(t *testing.T) {
 		item("web", control.AppAdoptionData{}),
 		item("over", control.AppAdoptionData{Overlays: []deployment.AppFieldOverlay{{Path: []string{"services", "api", "environment", "A"}, Value: []byte(`"b"`), Revision: 1, Actor: "admin"}}}),
 		item("local", control.AppAdoptionData{LocalDocument: "services:\n  extra:\n    image: docker.io/library/php:8\n    x-sfc: {node: n}\n"}),
+		item("cd", control.AppAdoptionData{CD: &control.AppAdoptedCD{}, LocalDocument: "services:\n  extra:\n    image: docker.io/library/php:8\n    x-sfc: {node: n}\n"}),
 	}})
-	if !strings.Contains(out.String(), "sfcli app up --tenant t web\n") || !strings.Contains(out.String(), "cannot start them yet):\n  t/local\n  t/over\n") {
+	_, line, found := strings.Cut(out.String(), "sfcli app up --tenant t ")
+	line, _, _ = strings.Cut(line, "\n")
+	if !found || !slices.Equal(slices.Sorted(slices.Values(strings.Fields(line))), []string{"cd", "local", "over", "web"}) || strings.Contains(out.String(), "cannot start") {
 		t.Fatalf("report:\n%s", out.String())
 	}
 }

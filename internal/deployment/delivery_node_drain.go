@@ -25,7 +25,7 @@ func (d Delivery) StartRelocated(expected uint64, c access.Catalog, ctx Planning
 	if err != nil {
 		return d, err
 	}
-	candidate := deliveryCandidate{Overrides: ownDeliveryOverrides(d.d.Overrides), OverrideRevision: d.d.OverrideRevision, Artifact: deliveryArtifact{Kind: "file", Digest: sha256.Sum256(body), Body: body}, Plan: b.d, PolicyRevision: d.d.PolicyRevision, InventoryRevision: d.Inventory().Revision(), LocalServices: ownLocalServices(d.d.LocalServices), LocalRevision: d.d.LocalRevision}
+	candidate := deliveryCandidate{Overrides: ownDeliveryOverrides(d.d.Overrides), Imported: ownOverlays(d.d.Imported), OverrideRevision: d.d.OverrideRevision, Artifact: deliveryArtifact{Kind: "file", Digest: sha256.Sum256(body), Body: body}, Plan: b.d, PolicyRevision: d.d.PolicyRevision, InventoryRevision: d.Inventory().Revision(), LocalServices: ownLocalServices(d.d.LocalServices), LocalRevision: d.d.LocalRevision}
 	candidate.ID = candidateID(candidate)
 	next, err := d.clone()
 	if err != nil {

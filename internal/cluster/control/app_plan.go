@@ -3,6 +3,7 @@
 package control
 
 import (
+	"bytes"
 	"cmp"
 	"crypto/sha256"
 	"encoding/json"
@@ -238,17 +239,33 @@ func (p Policy) AppPlanArtifactWith(s state.State, session access.Session, at in
 		}
 		plan, err = deployment.CompileStandaloneDocument(r.Document, r.Standalone.Name, c, ctx, r.Standalone.Mode)
 	} else {
+		var layers *deployment.ImportedLayers
+		needsGrant := false
+		compile := func() (deployment.Blueprint, error) {
+			if layers != nil && len(layers.Local) != 0 && needsGrant {
+				local := deployment.LocalServicesDocument{Revision: 1, Actor: session.User, Digest: sha256.Sum256(layers.Local), Body: layers.Local}
+				return deployment.CompileImportedServicesDocument(r.Document, local, layers.Overlays, c, ctx)
+			}
+			if layers != nil {
+				return deployment.CompileImportedAppDocument(r.Document, *layers, c, ctx)
+			}
+			return deployment.CompileAppDocument(r.Document, c, ctx)
+		}
 		// An update keeps the app's deployment; a new app's is its name.
-		if name := cmp.Or(input.Name, r.Project); ctx.Deployment == "" && name != "" {
+		if name := cmp.Or(input.Name, r.Project); name != "" {
 			apps, e := p.readOnlyApps(s)
 			if e != nil {
 				return nil, e
 			}
 			if entry, exists := apps.lookup(appKey(tenant, name)); exists && entry.Standalone == nil {
-				ctx.Deployment = entry.Inventory.Scope().Deployment
+				ctx.Deployment = cmp.Or(ctx.Deployment, entry.Inventory.Scope().Deployment)
+				if l, body := importedLayers(entry); l != nil && bytes.Equal(body, r.Document) {
+					layers = l
+					needsGrant = importedServicesNeedGrant(entry, input.Sfc.Delivery != nil && input.Sfc.Delivery.Enabled)
+				}
 			}
 		}
-		plan, err = deployment.CompileAppDocument(r.Document, c, ctx)
+		plan, err = compile()
 		if err == nil && plan.RefOwnShare() {
 			// Recorded only when the rule changes a verdict of this update.
 			used := false
@@ -261,7 +278,7 @@ func (p Policy) AppPlanArtifactWith(s state.State, session access.Session, at in
 			}
 			if !used {
 				ctx.Features[deployment.FeatureNetworkRefOwnShare] = false
-				plan, err = deployment.CompileAppDocument(r.Document, c, ctx)
+				plan, err = compile()
 			}
 		}
 	}

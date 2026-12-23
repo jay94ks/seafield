@@ -5,6 +5,7 @@ package sfc
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"github.com/jay94ks/seafield/internal/userauth/api"
 	"io"
 
@@ -303,16 +304,19 @@ func (c *realConn) DraftFreezeResult(ctx context.Context, plan imagebuild.DraftF
 	})
 }
 
-func (c *realConn) PutBuildZIPPart(ctx context.Context, scope imagebuild.UploadScope, expected uint64, index uint32, data []byte, record ...bool) (control.ImageBuildIOResult, error) {
-	return realCall(ctx, c, "build-zip-transfer", func(u userauth.Client, s access.Session) (control.ImageBuildIOResult, error) {
-		return u.PutBuildZIPPart(ctx, c.peer, s, scope, expected, index, data, record...)
+func (c *realConn) SendZIPRange(ctx context.Context, q userauth.FolderBuildBegin, r userauth.ZIPRange) (userauth.ZIPRangeSent, error) {
+	var refused *userauth.FolderBuildError
+	sent, err := realCall(ctx, c, "folder-build", func(u userauth.Client, s access.Session) (userauth.ZIPRangeSent, error) {
+		sent, err := u.SendZIPRange(ctx, c.peer, s, q, r)
+		if errors.As(err, &refused) {
+			return sent, nil
+		}
+		return sent, err
 	})
-}
-
-func (c *realConn) SealBuildZIP(ctx context.Context, scope imagebuild.UploadScope, expected uint64) (control.ImageBuildIOResult, error) {
-	return realCall(ctx, c, "build-zip-transfer", func(u userauth.Client, s access.Session) (control.ImageBuildIOResult, error) {
-		return u.SealBuildZIP(ctx, c.peer, s, scope, expected)
-	})
+	if refused != nil {
+		return sent, refused
+	}
+	return sent, err
 }
 
 func (c *realConn) ImageBuildLogs(ctx context.Context, tenant string, q imagebuild.LogQuery, after string) (control.ImageBuildLogPage, error) {

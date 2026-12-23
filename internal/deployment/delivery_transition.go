@@ -341,6 +341,7 @@ func (d Delivery) ContinueTransition(expected uint64, c access.Catalog, ctx Plan
 	}
 	frozen := d
 	frozen.d.Overrides = ownDeliveryOverrides(t.Selection.Candidate.Overrides)
+	frozen.d.Imported = ownOverlays(t.Selection.Candidate.Imported)
 	candidate, err := frozen.compile(c, ctx, t.Selection.Candidate.Artifact)
 	if err != nil {
 		return d, fmt.Errorf("continue CD original artifact compile: %w", err)

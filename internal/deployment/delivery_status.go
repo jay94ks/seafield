@@ -10,11 +10,14 @@ import (
 )
 
 type DeliveryStatus struct {
-	Rejection                                               *CDRejection `json:",omitempty"`
-	Rejected                                                bool         `json:",omitempty"`
-	ApprovalActor, ApprovalReason                           string       `json:",omitempty"`
-	Transition, TransitionPhase                             string       `json:",omitempty"`
-	OverridePaths                                           [][]string   `json:",omitempty"`
+	Rejection                     *CDRejection `json:",omitempty"`
+	Rejected                      bool         `json:",omitempty"`
+	ApprovalActor, ApprovalReason string       `json:",omitempty"`
+	Transition, TransitionPhase   string       `json:",omitempty"`
+	OverridePaths                 [][]string   `json:",omitempty"`
+	// UnanchoredPaths are imported fields among OverridePaths that no
+	// deployment has confirmed yet.
+	UnanchoredPaths                                         [][]string `json:",omitempty"`
 	Source, Sync, EffectiveSync, Operation, Health          string
 	Candidate, Artifact, Plan                               [32]byte
 	Commit, LastSuccessCommit, ActiveOperation, SourceError string
@@ -110,6 +113,11 @@ func (d Delivery) Status(c access.Catalog, ctx PlanningContext, now uint64) (Del
 	out.EffectiveSync = out.Sync
 	for _, o := range d.d.Overrides {
 		out.OverridePaths = append(out.OverridePaths, append([]string(nil), o.Path...))
+		out.Sync = "OutOfSync"
+	}
+	for _, o := range d.d.Imported {
+		out.OverridePaths = append(out.OverridePaths, append([]string(nil), o.Path...))
+		out.UnanchoredPaths = append(out.UnanchoredPaths, append([]string(nil), o.Path...))
 		out.Sync = "OutOfSync"
 	}
 	if t := d.d.Transition; t != nil {

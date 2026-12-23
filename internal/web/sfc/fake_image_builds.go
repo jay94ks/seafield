@@ -41,7 +41,7 @@ type realBuildState struct {
 	specs   map[string]realSpec    // tenant/context
 	seals   map[string]realSeal    // tenant/context/number
 	prunes  map[string][]realPrune // tenant
-	uploads map[string]*realUpload // tenant/upload (fake_build_zip_real.go)
+	uploads map[string]*zipSend    // tenant/upload (fake_zip_send.go)
 }
 
 type realPolicy struct {
@@ -67,7 +67,7 @@ type realPrune struct {
 func (r *realBuildState) ready() {
 	if r.policy == nil {
 		*r = realBuildState{policy: map[string]realPolicy{}, specs: map[string]realSpec{}, seals: map[string]realSeal{}, prunes: map[string][]realPrune{},
-			uploads: map[string]*realUpload{}}
+			uploads: map[string]*zipSend{}}
 	}
 }
 
@@ -480,15 +480,6 @@ func (c *fakeConn) ImageBuilds(ctx context.Context, tenant string, q control.Ima
 		}
 		vs := slices.Sorted(slices.Values(x.row.Versions))
 		page(len(vs), func(i int) string { return fmt.Sprintf("%020d", vs[i]) }, func(i int) { out.Versions = append(out.Versions, w.versionView(x, vs[i])) })
-	case "uploads":
-		rows := w.uploadRows(tenant, c.session.User, q.Upload)
-		page(len(rows), func(i int) string { return rows[i].Scope.Upload }, func(i int) { out.Uploads = append(out.Uploads, rows[i]) })
-	case "missing":
-		p, code := w.uploadMissing(tenant, c.session.User, q.Upload, after, now)
-		if code != "" {
-			return control.ImageBuildPage{}, fail(m, code, "upload")
-		}
-		out.Missing, out.UploadRevision, out.Next = p.Missing, p.UploadRevision, p.Next
 	case "jobs":
 		var rows []*buildRec
 		for _, r := range b.builds[tenant] {

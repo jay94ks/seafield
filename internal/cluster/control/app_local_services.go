@@ -54,9 +54,20 @@ func (q AppLocalChange) valid(action string) bool {
 }
 
 func (g AppLocalGrant) verify(origin UserOperation, scope deployment.AppScope, doc *deployment.LocalServicesDocument) error {
-	var q AppLocalChange
-	if g.Origin.VerifyOriginal(scope.Cluster) != nil || g.Origin.Change.Action != "put-app-local-services" || canonical(g.Origin.Change.Payload, &q) != nil || !q.valid(g.Origin.Change.Action) || q.Tenant != scope.Tenant || q.App != scope.App || q.Registration != appRegistrationDigest(origin) || g.Revision != q.Revision+1 || g.Digest != q.Digest || !slices.Equal(g.Services, q.Services) || g.Origin.At < origin.At {
+	if g.Origin.VerifyOriginal(scope.Cluster) != nil || g.Origin.At < origin.At {
 		return ErrCatalog
+	}
+	if g.Origin.Change.Action == "begin-app" {
+		// The first revision, granted by the request that registered the app.
+		var q AppBegin
+		if canonical(g.Origin.Change.Payload, &q) != nil || q.Local == nil || q.Tenant != scope.Tenant || q.App != scope.App || appRegistrationDigest(g.Origin) != appRegistrationDigest(origin) || g.Revision != 1 || g.Digest != q.Local.Digest || !validLocalNames(g.Services) || !slices.Equal(g.Services, q.Local.Services) {
+			return ErrCatalog
+		}
+	} else {
+		var q AppLocalChange
+		if g.Origin.Change.Action != "put-app-local-services" || canonical(g.Origin.Change.Payload, &q) != nil || !q.valid(g.Origin.Change.Action) || q.Tenant != scope.Tenant || q.App != scope.App || q.Registration != appRegistrationDigest(origin) || g.Revision != q.Revision+1 || g.Digest != q.Digest || !slices.Equal(g.Services, q.Services) {
+			return ErrCatalog
+		}
 	}
 	if doc != nil {
 		input, err := deployment.ParseApp(doc.Body)
@@ -108,9 +119,20 @@ func verifyLocalDocument(origin UserOperation, scope deployment.AppScope, grant 
 
 func acceptedLocalGrant(entry appEntry) *AppLocalGrant {
 	if entry.Sync == nil {
-		return nil
+		return firstDeployGrant(entry)
 	}
 	return entry.Sync.Local
+}
+
+// firstDeployGrant is what the first deployment of an imported app accepted,
+// which holds until its first sync even when the added services are edited or
+// cleared in the meantime.
+func firstDeployGrant(entry appEntry) *AppLocalGrant {
+	var q AppBegin
+	if entry.Origin.Change.Action != "begin-app" || canonical(entry.Origin.Change.Payload, &q) != nil || q.Local == nil {
+		return nil
+	}
+	return &AppLocalGrant{Revision: 1, Digest: q.Local.Digest, Services: slices.Clone(q.Local.Services), Origin: entry.Origin}
 }
 
 func (p Policy) authorizeLocalStep(s state.State, c access.Catalog, entry appEntry, e deployment.Execution, key string) error {
@@ -179,7 +201,12 @@ func validateAppLocal(entry appEntry) error {
 		var q AppLocalChange
 		edit := entry.LocalEdit
 		scope := entry.Inventory.Scope()
-		if edit == nil || edit.VerifyOriginal(scope.Cluster) != nil || canonical(edit.Change.Payload, &q) != nil || !q.valid(edit.Change.Action) || q.Tenant != scope.Tenant || q.App != scope.App || q.Registration != appRegistrationDigest(entry.Origin) || q.Revision+1 != entry.Delivery.LocalRevision() || edit.At < entry.Origin.At || (edit.Change.Action == "clear-app-local-services") != (entry.Local == nil) {
+		if edit != nil && edit.Change.Action == "begin-app" {
+			// Only an imported app's registration grants services this way.
+			if entry.Adopted == nil || entry.Delivery.LocalRevision() != 1 || entry.Local == nil {
+				return ErrCatalog
+			}
+		} else if edit == nil || edit.VerifyOriginal(scope.Cluster) != nil || canonical(edit.Change.Payload, &q) != nil || !q.valid(edit.Change.Action) || q.Tenant != scope.Tenant || q.App != scope.App || q.Registration != appRegistrationDigest(entry.Origin) || q.Revision+1 != entry.Delivery.LocalRevision() || edit.At < entry.Origin.At || (edit.Change.Action == "clear-app-local-services") != (entry.Local == nil) {
 			return ErrCatalog
 		}
 		if entry.Local != nil && (string(OperationBytes(entry.Local.Origin)) != string(OperationBytes(*edit)) || !slices.Equal(entry.Local.Origin.Signature, edit.Signature)) {

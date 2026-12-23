@@ -38,7 +38,7 @@ func (d Delivery) PlanMoved(input Compose, c access.Catalog, ctx PlanningContext
 	if err != nil {
 		return Blueprint{}, err
 	}
-	input, err = applyDeliveryOverrides(input, d.d.Overrides)
+	input, err = applyFieldLayers(input, d.d.Overrides, d.d.Imported)
 	if err != nil {
 		return Blueprint{}, err
 	}
@@ -91,7 +91,7 @@ func (d Delivery) StartMovedGroup(expected uint64, c access.Catalog, ctx Plannin
 	if err != nil {
 		return d, err
 	}
-	candidate := deliveryCandidate{Overrides: ownDeliveryOverrides(n.d.Overrides), OverrideRevision: n.d.OverrideRevision, Artifact: deliveryArtifact{Original: b.d.Document != nil, Kind: "file", Digest: sha256.Sum256(body), Body: body}, Plan: b.d, PolicyRevision: n.d.PolicyRevision, InventoryRevision: a.Revision()}
+	candidate := deliveryCandidate{Overrides: ownDeliveryOverrides(n.d.Overrides), Imported: ownOverlays(n.d.Imported), OverrideRevision: n.d.OverrideRevision, Artifact: deliveryArtifact{Original: b.d.Document != nil, Kind: "file", Digest: sha256.Sum256(body), Body: body}, Plan: b.d, PolicyRevision: n.d.PolicyRevision, InventoryRevision: a.Revision()}
 	candidate.LocalServices, candidate.LocalRevision = ownLocalServices(n.d.LocalServices), n.d.LocalRevision
 	candidate.ID = candidateID(candidate)
 	n, err = n.clone()

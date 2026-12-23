@@ -121,7 +121,8 @@ Deploys each APP from the latest file the cluster keeps for it, in the order
 given. An app that runs or is being deployed is left as it is, so the command
 can be run again after a failure; a failed or cancelled deployment is started
 again, and an app that is still going down is an error. Services that name no server go to --node, or to the
-default server recorded when the app was imported.
+default server recorded when the app was imported. Services and fields that an
+imported app without continuous delivery kept over its file are applied with it.
 
 Options:
   --group-password-fd REALM/GROUP=FD  for scripts: read the password of REALM/GROUP=FD (cluster: /GROUP) from that open file descriptor (repeat) (default explicit protected Group descriptors)

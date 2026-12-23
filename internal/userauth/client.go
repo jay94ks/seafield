@@ -349,6 +349,11 @@ func operationTime(change control.Change, now int64) int64 {
 		if json.Unmarshal(change.Payload, &q) == nil {
 			stamped = q.Frozen.Plan.CreatedAt
 		}
+	case "publish-build-zip":
+		var q control.ImageBuildZIPPublish
+		if json.Unmarshal(change.Payload, &q) == nil {
+			stamped = q.Saved.Plan.CreatedAt
+		}
 	case "publish-build-git":
 		var q control.ImageBuildGitPublish
 		if json.Unmarshal(change.Payload, &q) == nil {

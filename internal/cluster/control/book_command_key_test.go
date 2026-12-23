@@ -34,7 +34,7 @@ func legacyCommandKey(action string) string {
 		return ImageBuildKey
 	case "delete-build-version":
 		return ImageBuildKey
-	case "set-image-build-policy", "delete-image-build-policy", "put-build-context", "delete-build-context", "begin-build-zip-upload", "put-build-zip-part", "abort-build-zip-upload", "upload-build-zip", "publish-build-draft", "publish-build-git":
+	case "set-image-build-policy", "delete-image-build-policy", "put-build-context", "delete-build-context", "begin-build-zip-upload", "put-build-zip-part", "abort-build-zip-upload", "upload-build-zip", "publish-build-draft", "publish-build-git", "publish-build-zip":
 		return ImageBuildKey
 	case "delete-registry-image", "gc-registry", RegistryPruneAction:
 		return RegistryMaintenanceKey

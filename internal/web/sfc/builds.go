@@ -11,14 +11,11 @@ package sfc
 // Action names; the payloads are the real control types (image_builds.go,
 // fake_build_zip_real.go).
 const (
-	ActionPutBuildContext     = "put-build-context"
-	ActionDeleteBuildContext  = "delete-build-context"
-	ActionDeleteBuildVersion  = "delete-build-version"
-	ActionPruneBuildCache     = "prune-build-cache"
-	ActionBeginBuildZipUpload = "begin-build-zip-upload"
-	ActionPutBuildZipPart     = "put-build-zip-part"
-	ActionUploadBuildZip      = "upload-build-zip"
-	ActionAbortBuildZipUpload = "abort-build-zip-upload"
+	ActionPutBuildContext    = "put-build-context"
+	ActionDeleteBuildContext = "delete-build-context"
+	ActionDeleteBuildVersion = "delete-build-version"
+	ActionPruneBuildCache    = "prune-build-cache"
+	ActionPublishBuildZip    = "publish-build-zip"
 )
 
 // Context kinds.

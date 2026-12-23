@@ -466,16 +466,10 @@ type Conn interface {
 	DraftEditResult(ctx context.Context, scope imagebuild.DraftScope, edit imagebuild.DraftEdit) (imagebuild.DraftResponse, error)
 	FreezeBuildDraft(ctx context.Context, plan imagebuild.DraftFreezePlan) (imagebuild.DraftResponse, error)
 	DraftFreezeResult(ctx context.Context, plan imagebuild.DraftFreezePlan) (imagebuild.DraftResponse, error)
-	// build-zip-transfer (as userauth.Client): one ≤24 KiB part of a
-	// real-shape zip upload, signed with the session key → the owner's
-	// PartReceipt for put-build-zip-part; SealBuildZIP once every part is
-	// recorded → the SealReceipt for upload-build-zip. scope is the upload's
-	// (image-builds Part uploads). Code OK·DIGEST_MISMATCH·INVALID_ZIP·
-	// STORAGE_UNAVAILABLE·CONFLICT. record=true (1add789): the owner also
-	// confirms the slot (no put-build-zip-part); the answer has Recorded and
-	// UploadRevision ≥ expected, the next part's expected.
-	PutBuildZIPPart(ctx context.Context, scope imagebuild.UploadScope, expected uint64, index uint32, data []byte, record ...bool) (control.ImageBuildIOResult, error)
-	SealBuildZIP(ctx context.Context, scope imagebuild.UploadScope, expected uint64) (control.ImageBuildIOResult, error)
+	// SendZIPRange (as userauth.Client): one stretch of a context zip to its
+	// builder node, from where the node is; with Commit, the saved evidence
+	// for publish-build-zip. A refusal is a *userauth.FolderBuildError.
+	SendZIPRange(ctx context.Context, q userauth.FolderBuildBegin, r userauth.ZIPRange) (userauth.ZIPRangeSent, error)
 	// ImageBuildLogs: `image-build-logs`, byte pages with a cursor.
 	ImageBuildLogs(ctx context.Context, tenant string, q imagebuild.LogQuery, after string) (control.ImageBuildLogPage, error)
 	// ImageBuildCacheUsage: `image-build-cache`, one cache scope's entries.

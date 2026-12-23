@@ -33,15 +33,18 @@ const (
 	folderWireMax      = imagebuild.FolderPieceBytes + 1<<10
 )
 
-// FolderBuildBegin names the build a folder is sent for. The final signature
-// is bound to it through its digest.
+// FolderBuildBegin names what a folder is sent for: a build (Repository, Tags
+// and Dockerfile), or a new version of the upload context Context, sent as the
+// one entry imagebuild.ContextZIPName; never both. The final signature is bound
+// to it through its digest.
 type FolderBuildBegin struct {
 	Schema     uint8
 	Tenant, ID string
-	Repository string
-	Tags       []string
-	Platforms  []string `json:",omitempty"`
-	Dockerfile string
+	Context    string            `json:",omitempty"`
+	Repository string            `json:",omitempty"`
+	Tags       []string          `json:",omitempty"`
+	Platforms  []string          `json:",omitempty"`
+	Dockerfile string            `json:",omitempty"`
 	Arguments  map[string]string `json:",omitempty"`
 	Node       string
 	ExpiresAt  int64
@@ -49,8 +52,14 @@ type FolderBuildBegin struct {
 }
 
 func (q FolderBuildBegin) valid(now int64) bool {
-	spec := imagebuild.ContextSpec{Arguments: q.Arguments, Repository: q.Repository, Tags: q.Tags, Platforms: q.Platforms, Dockerfile: q.Dockerfile}
-	return q.Schema == 1 && lifecycle.ValidID(q.Tenant) && lifecycle.ValidID(q.ID) && q.Node != "" && len(q.Node) <= 128 && spec.ValidImage() && q.Nonce != ([32]byte{}) && q.ExpiresAt > now && q.ExpiresAt-now <= folderBuildSeconds
+	image := false
+	if q.Context == "" {
+		spec := imagebuild.ContextSpec{Arguments: q.Arguments, Repository: q.Repository, Tags: q.Tags, Platforms: q.Platforms, Dockerfile: q.Dockerfile}
+		image = spec.ValidImage()
+	} else {
+		image = lifecycle.ValidID(q.Context) && q.Repository == "" && len(q.Tags) == 0 && len(q.Platforms) == 0 && q.Dockerfile == "" && len(q.Arguments) == 0
+	}
+	return q.Schema == 1 && lifecycle.ValidID(q.Tenant) && lifecycle.ValidID(q.ID) && q.Node != "" && len(q.Node) <= 128 && image && q.Nonce != ([32]byte{}) && q.ExpiresAt > now && q.ExpiresAt-now <= folderBuildSeconds
 }
 
 // FolderBuildStep is one step after Begin: "list" (a page of entries, More
@@ -76,12 +85,15 @@ type FolderCommit struct {
 // FolderBuildReply answers Begin and every step. Codes: "ready", "need" (a
 // page of what to send, More until the last), "ok", "denied", "no-policy",
 // "not-builder", "busy", "too-large", "no-dockerfile", "digest", "invalid",
-// "unavailable" and "storage".
+// "unavailable" and "storage"; for a context ZIP also "id-used",
+// "context-changed", "stale-id" and "bad-zip". The "ok" that answers the commit of a context
+// ZIP carries Saved, the evidence to publish.
 type FolderBuildReply struct {
 	Schema uint8
 	Code   string
 	Needs  []imagebuild.FolderNeed `json:",omitempty"`
 	More   bool                    `json:",omitempty"`
+	Saved  *imagebuild.SavedZIP    `json:",omitempty"`
 }
 
 // FolderSink is the builder node's side of one accepted folder.
@@ -89,13 +101,22 @@ type FolderSink interface {
 	Needs() []imagebuild.FolderNeed
 	Piece(compressed []byte) error
 	// Commit keeps the folder; it is called after the signature over its
-	// digest verified.
-	Commit() error
+	// digest verified. For a context ZIP it returns the saved evidence.
+	Commit() (*imagebuild.SavedZIP, error)
 	Close()
 }
 
-// ErrFolderBusy: another folder of the same repository is being received.
-var ErrFolderBusy = errors.New("another folder of this repository is being sent")
+// ErrFolderBusy is what FolderTarget.Open returns to answer "busy".
+var ErrFolderBusy = imagebuild.ErrFolderBusy
+
+// Reasons a builder node refuses a context ZIP, returned by FolderTarget.Open
+// or FolderSink.Commit and answered with the code of the same name.
+var (
+	ErrUploadIDUsed  = errors.New("the upload ID names another file or a published version")
+	ErrUploadContext = errors.New("no upload build context that takes this ZIP on the builder node")
+	ErrUploadStale   = errors.New("the ZIP kept under this upload ID can no longer be published")
+	ErrContextZIP    = errors.New("not a context ZIP with the context's Dockerfile")
+)
 
 // FolderTarget is what the builder node does with an accepted Begin.
 type FolderTarget struct {
@@ -115,6 +136,9 @@ func (s Service) folderPlace(base context.Context, session access.Session, q Fol
 	view, err := s.Engine.Read(admit, true)
 	if err != nil || view.Local || s.Enabled != nil && !s.Enabled(view.State) {
 		return control.FolderBuildPlace{}, "unavailable"
+	}
+	if q.Context != "" {
+		return s.Policy.FolderContextPlace(view.State, session, time.Now().Unix(), q.Tenant, q.Node)
 	}
 	return s.Policy.FolderBuildPlace(view.State, session, time.Now().Unix(), q.Tenant, q.Node)
 }
@@ -231,7 +255,7 @@ func (s Service) handleFolderBuild(base context.Context, conn *sfcp.Session, str
 			return code
 		case place.Owner != s.Self.Public:
 			return "not-builder"
-		case total > place.Policy.WorkspaceBytes:
+		case q.Context == "" && total > place.Policy.WorkspaceBytes:
 			return "too-large"
 		}
 		return "ok"
@@ -263,7 +287,12 @@ func serveFolder(ctx context.Context, conn *sfcp.Session, stream sfcp.Stream, id
 	if err != nil {
 		return end(last, folderCode(err))
 	}
-	if e, ok := list.Entry(dockerfile); !ok || e.Kind != imagebuild.FolderFile {
+	if dockerfile == "" {
+		// A context ZIP: the Begin names no Dockerfile.
+		if len(list) != 1 || list[0].Path != imagebuild.ContextZIPName || list[0].Kind != imagebuild.FolderFile {
+			return end(last, "invalid")
+		}
+	} else if e, ok := list.Entry(dockerfile); !ok || e.Kind != imagebuild.FolderFile {
 		return end(last, "no-dockerfile")
 	}
 	sink, err := target.Open(ctx, list)
@@ -321,10 +350,11 @@ func serveFolder(ctx context.Context, conn *sfcp.Session, stream sfcp.Stream, id
 			if code := recheck(total); code != "ok" {
 				return end(header, code)
 			}
-			if err := sink.Commit(); err != nil {
+			saved, err := sink.Commit()
+			if err != nil {
 				return end(header, folderCode(err))
 			}
-			return end(header, "ok")
+			return folderReply(stream, id, header, FolderBuildReply{Code: "ok", Saved: saved})
 		default:
 			return sfcp.ErrFrame
 		}
@@ -333,8 +363,16 @@ func serveFolder(ctx context.Context, conn *sfcp.Session, stream sfcp.Stream, id
 
 func folderCode(err error) string {
 	switch {
+	case errors.Is(err, ErrUploadIDUsed):
+		return "id-used"
+	case errors.Is(err, ErrUploadContext):
+		return "context-changed"
+	case errors.Is(err, ErrUploadStale):
+		return "stale-id"
 	case errors.Is(err, imagebuild.ErrTooLarge):
 		return "too-large"
+	case errors.Is(err, ErrContextZIP):
+		return "bad-zip"
 	case errors.Is(err, imagebuild.ErrDigest):
 		return "digest"
 	case errors.Is(err, imagebuild.ErrInvalid), errors.Is(err, imagebuild.ErrConflict):
@@ -439,6 +477,8 @@ func (e *FolderBuildError) Error() string {
 		return "the folder has no regular file at the Dockerfile path"
 	case "invalid":
 		return "the builder node refused the folder's list or bytes as invalid"
+	case "id-used", "context-changed", "stale-id", "bad-zip":
+		return "the builder node refused the ZIP (" + e.Code + ")"
 	case "digest":
 		return "a file did not arrive as it was listed; send the folder again"
 	case "storage":
@@ -453,43 +493,56 @@ func (e *FolderBuildError) Error() string {
 type FolderSent struct {
 	Files, Pieces int
 	Bytes, Wire   int64
+	// Saved is set for a context ZIP: the builder node's evidence to publish.
+	Saved *imagebuild.SavedZIP
 }
 
 // SendFolder sends folder to the builder node named in q, through peer. A send
 // that breaks is run again with the same folder: the node asks only for what
 // it does not hold. progress, when set, is called after each piece is stored.
 func (c Client) SendFolder(base context.Context, peer sfcp.Peer, session access.Session, q FolderBuildBegin, folder *imagebuild.Folder, progress func(FolderSent, int64)) (FolderSent, error) {
-	var sent FolderSent
+	p, q, done, err := c.openFolderSend(base, peer, session, q)
+	if err != nil {
+		return FolderSent{}, err
+	}
+	defer done()
+	return p.send(q, folder, progress)
+}
+
+// openFolderSend completes q and opens the stream of one folder transfer;
+// done releases it.
+func (c Client) openFolderSend(base context.Context, peer sfcp.Peer, session access.Session, q FolderBuildBegin) (*folderSender, FolderBuildBegin, func(), error) {
 	if c.Verify(session) != nil || c.Mesh == nil || c.Self == nil || c.Self.Public != [32]byte(c.Mesh.LocalKey()) {
-		return sent, sfcp.ErrAdmission
+		return nil, q, nil, sfcp.ErrAdmission
 	}
 	now := time.Now().Unix()
 	q.Schema, q.ExpiresAt = 1, min(now+folderBuildSeconds, session.ExpiresAt)
 	if _, err := rand.Read(q.Nonce[:]); err != nil {
-		return sent, err
+		return nil, q, nil, err
 	}
 	if !q.valid(now) {
-		return sent, errors.New("invalid build name, repository, tag, platform, argument or Dockerfile path")
+		return nil, q, nil, errors.New("invalid build name, repository, tag, platform, argument or Dockerfile path")
 	}
 	ctx, cancel := context.WithDeadline(base, time.Unix(q.ExpiresAt, 0))
-	defer cancel()
 	setup, done := context.WithTimeout(ctx, 5*time.Second)
 	defer done()
 	conn, err := c.Mesh.Dial(setup, peer)
 	if err != nil {
-		return sent, &Error{Code: "transport", Phase: sfcp.NotSent, Cause: err}
+		cancel()
+		return nil, q, nil, &Error{Code: "transport", Phase: sfcp.NotSent, Cause: err}
 	}
 	stream, err := conn.OpenFolderBuildStream(setup)
 	if err != nil {
-		return sent, err
+		cancel()
+		return nil, q, nil, err
 	}
-	defer func() {
+	p := &folderSender{ctx: ctx, conn: conn, stream: stream, id: c.Mesh.NextRequest(), self: c.Self, session: session}
+	return p, q, func() {
 		stream.CancelRead(0)
 		stream.CancelWrite(0)
 		_ = stream.Close()
-	}()
-	p := folderSender{ctx: ctx, conn: conn, stream: stream, id: c.Mesh.NextRequest(), self: c.Self, session: session}
-	return p.send(q, folder, progress)
+		cancel()
+	}, nil
 }
 
 type folderSender struct {
@@ -533,75 +586,113 @@ func (p *folderSender) step(s FolderBuildStep) ([32]byte, error) {
 	return header, sfcp.WriteFrame(p.stream, sfcp.Frame{Purpose: sfcp.FolderBuild, Kind: sfcp.KindRecord, Request: p.id, Fields: []sfcp.Field{{Tag: 1, Required: true, Value: raw}, {Tag: 2, Required: true, Value: p.begin[:]}}})
 }
 
-func (p *folderSender) send(q FolderBuildBegin, folder *imagebuild.Folder, progress func(FolderSent, int64)) (FolderSent, error) {
-	var sent FolderSent
+// exchange sends the signed Begin and the list and returns what the builder node
+// asks for.
+func (p *folderSender) exchange(q FolderBuildBegin, list imagebuild.FolderList) ([]byte, []imagebuild.FolderNeed, error) {
 	body, err := json.Marshal(q)
 	if err != nil {
-		return sent, err
+		return nil, nil, err
 	}
 	raw, err := json.Marshal(Envelope{Body: body, Session: &p.session, Signature: ed25519.Sign(p.self.Private, access.RequestBytes(p.session, p.conn.PeerChallenge(), body))})
 	if err != nil {
-		return sent, err
+		return nil, nil, err
 	}
 	p.begin = sha256.Sum256(raw)
 	if err := folderDeadline(p.ctx, p.stream); err != nil {
-		return sent, err
+		return nil, nil, err
 	}
 	if err := sfcp.WriteFrame(p.stream, sfcp.Frame{Purpose: sfcp.FolderBuild, Kind: sfcp.KindRequest, Request: p.id, Fields: []sfcp.Field{{Tag: 1, Required: true, Value: raw}, {Tag: 2, Required: true, Value: p.begin[:]}}}); err != nil {
-		return sent, err
+		return nil, nil, err
 	}
 	if _, err := p.reply(p.begin); err != nil {
-		return sent, err
+		return nil, nil, err
 	}
 	var last [32]byte
-	for list := folder.List; len(list) != 0; {
+	for len(list) != 0 {
 		n, size := 0, 0
 		for n < len(list) && size < folderPageBudget-8<<10 {
 			entry, err := json.Marshal(list[n])
 			if err != nil {
-				return sent, err
+				return nil, nil, err
 			}
 			size += len(entry) + 1
 			n++
 		}
 		if last, err = p.step(FolderBuildStep{Op: "list", Entries: list[:n], More: n < len(list)}); err != nil {
-			return sent, err
+			return nil, nil, err
 		}
 		list = list[n:]
 	}
 	var needs []imagebuild.FolderNeed
-	var total int64
 	for {
 		r, err := p.reply(last)
 		if err != nil {
-			return sent, err
+			return nil, nil, err
 		}
 		if r.Code != "need" {
-			return sent, sfcp.ErrFrame
+			return nil, nil, sfcp.ErrFrame
 		}
 		needs = append(needs, r.Needs...)
 		if !r.More {
-			break
+			return body, needs, nil
 		}
 	}
+}
+
+// piece sends one compressed piece and waits until it is stored.
+func (p *folderSender) piece(wire []byte) error {
+	header, err := p.step(FolderBuildStep{Op: "piece", Size: len(wire)})
+	if err != nil {
+		return err
+	}
+	for offset := 0; offset < len(wire); offset += sfcp.FolderChunkSize {
+		if err := folderDeadline(p.ctx, p.stream); err != nil {
+			return err
+		}
+		if err := sfcp.WriteFolderChunk(p.stream, p.id, header, uint64(offset), wire[offset:min(offset+sfcp.FolderChunkSize, len(wire))]); err != nil {
+			return err
+		}
+	}
+	_, err = p.reply(header)
+	return err
+}
+
+// commit signs the folder digest and returns the answer; for a context ZIP it
+// checks that the evidence names what was sent.
+func (p *folderSender) commit(q FolderBuildBegin, body []byte, list imagebuild.FolderList) (*imagebuild.SavedZIP, error) {
+	digest := list.Digest()
+	commit, err := json.Marshal(FolderCommit{Begin: sha256.Sum256(body), Folder: digest})
+	if err != nil {
+		return nil, err
+	}
+	header, err := p.step(FolderBuildStep{Op: "commit", Folder: digest, Signature: ed25519.Sign(p.self.Private, access.RequestBytes(p.session, p.conn.PeerChallenge(), commit))})
+	if err != nil {
+		return nil, err
+	}
+	r, err := p.reply(header)
+	if err != nil || q.Context == "" {
+		return nil, err
+	}
+	entry := list[0]
+	if s := r.Saved; s == nil || !s.Valid() || s.Plan.Tenant != q.Tenant || s.Plan.Context != q.Context || s.Plan.ID != q.ID || s.Plan.Creator != p.session.User || s.Plan.Digest != entry.Digest || s.Plan.Length != entry.Size {
+		return nil, sfcp.ErrFrame
+	}
+	return r.Saved, nil
+}
+
+func (p *folderSender) send(q FolderBuildBegin, folder *imagebuild.Folder, progress func(FolderSent, int64)) (FolderSent, error) {
+	var sent FolderSent
+	body, needs, err := p.exchange(q, folder.List)
+	if err != nil {
+		return sent, err
+	}
+	var total int64
 	for _, n := range needs {
 		total += n.Size - n.Offset
 	}
 	sent.Files = len(needs)
 	err = folder.Pieces(needs, func(wire []byte) error {
-		header, err := p.step(FolderBuildStep{Op: "piece", Size: len(wire)})
-		if err != nil {
-			return err
-		}
-		for offset := 0; offset < len(wire); offset += sfcp.FolderChunkSize {
-			if err := folderDeadline(p.ctx, p.stream); err != nil {
-				return err
-			}
-			if err := sfcp.WriteFolderChunk(p.stream, p.id, header, uint64(offset), wire[offset:min(offset+sfcp.FolderChunkSize, len(wire))]); err != nil {
-				return err
-			}
-		}
-		if _, err := p.reply(header); err != nil {
+		if err := p.piece(wire); err != nil {
 			return err
 		}
 		sent.Pieces++
@@ -615,15 +706,6 @@ func (p *folderSender) send(q FolderBuildBegin, folder *imagebuild.Folder, progr
 	if err != nil {
 		return sent, err
 	}
-	digest := folder.List.Digest()
-	commit, err := json.Marshal(FolderCommit{Begin: sha256.Sum256(body), Folder: digest})
-	if err != nil {
-		return sent, err
-	}
-	header, err := p.step(FolderBuildStep{Op: "commit", Folder: digest, Signature: ed25519.Sign(p.self.Private, access.RequestBytes(p.session, p.conn.PeerChallenge(), commit))})
-	if err != nil {
-		return sent, err
-	}
-	_, err = p.reply(header)
+	sent.Saved, err = p.commit(q, body, folder.List)
 	return sent, err
 }

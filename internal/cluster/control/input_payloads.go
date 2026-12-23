@@ -44,6 +44,7 @@ var inputPayloads = map[string]reflect.Type{
 	"put-build-zip-part":             reflect.TypeFor[ImageBuildUploadPart](),
 	"abort-build-zip-upload":         reflect.TypeFor[ImageBuildUploadSelection](),
 	"publish-build-draft":            reflect.TypeFor[ImageBuildDraftPublish](),
+	"publish-build-zip":              reflect.TypeFor[ImageBuildZIPPublish](),
 	"publish-build-git":              reflect.TypeFor[ImageBuildGitPublish](),
 	"upload-build-zip":               reflect.TypeFor[ImageBuildZIPConsume](),
 	"delete-registry-image":          reflect.TypeFor[RegistryMaintenanceChange](),

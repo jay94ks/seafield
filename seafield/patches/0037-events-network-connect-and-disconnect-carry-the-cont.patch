@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: seafield <seafield@invalid>
 Date: Mon, 30 Nov 2026 00:19:12 +0000
-Subject: [PATCH 37/42] events: network connect and disconnect carry the
+Subject: [PATCH 37/45] events: network connect and disconnect carry the
  container's org.sfc labels
 
 Container events already carry all container labels. Network connect and

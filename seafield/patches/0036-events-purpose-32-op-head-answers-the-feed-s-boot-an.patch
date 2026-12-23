@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: seafield <seafield@invalid>
 Date: Mon, 30 Nov 2026 00:19:12 +0000
-Subject: [PATCH 36/42] events: purpose 32 op head answers the feed's boot and
+Subject: [PATCH 36/45] events: purpose 32 op head answers the feed's boot and
  newest number
 
 sfcd's drift checks (devel/design/event-wait.md 8, EN1) compare them with

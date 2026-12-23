@@ -196,6 +196,17 @@ func newDelivery(b Blueprint, i Inventory, catalog access.Catalog, principal str
 		d.d.LocalServices, d.d.LocalRevision = ownLocalServices(doc.LocalServices), doc.LocalServices.Revision
 		candidate.LocalServices, candidate.LocalRevision = ownLocalServices(doc.LocalServices), doc.LocalServices.Revision
 	}
+	if doc := b.OriginalDocument(); doc != nil && doc.Imported != nil {
+		// Added services of a delivery arrive as local services with a grant.
+		if len(doc.Imported.Local) != 0 {
+			return Delivery{}, inputError("CD_IMPORTED_SERVICES_UNSUPPORTED", "services")
+		}
+		d.d.Imported, candidate.Imported = ownOverlays(doc.Imported.Overlays), ownOverlays(doc.Imported.Overlays)
+		for _, o := range doc.Imported.Overlays {
+			d.d.OverrideRevision = max(d.d.OverrideRevision, o.Revision)
+		}
+		candidate.OverrideRevision = d.d.OverrideRevision
+	}
 	candidate.ID = candidateID(candidate)
 	d.d.Candidate = &candidate
 	d.d.Running = &deliverySelection{candidate, e.d.Operation, e.d.Submitter, e.d.Epoch, e.d.Action}
@@ -235,6 +246,7 @@ func (d Delivery) FollowInventory(expected uint64, i Inventory) (Delivery, error
 	n.d.Inventory = i.d
 	if e, active := i.Execution(); active {
 		n.recordExecutionOutcome(e)
+		n.anchorImported(e)
 	} else {
 		n.d.Running = nil
 	}

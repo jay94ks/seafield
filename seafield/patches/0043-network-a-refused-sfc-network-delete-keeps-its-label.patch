@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: seafield <seafield@invalid>
 Date: Sun, 13 Dec 2026 12:01:32 +0000
-Subject: [PATCH 43/43] network: a refused sfc network delete keeps its labels
+Subject: [PATCH 43/45] network: a refused sfc network delete keeps its labels
  for the retry
 
 DeleteNetwork dropped the table entry before telling sfcd, and the table is empty after a restart, so a retried delete carried no labels. The entry now stays until sfcd accepted the delete, a retry after the bridge is gone (the bridge driver's maskable not-exist) still tells sfcd, and an unknown network takes its name and labels from the engine's stored network.
