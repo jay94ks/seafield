@@ -45,8 +45,7 @@ type Root struct {
 	Definition           Definition
 	Generation, Revision uint64
 	Draining             bool
-	// ArchiveDefault marks the node's default Volume archive location
-	// (devel/proposals/volume-archive-packages.md 3). At most one root per
+	// ArchiveDefault marks the node's default Volume archive location. At most one root per
 	// node; a draining root is never the default.
 	ArchiveDefault bool        `json:",omitempty"`
 	Attestation    *RootFact   `json:",omitempty"`

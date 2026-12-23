@@ -16,8 +16,7 @@ import (
 
 // NodeDiskMethod formats, mounts or unmounts one additional disk of a
 // server, or reads such an operation back (Action status). A system
-// administrator only; it never goes through Raft
-// (devel/proposals/node-disk-management.md §4.2).
+// administrator only; it never goes through Raft.
 var _ = define(api.NodeDiskMethod, true, func(ctx context.Context, s Service, view cluster.View, session access.Session, op control.NodeDiskOp) (control.NodeDiskResult, string) {
 	read, err := s.Policy.ReadNodeDisk(view.State, session, time.Now().Unix(), op)
 	if err != nil {

@@ -13,8 +13,8 @@ import (
 	"github.com/jay94ks/seafield/internal/identity"
 )
 
-// AppFactsKey is the book of the observation-facts activation
-// (devel/design/r14-observation-facts.md). The leader commits one report once
+// AppFactsKey is the book of the observation-facts activation.
+// The leader commits one report once
 // every member has buildinfo.AppObservationFactsV1; the entry names the
 // feature, so a build without it halts there, and the state's features-used
 // record (state.FeaturesUsed) holds it from then on. AppPlanning reads that

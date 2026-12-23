@@ -6,7 +6,7 @@ import (
 	"github.com/jay94ks/seafield/internal/containerops"
 )
 
-// R09 bundle 5c: container-observe (devel/refactor/09-request-reply-union.md).
+// container-observe.
 
 // ContainerObserveQuery reads one bounded observation of a tenant container.
 type ContainerObserveQuery struct {

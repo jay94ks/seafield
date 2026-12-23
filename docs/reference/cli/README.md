@@ -1,0 +1,48 @@
+<!-- Generated from the sfcli help. Do not edit: run SFC_WRITE_DOCS=1 go test -run TestHelpDocs ./cmd/sfcli/ -->
+
+# sfcli command reference
+
+- [sfcli](sfcli.md): global options and the command list
+- [sfcli app](app.md): Deploy apps from app.yaml and look after their containers
+- [sfcli approval](approval.md): List pending approvals and approve or deny them
+- [sfcli backup-store](backup-store.md): List and manage the places Volume backups are kept
+- [sfcli build](build.md): Image builds: contexts, drafts, runs, logs, cache and policy
+- [sfcli cd](cd.md): Deploy apps from a Git branch
+- [sfcli certificate](certificate.md): Manage the cluster's TLS certificates for ingress
+- [sfcli cluster](cluster.md): Check and maintain the running cluster
+- [sfcli context](context.md): Choose where to connect, as whom, and in which tenant
+- [sfcli diagnostics](diagnostics.md): Show or change who may read nodes' diagnostic records (system administrator)
+- [sfcli dns](dns.md): Show how the upstream DNS servers answer the apps' containers
+- [sfcli domain](domain.md): Manage the cluster's registered domains
+- [sfcli egress](egress.md): Show or change where tenant apps may connect out to
+- [sfcli enroll](enroll.md): Register the first system administrator of a new cluster
+- [sfcli events](events.md): Show diagnostic events
+- [sfcli firewall](firewall.md): Show or change the cluster firewall every managed node applies (system administrator)
+- [sfcli image](image.md): Images in registries: list, show, usages, delete
+- [sfcli ingress](ingress.md): Look at and control external access to apps
+- [sfcli key](key.md): Manage your private keys (the wallet)
+- [sfcli lifecycle](lifecycle.md): Manage lifecycle scripts and their tenant policy
+- [sfcli login](login.md): Log in and save the session in the wallet
+- [sfcli logout](logout.md): End the session and forget it
+- [sfcli logs](logs.md): Print a container's logs (app, standalone or node)
+- [sfcli manage](manage.md)
+- [sfcli network](network.md): Manage a tenant's networks (network.yaml)
+- [sfcli node](node.md): List and run the nodes of the cluster
+- [sfcli op](op.md): Check and resume changes sent from this computer
+- [sfcli provider](provider.md): Manage external provider accounts (DNS, VPS, ACME)
+- [sfcli recover](recover.md): Recover an account with its recovery card when every login method is lost
+- [sfcli recovery](recovery.md): Approve a new recovery card as root on a voter
+- [sfcli registry](registry.md): Built-in image registries and external image sources
+- [sfcli route](route.md): Connect networks of two tenants (both must approve)
+- [sfcli secret](secret.md): Secrets: the Vault tree, values, group passwords and approvals
+- [sfcli server-version](server-version.md)
+- [sfcli service-call](service-call.md)
+- [sfcli standalone](standalone.md): Run single containers outside apps (temporary or kept)
+- [sfcli tenant](tenant.md): Manage tenants, their members, nodes and limits
+- [sfcli user](user.md): Manage user accounts and their keys, passwords and sessions
+- [sfcli version](version.md): Show the CLI version and, if a context is set, the server's
+- [sfcli volume](volume.md): Volumes: list, create, back up, restore, move, archive and copy files
+- [sfcli vpn](vpn.md): VPN access keys, virtual apps and client addresses
+- [sfcli vps](vps.md): Manage VPS provider accounts and VPS servers
+- [sfcli wallet](wallet.md)
+- [sfcli whoami](whoami.md): Show who you are logged in as and your tenants

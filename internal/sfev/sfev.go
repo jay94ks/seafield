@@ -2,8 +2,7 @@
 
 // Package sfev serves sfev.sock: the per-container Unix socket through which
 // an app receives the secrets approved for it, over HTTP/2 without TLS
-// (h2c, prior knowledge; design:
-// devel/proposals/sfev-sock.md).
+// (h2c, prior knowledge).
 //
 // One Endpoint serves one container. It holds at most one connection at a
 // time; the first connection whose process proves to be in that container

@@ -12,6 +12,7 @@ import (
 	"github.com/jay94ks/seafield/internal/cluster/state"
 	"github.com/jay94ks/seafield/internal/containerops"
 	"github.com/jay94ks/seafield/internal/deployment"
+	"github.com/jay94ks/seafield/internal/engine"
 	checker "github.com/jay94ks/seafield/internal/workload/lifecycle"
 	"strings"
 	"testing"
@@ -211,5 +212,25 @@ func TestUserTaskRestartPlanRejectsStaleFactAndUnregisteredNativeChange(t *testi
 	changed.Container.NativeID = "other"
 	if changed.Valid() {
 		t.Fatal("plan target accepted different native")
+	}
+}
+
+// A container that started and then exited non-zero can be restarted: its
+// server's report of the exit is the observation the control plan needs, so the
+// plan is accepted and does not answer TASK_NOT_OBSERVED.
+func TestRestartPlanAcceptsACrashedContainer(t *testing.T) {
+	f, o, selection := restartCoreFixture(t)
+	o.Sequence++
+	o.Healthy = false
+	o.Exit = &engine.ContainerExit{Code: 1, StartedAt: o.StartedAt, FinishedAt: o.StartedAt + 1}
+	o.Signature = ed25519.Sign(f.node, deployment.ObservationBytes(o))
+	managedDNSTaskCoreProgress(t, f, "source-app", "observe", o.Key, &o)
+	plan, err := f.p.PlanTaskRestart(f.s, f.session, 10, "tenant", selection)
+	var refusal *TaskControlRefusal
+	if errors.As(err, &refusal) {
+		t.Fatalf("restart of a crashed container refused: %s: %s", refusal.Check, refusal.Reason)
+	}
+	if err != nil || !plan.Valid() {
+		t.Fatal("restart plan of a crashed container", err)
 	}
 }

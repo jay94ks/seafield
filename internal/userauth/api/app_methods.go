@@ -7,7 +7,7 @@ import (
 )
 
 // R09 bundle 5a: apps, app-operation, app-uploads, app-plan and
-// app-plan-stream (devel/refactor/09-request-reply-union.md).
+// app-plan-stream.
 
 // AppsPage is one page of a tenant's apps with their observed health and CD.
 // Revision is the apps book's own revision, RootRevision the committed apps

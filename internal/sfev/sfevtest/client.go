@@ -3,7 +3,7 @@
 // Package sfevtest is a test-only h2c client for sfev.sock, used by the
 // endpoint tests to check the wire contract. It is not a library for apps:
 // each container image's implementer brings their own client, following
-// devel/proposals/sfev-sock.md.
+// docs/reference/secret-socket.md.
 package sfevtest
 
 import (

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
-// v2 화면 주소를 만드는 곳. 화면은 주소를 손으로 이어 붙이지 않고 여기서 받는다
-// (UI 개편 계획 P0, devel/notes/ui-overhaul.md). 옛 v1 주소(/servers, /deploy …)로 링크를 만들면
+// v2 화면 주소를 만드는 곳. 화면은 주소를 손으로 이어 붙이지 않고 여기서 받는다.
+// 옛 v1 주소(/servers, /deploy …)로 링크를 만들면
 // 들어올 때마다 넘김(V1Redirect)을 거치고 테넌트를 잃을 수 있다.
 
 const enc = encodeURIComponent;

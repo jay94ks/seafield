@@ -20,8 +20,7 @@ import (
 	"github.com/jay94ks/seafield/internal/sfcp"
 )
 
-// Health renewals stay out of Raft (devel/refactor/14-raft-liveness.md). An
-// owner whose stage facts are unchanged sends the re-signed observation to the
+// Health renewals stay out of Raft. An owner whose stage facts are unchanged sends the re-signed observation to the
 // leader over SFCP; the leader keeps the last renewal in memory and records
 // an expiry in Raft only when renewals stop.
 //

@@ -687,7 +687,7 @@ func prepareStandaloneServiceNative(t *testing.T, ctx context.Context, r *Runtim
 		t.Fatal("updated standalone did not expose the logs that explicit clear must remove")
 	}
 	// clear-logs clears each server's stored logs and leaves the container
-	// as it is (devel/proposals/seafield-log-clear.md): no plan, no
+	// as it is: no plan, no
 	// recreate, no operation. Sending it again is the same request.
 	for range 2 {
 		var cleared struct {

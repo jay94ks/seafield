@@ -260,7 +260,18 @@ func (e Execution) satisfies(i int, condition Condition, now uint64) bool {
 		return true
 	}
 	o := s.Observation
-	if o == nil || !o.Live(now) {
+	if o == nil {
+		return false
+	}
+	// A recorded exit 0 is a fact about a container that has finished: it is
+	// the signed original exit of this stage, so it stays a completion when the
+	// owner stops renewing its report (the report's age says whether a running
+	// service is still there, which a finished one is not). Only the exit is
+	// kept: a failed exit, a release or a report from the future are not.
+	if condition == Completed && o.At <= now && successfulCompletion(*o) {
+		return true
+	}
+	if !o.Live(now) {
 		return false
 	}
 	switch condition {

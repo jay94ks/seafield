@@ -9,7 +9,7 @@ import (
 )
 
 // benchState holds n present objects of about 1 KiB, the size of a typical
-// managed resource record. See devel/refactor/06-fsm-full-state-write.md.
+// managed resource record.
 func benchState(n int) State {
 	s := initial()
 	value := strings.Repeat("x", 1024)

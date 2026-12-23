@@ -15,7 +15,7 @@ import (
 
 // Volume backup and restore reads in the fake. Backup, restore, capacity
 // and delete changes are tested on real sfcd nodes
-// (internal/web/server/real_volume_test.go, devel/refactor/16 step 6).
+// (internal/web/server/real_volume_test.go).
 
 func fakeDigest(parts ...string) [32]byte {
 	h := sha256.New()

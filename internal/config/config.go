@@ -173,7 +173,7 @@ func (c Node) EngineEndpoint() string {
 }
 
 // NodeFirewall is node.yaml firewall: whether sfcd may control this
-// server's inbound firewall (devel/proposals/node-firewall.md). Off, sfcd
+// server's inbound firewall. Off, sfcd
 // leaves iptables alone. KeepOpen lists "tcp/PORT" or "udp/PORT" entries
 // that stay open whatever rules are set remotely; nil keeps tcp/22, an
 // explicit empty list keeps none.

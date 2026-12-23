@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Package enginefake is an in-memory Docker Engine API on a Unix socket for
-// tests that run real sfcd nodes without Docker (devel/refactor/16). Product
+// tests that run real sfcd nodes without Docker. Product
 // packages never import it.
 //
 // Containers run no process: start makes them running, stop makes them

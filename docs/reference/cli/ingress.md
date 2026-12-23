@@ -1,0 +1,690 @@
+<!-- Generated from the sfcli help. Do not edit: run SFC_WRITE_DOCS=1 go test -run TestHelpDocs ./cmd/sfcli/ -->
+
+# sfcli ingress
+
+## sfcli ingress
+
+```text
+Usage: sfcli ingress COMMAND [options]
+
+Ingress routes are declared in app.yaml. These commands show what each
+node actually serves, block traffic for a while, and change the gateway
+listeners, load balancing and drains on top of the app's routes.
+
+Commands:
+  list         List ingresses and their state on each node
+  show         Show one ingress: routes, backends, listeners and certificates
+  metrics      Show the last 60 seconds of request metrics of one ingress
+  errors       Show recent failed requests of one ingress
+  history      Show recent gateway and drain changes
+  blocks       List blocks and where they are applied
+  block        Block traffic to an ingress target for a while
+  unblock      Remove a block
+  extend       Keep a block that expires for longer
+  gateways     Show or set a node's shared gateway listeners (system administrators)
+  drain        Stop sending new requests to an app (on one node or everywhere)
+  undrain      Send requests to a drained app again
+  tree         Show the ingress tree: domains, hosts, paths and their slots
+  slot         Add, change, remove, enable or disable ingress slots
+  domain       Add or remove domains of the ingress tree (system administrators)
+  port         Set the ports a host answers on and whether they are secured
+  port-permit  Grant or revoke the tcp and udp ports a tenant may use on a node
+  placement    Choose the ingress nodes and gateways that serve a host or path
+  registry     Place a registry in the ingress tree (docker login, push, pull)
+
+Global options:
+  --context context   use this context instead of the current one
+  -o format           output format: table, json or yaml (default table)
+  --reason string     reason recorded with the change (up to 512 characters)
+  --tenant tenant     work in this tenant instead of the context's
+  --timeout duration  give up waiting for the server after this long (default 30s)
+  --user user         act as this saved user
+  -y                  do not ask for confirmation
+
+Run 'sfcli ingress COMMAND --help' for more about a command.
+```
+
+## sfcli ingress list
+
+```text
+Usage: sfcli ingress list [options]
+
+List ingresses and their state on each node
+
+Options:
+  --all        every tenant you can read (system administrators: the whole cluster)
+  --app app    only this app
+  --node node  only this node
+```
+
+## sfcli ingress show
+
+```text
+Usage: sfcli ingress show KEY [options]
+
+Show one ingress: routes, backends, listeners and certificates. KEY is a key from 'sfcli ingress list'.
+```
+
+## sfcli ingress metrics
+
+```text
+Usage: sfcli ingress metrics KEY [options]
+
+Show the last 60 seconds of request metrics of one ingress. KEY is a key from 'sfcli ingress list'.
+```
+
+## sfcli ingress errors
+
+```text
+Usage: sfcli ingress errors KEY [options]
+
+Show recent failed requests of one ingress. KEY is a key from 'sfcli ingress list'.
+```
+
+## sfcli ingress history
+
+```text
+Usage: sfcli ingress history [options]
+
+Show recent gateway and drain changes
+
+Options:
+  --all        every tenant you can read (system administrators: the whole cluster)
+  --app app    only this app
+  --node node  only this node
+```
+
+## sfcli ingress blocks
+
+```text
+Usage: sfcli ingress blocks [options]
+
+List blocks and where they are applied
+
+Options:
+  --all        every tenant you can read (system administrators: the whole cluster)
+  --app app    only this app
+  --node node  only this node
+```
+
+## sfcli ingress block
+
+```text
+Usage: sfcli ingress block ID [options]
+
+Creates block ID. --scope chooses what is blocked:
+  route     --app --key --route --host --prefix   one route of an ingress
+  host      --host                                 every route of a host
+  backend   --app --key --service --backend       take one backend out
+  instance  --app --key                           a whole ingress
+  source    --source CIDR [--apps a,b]            clients from a network
+  tenant                                          every ingress of the tenant
+  node      --node                                (system administrators)
+  gateway   --gateway external|local              (system administrators)
+The reason (--reason) is shown with the block. A block ID is never reused.
+
+Options:
+  --app app          app of the ingress
+  --apps apps        comma-separated apps a source block applies to
+  --backend backend  backend ID
+  --cut-existing     also cut requests that are already running
+  --for duration     remove the block after this long, such as 2h (default: until unblocked)
+  --gateway string   only on the external, local or both gateways
+  --host host        host name
+  --id ID            operation ID (default: a new one)
+  --key key          ingress key from 'sfcli ingress list'
+  --node node        node
+  --prefix prefix    path prefix of the route
+  --response string  answer blocked requests with 503, 403 or reset (default 503)
+  --route ID         route ID
+  --scope string     what to block: route, host, backend, instance, source, tenant, node or gateway
+  --service service  service of the backend
+  --source CIDR      client network CIDR
+```
+
+## sfcli ingress unblock
+
+```text
+Usage: sfcli ingress unblock ID [options]
+
+Remove a block
+
+Options:
+  --id ID                 operation ID (default: a new one)
+  --if-revision revision  only if the block is still at this revision
+```
+
+## sfcli ingress extend
+
+```text
+Usage: sfcli ingress extend ID [options]
+
+Keep a block that expires for longer
+
+Options:
+  --for duration          new lifetime from now, such as 2h
+  --id ID                 operation ID (default: a new one)
+  --if-revision revision  only if the block is still at this revision
+```
+
+## sfcli ingress gateways
+
+```text
+Usage: sfcli ingress gateways COMMAND [options]
+
+Show or set a node's shared gateway listeners (system administrators)
+
+Commands:
+  show  Show the node's gateway settings and whether they are applied
+  set   Replace the node's gateway settings from gateways.yaml
+
+Run 'sfcli ingress gateways COMMAND --help' for more about a command.
+```
+
+## sfcli ingress gateways show
+
+```text
+Usage: sfcli ingress gateways show NODE [options]
+
+Show the node's gateway settings and whether they are applied
+```
+
+## sfcli ingress gateways set
+
+```text
+Usage: sfcli ingress gateways set NODE [options]
+
+Replaces the external and/or local gateway of NODE with gateways.yaml
+(the format 'sfcli ingress gateways show NODE' prints). A gateway left out
+of the file keeps its settings. Addresses must be real addresses of NODE.
+
+Options:
+  -f file                 gateways.yaml file
+  --id ID                 operation ID (default: a new one)
+  --if-revision revision  only if the settings are still at this revision
+```
+
+## sfcli ingress drain
+
+```text
+Usage: sfcli ingress drain APP [options]
+
+Stop sending new requests to an app (on one node or everywhere)
+
+Options:
+  --grace duration        let running requests finish for this long (at most 1h) (default 30s)
+  --id ID                 operation ID (default: a new one)
+  --if-revision revision  only if the drain record is still at this revision
+  --node node             only on this node (default: every node of the app)
+```
+
+## sfcli ingress undrain
+
+```text
+Usage: sfcli ingress undrain APP [options]
+
+Send requests to a drained app again
+
+Options:
+  --id ID                 operation ID (default: a new one)
+  --if-revision revision  only if the drain record is still at this revision
+  --node node             only on this node (default: every node of the app)
+```
+
+## sfcli ingress tree
+
+```text
+Usage: sfcli ingress tree [ADDR] [options]
+
+Shows the tenant's ingress tree. --cluster (system administrators) shows
+the tree from the cluster's side instead: the domains the cluster owns and
+everything delegated under them, every tenant's hosts included. Each slot line has its address, kind, state, who built it
+(auto: an app.yaml) and its entries; ADDR shows only that address and
+what is under it.
+
+Options:
+  --cluster  the whole tree from the cluster's side, every tenant's hosts included (system administrators)
+```
+
+## sfcli ingress slot
+
+```text
+Usage: sfcli ingress slot COMMAND [options]
+
+Add, change, remove, enable or disable ingress slots
+
+Commands:
+  add      Add a slot at an address, or another entry to its slot
+  set      Change a slot's rotation, pattern order or recheck wait, or an entry's weight
+  remove   Remove a slot, or one entry of it
+  enable   Open a slot (or one entry of it) to traffic
+  disable  Stop a slot's (or one entry's) traffic and keep it
+  switch   Turn some entries of a slot off and others on in one change
+
+Run 'sfcli ingress slot COMMAND --help' for more about a command.
+```
+
+## sfcli ingress slot add
+
+```text
+Usage: sfcli ingress slot add ADDR [options]
+
+Adds a slot at ADDR (host[:port,port][/path]; the path may end in a
+pattern such as /static/* or be * for the rest of a branch). A slot holds
+one of:
+  --target ...      load balancing over entries (add more with add again)
+  --static STATUS   a fixed reply (--content-type, --body-file up to 64KiB)
+  --redirect URL    a redirect (--status 301|302|307|308, --keep-query)
+When a balance slot is already at ADDR, --target adds an entry to it.
+Slots an app.yaml built change only through the app.yaml.
+
+Options:
+  --body-file file                     file with the static reply's body
+  --cluster                            in the cluster's tree (system administrators)
+  --content-type string                Content-Type of the static reply
+  --health path                        health check path of the target
+  --id ID                              operation ID (default: a new one)
+  --if-revision revision               only if the tree of the scope is still at this revision
+  --keep-query                         keep the query string on the redirect
+  --network network                    the target's network (when its service has more than one)
+  --off                                add the slot disabled
+  --recheck seconds                    seconds before a down backend is checked again, 10 to 300 (default 180)
+  --redirect URL                       redirect to this URL ({host}, {path} and {rest} are filled)
+  --rotation KEY                       how the slot picks an entry: round-robin (default), weighted, least-request, hash:KEY, random or failover
+  --static status                      reply with this HTTP status
+  --status status                      redirect status: 301, 302 (default), 307 or 308
+  --target KIND/NAME[/SERVICE][:PORT]  where requests go: KIND/NAME[/SERVICE][:PORT], such as app/shop/api:8080, standalone/landing:80, or cluster-app/web
+  --weight weight                      entry weight for weighted rotation
+```
+
+## sfcli ingress slot set
+
+```text
+Usage: sfcli ingress slot set ADDR [options]
+
+Changes one slot made by hand: --rotation (how it picks an entry),
+--order (where a pattern slot is tried among its siblings; lower first),
+--recheck (seconds before a down backend is checked again, 10 to 300;
+0 restores the default 180),
+or --entry E --weight W (E is the entry's target, such as app/shop/api:8080,
+or its ID). Slots an app.yaml built change only through the app.yaml.
+
+Options:
+  --cluster               in the cluster's tree (system administrators)
+  --entry entry           the entry whose weight changes
+  --id ID                 operation ID (default: a new one)
+  --if-revision revision  only if the tree of the scope is still at this revision
+  --order order           the pattern slot's order (default -1)
+  --recheck seconds       seconds before a down backend is checked again, 10 to 300, or 0 for the default (180) (default -1)
+  --rotation KEY          round-robin, weighted, least-request, hash:KEY, random or failover
+  --slot ID               the slot ID instead of ADDR
+  --weight weight         the entry's new weight (default -1)
+```
+
+## sfcli ingress slot remove
+
+```text
+Usage: sfcli ingress slot remove ADDR [options]
+
+Removes the slot at ADDR (made by hand) and stops its traffic; with
+--entry E only that entry. To stop traffic but keep the slot, use
+'sfcli ingress slot disable'.
+
+Options:
+  --cluster               in the cluster's tree (system administrators)
+  --entry entry           only this entry (its target or ID)
+  --id ID                 operation ID (default: a new one)
+  --if-revision revision  only if the tree of the scope is still at this revision
+  --slot ID               the slot ID instead of ADDR
+```
+
+## sfcli ingress slot enable
+
+```text
+Usage: sfcli ingress slot enable ADDR [options]
+
+Turns the slot at ADDR on or off by a voted change; with --entry E only
+that entry. A disabled slot keeps its place and everything under it stops
+(404 by default). Slots an app.yaml built can be turned on and off too.
+
+Options:
+  --cluster               in the cluster's tree (system administrators)
+  --entry entry           only this entry (its target or ID)
+  --id ID                 operation ID (default: a new one)
+  --if-revision revision  only if the slot is still at this revision
+  --slot ID               the slot ID instead of ADDR
+```
+
+## sfcli ingress slot disable
+
+```text
+Usage: sfcli ingress slot disable ADDR [options]
+
+Turns the slot at ADDR on or off by a voted change; with --entry E only
+that entry. A disabled slot keeps its place and everything under it stops
+(404 by default). Slots an app.yaml built can be turned on and off too.
+
+Options:
+  --cluster               in the cluster's tree (system administrators)
+  --entry entry           only this entry (its target or ID)
+  --id ID                 operation ID (default: a new one)
+  --if-revision revision  only if the slot is still at this revision
+  --slot ID               the slot ID instead of ADDR
+```
+
+## sfcli ingress slot switch
+
+```text
+Usage: sfcli ingress slot switch ADDR [options]
+
+Moves a slot's traffic in one voted change, such as to a new app:
+  sfcli ingress slot switch shop.example.com/api --off app/shop/api:8080 --on app/shop-next/api:8080
+--off and --on take comma-separated entries (targets or IDs).
+
+Options:
+  --cluster               in the cluster's tree (system administrators)
+  --id ID                 operation ID (default: a new one)
+  --if-revision revision  only if the slot is still at this revision
+  --off entries           comma-separated entries to turn off
+  --on entries            comma-separated entries to turn on
+  --slot ID               the slot ID instead of ADDR
+```
+
+## sfcli ingress domain
+
+```text
+Usage: sfcli ingress domain COMMAND [options]
+
+An app's x-sfc.ingress lines become slots of the ingress tree only under
+a domain of the tree. 'add DOMAIN --owner TENANT' gives the domain to a
+tenant (its apps use it right away); without --owner it is a cluster
+domain, where a tenant asks for a host ('request') and a system
+administrator approves or rejects it. 'assign' changes a domain's owner.
+'sfcli ingress tree --cluster' lists the domains.
+
+Commands:
+  add      Add a domain to the ingress tree
+  remove   Remove a domain from the ingress tree
+  assign   Give a domain to a tenant, or make it a cluster domain
+  request  Ask for a host under a cluster domain (tenant)
+  approve  Approve a tenant's waiting host (system administrators)
+  reject   Reject a tenant's waiting host; the request is dropped
+
+Run 'sfcli ingress domain COMMAND --help' for more about a command.
+```
+
+## sfcli ingress domain add
+
+```text
+Usage: sfcli ingress domain add DOMAIN [options]
+
+Add a domain to the ingress tree
+
+Options:
+  --id ID                 operation ID (default: a new one)
+  --if-revision revision  only if the cluster's tree is still at this revision
+  --owner tenant          the tenant the domain belongs to (default: the cluster)
+```
+
+## sfcli ingress domain remove
+
+```text
+Usage: sfcli ingress domain remove DOMAIN [options]
+
+Remove a domain from the ingress tree
+
+Options:
+  --id ID                 operation ID (default: a new one)
+  --if-revision revision  only if the cluster's tree is still at this revision
+```
+
+## sfcli ingress domain assign
+
+```text
+Usage: sfcli ingress domain assign DOMAIN (--owner TENANT | --cluster) [options]
+
+Give a domain to a tenant, or make it a cluster domain
+
+Options:
+  --cluster               make it a cluster domain (no owner)
+  --id ID                 operation ID (default: a new one)
+  --if-revision revision  only if the cluster's tree is still at this revision
+  --owner tenant          the tenant the domain now belongs to
+```
+
+## sfcli ingress domain request
+
+```text
+Usage: sfcli ingress domain request HOST [options]
+
+Ask for a host under a cluster domain (tenant)
+
+Options:
+  --id ID                 operation ID (default: a new one)
+  --if-revision revision  only if the tenant's tree is still at this revision
+```
+
+## sfcli ingress domain approve
+
+```text
+Usage: sfcli ingress domain approve HOST [options]
+
+Approve a tenant's waiting host (system administrators)
+
+Options:
+  --id ID                 operation ID (default: a new one)
+  --if-revision revision  only if the cluster's tree is still at this revision
+```
+
+## sfcli ingress domain reject
+
+```text
+Usage: sfcli ingress domain reject HOST [options]
+
+Reject a tenant's waiting host; the request is dropped
+
+Options:
+  --id ID                 operation ID (default: a new one)
+  --if-revision revision  only if the cluster's tree is still at this revision
+```
+
+## sfcli ingress port
+
+```text
+Usage: sfcli ingress port COMMAND [options]
+
+Set the ports a host answers on and whether they are secured
+
+Commands:
+  set     Set a host's port group (secured, protocols, upgrade)
+  remove  Remove a host's port group (and what is set on it)
+
+Run 'sfcli ingress port COMMAND --help' for more about a command.
+```
+
+## sfcli ingress port set
+
+```text
+Usage: sfcli ingress port set HOST[:PORT[,PORT]] [options]
+
+Sets the ports PORT of HOST in the tree (tree port-add). Only the flags
+given change; the other ports of the group keep their settings. --secured
+(or --secured=false) answers with TLS from the cluster's certificates (a
+gateway needs a TLS listener on the port), --protocols limits them
+(http/1.1, h2, h3), and --upgrade sends a plain port to the secured one.
+The default group of a host is :80 + :443 (secured): HOST:80, HOST:443,
+HOST:80,443 and a bare HOST all write it, so 'port set HOST:80 --upgrade'
+turns on the HTTP to HTTPS redirect. Other ports are a group of their
+own. A registry at host:5443 needs that port secured; 'sfcli ingress
+registry set' does it in the same change.
+
+Options:
+  --cluster               in the cluster's tree (system administrators)
+  --id ID                 operation ID (default: a new one)
+  --if-revision revision  only if the tree of the scope is still at this revision
+  --no-upgrade            never redirect a plain port
+  --protocols list        comma-separated list of http/1.1, h2 and h3 (default: all)
+  --secured               answer with TLS
+  --upgrade               redirect a plain port to the secured port
+```
+
+## sfcli ingress port remove
+
+```text
+Usage: sfcli ingress port remove HOST[:PORT[,PORT]] [options]
+
+Removes the port group HOST:PORT[,PORT] from the tree (tree port-remove):
+its port settings, and the Routable, placement and error settings of that
+host:port mappable. Slots under it stay where they are.
+
+Options:
+  --cluster               in the cluster's tree (system administrators)
+  --id ID                 operation ID (default: a new one)
+  --if-revision revision  only if the tree of the scope is still at this revision
+```
+
+## sfcli ingress port-permit
+
+```text
+Usage: sfcli ingress port-permit COMMAND [options]
+
+A tenant's tcp and udp ingress has no host name to be granted by, so an
+administrator grants it a port range on a node. A range cannot overlap another
+grant on the same node, whoever holds it. Revoking a grant stops the service
+of the seats in it; the seats and their apps stay, and resume when the port is
+granted again.
+
+Commands:
+  grant   Let a tenant use a port range on a node
+  revoke  Take a port range back from a tenant
+  ls      List the port ranges granted to tenants (--tenant T for one tenant)
+
+Run 'sfcli ingress port-permit COMMAND --help' for more about a command.
+```
+
+## sfcli ingress port-permit grant
+
+```text
+Usage: sfcli ingress port-permit grant TENANT NODE RANGE [options]
+
+Let a tenant use a port range on a node
+
+Options:
+  --id ID                 operation ID (default: a new one)
+  --if-revision revision  only if the port permits are still at this revision
+```
+
+## sfcli ingress port-permit revoke
+
+```text
+Usage: sfcli ingress port-permit revoke TENANT NODE RANGE [options]
+
+Take a port range back from a tenant
+
+Options:
+  --id ID                 operation ID (default: a new one)
+  --if-revision revision  only if the port permits are still at this revision
+```
+
+## sfcli ingress port-permit ls
+
+```text
+Usage: sfcli ingress port-permit ls [options]
+
+List the port ranges granted to tenants (--tenant T for one tenant)
+
+Options:
+  --node node  only this node
+```
+
+## sfcli ingress placement
+
+```text
+Usage: sfcli ingress placement COMMAND [options]
+
+Choose the ingress nodes and gateways that serve a host or path
+
+Commands:
+  set    Serve ADDR only on these ingress nodes and gateways
+  clear  Serve ADDR wherever its parent is served
+
+Run 'sfcli ingress placement COMMAND --help' for more about a command.
+```
+
+## sfcli ingress placement set
+
+```text
+Usage: sfcli ingress placement set ADDR [options]
+
+Serves ADDR (a host, HOST:PORT, or a path) only on the places --on
+names: NODE:GATEWAY (vps1:external), NODE (both gateways of that node) or
+:GATEWAY (that gateway on every node). Other ingress nodes do not answer
+for it, and its TLS keys go only to these nodes. The backends stay where
+they are. System administrators only.
+
+Options:
+  --cluster               in the cluster's tree
+  --id ID                 operation ID (default: a new one)
+  --if-revision revision  only if the tree of the scope is still at this revision
+  --on places             comma-separated places: NODE:GATEWAY, NODE or :GATEWAY
+```
+
+## sfcli ingress placement clear
+
+```text
+Usage: sfcli ingress placement clear ADDR [options]
+
+Clears the placement of ADDR: it is served wherever the mappable above it
+is (every ingress node when none above is placed).
+
+Options:
+  --cluster               in the cluster's tree
+  --id ID                 operation ID (default: a new one)
+  --if-revision revision  only if the tree of the scope is still at this revision
+```
+
+## sfcli ingress registry
+
+```text
+Usage: sfcli ingress registry COMMAND [options]
+
+Place a registry in the ingress tree (docker login, push, pull)
+
+Commands:
+  set    Send HOST[:PORT] to a registry
+  clear  Stop sending HOST[:PORT] to a registry
+
+Run 'sfcli ingress registry COMMAND --help' for more about a command.
+```
+
+## sfcli ingress registry set
+
+```text
+Usage: sfcli ingress registry set HOST[:PORT] [options]
+
+Places the registry (--registry ID) at HOST[:PORT], its authority: the
+whole path of that host and port goes to the registry/forward Routable,
+which ends TLS with the cluster's certificate and forwards to the
+registry's owner node. A port other than 443 is set secured in the same
+change. The registry is the tenant's (--tenant), or the cluster's built-in
+one with --cluster.
+
+Options:
+  --cluster               the cluster's built-in registry, in the cluster's tree (system administrators)
+  --id ID                 operation ID (default: a new one)
+  --if-revision revision  only if the tree of the scope is still at this revision
+  --registry ID           registry ID
+```
+
+## sfcli ingress registry clear
+
+```text
+Usage: sfcli ingress registry clear HOST[:PORT] [options]
+
+Clears the registry Routable at HOST[:PORT]; the port settings stay.
+
+Options:
+  --cluster               in the cluster's tree (system administrators)
+  --id ID                 operation ID (default: a new one)
+  --if-revision revision  only if the tree of the scope is still at this revision
+```

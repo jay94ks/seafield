@@ -3,7 +3,7 @@
 package deployment
 
 // expired marks every stage observation of e Expired, as the leader does in
-// Raft once owners stop renewing them (devel/refactor/14-raft-liveness.md).
+// Raft once owners stop renewing them.
 func expired(e Execution) Execution {
 	n, err := e.cloneAt(e.d.Revision)
 	if err != nil {

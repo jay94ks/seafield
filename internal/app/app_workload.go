@@ -197,11 +197,14 @@ func (r *Runtime) freshAppTaskObservation(stage deployment.StageRecord, status w
 			return false
 		}
 	}
-	if (stage.Observation.AppChecks == nil) != (gate == nil) || gate != nil && *stage.Observation.AppChecks != *gate {
+	// Compare the form a report stores: a stored fact carries no times, so
+	// raw check times would make every healthchecked task look changed.
+	now, facts := uint64(time.Now().Unix()), stage.Observation.Facts
+	if (stage.Observation.AppChecks == nil) != (gate == nil) || gate != nil && *stage.Observation.AppChecks != factAppChecks(*gate, now, facts) {
 		return false
 	}
 	previous := stage.Observation.Exit
-	fact := r.reportedTaskFact(status.TaskFact)
+	fact := r.reportedTaskFact(status.TaskFact, now, facts)
 	if (stage.Observation.TaskFact == nil) != (fact == nil) {
 		return false
 	}
@@ -238,12 +241,19 @@ func keepSignedExit(stage deployment.StageRecord, status workload.ContainerStatu
 	return status
 }
 
-// reportedTaskFact is a copy of fact as this server reports it.
-func (r *Runtime) reportedTaskFact(fact *containerops.TaskFact) *containerops.TaskFact {
+// reportedTaskFact is a copy of fact as this server reports it at atSec. The
+// fact-only form keeps the last check's verdict and leaves out its time.
+func (r *Runtime) reportedTaskFact(fact *containerops.TaskFact, atSec uint64, facts bool) *containerops.TaskFact {
 	if fact == nil {
 		return nil
 	}
 	out := fact.Clone()
+	if out.LastCheck != nil && out.LastCheck.At > atSec {
+		out.LastCheck = nil
+	}
+	if facts && out.LastCheck != nil {
+		out.LastCheck.At = 0
+	}
 	return &out
 }
 
@@ -259,19 +269,7 @@ func (r *Runtime) appTaskObservation(app control.AppView, stage deployment.Stage
 	if err != nil {
 		return o, err
 	}
-	if reported := r.reportedTaskFact(status.TaskFact); reported != nil {
-		fact := *reported
-		if fact.LastCheck != nil && fact.LastCheck.At > o.At {
-			fact.LastCheck = nil
-		}
-		if o.Facts && fact.LastCheck != nil {
-			// Fact-only form: the verdict as a transition, no time.
-			check := *fact.LastCheck
-			check.At = 0
-			fact.LastCheck = &check
-		}
-		o.TaskFact = &fact
-	}
+	o.TaskFact = r.reportedTaskFact(status.TaskFact, o.At, o.Facts)
 	o.Applied = status.Running || status.Exit != nil
 	o.LogDriver = status.LogDriver
 	if len(r.Identity.Certificate.Certificate) > 0 {
@@ -386,14 +384,16 @@ func appWorkloads(apps control.Apps, owner [32]byte) []appWorkload {
 			work = append(work, appWorkload{app: app, execution: e, step: step, stage: stage})
 		}
 	}
-	orderAppWorkloads(work)
 	return work
 }
 
-func orderAppWorkloads(work []appWorkload) {
+// orderAppWorkloads puts the stage whose last report is oldest first. at tells
+// when an observation was last reported, renewals included: a renewal does not
+// move the stored At.
+func orderAppWorkloads(work []appWorkload, at func(deployment.Observation) uint64) {
 	observedAt := func(w appWorkload) uint64 {
 		if o := w.stage.Observation; o != nil && o.Applied && !o.Released {
-			return o.At
+			return at(*o)
 		}
 		return 0
 	}
@@ -411,6 +411,7 @@ func (r *Runtime) reconcileAppWorkloads(ctx context.Context, v cluster.View, app
 		return false, nil
 	}
 	works := appWorkloads(apps, r.Identity.Public)
+	orderAppWorkloads(works, r.renewedAt)
 	r.forgetStaleAppInputs(works)
 	if len(r.appPendingSince) != 0 {
 		owned := make(map[string]bool, len(works))
@@ -424,9 +425,17 @@ func (r *Runtime) reconcileAppWorkloads(ctx context.Context, v cluster.View, app
 		}
 	}
 	r.retainSecretSockets(secretSocketTasks(apps, r.Identity.Public))
+	return r.walkAppWorkloads(ctx, works, func(work appWorkload) (bool, error) {
+		return r.reconcileAppWorkload(ctx, v, apps, work)
+	})
+}
+
+// walkAppWorkloads runs step on each work in order and stops after the first
+// one that committed a report. The caller holds imageUseMu.
+func (r *Runtime) walkAppWorkloads(ctx context.Context, works []appWorkload, step func(appWorkload) (bool, error)) (bool, error) {
 	var failures []error
 	for _, work := range works {
-		progressed, err := r.reconcileAppWorkload(ctx, v, apps, work)
+		progressed, err := step(work)
 		if r.appPendingQuiet(work, err) {
 			continue
 		}
@@ -474,8 +483,16 @@ func (r *Runtime) appPendingQuiet(work appWorkload, err error) bool {
 	return now.Sub(since) < appPendingGrace
 }
 
+// observeAppStage reports o. It returns true when the report was committed, so
+// the caller starts a fresh pass on the new revision. A renewal changes no
+// committed state and returns false: the pass goes on to the next stage.
+func (r *Runtime) observeAppStage(ctx context.Context, v cluster.View, app control.AppView, key string, o *deployment.Observation) (bool, error) {
+	index, err := r.sendAppProgressAt(ctx, r.newAppProgress(v, app, "observe", key, o))
+	return index != 0, err
+}
+
 // reconcileAppWorkload advances one owned step. It reports true after it
-// sent one progress report; the caller then starts a fresh pass.
+// committed one progress report; the caller then starts a fresh pass.
 func (r *Runtime) reconcileAppWorkload(ctx context.Context, v cluster.View, apps control.Apps, work appWorkload) (bool, error) {
 	app, e, step, stage := work.app, work.execution, work.step, work.stage
 	if stage.Held() {
@@ -528,7 +545,7 @@ func (r *Runtime) reconcileAppWorkload(ctx context.Context, v cluster.View, apps
 		if err != nil {
 			return false, err
 		}
-		return true, r.appProgress(ctx, v, app, "observe", step.Key, &o)
+		return r.observeAppStage(ctx, v, app, step.Key, &o)
 	}
 	source := deployment.ObjectRef{Key: step.Key, Generation: stage.Result.Generation, Revision: stage.Result.Revision}
 	switch step.Kind {
@@ -606,7 +623,7 @@ func (r *Runtime) reconcileAppWorkload(ctx context.Context, v cluster.View, apps
 		if appVolumeObservationOnly(stage, registered, ready, exists) {
 			// Registration is already committed. Refresh only this original
 			// owner's fact; other stages cannot starve it with root CAS churn.
-			return true, r.appProgress(ctx, v, app, "observe", step.Key, &o)
+			return r.observeAppStage(ctx, v, app, step.Key, &o)
 		}
 		if appRetiringNow(apps, app.Tenant, app.App) {
 			// A wave of this app is stopping its originals: the quorum refuses
@@ -656,7 +673,7 @@ func (r *Runtime) reconcileAppWorkload(ctx context.Context, v cluster.View, apps
 		if err != nil {
 			return false, err
 		}
-		return true, r.appProgress(ctx, v, app, "observe", step.Key, &o)
+		return r.observeAppStage(ctx, v, app, step.Key, &o)
 	case "task":
 		if apps.StandaloneStopped(app.Tenant, app.App) {
 			status, err := r.workload.Status(ctx, step.Key)
@@ -670,7 +687,7 @@ func (r *Runtime) reconcileAppWorkload(ctx context.Context, v cluster.View, apps
 			if err != nil {
 				return false, err
 			}
-			return true, r.appProgress(ctx, v, app, "observe", step.Key, &o)
+			return r.observeAppStage(ctx, v, app, step.Key, &o)
 		}
 		taskID, idErr := deployment.ResourceIDFromKey("task", app.Tenant, app.App, step.Key)
 		if idErr != nil {
@@ -801,7 +818,7 @@ func (r *Runtime) reconcileAppWorkload(ctx context.Context, v cluster.View, apps
 					return false, oerr
 				}
 				logsub.Warnf(logsub.Engine, "app task %s cannot start: image %s: %s", step.Key, taskImage, failure)
-				return true, r.appProgress(ctx, v, app, "observe", step.Key, &o)
+				return r.observeAppStage(ctx, v, app, step.Key, &o)
 			}
 			if image.Digest != "" {
 				taskImage = image.Digest
@@ -834,7 +851,7 @@ func (r *Runtime) reconcileAppWorkload(ctx context.Context, v cluster.View, apps
 					return false, oerr
 				}
 				logsub.Warnf(logsub.Engine, "app task %s cannot start: %v", step.Key, err)
-				return true, r.appProgress(ctx, v, app, "observe", step.Key, &o)
+				return r.observeAppStage(ctx, v, app, step.Key, &o)
 			}
 			if err != nil {
 				return false, err
@@ -895,7 +912,7 @@ func (r *Runtime) reconcileAppWorkload(ctx context.Context, v cluster.View, apps
 		if err != nil {
 			return false, err
 		}
-		return true, r.appProgress(ctx, v, app, "observe", step.Key, &o)
+		return r.observeAppStage(ctx, v, app, step.Key, &o)
 	}
 	return false, nil
 }

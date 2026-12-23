@@ -159,7 +159,7 @@ func (e Execution) Failures(limit int) []string {
 // finished deploy. A Failed execution with a send still open keeps
 // ORIGINAL_OPERATION_PENDING until it settles or the app is taken down.
 func (e Execution) settledFailure() bool {
-	if e.Status() != "Failed" || e.d.Replacement != nil {
+	if e.d.Replacement != nil || e.Status() != "Failed" && !e.crashed() {
 		return false
 	}
 	for _, s := range e.d.Stages {
@@ -168,6 +168,24 @@ func (e Execution) settledFailure() bool {
 		}
 	}
 	return true
+}
+
+// crashed reports an execution that is not finished and has a container that
+// started and then exited non-zero. The proof is only the owner's signed final
+// exit fact (it changes only through a recorded restart that names it as the
+// previous exit), never a report's age: an expired report holding the same exit
+// is the same fact. Whether anything is still being sent is settledFailure's
+// question, not this one's.
+func (e Execution) crashed() bool {
+	if e.d.CompletedAt != 0 || e.d.Closed || e.d.Stopping {
+		return false
+	}
+	for _, s := range e.d.Stages {
+		if o := s.Observation; o != nil && o.Exit != nil && o.Exit.Valid() && o.Exit.Code != 0 && !o.Released {
+			return true
+		}
+	}
+	return false
 }
 
 // replacedStatus is the history status of an execution a new deploy

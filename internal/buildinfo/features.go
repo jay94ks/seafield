@@ -179,7 +179,7 @@ const (
 	SetAppIngressSharedRuntime uint8 = 4
 	// SetAppObservationFacts is the owner observation that holds facts only:
 	// no check clock (AppChecks.ValidUntil, TaskFact.LastCheck.At), so a renewal
-	// is never a new fact (devel/design/r14-observation-facts.md).
+	// is never a new fact.
 	SetAppObservationFacts uint8 = 7
 	// SetAppWorkloadMemoryBudget is the per-node workload memory budget: a
 	// system reserve, soft limits (memory.high) and a swap allowance per

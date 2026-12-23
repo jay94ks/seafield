@@ -21,7 +21,7 @@ import (
 )
 
 // trialLifecycle runs a lifecycle script once against a Task of this node
-// (`lifecycle-trial`, devel/proposals/lifecycle-js-quickjs.md 시험 실행). It
+// (`lifecycle-trial`). It
 // writes nothing to Raft or to the Task's check records, and acts on no
 // result: the caller only shows it. Probes run for real, inside the
 // tenant's current policy, and the run shares the node's JavaScript budget.

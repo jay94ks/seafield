@@ -27,7 +27,7 @@ import { NoTenant } from './Deploy';
 
 const NEED = tr('테넌트 관리자 권한 필요');
 
-/** 데이터 저장소 하나의 허브 (UI 개편 P3, devel/notes/ui-p3-hubs.md): 머리 · 관련 줄 · 개요 / 백업·복원·이관 */
+/** 데이터 저장소 하나의 허브: 머리 · 관련 줄 · 개요 / 백업·복원·이관 */
 export function VolumeDetailPage() {
   const { tenant = '', name = '' } = useParams();
   const { isAdmin, canDeploy } = useTenantRole();

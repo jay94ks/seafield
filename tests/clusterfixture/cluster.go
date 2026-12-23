@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Package clusterfixture runs a managed sfcd cluster of real nodes for
-// tests (devel/refactor/16). Each node has its own state, SFCP endpoint,
+// tests. Each node has its own state, SFCP endpoint,
 // management socket and fake Docker engine (tests/enginefake); only host
 // work is fake. New runs every node in the test process on loopback;
 // NewIsolated runs node-1 onward as child processes, each in its own

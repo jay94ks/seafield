@@ -11,8 +11,7 @@ import (
 	"github.com/jay94ks/seafield/internal/containerops"
 )
 
-// LogsClear asks each server to clear its stored logs for a selection
-// (devel/proposals/seafield-log-clear.md). Logs live only in each server's
+// LogsClear asks each server to clear its stored logs for a selection. Logs live only in each server's
 // sfcd log store, so this is a direct request to every server and never a
 // Raft command: containers are not touched and nothing is recreated.
 //

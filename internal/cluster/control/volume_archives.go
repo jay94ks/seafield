@@ -18,7 +18,7 @@ import (
 	"github.com/jay94ks/seafield/internal/workload/volumes"
 )
 
-// Volume archives (devel/proposals/volume-archive-packages.md): a taken-down
+// Volume archives: a taken-down
 // app's Volume is packed into one sealed file on a storage root of its owner
 // node, its native is emptied but kept, and a writable consumer "a-<id>"
 // holds it so nothing mounts it until it is restored or discarded. Keeping

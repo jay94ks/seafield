@@ -25,7 +25,7 @@ import (
 	"github.com/jay94ks/seafield/internal/sfev"
 )
 
-// sfev.sock on this server (design: devel/proposals/sfev-sock.md). Each
+// sfev.sock on this server. Each
 // running container whose spec asks for a secret socket gets one
 // sfev.Endpoint in its socket directory, anchored on the container's init
 // process. Values are read only when the app asks (or a watch is open and

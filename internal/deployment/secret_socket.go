@@ -16,8 +16,7 @@ import (
 )
 
 // sfev.sock: a service that lists `x-sfc.secrets.socket` reads those sources
-// over a per-container Unix socket instead of files (design:
-// devel/proposals/sfev-sock.md). Its approval is a separate signed purpose,
+// over a per-container Unix socket instead of files. Its approval is a separate signed purpose,
 // and its grant a separate consumer with its own generation, so a new secret
 // revision renews the grant without replacing the container.
 const (

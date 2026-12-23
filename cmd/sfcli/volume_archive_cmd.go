@@ -24,10 +24,10 @@ import (
 	"github.com/jay94ks/seafield/internal/workload/volumes"
 )
 
-// Volume archives (devel/proposals/volume-archive-packages.md): a taken-down
+// Volume archives: a taken-down
 // app's volume is packed, compressed and sealed into one file on a storage
 // root of its server, and its directory is emptied. Nothing archives on its
-// own: 'volume archive' or 'app archive' does (Jay 2026-11-28 09:37 KST).
+// own: 'volume archive' or 'app archive' does.
 
 // archiveFlags are the options of one new archive.
 type archiveFlags struct {

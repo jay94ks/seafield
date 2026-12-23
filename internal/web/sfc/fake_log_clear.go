@@ -9,7 +9,7 @@ import (
 	"github.com/jay94ks/seafield/internal/cluster/control"
 )
 
-// Log clearing (devel/proposals/seafield-log-clear.md, real in sfcd):
+// Log clearing (real in sfcd):
 // logs-clear asks every member server to clear its own log store for a
 // selection, without touching containers; stored-logs lists what each
 // server's store keeps. The fake keeps each task's lines with the task and

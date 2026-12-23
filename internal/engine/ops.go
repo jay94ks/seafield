@@ -8,7 +8,6 @@ package engine
 // one function per op that takes its request struct and returns its answer
 // struct; the table decodes, checks the envelope, maps errors to a Result and
 // encodes. Transport, local engine mode and fd passing are the SFCP side.
-// See devel/refactor/18-sfcd-structure.md 5.3.
 
 import (
 	"context"

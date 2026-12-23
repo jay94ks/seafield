@@ -10,7 +10,7 @@ import (
 	"github.com/jay94ks/seafield/internal/web/sfc"
 )
 
-// Log clearing (UI-3C '로그 정리…', devel/proposals/seafield-log-clear.md):
+// Log clearing (UI-3C '로그 정리…'):
 // each server keeps container logs in its own sfcd log store. A clear asks
 // every member server to clear its store for the selection; containers are
 // not touched. It is a direct request, not a signed change: no opId, no op

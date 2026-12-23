@@ -28,7 +28,7 @@ import { deleting, isLocal, scopeText } from './Shared';
 
 const NEED = tr('테넌트 관리자 권한 필요');
 
-/** 망 하나의 허브 (UI 개편 P3, devel/notes/ui-p3-hubs.md): 머리 · 관련 줄 · 개요 / 도메인 이름 */
+/** 망 하나의 허브: 머리 · 관련 줄 · 개요 / 도메인 이름 */
 export function NetworkDetailPage() {
   const { tenant = '', name = '' } = useParams();
   const { canDeploy } = useTenantRole();

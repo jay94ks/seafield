@@ -67,7 +67,7 @@ func realSecretApp(t *testing.T, c *clusterfixture.Cluster) string {
 
 // A deploy that uses a Group with a password waits for its approval; the
 // approval with the password lets node-1 start the container with the
-// value; the granted approval is listed and revoked (devel/refactor/16).
+// value; the granted approval is listed and revoked.
 func TestRealServerDeployGroupApproval(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()

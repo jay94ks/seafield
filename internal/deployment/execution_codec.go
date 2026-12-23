@@ -154,7 +154,9 @@ func (e Execution) ValidateRefusal() string {
 			if bad := e.observationRefusal(i, o, planDigest); bad != "" {
 				return why("WITNESS_" + bad)
 			}
-			if o.At > d.CompletedAt || o.Expired {
+			// An expired report is refused, except a recorded exit 0 for a Completed
+			// step: that fact does not age (see satisfies).
+			if o.At > d.CompletedAt || o.Expired && !(d.Plan.Steps[i].Completion == Completed && successfulCompletion(o)) {
 				return why("WITNESS_TIME")
 			}
 			if key, required, _, _ := e.appCheckCoordinator(); required && s.Key == key && e.appCheckOutcome(&o, d.CompletedAt) != contract.Pass {

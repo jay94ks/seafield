@@ -27,7 +27,7 @@ import (
 const logsClearWait = 15 * time.Second
 
 // clearLogs sends a clear to every member server, this one included, and
-// returns each server's answer (devel/proposals/seafield-log-clear.md).
+// returns each server's answer.
 // There is no Raft command: a server that is down keeps its logs until the
 // user sends the clear again.
 func (r *Runtime) clearLogs(ctx context.Context, session access.Session, q control.LogsClear) ([]control.LogsClearNode, error) {

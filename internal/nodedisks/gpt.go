@@ -10,7 +10,7 @@ import (
 )
 
 // GPT is a fresh partition table with one Linux filesystem partition that
-// spans the disk, aligned to 1 MiB (devel/proposals/node-disk-management.md).
+// spans the disk, aligned to 1 MiB.
 // Primary goes at offset 0 (protective MBR, header, entries); Backup (entries,
 // header) at BackupOffset. Start/End are the partition's first and last
 // sector.

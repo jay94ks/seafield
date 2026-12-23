@@ -10,7 +10,7 @@ import (
 // selection on every server that keeps them, without touching the
 // containers. The server it reaches passes it to each member server, which
 // checks Deploy on its own state and clears its own log store; there is no
-// Raft command (devel/proposals/seafield-log-clear.md).
+// Raft command.
 var LogsClearMethod = Method[control.LogsClear, control.LogsClearReply]{Name: "logs-clear"}
 
 // StoredLogsMethod lists what the servers' log stores keep for an

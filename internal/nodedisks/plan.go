@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-// Package nodedisks formats and mounts a server's additional disks for sfcd
-// (devel/proposals/node-disk-management.md). It never touches the system
+// Package nodedisks formats and mounts a server's additional disks for sfcd. It never touches the system
 // disk, never edits /etc/fstab, and checks every change against a fresh
 // device inventory right before it acts.
 package nodedisks

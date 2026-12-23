@@ -7,6 +7,5 @@ import (
 )
 
 // NodeFirewallMethod reads or changes one server's own firewall chain. A
-// system administrator only; it never goes through Raft
-// (devel/proposals/node-firewall.md).
+// system administrator only; it never goes through Raft.
 var NodeFirewallMethod = Method[control.NodeFirewallOp, control.NodeFirewallResult]{Name: "node-firewall"}

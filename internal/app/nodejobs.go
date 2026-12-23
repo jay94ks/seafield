@@ -13,8 +13,7 @@ import (
 // image cache prune, deploy image resolution): at most one run of a kind is
 // in flight on this node, and every run is tracked by the runtime's
 // WaitGroup so Close waits for it. The job's own code only decides what to
-// run; this owns the busy flag and the goroutine. See
-// devel/refactor/18-sfcd-structure.md (S4).
+// run; this owns the busy flag and the goroutine.
 type nodeJob struct {
 	mu   sync.Mutex
 	busy bool

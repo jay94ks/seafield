@@ -31,8 +31,7 @@ import (
 	"github.com/jay94ks/seafield/internal/storage"
 )
 
-// nodeFirewallRuntime is this server's own firewall chain
-// (devel/proposals/node-firewall.md). Its rules live in
+// nodeFirewallRuntime is this server's own firewall chain. Its rules live in
 // <state_dir>/firewall/firewall.db, never in Raft: a change is applied to
 // SFC-INPUT at once and then saved. When node.yaml does not set
 // firewall.managed, db is nil and iptables is left alone apart from taking

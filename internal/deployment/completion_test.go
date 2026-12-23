@@ -87,8 +87,11 @@ func TestCompletedDependencyUsesSignedOriginalExitAndRestoresCompletionWitness(t
 	if progress(x.e, changedExecution) {
 		t.Fatal("inventory Advance rewrote the original exit with a newer signature")
 	}
-	if !x.e.satisfies(x.e.index(db), Completed, x.now) || expired(x.e).satisfies(x.e.index(db), Completed, x.now) {
-		t.Fatal("positive exit freshness not enforced")
+	if !x.e.satisfies(x.e.index(db), Completed, x.now) || !expired(x.e).satisfies(x.e.index(db), Completed, x.now) {
+		t.Fatal("a recorded exit 0 must stay a completion, expired or not")
+	}
+	if expired(x.e).satisfies(x.e.index(db), Applied, x.now) {
+		t.Fatal("an expired report counts for a running condition")
 	}
 	// The caller's pointer cannot mutate the accepted FSM state.
 	o.Exit.Code = 9
@@ -171,5 +174,65 @@ func TestComposeCompletionConditionAndBlueprintPhaseCannotBeDowngraded(t *testin
 	b, _ := json.Marshal(copy)
 	if _, err := DecodeBlueprint(b); err == nil {
 		t.Fatal("job completion requirement removed from restored plan")
+	}
+}
+
+// A recorded exit 0 is a fact about a container that has finished: it stays a
+// completion when the owner stops renewing its report (a one-shot job on a
+// node that went away, a snapshot restore, a leader change), so the services
+// that wait for it are placed and the deployment ends Succeeded. A failed exit
+// and a running service keep the old rules.
+func TestRecordedExitZeroStaysCompletedAfterItsReportExpires(t *testing.T) {
+	x := completionFixture(t)
+	db := ResourceKey("task", "tenant", "php-mysql", "db")
+	x.before(db)
+	x.completeStep(db)
+	x.completeStep(ResourceKey("inputs", "tenant", "php-mysql", "db"))
+	o := x.observation(db, false, false)
+	o.Exit = &engine.ContainerExit{Code: 0, StartedAt: 50_000_000_001, FinishedAt: 99_999_999_999}
+	x.save(x.e.Observe(x.e.Revision(), signCompletion(x, o), x.now))
+	i := x.e.index(db)
+	seq := x.e.d.Stages[i].Observation.Sequence
+	later := x.now + 1_000_000
+	x.save(x.e.ExpireObservation(x.e.Revision(), db, seq, later, 10))
+	if !x.e.d.Stages[i].Observation.Expired {
+		t.Fatal("the report did not expire")
+	}
+	if !x.e.satisfies(i, Completed, later) {
+		t.Fatal("an exit 0 stopped being a completion when its report expired")
+	}
+	if x.e.satisfies(i, Applied, later) || x.e.satisfies(i, Healthy, later) {
+		t.Fatal("an expired report counts for a running condition")
+	}
+	for _, step := range x.b.Steps() {
+		if s, _ := x.e.Stage(step.Key); s.Result == nil {
+			x.completeStep(step.Key)
+		}
+	}
+	x.save(x.e.Finish(x.e.Revision(), later)) // survives encode and decode (WITNESS_TIME)
+	if x.e.Status() != "Succeeded" {
+		t.Fatal("the deployment did not end Succeeded", x.e.Status())
+	}
+}
+
+// A failed exit is not a completion, expired or not; a stage that was never
+// observed stays unsatisfied.
+func TestExpiredFailedExitIsNotCompleted(t *testing.T) {
+	x := completionFixture(t)
+	db := ResourceKey("task", "tenant", "php-mysql", "db")
+	x.before(db)
+	x.completeStep(db)
+	x.completeStep(ResourceKey("inputs", "tenant", "php-mysql", "db"))
+	i := x.e.index(db)
+	if x.e.satisfies(i, Completed, x.now) {
+		t.Fatal("an unobserved stage counts as completed")
+	}
+	o := x.observation(db, false, false)
+	o.Exit = &engine.ContainerExit{Code: 1, StartedAt: 50_000_000_001, FinishedAt: 99_999_999_999}
+	x.save(x.e.Observe(x.e.Revision(), signCompletion(x, o), x.now))
+	later := x.now + 1_000_000
+	x.save(x.e.ExpireObservation(x.e.Revision(), db, x.e.d.Stages[i].Observation.Sequence, later, 10))
+	if x.e.satisfies(i, Completed, later) {
+		t.Fatal("an expired exit 1 became a completion")
 	}
 }

@@ -17,7 +17,7 @@ import (
 // selection on every server that keeps them, without touching the
 // containers. The server it reaches passes it to each member server, which
 // checks Deploy on its own state and clears its own log store; there is no
-// Raft command (devel/proposals/seafield-log-clear.md).
+// Raft command.
 var _ = define(api.LogsClearMethod, true, func(ctx context.Context, s Service, view cluster.View, session access.Session, q control.LogsClear) (control.LogsClearReply, string) {
 	if _, err := s.Policy.LogsScope(view.State, session, time.Now().Unix(), q, access.Read, ""); err != nil {
 		return control.LogsClearReply{}, "denied"

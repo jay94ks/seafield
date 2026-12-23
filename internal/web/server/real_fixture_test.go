@@ -25,7 +25,7 @@ import (
 )
 
 // newRealFixture serves the web server on the real sfcd adapter, pinned to
-// node-0 of a real cluster of nodes (devel/refactor/16). Only host work is
+// node-0 of a real cluster of nodes. Only host work is
 // fake. The bootstrap key is system administrator "admin" (u-admin).
 func newRealFixture(t *testing.T, ctx context.Context, nodes int, opts ...clusterfixture.Option) (*fixture, *clusterfixture.Cluster) {
 	t.Helper()
@@ -164,7 +164,7 @@ func realShopOn(t *testing.T, c *clusterfixture.Cluster, lan ...string) {
 // The web plans and deploys an app on node-1 through sfcd: the plan is
 // sfcd's blueprint, node-1 pulls the image from the fake registry and runs
 // the container on the TUN network's bridge, the deploy settles Succeeded and
-// the web reads the task's detail and logs (devel/refactor/16 step 4).
+// the web reads the task's detail and logs.
 func TestRealServerPlanAndDeploy(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()

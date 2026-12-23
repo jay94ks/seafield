@@ -6,8 +6,7 @@ import (
 	"github.com/jay94ks/seafield/internal/cluster/control"
 )
 
-// R09 bundle 5c: task-restart-plan and task-restart-status
-// (devel/refactor/09-request-reply-union.md).
+// task-restart-plan and task-restart-status.
 
 // TaskRestartPlanQuery plans one task restart or standalone control.
 type TaskRestartPlanQuery struct {

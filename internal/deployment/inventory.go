@@ -474,7 +474,7 @@ func (a Inventory) beginWith(expected uint64, c access.Catalog, ctx PlanningCont
 }
 
 func summarize(e Execution, status string) OperationSummary {
-	return OperationSummary{ID: e.d.Operation, Status: status, Plan: (Blueprint{e.d.Plan}).Digest(), CompletedAt: e.d.CompletedAt, Submitter: e.d.Submitter, Epoch: e.d.Epoch, Failed: e.failed()}
+	return OperationSummary{ID: e.d.Operation, Status: status, Plan: (Blueprint{e.d.Plan}).Digest(), CompletedAt: e.d.CompletedAt, Submitter: e.d.Submitter, Epoch: e.d.Epoch, Failed: e.failed() || e.crashed()}
 }
 
 // OperationExpired uses only this inventory's consumed committed ledger floor.

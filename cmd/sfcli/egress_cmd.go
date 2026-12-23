@@ -14,8 +14,7 @@ import (
 )
 
 // egressCommandTree is `sfcli egress`: the outbound-connection allow and
-// deny lists of the cluster and of each workspace
-// (devel/proposals/app-egress.md). An app may reach what the cluster's,
+// deny lists of the cluster and of each workspace. An app may reach what the cluster's,
 // its workspace's or its own (app.yaml x-sfc.egress) allow list names, and
 // nothing a deny list names. Changes are a revision and the entries to add
 // or remove, never the whole list.

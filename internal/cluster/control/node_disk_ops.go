@@ -15,8 +15,7 @@ import (
 	"github.com/jay94ks/seafield/internal/observability"
 )
 
-// NodeDiskOp is one disk change a system administrator asks of one server
-// (devel/proposals/node-disk-management.md §4). It never goes through Raft:
+// NodeDiskOp is one disk change a system administrator asks of one server. It never goes through Raft:
 // the server checks the session at a quorum read, keeps the operation in its
 // own journal and records the outcome in its signed event log.
 //

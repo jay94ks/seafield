@@ -16,7 +16,7 @@ import (
 )
 
 // IngressAppliedKey records, per node, the ingress tree revision that node's
-// ingress serves (devel/design/ingress-mappable-slots-handoff.md 2.A.5).
+// ingress serves.
 // Retirement waits on it: after the commit that removes an app's Auto slots
 // at tree revision R, a Task is taken down once every live ingress node
 // reports Revision >= R. It is a book of its own so that node reports never

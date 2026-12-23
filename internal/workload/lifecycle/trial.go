@@ -26,8 +26,7 @@ type TrialResult struct {
 // RunTrial runs source once against probe under the tenant's current
 // policy, exactly as a check would run: the same node JavaScript budget,
 // timeout, memory, output and probe capability limits. It records nothing
-// and acts on nothing: the caller only reports the result
-// (devel/proposals/lifecycle-js-quickjs.md, 시험 실행). request carries the
+// and acts on nothing: the caller only reports the result. request carries the
 // Task target; its deadline is capped at the policy's TimeoutMS.
 func RunTrial(ctx context.Context, source []byte, request contract.Request, policy TenantPolicy, probe contract.Probe) (TrialResult, error) {
 	out := TrialResult{Result: contract.Result{Schema: contract.Schema, Status: contract.Unknown, Reason: "invalid-check"}}

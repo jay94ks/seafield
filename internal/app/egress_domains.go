@@ -22,8 +22,7 @@ import (
 	"github.com/jay94ks/seafield/internal/upstreamlog"
 )
 
-// A domain entry's record stays open for its TTL, cut to this range
-// (devel/proposals/app-egress.md, Jay 2026-11-28).
+// A domain entry's record stays open for its TTL, cut to this range.
 const (
 	egressMinTTL = 10 * time.Second
 	egressMaxTTL = time.Hour

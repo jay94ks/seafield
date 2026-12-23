@@ -3,7 +3,7 @@
 //go:build linux
 
 // Package sshfake is a test SSH server on loopback standing in for a node's
-// sshd in the node shell tests (devel/refactor/16-fake-host-layer.md). It
+// sshd in the node shell tests. It
 // takes only the sfc-shell account's key from that account's
 // authorized_keys and runs the session as that account with a real PTY, as
 // sshd does. It needs root (to run as another user).

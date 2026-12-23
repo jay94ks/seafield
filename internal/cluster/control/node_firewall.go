@@ -10,7 +10,7 @@ import (
 )
 
 // NodeFirewallOp is a system administrator's read or change of one server's
-// firewall (devel/proposals/node-firewall.md). It never goes through Raft:
+// firewall. It never goes through Raft:
 // the server checks the session at a quorum read, applies the change to its
 // own SFC-INPUT chain at once and records it in its signed event log.
 //

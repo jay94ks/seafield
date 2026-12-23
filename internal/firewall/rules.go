@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-// Package firewall is a server's own inbound firewall chain
-// (devel/proposals/node-firewall.md). sfcd keeps one iptables/ip6tables
+// Package firewall is a server's own inbound firewall chain. sfcd keeps one iptables/ip6tables
 // chain, SFC-INPUT, jumped to from the top of INPUT, and never reads back
 // or changes the operator's own INPUT rules.
 package firewall

@@ -275,7 +275,7 @@ type Conn interface {
 	TaskHistory(ctx context.Context, tenant string, sel ContainerSelection, limit int) (TaskHistory, error)
 	TaskLogs(ctx context.Context, tenant string, q TaskLogQuery) (TaskLogPage, error)
 	TaskStats(ctx context.Context, tenant string, sel ContainerSelection) ([]TaskStatsSample, error)
-	// Log clearing (devel/proposals/seafield-log-clear.md): logs-clear
+	// Log clearing: logs-clear
 	// clears every server's log store for a selection (containers are not
 	// touched; each server answers for itself), stored-logs lists what the
 	// stores keep, including logs of containers that are gone (fake_log_clear.go).

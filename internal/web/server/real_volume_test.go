@@ -27,7 +27,7 @@ import (
 
 // The web moves an app's data store from node-1 to node-0 through sfcd:
 // the nodes copy the volume's files between their fake engines' real
-// mountpoints and the app runs on node-0 (devel/refactor/16 step 5).
+// mountpoints and the app runs on node-0.
 func TestRealServerVolumeMove(t *testing.T) {
 	// About 100s without the race detector, mostly waiting for the nodes'
 	// 30s reports; under -race it can take twice that. Run until shortly

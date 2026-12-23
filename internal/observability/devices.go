@@ -13,7 +13,7 @@ import (
 
 // Devices is one server's block device inventory: every disk the kernel
 // lists, its partitions, the filesystem signature on each, where it is
-// mounted and what holds it (devel/proposals/node-disk-management.md). It
+// mounted and what holds it. It
 // is a measurement only. It never authorizes a format or a mount: those
 // re-read the device right before they act.
 type Devices struct {

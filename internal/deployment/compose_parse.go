@@ -50,7 +50,7 @@ func (e *InputError) Is(target error) bool {
 
 // normalizeNetPolicy keeps x-sfc.dns and x-sfc.egress in netpolicy's
 // canonical text. A refused entry is INVALID_FIELD; the path carries the
-// netpolicy code and the entry (devel/proposals/netpolicy-common.md).
+// netpolicy code and the entry.
 func (c *Compose) normalizeNetPolicy() error {
 	if d := c.Sfc.DNS; d != nil {
 		rec, err := netpolicy.DNS.Normalize(netpolicy.App, d.Upstreams, d.Deny)

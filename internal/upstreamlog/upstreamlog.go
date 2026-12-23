@@ -11,7 +11,7 @@
 //     asking tenant and app, and the failure kind. Queried names are never
 //     known here (the engine does not send them). The one exception is
 //     kind EgressCache: sfcd's own lookup of a domain on an app's egress
-//     allow list (devel/proposals/app-egress.md), which names that entry.
+//     allow list, which names that entry.
 //
 // Records older than the cluster's FailureKeep are removed; a node also
 // keeps at most MaxRecords, dropping the oldest first.

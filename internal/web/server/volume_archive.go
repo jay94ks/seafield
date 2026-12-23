@@ -11,10 +11,9 @@ import (
 	"github.com/jay94ks/seafield/internal/web/sfc"
 )
 
-// Volume archives (devel/proposals/volume-archive-packages.md): "보관" packs
+// Volume archives: "보관" packs
 // a taken-down app's data store into a sealed file on its server and empties
-// it; "되살리기" unpacks it in place. Nothing archives on its own (Jay
-// 2026-11-28 09:37 KST). The daemon builds the payloads from the sfcd rows;
+// it; "되살리기" unpacks it in place. Nothing archives on its own. The daemon builds the payloads from the sfcd rows;
 // sfcd decides (app down, clean exit, no consumer, both recipient keys).
 
 // archiveView is one archive row as the screens show it.

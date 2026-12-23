@@ -14,8 +14,7 @@ import (
 )
 
 // NodeFirewallMethod reads or changes one server's own firewall chain. A
-// system administrator only; it never goes through Raft
-// (devel/proposals/node-firewall.md).
+// system administrator only; it never goes through Raft.
 var _ = define(api.NodeFirewallMethod, true, func(ctx context.Context, s Service, view cluster.View, session access.Session, op control.NodeFirewallOp) (control.NodeFirewallResult, string) {
 	read, err := s.Policy.ReadNodeFirewall(view.State, session, time.Now().Unix(), op)
 	if err != nil {

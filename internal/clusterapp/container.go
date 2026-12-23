@@ -115,7 +115,7 @@ func (d *driver) bridgesFor(s ContainerSpec) Bridges {
 // container. The Engine never restarts it (restart policy "no"): sfcd
 // starts a container that exited itself (revive), after its own checks and
 // in its own boot order, and RestoreApplied recreates one that was removed
-// behind its back. See devel/refactor/18-sfcd-structure.md S9.
+// behind its back.
 type Owner struct {
 	journal *reconcile.Journal
 	driver  *driver

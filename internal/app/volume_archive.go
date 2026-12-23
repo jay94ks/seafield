@@ -28,8 +28,7 @@ import (
 	"github.com/jay94ks/seafield/internal/workload/volumes"
 )
 
-// The owner side of Volume archives (devel/proposals/volume-archive-packages.md
-// 10): pack into <root>/.sfc-archive/<volume key>/<id>/{data.mdbk,manifest},
+// The owner side of Volume archives: pack into <root>/.sfc-archive/<volume key>/<id>/{data.mdbk,manifest},
 // read it back, empty the native, and later restore or discard. Every step
 // is idempotent and resumes from what is on disk after a restart.
 

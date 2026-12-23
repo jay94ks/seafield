@@ -14,7 +14,7 @@ import (
 	"github.com/jay94ks/seafield/internal/reconcile"
 )
 
-// sfev.sock place (design: devel/proposals/sfev-sock.md). A container whose
+// sfev.sock place. A container whose
 // spec asks for a secret socket gets its own host directory, bound read-only
 // at SecretSocketTarget. The directory lives on sfcd's inputs tmpfs and is
 // made before Create and again before every Start (a reboot empties the

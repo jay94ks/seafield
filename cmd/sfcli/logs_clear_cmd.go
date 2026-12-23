@@ -12,8 +12,7 @@ import (
 	"github.com/jay94ks/seafield/internal/containerops"
 )
 
-// Clearing logs is one request to every server's log store
-// (devel/proposals/seafield-log-clear.md). Containers keep running, nothing
+// Clearing logs is one request to every server's log store. Containers keep running, nothing
 // is recreated and there is no operation to settle: a server that could not
 // be reached keeps its logs, and sending the same command again clears them.
 

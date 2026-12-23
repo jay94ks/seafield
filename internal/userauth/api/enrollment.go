@@ -8,7 +8,7 @@ import (
 )
 
 // R09 2d: enroll-admin, initial-credential-profile, initial-credential-stage
-// and initial-credential-observe (devel/refactor/09-request-reply-union.md).
+// and initial-credential-observe.
 
 // EnrollQuery enrolls the first administrator. UserKey is the bootstrap key
 // that signs the request (EnrollmentBytes) instead of a session.

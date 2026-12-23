@@ -8,8 +8,7 @@ import "github.com/jay94ks/seafield/internal/engine"
 // engine-only session (purpose 35 volume, 36 network, 37 image). A feature
 // adds its ops here as engine.OpsOp(...) values written in its own files;
 // nothing else changes. The engine session hands each request body to
-// r.engineOps.Serve. See devel/refactor/18-sfcd-structure.md 5.3 and
-// seafield/docs/sfcd-socket.md.
+// r.engineOps.Serve. See seafield/docs/sfcd-socket.md.
 func (r *Runtime) engineOpEntries() []engine.OpsEntry {
 	var entries []engine.OpsEntry
 	entries = append(entries, r.volumeEngineOps()...)

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // 공유 자원 › 망 › 바깥 연결 (UI-52E, 캔버스 v297 NetworkEgress). 계약 docs/reference/web-api/58-egress.md (#1066, #1075),
-// 설계 devel/proposals/app-egress.md. 세 단계(클러스터·테넌트·앱) 허용의 합집합에서 어느 단계 금지든 빼고, 바꾸기는 읽은 revision +
+// 세 단계(클러스터·테넌트·앱) 허용의 합집합에서 어느 단계 금지든 빼고, 바꾸기는 읽은 revision +
 // 항목 하나씩(add·remove)만 보낸다. 여기 검사는 서명 전에 미리 알리는 것뿐이고 판정은 sfcd(internal/netpolicy)가 한다.
 import { api } from './client';
 import { tr } from '../i18n';

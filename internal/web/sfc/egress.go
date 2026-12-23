@@ -12,7 +12,7 @@ import (
 
 // ActionConfigureEgress changes the cluster or one tenant's outbound
 // connection record: payload control.EgressChange, Expected the record's
-// revision (devel/proposals/app-egress.md).
+// revision.
 const ActionConfigureEgress = control.EgressAction
 
 func (c *realConn) Egress(ctx context.Context, q control.EgressQuery) (control.EgressView, error) {

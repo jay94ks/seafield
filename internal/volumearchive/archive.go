@@ -3,8 +3,7 @@
 // Package volumearchive describes a Volume archive package: a taken-down
 // app's Volume as one file, data.mdbk = tar (volumes.WriteArchive) →
 // optional zstd → MDBK kdf 3 sealed to the cluster key and the
-// administrator key, plus a signed manifest written last
-// (devel/proposals/volume-archive-packages.md 4). This package holds the
+// administrator key, plus a signed manifest written last. This package holds the
 // manifest and names, which the control state checks; package pack writes
 // and reads the file.
 package volumearchive

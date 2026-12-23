@@ -200,7 +200,7 @@ func clusterUpgradeCommand(g *globals) *cli.Command {
 			Long: `Shows the build version and feature names each node last reported, the
 features every node has (the only ones the cluster uses), and what each
 node lacks that another one has. Upgrade the nodes that lack something
-to let the cluster use it (devel/design/upgrades.md 3-1).`,
+to let the cluster use it.`,
 			Run: func(c *cli.Context, args []string) error {
 				if len(args) != 0 {
 					return cli.Usagef("status takes no arguments")

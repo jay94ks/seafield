@@ -25,7 +25,7 @@ func TestAppWorkloadObservationOrder(t *testing.T) {
 		b, _ := json.Marshal(w.stage)
 		before[w.step.Key] = string(b)
 	}
-	orderAppWorkloads(work)
+	orderAppWorkloads(work, observedAtStored)
 	want := []string{"missing", "released", "failed", "old", "fresh", "same", "future"}
 	for i, w := range work {
 		b, _ := json.Marshal(w.stage)
@@ -46,7 +46,7 @@ func TestAppWorkloadObservationOrderDoesNotStarveLaterApp(t *testing.T) {
 	// Each report takes longer than the normal refresh interval. A fixed
 	// prefix would always refresh its first stage and never reach the suffix.
 	for i := range len(work) * 3 {
-		orderAppWorkloads(work)
+		orderAppWorkloads(work, observedAtStored)
 		if i%len(work) == 0 {
 			seen = map[string]bool{}
 		}
@@ -61,3 +61,5 @@ func TestAppWorkloadObservationOrderDoesNotStarveLaterApp(t *testing.T) {
 		}
 	}
 }
+
+func observedAtStored(o deployment.Observation) uint64 { return o.At }

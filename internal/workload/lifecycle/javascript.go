@@ -27,7 +27,7 @@ import (
 var ErrJavaScript = errors.New("lifecycle javascript checker failed")
 
 // ErrModuleNotSupported is a script that imports a module. Only one file is
-// accepted until modules are taken (devel/proposals/lifecycle-js-quickjs.md).
+// accepted.
 var ErrModuleNotSupported = errors.New("module-not-supported")
 
 // MaxJavaScriptBytes is the hard ceiling of one script source; a tenant

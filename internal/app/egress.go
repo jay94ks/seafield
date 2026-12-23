@@ -15,7 +15,7 @@ import (
 
 // clusterAppEgress is a cluster app container's automatic list: every
 // public address, nothing private (the system network's list is never
-// entered by anyone; devel/proposals/app-egress.md).
+// entered by anyone).
 func clusterAppEgress(container netip.Addr) network.EgressSource {
 	return network.EgressSource{Source: container, Allow: []netip.Prefix{netip.MustParsePrefix("0.0.0.0/0")}, Deny: network.EgressNonPublic()}
 }
@@ -52,8 +52,7 @@ func subtractPrefixes(p netip.Prefix, holes []netip.Prefix) []netip.Prefix {
 }
 
 // workspaceEgress is one workspace Task's kernel lists from its effective
-// egress (cluster, workspace and app levels joined, devel/proposals/
-// app-egress.md). Reserved ranges are never opened, and a private range
+// egress (cluster, workspace and app levels joined). Reserved ranges are never opened, and a private range
 // only from the cluster level: a wide workspace or app range such as
 // 0.0.0.0/0 opens the public part alone. A private range cannot go in the
 // deny list instead, because the cluster may allow one (a NAS on the LAN).

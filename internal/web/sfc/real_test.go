@@ -53,7 +53,7 @@ func newRealNode(t *testing.T, ctx context.Context) *realNode {
 		t.Fatal(err)
 	}
 	socket := filepath.Join(root, "sfcd.sock")
-	// Network and workload run on the fake Docker engine (devel/refactor/16).
+	// Network and workload run on the fake Docker engine.
 	engine, err := enginefake.Start(filepath.Join(root, "docker"))
 	if err != nil {
 		t.Fatal(err)

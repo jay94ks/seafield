@@ -9,7 +9,7 @@ import (
 )
 
 // R09 bundle 5b: the app CD reads, app source and revisions, the CD toggle
-// plan and the standalone reads (devel/refactor/09-request-reply-union.md).
+// plan and the standalone reads.
 
 // AppCDFieldQuery reads one overridable field of an app's CD source; Part
 // and Digest page its values.

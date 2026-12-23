@@ -14,8 +14,7 @@ import (
 	"github.com/jay94ks/seafield/internal/engine"
 )
 
-// Purposes 39 EngineDNS and 40 EngineDebug as sfed serves them (proposal
-// devel/proposals/seafield-engine-backlog.md). The real engine is the
+// Purposes 39 EngineDNS and 40 EngineDebug as sfed serves them. The real engine is the
 // reference: when it differs, this file changes.
 
 // ringLines is how many of its own lines the fake keeps (purpose 40 logs).

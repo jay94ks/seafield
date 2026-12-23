@@ -7,8 +7,7 @@ package engine
 // each event to the features that want it. The cursor is (engine boot, last
 // seq); a new boot or a gap makes every feature rebuild its view from the
 // engine's current state instead of trusting events it may have missed.
-// Transport stays with the engine session. See
-// devel/refactor/18-sfcd-structure.md 5.3.
+// Transport stays with the engine session.
 
 import (
 	"context"

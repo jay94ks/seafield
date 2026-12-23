@@ -14,8 +14,8 @@ import (
 )
 
 // expireAll commits expire-observation for every live stage observation,
-// as the leader does once owners stop renewing them over SFCP
-// (devel/refactor/14-raft-liveness.md). reporter must be a member key.
+// as the leader does once owners stop renewing them over SFCP.
+// reporter must be a member key.
 func expireAll(t *testing.T, p Policy, s state.State, reporter ed25519.PrivateKey, at uint64) state.State {
 	t.Helper()
 	for n := 0; ; n++ {

@@ -10,8 +10,8 @@ import "github.com/jay94ks/seafield/internal/engine"
 // value written in its own files; the consumer owns the cursor, gaps and
 // engine reboots. Each handler runs in its own lane (goroutine and queue),
 // so a slow one holds up only itself; the handlers that mark and then wake
-// the reconcile passes share engineWakeLane to keep their order. See
-// devel/refactor/18-sfcd-structure.md 5.3.
+// the reconcile passes share engineWakeLane to keep their order.
+//
 // engineWakeLane is the lane of the handlers whose order matters: the
 // engine-stopped mark first, then the wakes that read it.
 const engineWakeLane = "wake"

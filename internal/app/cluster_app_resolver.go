@@ -20,8 +20,7 @@ import (
 // the cluster's upstreams: sfcd sends the engine set-upstreams with this
 // resolver (on the sfc-system Bridge gateway, port 53), forwards each
 // query to the cluster level's upstreams in order and lets the egress
-// domain cache see the answer before the app does
-// (devel/proposals/app-egress.md, Jay 2026-11-29 00:12 KST). The engine's
+// domain cache see the answer before the app does. The engine's
 // embedded DNS dials from inside the container's namespace, so the source
 // is the container's own address. Only sources in the system Bridge pools
 // are answered.

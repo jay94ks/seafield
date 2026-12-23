@@ -12,8 +12,7 @@ import (
 	"github.com/jay94ks/seafield/internal/web/sfc"
 )
 
-// Outbound connection lists ("바깥 연결 허용", devel/proposals/app-egress.md
-// and the common contract devel/proposals/netpolicy-common.md): the cluster
+// Outbound connection lists ("바깥 연결 허용"): the cluster
 // and each tenant keep a record in Raft, an app its app.yaml x-sfc.egress.
 // An app may reach what any level allows and nothing any level denies. A
 // change is the signed configure-egress with the record's revision and a

@@ -18,8 +18,7 @@ import (
 	"github.com/jay94ks/seafield/internal/netpolicy"
 )
 
-// EgressKey is the outbound-connection book (devel/proposals/app-egress.md,
-// devel/proposals/netpolicy-common.md section 4): the cluster's allow and
+// EgressKey is the outbound-connection book: the cluster's allow and
 // deny lists and each workspace's, one record each ("cluster",
 // "tenant/<t>"). An app may reach what any of the cluster's, its
 // workspace's and its own allow lists name, and nothing a deny list names.

@@ -16,7 +16,6 @@ import (
 // actions that write it, how it reduces, who may write it and which node
 // reports it admits. A book declares itself once (one value in its own file)
 // and is listed once in books (books.go); dispatch reads only that list.
-// See devel/refactor/18-sfcd-structure.md.
 //
 // A book owns Key and every state key under Key+"/" (R17 checkpoint rule).
 type Book struct {
@@ -50,8 +49,7 @@ type Book struct {
 
 	// TenantGone drops this book's records of tenants the new catalog c no
 	// longer holds, inside the same catalog command (checkpoint): a book
-	// with per-tenant records (DNS upstreams, egress lists, contract in
-	// devel/proposals/netpolicy-common.md section 4) declares it instead of
+	// with per-tenant records (DNS upstreams, egress lists) declares it instead of
 	// the catalog knowing its keys. It returns only the writes it needs
 	// (a nil value deletes a key); nil for a book with nothing to drop.
 	TenantGone func(p Policy, s state.State, c access.Catalog) (map[string][]byte, state.Code)

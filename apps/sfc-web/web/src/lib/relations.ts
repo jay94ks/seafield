@@ -3,7 +3,7 @@
 import { tr } from '../i18n';
 import { paths } from './paths';
 
-// 앱·노드 허브 머리의 '관련' 줄 (UI 개편 계획 P2, devel/notes/ui-p2-related.md).
+// 앱·노드 허브 머리의 '관련' 줄.
 // 허브가 이미 읽은 값만 쓴다. 새 읽기도, 새 주제도 없다. 주소는 lib/paths.ts에서만 만든다.
 
 export interface Relation {

@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Package netpolicy is the shared shape of the per-level network lists:
-// upstream DNS (devel/design/upstream-dns-levels.md) and app egress
-// (devel/proposals/app-egress.md), joined by the common contract in
-// devel/proposals/netpolicy-common.md.
+// upstream DNS (devel/design/upstream-dns-levels.md) and app egress.
 //
 // Both features keep one list of allowed entries and one of denied entries
 // at each level (cluster → tenant → network → app), and both follow the

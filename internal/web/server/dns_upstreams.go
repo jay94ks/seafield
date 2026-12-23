@@ -12,8 +12,7 @@ import (
 	"github.com/jay94ks/seafield/internal/web/sfc"
 )
 
-// Upstream DNS levels ("바깥 이름 물어볼 DNS", devel/design/upstream-dns-levels.md
-// and the common contract devel/proposals/netpolicy-common.md): the cluster
+// Upstream DNS levels ("바깥 이름 물어볼 DNS", devel/design/upstream-dns-levels.md): the cluster
 // and each tenant keep a record in Raft, an app its app.yaml x-sfc.dns. A
 // change is the signed configure-dns-upstreams with the record's revision
 // and a delta, never a whole list. The web decides no permission: editable
