@@ -17,6 +17,13 @@ import (
 )
 
 func validAdoptCheck(q api.AdoptCheckQuery) bool {
+	if q.Fixed() {
+		return lifecycle.ValidID(q.Node) && q.Native == "" && q.Owner == "" && !q.Stop() && len(q.OldSockets) == 0 && q.ExportDigest != [32]byte{} &&
+			q.FixedRoot != "" && len(q.FixedRoot) <= 256 && len(q.FixedPath) <= 4096 && filepath.IsAbs(q.FixedPath) && filepath.Clean(q.FixedPath) == q.FixedPath && !strings.ContainsAny(q.FixedPath, "\x00\r\n")
+	}
+	if q.FixedRoot != "" {
+		return false
+	}
 	if q.Stop() {
 		return lifecycle.ValidID(q.Node) && q.Native == "" && q.Owner == "" && q.ExportDigest != [32]byte{} && validOldRoot(q.OldRoot, q.OldSockets)
 	}

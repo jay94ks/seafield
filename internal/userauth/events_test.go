@@ -44,3 +44,35 @@ func TestEventCursorExpiryIsDistinctFromDeniedAndUnavailable(t *testing.T) {
 		}
 	}
 }
+
+// A page with an event of a newer sfcd reads on: a kind this build does not
+// know is kept, and an event it cannot read is left out and said so.
+func TestEventsPageReadsOnPastANewerEvent(t *testing.T) {
+	item := func(id, kind string) eventlog.Item {
+		return eventlog.Item{ID: id, Cursor: id, SourceNode: "node-a", Event: eventlog.Event{Kind: kind, Scope: "cluster", At: 1}}
+	}
+	page := func(items ...eventlog.Item) eventlog.Page {
+		return eventlog.Page{Schema: 1, Cursor: "end", Items: items}
+	}
+	got, err := readableEvents(page(item("1", "user-deleted"), item("2", "a-newer-kind"), item("3", "user-deleted")), eventlog.Query{})
+	if err != nil || len(got.Items) != 3 || got.Items[1].Kind != "a-newer-kind" || got.Cursor != "end" || got.Incomplete || got.Gap {
+		t.Fatalf("a newer kind: %+v %v", got, err)
+	}
+	if got.Items[1].Event.Valid() {
+		t.Fatal("a kind this build does not know may be stored")
+	}
+	for name, bad := range map[string]eventlog.Item{
+		"kind":   item("2", "not a kind\n"),
+		"scope":  {ID: "2", Cursor: "2", Event: eventlog.Event{Kind: "a-newer-kind", Scope: "planet", At: 1}},
+		"detail": {ID: "2", Cursor: "2", Event: eventlog.Event{Kind: "user-deleted", Scope: "cluster", At: 1, Detail: eventlog.Detail{Code: "a\nb"}}},
+	} {
+		got, err = readableEvents(page(item("1", "user-deleted"), bad, item("3", "user-deleted")), eventlog.Query{})
+		if err != nil || len(got.Items) != 2 || got.Items[1].ID != "3" || got.Cursor != "end" || !got.Incomplete || !got.Gap {
+			t.Fatalf("an unreadable event (%s): %+v %v", name, got, err)
+		}
+	}
+	// Another tenant's event is refused, not left out.
+	if _, err = readableEvents(page(item("1", "user-deleted")), eventlog.Query{Tenant: "team"}); err == nil {
+		t.Fatal("an event outside the query was accepted")
+	}
+}

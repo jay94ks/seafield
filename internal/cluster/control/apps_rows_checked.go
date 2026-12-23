@@ -23,16 +23,16 @@ import (
 // passes them again. appRowsChecked keeps those rows; decodeApps still runs
 // the checks that read the catalog, the order of rows and the uploads.
 
-func canonicalAppRow(raw []byte) (appRow, bool) {
+func canonicalAppRow(app string, raw []byte) (appRow, bool) {
 	key := sha256.Sum256(raw)
-	if row, ok := appRowsDecoded.get(key); ok {
+	if row, ok := appRowsDecoded.get(app, key); ok {
 		return row, true
 	}
 	var row appRow
 	if canonical(raw, &row) != nil {
 		return appRow{}, false
 	}
-	appRowsDecoded.put(key, row)
+	appRowsDecoded.put(app, key, row)
 	return row, true
 }
 
@@ -43,31 +43,79 @@ func appRowMemoKey(policy [32]byte, raw []byte) [32]byte {
 	return [32]byte(h.Sum(nil))
 }
 
-// rowMemo is a bounded map from exact bytes to a value that is never
-// changed after it is stored. Only successes are stored; clearing it only
-// costs work.
-type rowMemo[T any] struct {
+// formsPerApp is how many decoded forms of one app's row a memo keeps: the
+// current book's and the previous one's (a reader still on the older book, or
+// a command that is about to replace the row, finds its form). This bound does
+// not depend on how many steps a deploy takes.
+const formsPerApp = 2
+
+// formMemo is a memo from exact bytes to a value that is never changed after
+// it is stored, kept per app and bounded to formsPerApp forms of each app,
+// newest first. Only successes are stored; dropping anything only costs work.
+type formMemo[T any] struct {
 	mu sync.Mutex
-	m  map[[32]byte]T
+	m  map[string][]memoForm[T]
 }
 
-func (r *rowMemo[T]) get(key [32]byte) (T, bool) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	v, ok := r.m[key]
-	return v, ok
+type memoForm[T any] struct {
+	key [32]byte
+	v   T
 }
 
-func (r *rowMemo[T]) put(key [32]byte, v T) {
+func (r *formMemo[T]) get(app string, key [32]byte) (T, bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.m == nil || len(r.m) >= 4*maxApps {
-		r.m = map[[32]byte]T{}
+	for _, f := range r.m[app] {
+		if f.key == key {
+			return f.v, true
+		}
 	}
-	r.m[key] = v
+	var zero T
+	return zero, false
 }
 
-func (r *rowMemo[T]) forget() {
+func (r *formMemo[T]) put(app string, key [32]byte, v T) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.m == nil {
+		r.m = map[string][]memoForm[T]{}
+	}
+	forms := r.m[app]
+	if i := slices.IndexFunc(forms, func(f memoForm[T]) bool { return f.key == key }); i >= 0 {
+		forms = slices.Delete(forms, i, i+1)
+	}
+	forms = append([]memoForm[T]{{key, v}}, forms...)
+	if len(forms) > formsPerApp {
+		clear(forms[formsPerApp:])
+		forms = forms[:formsPerApp]
+	}
+	r.m[app] = forms
+}
+
+// retain drops the apps that are not live (a deleted app's forms) so the memo
+// never holds more than formsPerApp forms of each live app.
+func (r *formMemo[T]) retain(live []string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for app := range r.m {
+		if !slices.Contains(live, app) {
+			delete(r.m, app)
+		}
+	}
+}
+
+// count is the number of forms held (tests).
+func (r *formMemo[T]) count() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	n := 0
+	for _, forms := range r.m {
+		n += len(forms)
+	}
+	return n
+}
+
+func (r *formMemo[T]) forget() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.m = nil
@@ -76,13 +124,21 @@ func (r *rowMemo[T]) forget() {
 // appRowsDecoded holds rows decoded canonically. The values are read only:
 // decodeApps copies the row into its own appEntry fields and never changes
 // the row.
-var appRowsDecoded rowMemo[appRow]
+var appRowsDecoded formMemo[appRow]
 
 // appRowsChecked holds the entry of a row that passed every check that
 // reads only the row, keyed by appRowMemoKey. Entries are shared by the
 // borrowed Apps views that hold them, like the single decoded book in
 // permitAppsDecoded: nobody changes a borrowed entry, and Apps.owned copies.
-var appRowsChecked rowMemo[appEntry]
+var appRowsChecked formMemo[appEntry]
+
+// retainAppForms drops every memo's forms of apps that are no longer in the
+// book, called after a book decodes.
+func retainAppForms(live []string) {
+	appRowsDecoded.retain(live)
+	appRowsChecked.retain(live)
+	inventoryMemo.retain(live)
+}
 
 // shadowDecodeApps decodes the book both ways and panics when they differ.
 func (p Policy) shadowDecodeApps(s state.State, rd appRootRead, revision uint64, prev *permitAppsDecode) (Apps, error) {

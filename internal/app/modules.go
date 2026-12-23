@@ -104,7 +104,7 @@ func (r *Runtime) openModules(c config.Node, peers map[sfcp.Identity]sfcp.Peer) 
 			return err
 		}
 		ctx, cancel := context.WithTimeout(r.ctx, 30*time.Second)
-		r.docker, err = engine.Open(ctx, c.EngineEndpoint(), r.owner)
+		r.docker, err = engine.OpenWait(ctx, c.EngineEndpoint(), r.owner)
 		cancel()
 		if err != nil {
 			return fmt.Errorf("network module engine %s: %w", c.EngineEndpoint(), err)

@@ -88,6 +88,8 @@ type PacketLimits struct{ QueuePackets, QueueBytes int }
 // PacketPlane borrows one TUN FD. Stop joins IO and the local admission worker;
 // only the surrounding journal owner may return its pin or close the FD.
 type PacketPlane struct {
+	// replies bounds the ICMP answers for packets a relay path refuses.
+	replies   replyLimiter
 	local     [32]byte
 	network   [16]byte
 	spec      TunnelSpec
@@ -464,49 +466,58 @@ func (p *PacketPlane) outboundIdentity(plan *PacketPlan, target Endpoint, packet
 // followed by PacketBarrier joins all previously admitted final IO without
 // stopping this plane or the policy's unrelated flows.
 func (p *PacketPlane) forwardPacket(target Endpoint, local bool, original [16]byte, packet []byte) {
-	p.sendReply(p.forwardLocked(target, local, original, packet))
+	reply, answer := p.forwardLocked(target, local, original, packet)
+	p.sendReply(reply)
+	p.answerSender(answer)
 }
 
 // forwardLocked is forwardPacket under the plane's lock; what a virtual
 // owner's delivery asks to send back is returned, to be sent without it.
-func (p *PacketPlane) forwardLocked(target Endpoint, local bool, original [16]byte, packet []byte) (reply []byte) {
+func (p *PacketPlane) forwardLocked(target Endpoint, local bool, original [16]byte, packet []byte) (reply, answer []byte) {
 	p.flowIO.RLock()
 	defer p.flowIO.RUnlock()
 	plan := p.plan.Load()
 	identity, allowed := p.outboundIdentity(plan, target, packet)
 	if p.ctx.Err() != nil || !allowed || identity != original {
-		return nil
+		return nil, nil
 	}
 	current, currentLocal, err := p.outboundTarget(plan, packet)
 	if currentLocal != local {
-		return nil
+		return nil, nil
 	}
 	if err != nil || current != target {
-		return nil
+		return nil, nil
 	}
 	// The frame names the receiver's plane: across an open virtual bridge
 	// the destination's network, unless the receiver is in this one too.
 	if local {
 		_ = plan.Relay(target, identity, packet)
-		return nil
+		return nil, nil
 	}
 	var peer PacketPeer
 	if _, virtual := plan.Virtual[target.Owner]; virtual {
 		var deliver func([]byte) []byte
 		var why string
 		if peer, deliver, why = p.virtualRoute(plan, target.Owner, packetDst(packet), target.Network); why != "" {
-			return nil
+			return nil, nil
 		} else if deliver != nil {
-			return deliver(packet)
+			return deliver(packet), nil
 		}
 	} else {
 		var known bool
 		if peer, known = plan.Peers[target.Owner]; !known || !p.carries(peer, nil, target.Network) {
-			return nil
+			return nil, nil
 		}
 	}
+	// The packet is permitted and the path is current: only now may a packet
+	// that does not fit a relay path be answered (never one the policy
+	// denied), for an ordinary peer and for the anchor of a VPN user alike.
+	if why := p.relayFits(peer, target.Network, packet); why != "" {
+		p.noteOutboundDrop(plan, packet, why)
+		return nil, p.answerFor(peer, target.Network, packet)
+	}
 	_ = p.sendFrame(plan, peer, target, identity, packet)
-	return nil
+	return nil, nil
 }
 
 // PacketBarrier requires the caller to have durably closed the original flow
@@ -606,15 +617,28 @@ func (p *PacketPlane) carries(peer PacketPeer, received *sfcp.Session, other [16
 		}
 		return false
 	}
-	path := peer.Path
-	if len(peer.Across) > 0 && other != p.network {
-		across, found := peer.Across[other]
-		if !found {
-			return false
-		}
-		path = across
+	path, ok := p.pathFor(peer, other)
+	if !ok {
+		return false
+	}
+	// A path through a relay is sampled at its own, smaller limit: a packet
+	// that does not fit it is refused and answered when it is sent
+	// (relayFits), not by the network's MTU here.
+	if peer.Session.Via() != "" {
+		return peer.Session.PathCurrent(path)
 	}
 	return path.MTU() >= p.spec.MTU && peer.Session.PathCurrent(path)
+}
+
+// pathFor is the path of peer's session that carries a packet of network
+// other: its own Path, or with bridge paths (Across) the one sampled for that
+// network. carries and relayFits both ask it, so they never disagree.
+func (p *PacketPlane) pathFor(peer PacketPeer, other [16]byte) (sfcp.PathPair, bool) {
+	if len(peer.Across) > 0 && other != p.network {
+		across, found := peer.Across[other]
+		return across, found
+	}
+	return peer.Path, true
 }
 
 func (p *PacketPlane) packetEndpoint(plan *PacketPlan, sender [32]byte, f sfcp.Frame) ([16]byte, bool) {

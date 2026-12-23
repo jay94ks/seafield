@@ -4,10 +4,12 @@ package control
 
 import (
 	"bytes"
+	"crypto/ed25519"
 	"fmt"
 	"testing"
 
 	"github.com/jay94ks/seafield/internal/cluster/state"
+	"github.com/jay94ks/seafield/internal/deployment"
 )
 
 // A row changed in storage is accepted by the row memo exactly when the full
@@ -75,7 +77,7 @@ func TestAppsRowMemoAgreesWithFullDecode(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(appRowsChecked.m) == 0 {
+	if appRowsChecked.count() == 0 {
 		t.Fatal("no checked row kept")
 	}
 	second, err := f.p.decodeAppsWith(f.s, rd, revision, true, nil)
@@ -103,4 +105,89 @@ func TestAppsRowMemoAgreesWithFullDecode(t *testing.T) {
 func forgetAppRowMemos() {
 	appRowsDecoded.forget()
 	appRowsChecked.forget()
+}
+
+// A deploy writes a new form of the same app row for every command it applies.
+// The memos keep at most formsPerApp forms of each live app however many steps
+// there are, a cold reader
+// of the current book still agrees with a full decode, and an app that left the
+// book drops its forms.
+func TestAppsRowMemosKeepTwoFormsPerLiveApp(t *testing.T) {
+	f, o, _ := observedTaskFixture(t, "docker")
+	forgetAppRowMemos()
+	inventoryMemo.forget()
+	apps := func() int {
+		a, err := f.p.Apps(f.s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return a.count()
+	}
+	live := apps()
+	for step := 0; step < 12; step++ {
+		o.Sequence++
+		o.Signature = ed25519.Sign(f.node, deployment.ObservationBytes(o))
+		managedDNSTaskCoreProgress(t, f, "source-app", "observe", o.Key, &o)
+		if got := apps(); got != live {
+			t.Fatal("the number of apps changed", got, live)
+		}
+		for name, n := range map[string]int{"decoded rows": appRowsDecoded.count(), "checked rows": appRowsChecked.count(), "inventories": inventoryMemo.count()} {
+			if n > formsPerApp*live {
+				t.Fatalf("step %d: %s hold %d forms for %d live app(s), more than %d each", step, name, n, live, formsPerApp)
+			}
+		}
+	}
+	// A cold reader of the current book (nothing reused from a previous decode)
+	// agrees with a full decode and takes the current row from the memo.
+	rd, revision, err := f.p.readAppsRoot(f.s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := appRowsChecked.count()
+	cold, err := f.p.decodeAppsWith(f.s, rd, revision, true, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	full, err := f.p.decodeAppsWith(f.s, rd, revision, false, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if why := sameApps(cold, full); why != "" {
+		t.Fatal(why)
+	}
+	if appRowsChecked.count() != before {
+		t.Fatal("a cold reader of the current book did not find its row in the memo")
+	}
+	// An app that left the book drops its forms.
+	retainAppForms(nil)
+	if appRowsDecoded.count()+appRowsChecked.count()+inventoryMemo.count() != 0 {
+		t.Fatal("forms of an app that is no longer in the book were kept")
+	}
+}
+
+// The memo itself: newest first, two per app, the same bytes are not stored
+// twice, and retain keeps only the live apps.
+func TestFormMemoKeepsTheNewestTwoPerApp(t *testing.T) {
+	var m formMemo[int]
+	for i := 1; i <= 5; i++ {
+		m.put("a", [32]byte{byte(i)}, i)
+	}
+	m.put("b", [32]byte{9}, 9)
+	m.put("b", [32]byte{9}, 9)
+	if m.count() != 3 {
+		t.Fatal("forms held", m.count())
+	}
+	if _, ok := m.get("a", [32]byte{3}); ok {
+		t.Fatal("an old form was kept")
+	}
+	if v, ok := m.get("a", [32]byte{5}); !ok || v != 5 {
+		t.Fatal("the newest form was lost")
+	}
+	if v, ok := m.get("a", [32]byte{4}); !ok || v != 4 {
+		t.Fatal("the previous form was lost")
+	}
+	m.retain([]string{"b"})
+	if _, ok := m.get("a", [32]byte{5}); ok || m.count() != 1 {
+		t.Fatal("a dead app's forms were kept")
+	}
 }

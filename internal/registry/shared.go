@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -85,6 +86,35 @@ func SharedOwner(s Scope) string {
 	return cmp.Or(s.Tenant, ClusterOwner) + "/" + s.Registry
 }
 
+// ErrOtherStore: the directory holds another cluster's (or server's) image
+// store.
+var ErrOtherStore = errors.New("the cluster image store there belongs to another cluster or server")
+
+// CheckSharedOwner refuses, with ErrOtherStore, a store directory whose
+// database is stamped for another owner. It only reads: that store is never
+// opened for writing, changed or removed. A directory without a database
+// passes.
+func CheckSharedOwner(path string, owner SharedScope) error {
+	dbPath := filepath.Join(path, "images.db")
+	if _, err := os.Lstat(dbPath); errors.Is(err, os.ErrNotExist) {
+		return nil
+	} else if err != nil {
+		return ErrStorage
+	}
+	db, err := storage.OpenReadOnly(dbPath)
+	if err != nil {
+		return ErrStorage
+	}
+	defer db.Close()
+	stamp, _ := json.Marshal(owner)
+	if raw, err := db.GetBounded(sharedRootKey, 4096); err != nil {
+		return ErrStorage
+	} else if string(raw) != string(stamp) {
+		return fmt.Errorf("%w: %w: %s is left as it is; move that directory away once the registries are verified", ErrStorage, ErrOtherStore, path)
+	}
+	return nil
+}
+
 // OpenShared opens (or, in an empty private directory, starts) a server's
 // shared store. Like a registry root, files without their DB are known loss.
 func OpenShared(ctx context.Context, path string, owner SharedScope, limits SharedLimits) (*SharedBlobs, error) {
@@ -126,6 +156,11 @@ func OpenShared(ctx context.Context, path string, owner SharedScope, limits Shar
 			if entry.Name() != "node.lock" {
 				return nil, ErrStorage
 			}
+		}
+	}
+	if !fresh {
+		if err = CheckSharedOwner(path, owner); err != nil {
+			return nil, err
 		}
 	}
 	if s.db, err = storage.Open(dbPath); err != nil {

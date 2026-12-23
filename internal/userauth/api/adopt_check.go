@@ -19,10 +19,18 @@ type AdoptCheckQuery struct {
 	// then empty. The answer is a Check of kind old-cluster-stopped.
 	OldRoot    string   `json:",omitempty"`
 	OldSockets []string `json:",omitempty"`
+	// FixedRoot and FixedPath ask about a fixed directory instead: the
+	// storage root's ID and the directory's path. Native and Owner are then
+	// empty. The answer is a Check of kind volume-fixed.
+	FixedRoot string `json:",omitempty"`
+	FixedPath string `json:",omitempty"`
 }
 
 // Stop says whether q asks for the stop proof.
 func (q AdoptCheckQuery) Stop() bool { return q.OldRoot != "" }
+
+// Fixed says whether q asks about a fixed directory.
+func (q AdoptCheckQuery) Fixed() bool { return q.FixedPath != "" }
 
 // MaxOldSockets bounds the sockets a stop question names.
 const MaxOldSockets = 8

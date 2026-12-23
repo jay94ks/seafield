@@ -190,7 +190,7 @@ func (m *FixedManager) ValidateIntent(spec NativeSpec, selection nodestorage.Fix
 	return nil
 }
 
-func (m *FixedManager) openSource(ctx context.Context, key string, d fixedDeclaration, original *fixedCheckpoint) (*nodestorage.DirectoryHandle, nodestorage.RootPin, error) {
+func (m *FixedManager) openSource(ctx context.Context, key string, d fixedDeclaration, original *fixedCheckpoint, existing bool) (*nodestorage.DirectoryHandle, nodestorage.RootPin, error) {
 	root, err := m.authority(ctx, d.Selection.Root.Root)
 	if err != nil {
 		return nil, nodestorage.RootPin{}, err
@@ -216,7 +216,7 @@ func (m *FixedManager) openSource(ctx context.Context, key string, d fixedDeclar
 		return nil, pin, ErrNativeVolume
 	}
 	leaf, err := nodestorage.OpenWithin(pin.Directory, d.Selection.Path)
-	if errors.Is(err, unix.ENOENT) && original == nil && nodestorage.InTenantRegisterDir(d.Selection.Root.Root.Path, d.Spec.Scope.Tenant, d.Selection.Path) {
+	if errors.Is(err, unix.ENOENT) && original == nil && !existing && nodestorage.InTenantRegisterDir(d.Selection.Root.Root.Path, d.Spec.Scope.Tenant, d.Selection.Path) {
 		// A path registered relative to the tenant's directory: create the
 		// missing levels under the pinned root. Never for an absolute path
 		// elsewhere, never on a later checkpoint (the directory is then
@@ -314,6 +314,9 @@ func (m *FixedManager) cleanup(ctx context.Context, d fixedDeclaration, c *fixed
 type fixedDriver struct {
 	m        *FixedManager
 	original *fixedCheckpoint
+	// existing: the directory must already be there (it is adopted), so the
+	// first apply never creates it.
+	existing bool
 }
 
 func (d fixedDriver) Execute(ctx context.Context, key string, op reconcile.Operation) (reconcile.Outcome, error) {
@@ -332,7 +335,7 @@ func (d fixedDriver) ExecuteCheckpoint(ctx context.Context, key string, op recon
 	if err != nil || op.Kind != reconcile.Apply {
 		return reconcile.EffectUnknown, errors.Join(ErrNativeVolume, err)
 	}
-	leaf, pin, err := d.m.openSource(ctx, key, decl, nil)
+	leaf, pin, err := d.m.openSource(ctx, key, decl, nil, d.existing)
 	if err != nil {
 		return reconcile.EffectUnknown, err
 	}
@@ -373,7 +376,7 @@ func (d fixedDriver) Recover(ctx context.Context, key string, op reconcile.Opera
 		}
 		return reconcile.EffectNotApplied, nil // no mount is dispatched before the original checkpoint
 	}
-	leaf, _, err := d.m.openSource(ctx, key, decl, d.original)
+	leaf, _, err := d.m.openSource(ctx, key, decl, d.original, true)
 	if err != nil {
 		return reconcile.EffectUnknown, err
 	}
@@ -394,13 +397,23 @@ func (d fixedDriver) Retire(ctx context.Context, key string, op reconcile.Operat
 }
 
 func (m *FixedManager) Step(ctx context.Context, key string) error {
+	return m.step(ctx, key, false)
+}
+
+// StepExisting is Step for a volume whose directory is adopted from another
+// cluster: a missing directory fails the apply instead of being created.
+func (m *FixedManager) StepExisting(ctx context.Context, key string) error {
+	return m.step(ctx, key, true)
+}
+
+func (m *FixedManager) step(ctx context.Context, key string, existing bool) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	r, err := m.journal.Read(key)
 	if err != nil {
 		return err
 	}
-	d := fixedDriver{m: m}
+	d := fixedDriver{m: m, existing: existing}
 	if r.Checkpoint != nil {
 		c, err := m.original(key, r)
 		if err != nil {
@@ -443,7 +456,7 @@ func (m *FixedManager) ready(ctx context.Context, key string) (NativeReady, erro
 	if err != nil {
 		return NativeReady{}, err
 	}
-	leaf, _, err := m.openSource(ctx, key, d, &c)
+	leaf, _, err := m.openSource(ctx, key, d, &c, true)
 	if err != nil {
 		return NativeReady{}, err
 	}

@@ -56,7 +56,11 @@ func (r *Runtime) createFixedVolume(ctx context.Context, work control.VolumeCrea
 	if err != nil {
 		return volumes.NativeReady{}, err
 	}
-	if err = r.fixedVolumes.Step(ctx, key); err != nil {
+	step := r.fixedVolumes.Step
+	if work.Existing {
+		step = r.fixedVolumes.StepExisting
+	}
+	if err = step(ctx, key); err != nil {
 		return volumes.NativeReady{}, err
 	}
 	return r.fixedVolumes.Ready(ctx, key)

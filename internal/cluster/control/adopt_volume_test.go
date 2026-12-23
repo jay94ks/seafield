@@ -79,9 +79,6 @@ func TestAdoptVolume(t *testing.T) {
 	elsewhere := d
 	elsewhere.Node = "node-x"
 	denied("a node the tenant is not on", volumeAdoption(t, f, elsewhere, nil))
-	fixed := d
-	fixed.Fixed = true
-	refused("a fixed directory", volumeAdoption(t, f, fixed, nil), "fixed directory")
 	forged := volumeAdoption(t, f, d, nil)
 	forged.Check.Node = other // the signature no longer fits
 	refused("a forged check", forged, "does not verify")

@@ -60,7 +60,7 @@ jobs:
       # runner's Docker with a memory reservation, memory.low read back from its
       # cgroup (and after an in-place update). The image is pinned by digest
       # (registry.k8s.io/pause 3.10) and pulled by the test.
-      - run: sudo --preserve-env=GOCACHE,GOMODCACHE,GOPATH,GOFLAGS,SFC_TEST_REAL_ENGINE,SFC_TEST_REAL_IMAGE,SFC_TEST_VPN env "PATH=$PATH" go test -p 2 -timeout 50m ./...
+      - run: sudo --preserve-env=GOCACHE,GOMODCACHE,GOPATH,GOFLAGS,SFC_TEST_REAL_ENGINE,SFC_TEST_REAL_IMAGE,SFC_TEST_VPN,SFC_TEST_KERNEL env "PATH=$PATH" go test -p 2 -timeout 50m ./...
         env:
           GOCACHE: /tmp/go-cache
           GOMODCACHE: /tmp/go-mod
@@ -68,6 +68,10 @@ jobs:
           # tests/clusterfixture VPN tests: fail, not skip, when this runner
           # cannot run them (root, /dev/net/tun, nft).
           SFC_TEST_VPN: "1"
+          # internal/network TestRealBoundaryKernelLearnsTheRelayPathLimit...:
+          # a TUN in its own network namespace, the kernel reads our ICMP
+          # answer; fails, not skips, without root or /dev/net/tun.
+          SFC_TEST_KERNEL: "1"
           SFC_TEST_REAL_IMAGE: registry.k8s.io/pause@sha256:ee6521f290b2168b6e0935a181d4cff9be1ac3f505666ef0e3c98fae8199917a
 
   web:

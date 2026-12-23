@@ -21,7 +21,7 @@ func TestInventoryDecodeMemoMatchesDecode(t *testing.T) {
 		t.Fatal(err)
 	}
 	for range 2 {
-		got, err := decodeInventoryOnce(raw)
+		got, err := decodeInventoryOnce("tenant/app", raw)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -32,7 +32,7 @@ func TestInventoryDecodeMemoMatchesDecode(t *testing.T) {
 	}
 	bad := append([]byte(" "), raw...)
 	for range 2 {
-		if _, err := decodeInventoryOnce(bad); err == nil {
+		if _, err := decodeInventoryOnce("tenant/app", bad); err == nil {
 			t.Fatal("non-canonical inventory accepted")
 		}
 	}
@@ -48,7 +48,7 @@ func BenchmarkInventoryDecode(b *testing.B) {
 	})
 	b.Run("memo", func(b *testing.B) {
 		for range b.N {
-			_, _ = decodeInventoryOnce(raw)
+			_, _ = decodeInventoryOnce("tenant/app", raw)
 		}
 	})
 }

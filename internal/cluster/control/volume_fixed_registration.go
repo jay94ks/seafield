@@ -49,7 +49,7 @@ func creationOwner(spec volumes.NativeSpec) (volumes.Owner, error) {
 }
 
 func creationBytes(j VolumeCreation) (uint64, error) {
-	if j.Fixed != nil {
+	if j.Fixed != nil && j.Origin.Change.Action != AdoptVolumeAction {
 		var q VolumeFixedRegister
 		if canonical(j.Origin.Change.Payload, &q) != nil {
 			return 0, ErrCatalog
@@ -141,11 +141,14 @@ func (p Policy) reduceFixedRegistration(s state.State, users access.Catalog, v V
 }
 
 func (p Policy) validateFixedCreation(users access.Catalog, v Volumes, key string, j VolumeCreation) error {
-	var q VolumeFixedRegister
-	if j.Fixed == nil || j.Fixed.Validate() != nil || j.Origin.VerifyOriginal(p.Cluster) != nil || j.Origin.Change.Action != "register-fixed-volume" || j.Origin.Change.Expected != 0 || canonical(j.Origin.Change.Payload, &q) != nil || q.QuotaMode != "observe" || q.Scope.Cluster != p.Cluster || !q.Scope.TenantManaged() || q.RootGeneration == 0 || q.Scope != j.Spec.Scope || key != creationKey(q.Scope) || j.Fixed.Root.Root.Cluster != p.Cluster || j.Fixed.Root.Root.Node != q.Node || j.Fixed.Root.Root.ID != q.Storage || j.Fixed.Root.Root.Generation != q.RootGeneration || !fixedPathMatches(j, q) || fixedSpec(q.Scope, *j.Fixed) != j.Spec || j.Spec.Validate() != nil || j.Capacity < 1 || j.Capacity > maxVolumes {
+	if j.Fixed == nil || j.Fixed.Validate() != nil || j.Origin.VerifyOriginal(p.Cluster) != nil || !p.fixedOrigin(j) {
 		return ErrCatalog
 	}
-	if _, exists := users.Tenant(q.Scope.Tenant); !exists {
+	scope := j.Spec.Scope
+	if scope.Cluster != p.Cluster || !scope.TenantManaged() || key != creationKey(scope) || j.Fixed.Root.Root.Cluster != p.Cluster || fixedSpec(scope, *j.Fixed) != j.Spec || j.Spec.Validate() != nil || j.Capacity < 1 || j.Capacity > maxVolumes {
+		return ErrCatalog
+	}
+	if _, exists := users.Tenant(scope.Tenant); !exists {
 		return ErrCatalog
 	}
 	if prepared := j.Preparation; prepared != nil {
@@ -153,8 +156,8 @@ func (p Policy) validateFixedCreation(users access.Catalog, v Volumes, key strin
 			return ErrCatalog
 		}
 	}
-	entry, published := v.entries[volumeKey(q.Scope)]
-	olderClosed := published && entry.State.Deleted() && entry.State.Scope().Generation < q.Scope.Generation
+	entry, published := v.entries[volumeKey(scope)]
+	olderClosed := published && entry.State.Deleted() && entry.State.Scope().Generation < scope.Generation
 	if creationPending(j.Phase) {
 		expected := uint64(1)
 		if j.Preparation != nil {
@@ -167,7 +170,7 @@ func (p Policy) validateFixedCreation(users access.Catalog, v Volumes, key strin
 			return ErrCatalog
 		}
 		for otherKey, other := range v.creations {
-			if otherKey != key && creationPending(other.Phase) && volumeKey(other.Spec.Scope) == volumeKey(q.Scope) {
+			if otherKey != key && creationPending(other.Phase) && volumeKey(other.Spec.Scope) == volumeKey(scope) {
 				return ErrCatalog
 			}
 		}
@@ -179,7 +182,7 @@ func (p Policy) validateFixedCreation(users access.Catalog, v Volumes, key strin
 			expected++
 		}
 		gone := j.Gone
-		if j.Revision != expected || j.Ready != nil || j.Unregister != nil || gone == nil || gone.Verify() != nil || !gone.DataRetained || gone.Scope != q.Scope || gone.Owner != (volumes.Owner{Node: j.Spec.Node, Key: j.Spec.NodeKey, Native: volumes.FixedNativeName(q.Scope)}) || gone.Key != volumes.NativeKey(j.Spec) || gone.Generation != creationNativeGeneration(j.Spec) || gone.DeleteRevision != j.Revision-1 || published && !olderClosed && entry.State.Scope().Generation <= q.Scope.Generation {
+		if j.Revision != expected || j.Ready != nil || j.Unregister != nil || gone == nil || gone.Verify() != nil || !gone.DataRetained || gone.Scope != scope || gone.Owner != (volumes.Owner{Node: j.Spec.Node, Key: j.Spec.NodeKey, Native: volumes.FixedNativeName(scope)}) || gone.Key != volumes.NativeKey(j.Spec) || gone.Generation != creationNativeGeneration(j.Spec) || gone.DeleteRevision != j.Revision-1 || published && !olderClosed && entry.State.Scope().Generation <= scope.Generation {
 			return ErrCatalog
 		}
 		return nil
@@ -195,25 +198,40 @@ func (p Policy) validateFixedCreation(users access.Catalog, v Volumes, key strin
 		}
 	case "Unregistered":
 		gone := j.Gone
-		if j.Revision != 4 || gone == nil || gone.Verify() != nil || !gone.DataRetained || gone.Scope != q.Scope || gone.Owner != ready.Owner || gone.Key != volumes.NativeKey(j.Spec) || gone.Generation != ready.Generation {
+		if j.Revision != 4 || gone == nil || gone.Verify() != nil || !gone.DataRetained || gone.Scope != scope || gone.Owner != ready.Owner || gone.Key != volumes.NativeKey(j.Spec) || gone.Generation != ready.Generation {
 			return ErrCatalog
 		}
 		var original volumes.Scope
-		if j.Unregister == nil || j.Unregister.VerifyOriginal(p.Cluster) != nil || j.Unregister.Change.Action != "unregister-fixed-volume" || canonical(j.Unregister.Change.Payload, &original) != nil || original != q.Scope || j.Unregister.Change.Expected == ^uint64(0) || j.Unregister.Change.Expected+1 != gone.DeleteRevision {
+		if j.Unregister == nil || j.Unregister.VerifyOriginal(p.Cluster) != nil || j.Unregister.Change.Action != "unregister-fixed-volume" || canonical(j.Unregister.Change.Payload, &original) != nil || original != scope || j.Unregister.Change.Expected == ^uint64(0) || j.Unregister.Change.Expected+1 != gone.DeleteRevision {
 			return ErrCatalog
 		}
-		if published && entry.State.Scope() == q.Scope {
+		if published && entry.State.Scope() == scope {
 			actual, ok := entry.State.Removal()
 			if !ok || !bytes.Equal(volumes.NativeRemovedBytes(actual), volumes.NativeRemovedBytes(*gone)) || !bytes.Equal(actual.Signature, gone.Signature) {
 				return ErrCatalog
 			}
-		} else if published && entry.State.Scope().Generation <= q.Scope.Generation {
+		} else if published && entry.State.Scope().Generation <= scope.Generation {
 			return ErrCatalog
 		}
 	default:
 		return ErrCatalog
 	}
 	return nil
+}
+
+// fixedOrigin says whether a fixed creation's signed original is a
+// register-fixed-volume, or an adopt-volume that matches the job's adoption,
+// naming the directory the job selects.
+func (p Policy) fixedOrigin(j VolumeCreation) bool {
+	root := j.Fixed.Root.Root
+	if j.Origin.Change.Action == AdoptVolumeAction {
+		_, d, create, ok := volumeAdoptOf(p.Cluster, j.Origin.Change)
+		return ok && d.Fixed && j.Adopted != nil && j.Adopted.Native == d.Native && j.Adopted.Owner == d.Owner && j.Adopted.Check.Subject == d.FixedPath &&
+			create.Scope == j.Spec.Scope && root.Node == d.Node && root.ID == d.FixedRoot && j.Fixed.Path == d.FixedPath
+	}
+	var q VolumeFixedRegister
+	return j.Adopted == nil && j.Origin.Change.Action == "register-fixed-volume" && j.Origin.Change.Expected == 0 && canonical(j.Origin.Change.Payload, &q) == nil &&
+		q.QuotaMode == "observe" && q.RootGeneration != 0 && q.Scope == j.Spec.Scope && root.Node == q.Node && root.ID == q.Storage && root.Generation == q.RootGeneration && fixedPathMatches(j, q)
 }
 
 // fixedPathMatches reports whether the creation's selection path is what q

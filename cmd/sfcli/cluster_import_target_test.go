@@ -98,7 +98,7 @@ func (f *fakeNew) Check(_ context.Context, q api.AdoptCheckQuery) (adopt.Check, 
 		}
 		return adopt.Check{Kind: adopt.KindOldClusterStop, Subject: q.OldRoot, Verdict: adopt.VerdictOK}, nil
 	}
-	return adopt.Check{Node: [32]byte{1}, Subject: q.Native}, nil
+	return adopt.Check{Node: [32]byte{1}, Subject: q.Native + q.FixedPath}, nil
 }
 
 func (f *fakeNew) Volume(a exportbundle.Adoption, ck adopt.Check, stopped *adopt.Check) (string, string, error) {
@@ -507,8 +507,8 @@ func TestAVolumeFromThe012LineKeepsEveryFieldAndNeedsTheNamedRootStopped(t *test
 	if _, err := exportbundle.Import(context.Background(), importTarget{send: f, old: old}, importBundle(t, it)); err != nil {
 		t.Fatal(err)
 	}
-	if len(f.checks) != 2 || f.checks[0].Native != "sfc-shop-web-data" || f.checks[0].Owner != "c0ffee-aa11" || f.checks[1].OldRoot != "/mnt/old/sfc" || f.checks[1].Node != "jay1" ||
-		len(f.calls) != 1 || f.calls[0] != "adopt-volume shop/web/data check=sfc-shop-web-data stopped=/mnt/old/sfc" {
+	if len(f.checks) != 2 || f.checks[0].FixedRoot != "disk1" || f.checks[0].FixedPath != "web/data" || f.checks[1].OldRoot != "/mnt/old/sfc" || f.checks[1].Node != "jay1" ||
+		len(f.calls) != 1 || f.calls[0] != "adopt-volume shop/web/data check=web/data stopped=/mnt/old/sfc" {
 		t.Fatalf("checks=%+v calls=%v", f.checks, f.calls)
 	}
 	// The same item with the old cluster still running adopts nothing.
@@ -516,5 +516,29 @@ func TestAVolumeFromThe012LineKeepsEveryFieldAndNeedsTheNamedRootStopped(t *test
 	g.oldRunning = true
 	if _, err := exportbundle.Import(context.Background(), importTarget{send: g, old: old}, importBundle(t, it)); err == nil || len(g.calls) != 0 {
 		t.Fatalf("err=%v calls=%v", err, g.calls)
+	}
+}
+
+// A fixed directory is asked about by its storage root and path, not by an
+// engine volume; a server's cluster image store is left to its new server.
+func TestAFixedVolumeIsAskedByDirectoryAndAnImageStoreIsSkipped(t *testing.T) {
+	fixed := exportbundle.Item{Kind: "volumes", OldID: "shop/db", OldRevision: 1,
+		Data: []byte(`{"Tenant":"shop","ID":"db","Node":"jay1","Native":"native-1","Fixed":true,"FixedRoot":"hdd","FixedPath":"/mnt/hdd/db"}`)}
+	images := exportbundle.Item{Kind: "volumes", OldID: "@cluster/@images/jay1/blobs", OldRevision: 1,
+		Data: []byte(`{"ID":"blobs","Images":"jay1","Node":"jay1","Native":"sfc-images-1","Owner":"o"}`)}
+	f := newFake()
+	var warned []string
+	target := importTarget{send: f, warn: func(s string) { warned = append(warned, s) }}
+	if _, err := exportbundle.Import(context.Background(), target, importBundle(t, fixed, images)); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.checks) != 2 || f.checks[0].FixedRoot != "hdd" || f.checks[0].FixedPath != "/mnt/hdd/db" || f.checks[0].Native != "" || !f.checks[1].Stop() {
+		t.Fatalf("checks=%+v", f.checks)
+	}
+	if len(f.calls) != 1 || !strings.HasPrefix(f.calls[0], "adopt-volume shop/db ") {
+		t.Fatalf("calls=%v", f.calls)
+	}
+	if len(warned) != 1 || !strings.Contains(warned[0], "image store") {
+		t.Fatalf("warnings=%v", warned)
 	}
 }

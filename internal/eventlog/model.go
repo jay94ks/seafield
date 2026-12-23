@@ -79,8 +79,24 @@ func digest(s string) bool {
 	b, e := hex.DecodeString(s)
 	return e == nil && len(b) == 32 && hex.EncodeToString(b) == s
 }
-func (e Event) Valid() bool {
-	if !ValidKind(e.Kind) || e.At == 0 || e.Authority != "" && !digest(e.Authority) {
+
+// Valid is what this build may write, store and pass on: a kind it knows and
+// every rule of that kind.
+func (e Event) Valid() bool { return ValidKind(e.Kind) && e.wellFormed() }
+
+// Readable is what a client accepts in a reply: a newer sfcd may send kinds
+// this build does not know. Such an event is bounded like any other, but the
+// rules of its kind are not known here.
+func (e Event) Readable() bool {
+	return e.Valid() || !ValidKind(e.Kind) && kindName(e.Kind) && e.wellFormed()
+}
+
+func kindName(s string) bool {
+	return s != "" && len(s) <= 64 && !strings.ContainsFunc(s, func(r rune) bool { return r != '-' && (r < 'a' || r > 'z') && (r < '0' || r > '9') })
+}
+
+func (e Event) wellFormed() bool {
+	if e.At == 0 || e.Authority != "" && !digest(e.Authority) {
 		return false
 	}
 	t := e.Target
@@ -93,6 +109,10 @@ func (e Event) Valid() bool {
 	d := e.Detail
 	if (len(d.Reason) > 2048 || !utf8.ValidString(d.Reason) || strings.ContainsRune(d.Reason, 0)) || (len(d.OperatorReason) > 2048 || !utf8.ValidString(d.OperatorReason) || strings.ContainsRune(d.OperatorReason, 0)) || !text(d.Code, 96) || !text(d.Actor, 63) || !text(d.IncidentID, 128) || !text(d.ApprovedBy, 128) || !text(d.Operation, 256) || !text(d.Checker, 128) || !text(d.State, 64) || !text(d.Resource, 64) || d.CandidateID != "" && !digest(d.CandidateID) || !text(d.Commit, 128) || d.RunID != "" && !digest(d.RunID) {
 		return false
+	}
+	if !ValidKind(e.Kind) {
+		raw, err := json.Marshal(e)
+		return err == nil && len(raw) <= MaxRecordBytes-512
 	}
 	if d.ClosedBy != nil {
 		actor := d.ClosedBy

@@ -106,11 +106,13 @@ func TestThePlaneTakesIPv4OnAnyViaSessionOfThePeer(t *testing.T) {
 	ay := Endpoint{Owner: y.Public, Network: net1, ID: [16]byte{2}, Address: netip.MustParseAddr("198.19.60.3")}
 	ay6 := Endpoint{Owner: y.Public, Network: net1, ID: [16]byte{3}, Address: netip.MustParseAddr("fd00:60::3")}
 	ax6 := Endpoint{Owner: x.Public, Network: net1, ID: [16]byte{4}, Address: netip.MustParseAddr("fd00:60::2")}
-	policy, err := NewPacketPolicy([]Endpoint{ax, ay, ax6, ay6})
+	vk := [32]byte{0xee}
+	vu := Endpoint{Owner: vk, Network: net1, ID: [16]byte{5}, Address: netip.MustParseAddr("198.19.60.9")}
+	policy, err := NewPacketPolicy([]Endpoint{ax, ay, ax6, ay6, vu})
 	if err != nil {
 		t.Fatal(err)
 	}
-	spec := TunnelSpec{Schema: 1, Owner: "owner", Network: "n", MTU: 1280, Routes: []netip.Prefix{netip.MustParsePrefix("198.19.60.0/28"), netip.MustParsePrefix("fd00:60::/64")}}
+	spec := TunnelSpec{Schema: 1, Owner: "owner", Network: "n", MTU: 1500, Routes: []netip.Prefix{netip.MustParsePrefix("198.19.60.0/28"), netip.MustParsePrefix("fd00:60::/64")}}
 	io := newRouteMemoryIO()
 	plane, err := NewPacketPlane(ctx, x.Public, net1, spec, io, PacketLimits{QueuePackets: 8, QueueBytes: 32 << 10}, PacketPlan{Policy: policy})
 	if err != nil {
@@ -166,6 +168,95 @@ func TestThePlaneTakesIPv4OnAnyViaSessionOfThePeer(t *testing.T) {
 	plane.SetPlan(PacketPlan{Policy: policy, Peers: map[[32]byte]PacketPeer{y.Public: {Via: []PacketPath{{Session: toY, Path: pathX}}}}})
 	send(ax, v4)
 	expect("IPv4 again", true)
+	// Sending: a packet larger than the path's limit is refused and answered
+	// with ICMP "fragmentation needed" carrying the limit, also without DF,
+	// at most once a second per pair; a packet that fits goes; IPv6 is
+	// answered "no route".
+	plane.SetPlan(PacketPlan{Policy: policy, Peers: map[[32]byte]PacketPeer{y.Public: {Session: toY, Path: pathX}}})
+	limit := toY.PathLimit(pathX)
+	mkPacket := func(src, dst netip.Addr, size int) []byte {
+		pk := make([]byte, size)
+		if src.Is4() {
+			pk[0], pk[9] = 0x45, 17
+			binary.BigEndian.PutUint16(pk[2:4], uint16(size))
+			a, b := src.As4(), dst.As4()
+			copy(pk[12:16], a[:])
+			copy(pk[16:20], b[:])
+		} else {
+			pk[0], pk[6] = 0x60, 17
+			binary.BigEndian.PutUint16(pk[4:6], uint16(size-40))
+			a, b := src.As16(), dst.As16()
+			copy(pk[8:24], a[:])
+			copy(pk[24:40], b[:])
+		}
+		return pk
+	}
+	reply := func(label string, want bool) []byte {
+		t.Helper()
+		select {
+		case got := <-io.written:
+			if !want {
+				t.Fatalf("%s: an answer came out", label)
+			}
+			return got
+		case <-time.After(700 * time.Millisecond):
+			if want {
+				t.Fatalf("%s: no answer", label)
+			}
+		}
+		return nil
+	}
+	io.read <- mkPacket(ax.Address, ay.Address, limit-100)
+	reply("a packet that fits", false)
+	io.read <- mkPacket(ax.Address, ay.Address, limit+300)
+	got := reply("a packet too big", true)
+	if len(got) < 28 || got[0]>>4 != 4 || got[9] != 1 || got[20] != 3 || got[21] != 4 || int(binary.BigEndian.Uint16(got[26:28])) != limit || checksum(got[:20], 0) != 0 || checksum(got[20:], 0) != 0 {
+		t.Fatalf("answer %x (limit %d)", got, limit)
+	}
+	if netip.AddrFrom4([4]byte(got[12:16])) != ay.Address || netip.AddrFrom4([4]byte(got[16:20])) != ax.Address {
+		t.Fatal("the answer is not from the destination to the sender")
+	}
+	io.read <- mkPacket(ax.Address, ay.Address, limit+300)
+	reply("a second one at once", false)
+	time.Sleep(replyEvery)
+	io.read <- mkPacket(ax.Address, ay.Address, limit+300)
+	reply("after the interval", true)
+	io.read <- mkPacket(ax6.Address, ay6.Address, 100)
+	got = reply("IPv6", true)
+	if len(got) < 48 || got[0]>>4 != 6 || got[6] != 58 || got[40] != 1 || got[41] != 0 {
+		t.Fatalf("IPv6 answer %x", got)
+	}
+	// A VPN user whose anchor is behind a relay: the same refusal and answer.
+	plane.SetPlan(PacketPlan{Policy: policy, Peers: map[[32]byte]PacketPeer{y.Public: {Session: toY, Path: pathX}}, Virtual: map[[32]byte]VirtualPlan{vk: {Candidates: map[[32]byte]PacketPeer{y.Public: {Session: toY, Path: pathX}}, Current: y.Public}}})
+	time.Sleep(replyEvery)
+	io.read <- mkPacket(ax.Address, vu.Address, limit+300)
+	got = reply("a big packet to a VPN user behind a relay", true)
+	if len(got) < 28 || got[20] != 3 || got[21] != 4 || int(binary.BigEndian.Uint16(got[26:28])) != limit {
+		t.Fatalf("VPN answer %x", got)
+	}
+	// A packet the gate denies is never answered, big or not.
+	plane.SetPlan(PacketPlan{Policy: policy, Peers: map[[32]byte]PacketPeer{y.Public: {Session: toY, Path: pathX}}, Gate: denyAll{}})
+	time.Sleep(replyEvery)
+	io.read <- mkPacket(ax.Address, ay.Address, limit+300)
+	reply("a denied big packet", false)
+	plane.SetPlan(PacketPlan{Policy: policy, Peers: map[[32]byte]PacketPeer{y.Public: {Session: toY, Path: pathX}}})
+	// With bridge paths the limit is the one of the network's own path: a
+	// network whose path is missing or empty refuses, the other goes on.
+	other := NetworkID(cluster, "other")
+	empty := PacketPeer{Session: toY, Path: pathX, Across: map[[16]byte]sfcp.PathPair{other: {}}}
+	if why := plane.relayFits(empty, net1, mkPacket(ax.Address, ay.Address, 100)); why != "" {
+		t.Fatalf("the own network's packet was refused: %s", why)
+	}
+	if why := plane.relayFits(empty, other, mkPacket(ax.Address, ay.Address, 100)); why == "" {
+		t.Fatal("a bridged network with an empty path was let through")
+	}
+	if why := plane.relayFits(empty, [16]byte{9}, mkPacket(ax.Address, ay.Address, 100)); why == "" {
+		t.Fatal("a network with no path was let through")
+	}
+	full := PacketPeer{Session: toY, Path: pathX, Across: map[[16]byte]sfcp.PathPair{other: pathX}}
+	if why := plane.relayFits(full, other, mkPacket(ax.Address, ay.Address, 100)); why != "" {
+		t.Fatalf("a bridged network with its path was refused: %s", why)
+	}
 	// A peer that is a member of two bridged networks has a via path for each
 	// and takes each network's packets on its own path only.
 	netB, netC := NetworkID(cluster, "b"), NetworkID(cluster, "c")
@@ -200,3 +291,7 @@ func TestThePlaneTakesIPv4OnAnyViaSessionOfThePeer(t *testing.T) {
 	send(ax, v4)
 	expect("the relay is gone", false)
 }
+
+type denyAll struct{}
+
+func (denyAll) Allows([32]byte, []byte) bool { return false }

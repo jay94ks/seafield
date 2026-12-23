@@ -14,6 +14,7 @@ import (
 	"github.com/jay94ks/seafield/internal/cluster/state"
 	"github.com/jay94ks/seafield/internal/deployment"
 	"github.com/jay94ks/seafield/internal/exportbundle"
+	"github.com/jay94ks/seafield/internal/nodestorage"
 	"github.com/jay94ks/seafield/internal/workload/volumes"
 )
 
@@ -84,7 +85,7 @@ func volumeAdoptOf(cluster [32]byte, change Change) (VolumeAdopt, VolumeAdoption
 		return w, d, VolumeCreate{}, false
 	}
 	scope := volumes.Scope{Cluster: cluster, Tenant: d.Tenant, App: d.App, ID: d.ID, Registry: d.Registry, Images: d.Images, Generation: 1}
-	if w.Adoption.OldID != scope.Key() {
+	if w.Adoption.OldID != scope.Key() || d.Fixed && (!scope.TenantManaged() || d.FixedRoot == "") {
 		return w, d, VolumeCreate{}, false
 	}
 	return w, d, VolumeCreate{Scope: scope, Node: d.Node, UID: d.UID, GID: d.GID, Mode: d.Mode, QuotaMode: "observe", CapacityBytes: d.CapacityBytes}, true
@@ -174,8 +175,8 @@ func (p Policy) reduceVolumeAdopt(s state.State, c access.Catalog, v Volumes, op
 		return refused, code
 	}
 	refuse := func(code, reason string) (map[string][]byte, state.Code) { return state.RefuseCode(code, reason) }
-	if d.Fixed || d.Images != "" {
-		return refuse(AdoptCheckRefused, "adopt volumes: "+a.OldID+" is a fixed directory or an image store; only app-managed volumes are adopted by this action")
+	if d.Images != "" {
+		return refuse(AdoptCheckRefused, "adopt volumes: "+a.OldID+" is a server's cluster image store, which the node makes itself; it is not adopted")
 	}
 	adopted := func(x *VolumeAdopted) string {
 		switch {
@@ -204,6 +205,9 @@ func (p Policy) reduceVolumeAdopt(s state.State, c access.Catalog, v Volumes, op
 	owner, err := p.workNodeOwner(s, q.Node)
 	if err != nil {
 		return refuse(AdoptCheckRefused, "adopt volumes: the node "+q.Node+" of "+a.OldID+" is not in the cluster")
+	}
+	if d.Fixed {
+		return p.reduceFixedAdopt(s, c, v, op, w, d, q, owner)
 	}
 	if reason := volumeCheckReason(p.Cluster, owner, a, d, w.Check, op.At); reason != "" {
 		return refuse(AdoptCheckRefused, "adopt volumes: "+a.OldID+": "+reason)
@@ -237,6 +241,97 @@ func (p Policy) reduceVolumeAdopt(s state.State, c access.Catalog, v Volumes, op
 	return p.volumeCheckpoint(s, v)
 }
 
+// fixedCheckReason says why the node's check does not stand for the fixed
+// directory of the item under root, or "" when it does.
+func fixedCheckReason(cluster, node [32]byte, a exportbundle.Adoption, d VolumeAdoptionData, root nodestorage.Root, ck adopt.Check, at int64) string {
+	raw, err := hex.DecodeString(a.Digest)
+	switch {
+	case adopt.Verify(ck) != nil:
+		return "the node's check does not verify"
+	case ck.Kind != adopt.KindVolumeFixed:
+		return "the check is not a fixed directory check"
+	case ck.Cluster != cluster:
+		return "the check is for another cluster"
+	case err != nil || len(raw) != len(ck.ExportDigest) || !slices.Equal(raw, ck.ExportDigest[:]):
+		return "the check is for another export item"
+	case ck.Node != node:
+		return "the check is signed by another node than the owner"
+	case ck.Subject != d.FixedPath || ck.Expect != adopt.FixedValue(d.FixedRoot, root.Attestation.Root.Path, d.FixedPath):
+		return "the check is for another directory or storage root path"
+	case ck.At > at+600 || ck.At < at-600:
+		return "the check is not from the time of the adoption"
+	case ck.Verdict != adopt.VerdictOK:
+		word, _, _ := strings.Cut(ck.Reason, ":")
+		if !slices.Contains([]string{adopt.ReasonAbsent, adopt.ReasonMismatch, adopt.ReasonUnreadable, adopt.ReasonUnsupported}, word) {
+			word = "refused"
+		}
+		return "the node did not confirm the directory: " + word
+	}
+	return ""
+}
+
+// reduceFixedAdopt is adopt-volume for a tenant's own directory: the checks of
+// register-fixed-volume against the adopted storage root, with the node's
+// proof that the directory is there and that the old cluster is stopped. The
+// node's creation never makes the directory.
+func (p Policy) reduceFixedAdopt(s state.State, c access.Catalog, v Volumes, op UserOperation, w VolumeAdopt, d VolumeAdoptionData, q VolumeCreate, owner [32]byte) (map[string][]byte, state.Code) {
+	a := w.Adoption
+	refuse := func(reason string) (map[string][]byte, state.Code) {
+		return state.RefuseCode(AdoptCheckRefused, "adopt volumes: "+a.OldID+": "+reason)
+	}
+	roots, err := p.NodeStorage(s)
+	if err != nil {
+		return nil, state.Invalid
+	}
+	root, ok := roots.Root(d.Node, d.FixedRoot)
+	if !ok {
+		return refuse("the storage " + d.Node + "/" + d.FixedRoot + " is not adopted yet")
+	}
+	if root, err = roots.CanUse(c, op.Session.User, q.Scope.Tenant, d.Node, d.FixedRoot, root.Generation); err != nil {
+		if errors.Is(err, access.ErrDenied) {
+			return nil, state.Forbidden
+		}
+		return refuse("the storage " + d.Node + "/" + d.FixedRoot + " is not ready for the tenant (not attested by its node yet, draining, closed, or not allowed)")
+	}
+	if root.Definition.Key != owner {
+		return refuse("the storage " + d.Node + "/" + d.FixedRoot + " belongs to another key than the node's")
+	}
+	if reason := fixedCheckReason(p.Cluster, owner, a, d, root, w.Check, op.At); reason != "" {
+		return refuse(reason)
+	}
+	if reason := stoppedReason(p.Cluster, owner, a, w.Stopped, op.At); reason != "" {
+		return refuse(reason)
+	}
+	selection := nodestorage.FixedSelection{Root: *root.Attestation, Path: d.FixedPath}.Clone()
+	spec := fixedSpec(q.Scope, selection)
+	if selection.Validate() != nil || spec.Validate() != nil {
+		return refuse("the directory is not inside the storage root " + root.Attestation.Root.Path)
+	}
+	if len(v.creations) >= maxVolumes || !rootAdmits(root, v, root.Reference(p.Cluster), q.CapacityBytes) || !v.restoreTargetAvailable(q.Scope) || v.volumeReservations() >= maxVolumes || v.volumeMetadataSlots() >= maxVolumes || len(v.entries) >= maxVolumes {
+		return refuse("the scope is not available, the storage has no room for it, or the volumes are full")
+	}
+	for _, other := range v.entries {
+		if other.Native.Fixed != nil && !other.State.Deleted() && selection.Overlaps(other.Native.Fixed.Selection()) {
+			return refuse("the directory overlaps a registered volume")
+		}
+	}
+	for _, other := range v.creations {
+		if other.Fixed != nil && creationPending(other.Phase) && selection.Overlaps(*other.Fixed) {
+			return refuse("the directory overlaps a volume being created")
+		}
+	}
+	if !v.admitOriginal(q.Scope.Tenant, q.Node, owner, q.CapacityBytes) {
+		return nil, v.originalAdmissionRefusal(q.Scope.Tenant, q.Node, owner, q.CapacityBytes)
+	}
+	capacity, err := p.createCapacity(s, spec)
+	if err != nil {
+		return nil, state.Forbidden
+	}
+	v.creations[creationKey(q.Scope)] = VolumeCreation{Spec: spec, Origin: op, Revision: 1, Capacity: capacity, Phase: "Reserved", Fixed: &selection,
+		Adopted: &VolumeAdopted{ExportDigest: a.Digest, OldID: a.OldID, OldRevision: a.OldRevision, Native: d.Native, Owner: d.Owner, Check: w.Check, Stopped: w.Stopped}}
+	return p.volumeCheckpoint(s, v)
+}
+
 // creationOrigin says whether a creation job's original is a begin-volume-create
 // or an adopt-volume that matches the job's adoption, and gives the creation it
 // asked for.
@@ -263,12 +358,12 @@ func (p Policy) AdoptedNatives(s state.State) (map[string]AdoptedNative, error) 
 	}
 	out := map[string]AdoptedNative{}
 	for _, j := range v.creations {
-		if j.Adopted != nil {
+		if j.Adopted != nil && j.Fixed == nil {
 			out[volumes.NativeKey(j.Spec)] = AdoptedNative{Native: j.Adopted.Native, Owner: j.Adopted.Owner}
 		}
 	}
 	for _, e := range v.entries {
-		if e.Adopted != nil {
+		if e.Adopted != nil && e.Native.Fixed == nil {
 			out[volumes.NativeKey(e.Native.Spec)] = AdoptedNative{Native: e.Adopted.Native, Owner: e.Adopted.Owner}
 		}
 	}

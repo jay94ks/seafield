@@ -29,6 +29,8 @@ const (
 	ReasonUnsupported  = "unsupported"
 	schema             = 1
 	maxSubject, maxWhy = 512, 512
+	// maxPath bounds the subject of a fixed directory check, which is a path.
+	maxPath = 4096
 )
 
 // Check is what a node found, signed by the node's key. Expect is what the
@@ -119,7 +121,7 @@ func Verify(c Check) error {
 		return errors.New("adopt check: unknown schema")
 	case c.Kind != KindVolumeManaged && c.Kind != KindVolumeFixed && c.Kind != KindOldClusterStop && c.Kind != KindCertificate:
 		return errors.New("adopt check: unknown kind")
-	case len(c.Subject) == 0 || len(c.Subject) > maxSubject || len(c.Reason) > maxWhy:
+	case len(c.Subject) == 0 || len(c.Subject) > maxSubject && (c.Kind != KindVolumeFixed || len(c.Subject) > maxPath) || len(c.Reason) > maxWhy:
 		return errors.New("adopt check: subject or reason has no or too much text")
 	case c.Verdict != VerdictOK && c.Verdict != VerdictRefused:
 		return errors.New("adopt check: unknown verdict")
@@ -140,4 +142,10 @@ func Verify(c Check) error {
 // cluster id and node key).
 func VolumeValue(native, owner string) [32]byte {
 	return sha256.Sum256([]byte("volume-managed\x00" + native + "\x00" + owner))
+}
+
+// FixedValue is the value a bundle expects of a fixed directory: the storage
+// root (its ID and attested path) and the directory's path under it.
+func FixedValue(root, rootPath, path string) [32]byte {
+	return sha256.Sum256([]byte("volume-fixed\x00" + root + "\x00" + rootPath + "\x00" + path))
 }

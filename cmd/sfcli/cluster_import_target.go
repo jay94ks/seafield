@@ -404,12 +404,26 @@ func (t importTarget) adoptCertificate(ctx context.Context, a exportbundle.Adopt
 	return rec.ID.String(), nil
 }
 
-// adoptVolume re-registers an app-managed volume: the node that holds it
-// under its old engine name is asked for a signed check first, and adopt-volume
-// carries that check as its evidence. Nothing is created or relabelled.
+// adoptVolume re-registers a volume: the node that holds it is asked for a
+// signed check first (the engine volume under its old name, or the fixed
+// directory under its storage root), and adopt-volume carries that check as its
+// evidence. Nothing is created or relabelled. A server's cluster image store is
+// not adopted: its node makes its own.
 func (t importTarget) adoptVolume(ctx context.Context, a exportbundle.Adoption) (string, string, error) {
 	var d control.VolumeAdoptionData
-	if err := json.Unmarshal(a.Data, &d); err != nil || d.Node == "" || d.Native == "" || d.Owner == "" {
+	err := json.Unmarshal(a.Data, &d)
+	if err == nil && d.Images != "" && d.Tenant == "" && d.App == "" {
+		if t.warn != nil {
+			t.warn("the cluster image store " + a.OldID + " is not adopted; its server makes a new one (images stay in their registries)")
+		}
+		return "", "", nil
+	}
+	switch {
+	case err != nil || d.Node == "":
+		return "", "", fmt.Errorf("the volume %s: its data does not name the node", a.OldID)
+	case d.Fixed && (d.FixedRoot == "" || d.FixedPath == ""):
+		return "", "", fmt.Errorf("the volume %s: its data does not name the storage root and path", a.OldID)
+	case !d.Fixed && (d.Native == "" || d.Owner == ""):
 		return "", "", fmt.Errorf("the volume %s: its data does not name the node, engine volume and owner", a.OldID)
 	}
 	raw, err := hex.DecodeString(a.Digest)
@@ -418,7 +432,11 @@ func (t importTarget) adoptVolume(ctx context.Context, a exportbundle.Adoption) 
 		return "", "", fmt.Errorf("the volume %s: its export digest is not 32 bytes of hex", a.OldID)
 	}
 	copy(digest[:], raw)
-	ck, err := t.send.Check(ctx, api.AdoptCheckQuery{Node: d.Node, Native: d.Native, Owner: d.Owner, ExportDigest: digest})
+	q := api.AdoptCheckQuery{Node: d.Node, Native: d.Native, Owner: d.Owner, ExportDigest: digest}
+	if d.Fixed {
+		q = api.AdoptCheckQuery{Node: d.Node, FixedRoot: d.FixedRoot, FixedPath: d.FixedPath, ExportDigest: digest}
+	}
+	ck, err := t.send.Check(ctx, q)
 	if err != nil {
 		return "", "", fmt.Errorf("the volume %s: the node %s could not be asked for its check (is it a member of the new cluster and reachable?): %w", a.OldID, d.Node, err)
 	}

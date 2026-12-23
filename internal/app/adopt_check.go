@@ -12,6 +12,7 @@ import (
 	"github.com/jay94ks/seafield/internal/schema"
 	"github.com/jay94ks/seafield/internal/sfcp"
 	"github.com/jay94ks/seafield/internal/userauth/api"
+	"github.com/jay94ks/seafield/internal/workload/volumes"
 )
 
 // adoptCheckRequest is what a voter asks the node that holds the old cluster's
@@ -27,6 +28,9 @@ type adoptCheckRequest struct {
 	// are then empty).
 	OldRoot    string   `json:",omitempty"`
 	OldSockets []string `json:",omitempty"`
+	// FixedRoot and FixedPath ask about a fixed directory instead.
+	FixedRoot string `json:",omitempty"`
+	FixedPath string `json:",omitempty"`
 }
 
 type adoptCheckReply struct {
@@ -52,7 +56,33 @@ func (r *Runtime) localAdoptCheck(ctx context.Context, q adoptCheckRequest) adop
 		}
 		return adopt.ProveOldClusterStopped(probe, adopt.Old{Root: q.OldRoot, Sockets: q.OldSockets}, r.adoptSelf(), adopt.Binding{Cluster: q.Cluster, ExportDigest: q.ExportDigest}, time.Now(), self.Private, self.Public)
 	}
+	if q.FixedPath != "" {
+		return volumes.AdoptCheckFixed(q.FixedRoot, r.adoptRootPath(ctx, q.FixedRoot), q.FixedPath, adopt.Binding{Cluster: q.Cluster, ExportDigest: q.ExportDigest}, time.Now(), self.Private, self.Public)
+	}
 	return r.nativeVolumes.AdoptCheckManaged(ctx, q.Native, q.Owner, adopt.Binding{Cluster: q.Cluster, ExportDigest: q.ExportDigest}, time.Now(), self.Private, self.Public)
+}
+
+// adoptRootPath is the attested path of this node's storage root id, "" when
+// the committed state shows no usable one.
+func (r *Runtime) adoptRootPath(ctx context.Context, id string) string {
+	view, err := r.physicalOwners()[0].currentView(ctx)
+	if err != nil || view.Local {
+		logsub.Changed(logsub.Volume, "adopt-check/root", "adopt-check: no current committed view to find storage root %s", id)
+		return ""
+	}
+	roots, err := r.controlPolicy.NodeStorage(view.State)
+	if err != nil {
+		logsub.Changed(logsub.Volume, "adopt-check/root", "adopt-check: the storage book is unreadable: %v", err)
+		return ""
+	}
+	for _, root := range roots.Roots() {
+		if root.Definition.ID == id && root.Definition.Key == r.Identity.Public && root.Attestation != nil && !root.Draining && root.Closed == nil {
+			logsub.ClearChanged(logsub.Volume, "adopt-check/root")
+			return root.Attestation.Root.Path
+		}
+	}
+	logsub.Changed(logsub.Volume, "adopt-check/root", "adopt-check: this node has no attested, open storage root %s", id)
+	return ""
 }
 
 // adoptSelf is this daemon as the stop proof must not count it: its state
@@ -83,9 +113,13 @@ func (r *Runtime) serveAdoptCheck() error {
 			return nil, adoptCheckRefused("request", "the request is not understood")
 		case q.Cluster != r.controlPolicy.Cluster:
 			return nil, adoptCheckRefused("cluster", "the question is for another cluster")
+		case q.FixedPath != "" && (q.OldRoot != "" || q.Native != "" || q.Owner != "" || q.FixedRoot == "" || len(q.FixedRoot) > 256 || len(q.FixedPath) > 4096):
+			return nil, adoptCheckRefused("request", "a fixed directory question names a storage root and a path only")
+		case q.FixedPath == "" && q.FixedRoot != "":
+			return nil, adoptCheckRefused("request", "a storage root without a path")
 		case q.OldRoot != "" && (q.Native != "" || q.Owner != "" || len(q.OldRoot) > 1024 || len(q.OldSockets) > api.MaxOldSockets):
 			return nil, adoptCheckRefused("request", "a stop question names a root and sockets only")
-		case q.OldRoot == "" && (q.Native == "" || len(q.Native) > 256 || q.Owner == "" || len(q.Owner) > 256):
+		case q.OldRoot == "" && q.FixedPath == "" && (q.Native == "" || len(q.Native) > 256 || q.Owner == "" || len(q.Owner) > 256):
 			return nil, adoptCheckRefused("request", "the volume name or owner is empty or too long")
 		}
 		view, err := r.physicalOwners()[0].currentView(ctx)
@@ -109,7 +143,7 @@ func (r *Runtime) serveAdoptCheck() error {
 // other node is asked over SFCP. The check comes back exactly as the node
 // signed it.
 func (r *Runtime) requestAdoptCheck(ctx context.Context, q api.AdoptCheckQuery, owner [32]byte) (api.AdoptCheckReply, error) {
-	req := adoptCheckRequest{Schema: 1, Cluster: r.controlPolicy.Cluster, Native: q.Native, Owner: q.Owner, ExportDigest: q.ExportDigest, OldRoot: q.OldRoot, OldSockets: q.OldSockets}
+	req := adoptCheckRequest{Schema: 1, Cluster: r.controlPolicy.Cluster, Native: q.Native, Owner: q.Owner, ExportDigest: q.ExportDigest, OldRoot: q.OldRoot, OldSockets: q.OldSockets, FixedRoot: q.FixedRoot, FixedPath: q.FixedPath}
 	if owner == r.commandIdentity().Public || owner == r.Identity.Public {
 		return api.AdoptCheckReply{Check: r.localAdoptCheck(ctx, req)}, nil
 	}

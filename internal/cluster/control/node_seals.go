@@ -24,10 +24,12 @@ const maxNodeSeals = 1024
 
 type nodeSeals struct {
 	Schema uint8
-	// Seals maps an identity key (hex) to the seal public key (hex) it
-	// published. Only a current member's entry counts and a write drops the
-	// others, so a removed node's entry never outlives the next publish.
-	Seals map[string]string
+	// Reports maps an identity key (hex) to the signed report its node
+	// published its current seal key with. The report is the one source: the key
+	// is its Seal, and every published key has its proof. Only a current
+	// member's entry counts and a write drops the others, so a removed node's
+	// entry never outlives the next publish.
+	Reports map[string]NodeSealReport
 }
 
 // NodeSealReport is a node's own signed report of its seal public key. It is
@@ -62,9 +64,9 @@ func (p Policy) nodeSeals(s state.State) (nodeSeals, error) {
 	var out nodeSeals
 	o := s.Object(NodeSealsKey)
 	if !o.Present {
-		return nodeSeals{Schema: 1, Seals: map[string]string{}}, nil
+		return nodeSeals{Schema: 1, Reports: map[string]NodeSealReport{}}, nil
 	}
-	if canonical([]byte(o.Value), &out) != nil || out.Schema != 1 || len(out.Seals) > maxNodeSeals {
+	if canonical([]byte(o.Value), &out) != nil || out.Schema != 1 || len(out.Reports) > maxNodeSeals {
 		return out, ErrCatalog
 	}
 	return out, nil
@@ -82,15 +84,11 @@ func (p Policy) NodeSealKey(s state.State, node [32]byte) ([32]byte, bool) {
 	if err != nil {
 		return [32]byte{}, false
 	}
-	raw, ok := seals.Seals[hex.EncodeToString(node[:])]
-	if !ok {
+	report, ok := seals.Reports[hex.EncodeToString(node[:])]
+	if !ok || report.Reporter != node || report.Seal == ([32]byte{}) {
 		return [32]byte{}, false
 	}
-	key, err := identity.ParseKey(raw)
-	if err != nil || key == ([32]byte{}) {
-		return [32]byte{}, false
-	}
-	return key, true
+	return report.Seal, true
 }
 
 func (p Policy) nodeSealReport(s state.State, cmd state.Command) (NodeSealReport, error) {
@@ -141,18 +139,18 @@ func (p Policy) reduceNodeSeals(s state.State, cmd state.Command) (map[string][]
 	if err != nil {
 		return nil, state.Invalid
 	}
-	self, seal := hex.EncodeToString(r.Reporter[:]), hex.EncodeToString(r.Seal[:])
-	if seals.Seals[self] == seal {
+	self := hex.EncodeToString(r.Reporter[:])
+	if old, ok := seals.Reports[self]; ok && old.Seal == r.Seal {
 		return nil, state.NotMet
 	}
-	out := nodeSeals{Schema: 1, Seals: map[string]string{}}
-	for node, key := range seals.Seals {
+	out := nodeSeals{Schema: 1, Reports: map[string]NodeSealReport{}}
+	for node, report := range seals.Reports {
 		if k, err := identity.ParseKey(node); err == nil && members.MemberKey(k) {
-			out.Seals[node] = key
+			out.Reports[node] = report
 		}
 	}
-	out.Seals[self] = seal
-	if len(out.Seals) > maxNodeSeals {
+	out.Reports[self] = r
+	if len(out.Reports) > maxNodeSeals {
 		return nil, state.Invalid
 	}
 	raw, err := json.Marshal(out)
@@ -171,4 +169,20 @@ var nodeSealsBook = Book{
 	},
 	ReportOnly: true,
 	Reduce:     Policy.reduceNodeSeals,
+}
+
+// NodeSealProof is the signed report node published its current seal key with:
+// the proof that the node authorized that key. False while the node has none
+// (a key published before reports were kept has a key but no proof).
+func (p Policy) NodeSealProof(s state.State, node [32]byte) (NodeSealReport, bool) {
+	seals, err := p.nodeSeals(s)
+	if err != nil {
+		return NodeSealReport{}, false
+	}
+	report, ok := seals.Reports[hex.EncodeToString(node[:])]
+	_, have := p.NodeSealKey(s, node)
+	if !ok || !have || report.Reporter != node || report.Cluster != p.Cluster || !ed25519.Verify(node[:], NodeSealBytes(report), report.Signature) {
+		return NodeSealReport{}, false
+	}
+	return report, true
 }

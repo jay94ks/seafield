@@ -167,6 +167,12 @@ func (r *Runtime) createClusterImages(ctx context.Context, view cluster.View, ro
 		r.clusterImagesBlocked("prepare " + scope.Key() + ": " + err.Error())
 		return err
 	}
+	// A store another cluster left at this path is not ours to record: the
+	// book would then name that very directory.
+	if err := registry.CheckSharedOwner(ready.Fixed.Path, registry.SharedScope{Schema: 1, Cluster: r.controlPolicy.Cluster, Node: r.commandIdentity().Public}); err != nil {
+		r.clusterImagesBlocked("prepare " + scope.Key() + ": " + err.Error())
+		return nil
+	}
 	if why := r.controlPolicy.ClusterImagesReadyRefusal(view.State, scope, ready, 0); why != "" {
 		// It would be refused: say why, and spend no Raft entry on it.
 		r.clusterImagesBlocked("ready report for " + scope.Key() + " would be refused: " + why)

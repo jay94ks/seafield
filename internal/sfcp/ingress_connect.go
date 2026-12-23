@@ -74,6 +74,17 @@ func (t *Transport) OnIngressConnect(handler IngressConnectHandler) error {
 	})
 }
 
+// connectStream is the gateway's end of a backend connection. Close ends both
+// halves, as closing a connection does: a QUIC stream's own Close ends only
+// the sending half, and a stream whose receiving half was neither read to its
+// end nor cancelled is kept for as long as the session lives.
+type connectStream struct{ *quic.Stream }
+
+func (c connectStream) Close() error {
+	c.CancelRead(0)
+	return c.Stream.Close()
+}
+
 // OpenIngressConnect asks the peer for one backend connection. It returns
 // the stream the connection's bytes ride and the reply JSON; the stream is
 // nil when the reply is a refusal the caller reads from the JSON, so the
@@ -113,7 +124,7 @@ func (s *Session) OpenIngressConnect(ctx context.Context, body []byte) (Stream, 
 	if f.Purpose != IngressConnect || f.Kind != KindResponse || f.Request != request.Request || s.Admit(f, IngressConnect, false) != nil || !echoes(f, CallOptions{Echo: digest[:]}) {
 		return fail(ErrAdmission)
 	}
-	return stream, f.Fields[0].Value, nil
+	return connectStream{stream}, f.Fields[0].Value, nil
 }
 
 // Splice copies both ways between a and b until each direction has ended,

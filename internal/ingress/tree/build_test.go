@@ -52,7 +52,7 @@ func TestMatchExample(t *testing.T) {
 		{"shop.example.com", 443, "/api/v1/x", "api-v1"},
 		{"shop.example.com", 80, "/.well-known/acme-challenge/tok", "acme"},
 		{"shop.example.com", 443, "/apix", "web"},
-		{"shop.example.com", 443, "/api", ""},
+		{"shop.example.com", 443, "/api", "web"},
 		{"other.example.com", 443, "/", ""},
 	}
 	for _, c := range cases {

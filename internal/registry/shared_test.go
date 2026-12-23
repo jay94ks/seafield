@@ -246,8 +246,15 @@ func TestSharedStoreRecoversInterruptedMerges(t *testing.T) {
 	}
 	other := owner
 	other.Node[0] ^= 1
-	if _, err = OpenShared(ctx, sharedPath, other, SharedLimits{Records: 64, Refs: 8}); err == nil {
-		t.Fatal("another server opened the store")
+	before, err := os.ReadFile(filepath.Join(sharedPath, "images.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = OpenShared(ctx, sharedPath, other, SharedLimits{Records: 64, Refs: 8}); !errors.Is(err, ErrOtherStore) || !strings.Contains(err.Error(), sharedPath) {
+		t.Fatal("another server opened the store:", err)
+	}
+	if after, err := os.ReadFile(filepath.Join(sharedPath, "images.db")); err != nil || !bytes.Equal(before, after) {
+		t.Fatal("the other store's database changed", err)
 	}
 }
 

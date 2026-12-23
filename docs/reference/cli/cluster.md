@@ -10,17 +10,18 @@ Usage: sfcli cluster COMMAND [options]
 Check and maintain the running cluster
 
 Commands:
-  status         Show the leader, quorum and each node's replication state (system administrator)
-  mesh           Show the links between nodes
-  reconnect      Rebuild a broken link between two nodes (system administrator)
-  compact        Shrink the replicated log on nodes (system administrator)
-  backup         Back up the cluster state and master key to a file (system administrator)
-  import         Re-register an old cluster's operating data from an export bundle (system administrator)
-  import-key     Show or revoke the key an old cluster's export is sealed to (system administrator)
-  cli-policy     Show or set whether nodes' own keys may run management commands (system administrator)
-  clock-skew     Show or set how far machines' clocks may differ (system administrator)
-  access-policy  Show or set how long access and refresh tokens last
-  upgrade        Follow a rolling upgrade
+  status             Show the leader, quorum and each node's replication state (system administrator)
+  mesh               Show the links between nodes
+  reconnect          Rebuild a broken link between two nodes (system administrator)
+  compact            Shrink the replicated log on nodes (system administrator)
+  backup             Back up the cluster state and master key to a file (system administrator)
+  import             Re-register an old cluster's operating data from an export bundle (system administrator)
+  import-key         Show or revoke the key an old cluster's export is sealed to (system administrator)
+  import-recipients  Show or close the voters an old cluster's export is sealed to (system administrator)
+  cli-policy         Show or set whether nodes' own keys may run management commands (system administrator)
+  clock-skew         Show or set how far machines' clocks may differ (system administrator)
+  access-policy      Show or set how long access and refresh tokens last
+  upgrade            Follow a rolling upgrade
 
 Global options:
   --context context   use this context instead of the current one
@@ -242,6 +243,57 @@ Usage: sfcli cluster import-key revoke [options]
 Closes the import. No voter derives the key again, so a bundle sealed to it
 can no longer be opened. Run it when the import is finished or when the key
 may have been seen by someone it should not.
+
+Options:
+  --id id                 operation id to use instead of a new one
+  --if-revision revision  change only if the record is still at this revision
+```
+
+## sfcli cluster import-recipients
+
+```text
+Usage: sfcli cluster import-recipients COMMAND [options]
+
+Show or close the voters an old cluster's export is sealed to (system administrator)
+
+Commands:
+  show    Open this cluster to an import and write the recipients file to give `cluster export`
+  revoke  Close the cluster to an import: no voter opens a box sealed for it
+
+Run 'sfcli cluster import-recipients COMMAND --help' for more about a command.
+```
+
+## sfcli cluster import-recipients show
+
+```text
+Usage: sfcli cluster import-recipients show [options]
+
+Writes the voters' public seal keys, each with the report the voter signed
+when it published the key, to --out, and prints the fingerprint. Give the file
+and the fingerprint to sfcli cluster export on the old cluster
+(--import-recipients and --import-recipients-fingerprint) and check that the
+fingerprint it prints is the same.
+
+The first call opens the cluster to an import (a recorded change); later calls
+print the same voters. The exported secrets are sealed once per voter: a voter
+opens only its own box, and no key of this cluster opens them all. Close the
+import with import-recipients revoke when it is done.
+
+Options:
+  --id id                 operation id to use instead of a new one
+  --if-revision revision  change only if the record is still at this revision
+  --out file              recipients file to write (must not exist)
+```
+
+## sfcli cluster import-recipients revoke
+
+```text
+Usage: sfcli cluster import-recipients revoke [options]
+
+Closes the import window. A voter opens a box only while the window of the
+epoch it was sealed for is open, so a bundle exported for this window can no
+longer be imported. Run it when the import is finished or when the file may
+have been seen by someone it should not.
 
 Options:
   --id id                 operation id to use instead of a new one

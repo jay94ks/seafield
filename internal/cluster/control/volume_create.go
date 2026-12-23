@@ -52,6 +52,8 @@ type VolumeCreateWork struct {
 	Phase    string
 	Prepared bool
 	Fixed    *nodestorage.FixedSelection `json:",omitempty"`
+	// Existing: the fixed directory is adopted, so the node never creates it.
+	Existing bool `json:",omitempty"`
 }
 
 type VolumeCreateReport struct {
@@ -316,6 +318,7 @@ func (p Policy) VolumeCreatePermit(s state.State, caller [32]byte, scope volumes
 	if j.Fixed != nil {
 		fixed := j.Fixed.Clone()
 		work.Fixed = &fixed
+		work.Existing = j.Adopted != nil
 	}
 	return work, nil
 }

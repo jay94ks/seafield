@@ -246,7 +246,7 @@ func (p Policy) decodeAppsWith(s state.State, rd appRootRead, revision uint64, r
 		var row appRow
 		if rowMemo {
 			var ok bool
-			if row, ok = canonicalAppRow(raw); !ok {
+			if row, ok = canonicalAppRow(rootKey, raw); !ok {
 				return a, invariantFailure("row-canonical app=" + rootKey)
 			}
 		} else if canonical(raw, &row) != nil {
@@ -255,7 +255,7 @@ func (p Policy) decodeAppsWith(s state.State, rd appRootRead, revision uint64, r
 		var memoKey [32]byte
 		if rowMemo {
 			memoKey = appRowMemoKey(policy, raw)
-			if hit, ok := appRowsChecked.get(memoKey); ok {
+			if hit, ok := appRowsChecked.get(rootKey, memoKey); ok {
 				// Every check that reads only this row passed for these exact
 				// bytes; these are the ones that read the catalog or the uploads.
 				_, exists := c.Tenant(hit.Inventory.Scope().Tenant)
@@ -284,7 +284,7 @@ func (p Policy) decodeAppsWith(s state.State, rd appRootRead, revision uint64, r
 			}
 			delivery, inventory = &d, d.Inventory()
 		} else {
-			inventory, err = decodeInventoryOnce(row.Inventory)
+			inventory, err = decodeInventoryOnce(rootKey, row.Inventory)
 		}
 		if err != nil {
 			return a, invariantFailure("row-inventory " + deployment.StoredAppRefusal(nil, row.Inventory))
@@ -328,11 +328,14 @@ func (p Policy) decodeAppsWith(s state.State, rd appRootRead, revision uint64, r
 		a.setEntry(key, entry)
 		a.diskRows[key], a.diskRaw[key], a.marks[key] = row, raw, mark
 		if rowMemo {
-			appRowsChecked.put(memoKey, entry)
+			appRowsChecked.put(rootKey, memoKey, entry)
 		}
 	}
 	if stray := strayRow(s, disk.Keys); stray != "" {
 		return a, invariantFailure("stray-row")
+	}
+	if rowMemo {
+		retainAppForms(disk.Keys)
 	}
 	a.Revision, a.uploads, a.rootRaw = revision, disk.Uploads, rd.raw
 	if disk.Bindings != nil {
