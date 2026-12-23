@@ -94,14 +94,14 @@ func (f *fakeSealer) Seal(_ context.Context, recipient [32]byte, reqs []SealRequ
 
 func newFake() (*fakeSource, *fakeSealer) {
 	return &fakeSource{recs: map[string][]Record{
-			"nodes":   {{OldID: "node-a", OldRevision: 3, Data: []byte(`{"name":"node-a"}`)}},
-			"domains": {{OldID: "example.org", OldRevision: 7, Data: []byte(`{}`)}},
-			"certs":   {{OldID: "c1", OldRevision: 8, Data: []byte(`{"domain":"example.org"}`), HasSecret: true}},
-			"secrets": {{OldID: "db", OldRevision: 9, Data: []byte(`{"name":"db"}`), HasSecret: true}},
-		}}, &fakeSealer{values: map[string]string{
-			"certs/c1":   keyMarker,
-			"secrets/db": secretMarker,
-		}, rev: map[string]uint64{"certs/c1": 8, "secrets/db": 9}}
+		"nodes":   {{OldID: "node-a", OldRevision: 3, Data: []byte(`{"name":"node-a"}`)}},
+		"domains": {{OldID: "example.org", OldRevision: 7, Data: []byte(`{}`)}},
+		"certs":   {{OldID: "c1", OldRevision: 8, Data: []byte(`{"domain":"example.org"}`), HasSecret: true}},
+		"secrets": {{OldID: "db", OldRevision: 9, Data: []byte(`{"name":"db"}`), HasSecret: true}},
+	}}, &fakeSealer{values: map[string]string{
+		"certs/c1":   keyMarker,
+		"secrets/db": secretMarker,
+	}, rev: map[string]uint64{"certs/c1": 8, "secrets/db": 9}}
 }
 
 func TestExportSealsEverySecretAndTheCheckAgrees(t *testing.T) {
