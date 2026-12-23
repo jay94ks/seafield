@@ -71,7 +71,7 @@ func (f *fake) Allowed(ctx context.Context, tenant, app, key, source string) (Al
 	return AllowedAnswer{Reason: ReasonRevoked, KeysVersion: f.keys.Version}, nil
 }
 
-func (f *fake) Occupy(ctx context.Context, tenant, app, key, address string, up bool) error {
+func (f *fake) Occupy(ctx context.Context, tenant, app, key, address string, up bool, at time.Time) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if key == "" {
@@ -140,10 +140,10 @@ func TestAllowedOccupyAndTheContractVersion(t *testing.T) {
 	if a, err := c.Allowed(ctx, "lab", "vpn", "gone", "1.2.3.4:5"); err != nil || a.Allowed || a.Reason != ReasonRevoked {
 		t.Fatalf("refused = %+v, %v", a, err)
 	}
-	if err := c.Occupy(ctx, "lab", "vpn", "k1", "10.9.0.2", true); err != nil || len(f.occ) != 1 {
+	if err := c.Occupy(ctx, "lab", "vpn", "k1", "10.9.0.2", true, time.Time{}); err != nil || len(f.occ) != 1 {
 		t.Fatalf("occupy: %v %v", err, f.occ)
 	}
-	if err := c.Occupy(ctx, "lab", "vpn", "", "10.9.0.2", true); err == nil {
+	if err := c.Occupy(ctx, "lab", "vpn", "", "10.9.0.2", true, time.Time{}); err == nil {
 		t.Fatal("a refused report comes back as an error")
 	}
 	// Another contract version is refused naming both.

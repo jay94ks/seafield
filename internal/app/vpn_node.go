@@ -3,6 +3,8 @@
 package app
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"net/netip"
 	"sync"
@@ -55,6 +57,10 @@ type vpnNode struct {
 	disp    *vpnforward.Dispatcher
 	anchor  *vpnforward.Anchor
 	carrier *carrier.Carrier
+	// occ is what sfvd reports as live on this node's seats; the announcer
+	// tells the anchor (vpn_announce.go).
+	occ       *vpnOccupancy
+	announcer *vpnAnnouncer
 }
 
 // vpnRules is Rules and DownRules over the current snapshot. Before the first
@@ -62,7 +68,7 @@ type vpnNode struct {
 type vpnRules struct{ n *vpnNode }
 
 func (v vpnRules) Entrance(app [32]byte, key sfcp.Identity) string {
-	if s := v.n.snap.Load(); s != nil {
+	if s := v.n.snap.Load(); s != nil && s.rules != nil {
 		return s.rules.Entrance(app, key)
 	}
 	return "the committed books are not read yet"
@@ -70,12 +76,12 @@ func (v vpnRules) Entrance(app [32]byte, key sfcp.Identity) string {
 
 func (v vpnRules) Owns(app [32]byte, addr netip.Addr) bool {
 	s := v.n.snap.Load()
-	return s != nil && s.rules.Owns(app, addr)
+	return s != nil && s.rules != nil && s.rules.Owns(app, addr)
 }
 
 func (v vpnRules) Candidate(app [32]byte, node sfcp.Identity) bool {
 	s := v.n.snap.Load()
-	return s != nil && s.rules.Candidate(app, node)
+	return s != nil && s.rules != nil && s.rules.Candidate(app, node)
 }
 
 var (
@@ -86,7 +92,7 @@ var (
 // newVPNNode wires the pieces; the transport's handler and the carrier are
 // attached by the runtime.
 func newVPNNode(r *Runtime, hub *vpnHub) *vpnNode {
-	n := &vpnNode{r: r, hub: hub}
+	n := &vpnNode{r: r, hub: hub, occ: &vpnOccupancy{}}
 	rules := vpnRules{n}
 	n.disp = vpnforward.NewDispatcher(rules)
 	self := sfcp.Identity{}
@@ -139,6 +145,9 @@ func (n *vpnNode) Update(s state.State) {
 	n.idle, n.marks = false, marks
 	n.mu.Unlock()
 	n.snap.Store(snap)
+	if n.announcer != nil {
+		n.announcer.kick() // the anchor candidates or the entrances may have changed
+	}
 }
 
 func (n *vpnNode) read(s state.State, apps control.VirtualApps) (*vpnSnapshot, error) {
@@ -278,6 +287,13 @@ func (n *vpnNode) attach() error {
 		link := vpnforward.LocalLink{Self: r.Mesh.LocalKey(), Out: r.Mesh, D: n.disp}
 		n.carrier = &carrier.Carrier{Seats: vpnSeats{r}, Paths: vpnPaths{n}, Fwd: vpnforward.NewEntrance(link)}
 		n.disp.SetSink(n.carrier)
+		n.announcer = newVPNAnnouncer(n, r.ctx)
+		n.occ.changed = n.announcer.kick
+		n.release = append(n.release, n.announcer.stop)
+		r.Mesh.OnPeerConnected(n.announcer.peerBack)
+		n.release = append(n.release, r.Mesh.OnPeerLost(n.announcer.peerGone))
+		r.wg.Add(1)
+		go func() { defer r.wg.Done(); n.announcer.run() }()
 	}
 	r.wg.Add(1)
 	go func() { defer r.wg.Done(); n.follow() }()
@@ -321,4 +337,53 @@ func (n *vpnNode) Close() {
 // session that supports it, not a peer reached only through a relay.
 func (r *Runtime) canSendIngressVPN(key sfcp.Identity) bool {
 	return r.Mesh.CanSendIngressVPN(key, sfcp.IngressVPNUp)
+}
+
+// serveVPNLive answers the live lists entrances send (purpose 48) with this
+// node's anchor side. Before the books are read, or without a data path, it
+// says "not ready" and the entrance asks again; a sender that is no entrance
+// of the app is refused.
+func (r *Runtime) serveVPNLive() error {
+	return r.Mesh.OnVPNLive(func(_ context.Context, s *sfcp.Session, app [32]byte, list []byte) (uint8, error) {
+		n := r.vpnData.Load()
+		if n == nil || n.snap.Load() == nil {
+			return sfcp.LiveNotReady, nil
+		}
+		err := n.anchor.HandleLive(s.Peer().Key, app, list)
+		if errors.Is(err, vpnforward.ErrLiveLagging) {
+			return sfcp.LiveNotReady, nil // this node's books are behind: ask again
+		}
+		if err != nil {
+			return 0, err
+		}
+		return sfcp.LiveTaken, nil
+	})
+}
+
+// sendLive tells the anchor candidate to the live list of an app: this node's
+// own anchor side directly, any other candidate over a VPNLive stream.
+func (n *vpnNode) sendLive(ctx context.Context, to sfcp.Identity, app [32]byte, list []byte) (uint8, error) {
+	r := n.r
+	if to == r.Mesh.LocalKey() {
+		if n.snap.Load() == nil {
+			return sfcp.LiveNotReady, nil
+		}
+		err := n.anchor.HandleLiveLocal(to, app, list)
+		if errors.Is(err, vpnforward.ErrLiveLagging) {
+			return sfcp.LiveNotReady, nil
+		}
+		if err != nil {
+			return 0, err
+		}
+		return sfcp.LiveTaken, nil
+	}
+	peer, ok := r.Mesh.Peer(to)
+	if !ok || !peer.Member {
+		return 0, errors.New("the candidate is not a member this node knows")
+	}
+	session, err := r.Mesh.Dial(ctx, peer)
+	if err != nil {
+		return 0, err
+	}
+	return session.CallVPNLive(ctx, app, list)
 }

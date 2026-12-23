@@ -85,6 +85,9 @@ func (p PathPair) Limit() int {
 // PathLimit is the path's limit now: this end's current budget, so a path
 // that shrank lowers it at once, and what the other end signed.
 func (s *Session) PathLimit(p PathPair) int {
+	if !s.outerPathUsable() {
+		return 0
+	}
 	b, err := s.PacketBudget()
 	if err != nil {
 		return 0
@@ -231,5 +234,18 @@ func (s *Session) ObservePath(ctx context.Context, scope []byte, mtu int) (PathP
 // Remote changes are checked by that endpoint on its own send/admission path.
 func (s *Session) PathCurrent(p PathPair) bool {
 	b, err := s.PacketBudget()
-	return err == nil && s.Admit(Frame{Purpose: PathControl, Kind: 1}, PathControl, false) == nil && p.local.From == s.transport.LocalKey() && p.local.To == s.peer.Key && b.Connection == p.local.Budget.Connection && b.Generation == p.local.Budget.Generation && b.IPBytes >= p.local.MTU
+	return err == nil && s.outerPathUsable() && s.Admit(Frame{Purpose: PathControl, Kind: 1}, PathControl, false) == nil && p.local.From == s.transport.LocalKey() && p.local.To == s.peer.Key && b.Connection == p.local.Budget.Connection && b.Generation == p.local.Budget.Generation && b.IPBytes >= p.local.MTU
+}
+
+// outerPathUsable says whether the path under this session works: a direct
+// session is its own path; a session through a relay rides on this node's
+// session with the relay, which must be there and carry the inner QUIC's
+// packets (not closed, not still probing, not shrunk under the minimum). The
+// inner budget is fixed, so without this the path would stay "current" while
+// every packet is dropped. When the outer path recovers, the same session is
+// current again; the outer state is never mixed into the signed inner budget.
+// The relay's second hop cannot be seen from here: that case ends with the
+// inner QUIC's own timeout.
+func (s *Session) outerPathUsable() bool {
+	return s.via == "" || s.local != nil || s.transport.TransitStatus(s.viaKey) == TransitUsable
 }

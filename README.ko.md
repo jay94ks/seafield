@@ -60,7 +60,7 @@
 Seafield 엔진(`sfed`)이 실행하므로 Docker는 필요 없습니다. 설치 패키지(.deb)는 최신 릴리스에서 받습니다.
 `sfcli`는 서버와 같은 버전으로 맞춰 주세요. 오래된 `sfcli`는 버전 안내와 함께 거절됩니다.
 
-단일 서버 클러스터를 만들고 서버를 더하고 빼는 전체 순서는 [docs/quick.md](docs/quick.md)에 있습니다.
+단일 서버 클러스터를 만들고 서버를 더하고 빼는 전체 순서는 [docs/ko/start/cluster.md](docs/ko/start/cluster.md)에 있습니다.
 PHP + MySQL 예제 앱은 [docs/examples](docs/examples/README.md)에 있습니다.
 
 ## 소스에서 빌드

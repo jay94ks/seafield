@@ -1,6 +1,6 @@
 # 운영 설명서
 
-이미 Seafield Cluster를 쓰기로 정한 운영자가 노드를 설치하고, 버전을 올리고, 백업하고, 장애에서 되살리는 방법이다. 처음 클러스터를 만드는 자세한 단계는 [Quick-start](../quick.md)에 있고, 여기서는 운영에 필요한 순서와 판단 기준을 모은다.
+이미 Seafield Cluster를 쓰기로 정한 운영자가 노드를 설치하고, 버전을 올리고, 백업하고, 장애에서 되살리는 방법이다. 처음 클러스터를 만드는 자세한 단계는 [클러스터 시작하기](../ko/start/cluster.md)에 있고, 여기서는 운영에 필요한 순서와 판단 기준을 모은다.
 
 | 항목 | 내용 |
 | --- | --- |
@@ -65,7 +65,7 @@ sudo apt install ./sfc-web-image_0.1.0_amd64.deb   # 웹 UI(sfc-web)를 띄울 �
 
 ### 1.4 첫 노드와 가입
 
-순서는 [Quick-start](../quick.md) 1·2절과 같다. 요약하면 다음과 같다.
+순서는 [클러스터 시작하기](../ko/start/cluster.md) 1·2절과 같다. 요약하면 다음과 같다.
 
 1. 첫 노드: `sfcli identity create /etc/sfc/admin-identity`로 관리자 키를 만들고, `/etc/sfc/node.yaml`을 쓴다. node.yaml에 `containers`, `ingress`, `cluster_apps.web` 가운데 하나라도 켰으면 엔진을 먼저 켠다: `sudo systemctl enable --now sfed`. `check`·`init`·`join`은 엔진에 닿지 못하면 멈춘다. 그다음 `sfcd --config /etc/sfc/node.yaml check`, `sfcd ... init --admin-public-key <HEX> --request-id init-<노드>`를 한다. 출력의 `cluster`, `node_key`를 보관한다.
 2. 서비스를 켠다: `sudo systemctl enable --now sfed sfcd`. `init`과 `join`은 끝나는 명령이라 서비스로 돌리지 않는다.

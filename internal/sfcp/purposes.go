@@ -319,6 +319,14 @@ var purposes = map[Purpose]purposeSpec{
 		IngressVPNUp:   {fields: []int{32, -1}, budget: ingressVPNHeadSize + MaxIngressVPNPacket + 128, allow: byMember},
 		IngressVPNDown: {fields: []int{32, -1}, budget: ingressVPNHeadSize + MaxIngressVPNPacket + 128, allow: byMember},
 	}, needs: []buildinfo.Range{buildinfo.From(buildinfo.IngressVPNV1)}},
+	// VPNLive: an entrance tells an anchor candidate which users it holds live
+	// (kind 1 asks, kind 2 answers taken or not ready). A stream, because the
+	// list is bounded but larger than a datagram and the sender must know it
+	// was taken.
+	VPNLive: {name: "vpn-live", shape: ShapeUnary, kinds: map[uint8]kindSpec{
+		KindRequest:  {fields: []int{-1, 32}, budget: vpnLiveBudget, allow: byMember},
+		KindResponse: {fields: []int{1, 32}, budget: 256, allow: byMember},
+	}, limit: 16, perPeer: 8, needs: []buildinfo.Range{buildinfo.From(buildinfo.IngressVPNV1)}},
 	// IngressConnect: a placed gateway's ingress asks the node running a task
 	// for one backend connection (kind 1 asks, kind 2 answers; raw bytes
 	// follow an accepted answer on the same stream). Needs the feature so no

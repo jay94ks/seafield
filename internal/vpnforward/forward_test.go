@@ -264,6 +264,220 @@ func TestAnotherSendFailureDropsLikeALostPacket(t *testing.T) {
 	}
 }
 
+func liveAt(at uint64, addrs ...netip.Addr) []byte {
+	var b []byte
+	for _, a := range addrs {
+		v := a.As4()
+		b = append(b, v[:]...)
+		b = binary.BigEndian.AppendUint64(b, at)
+	}
+	return b
+}
+
+func liveList(addrs ...netip.Addr) []byte { return liveAt(1, addrs...) }
+
+// A user that only listens is known through the live list of its entrance,
+// without having sent a packet: the anchor that now serves it can answer.
+func TestLiveListMakesAListeningUserReachable(t *testing.T) {
+	a, _, _, _ := setup()
+	a.HandleLive(gA, app, liveList(user))
+	if e, ok := a.Entrance(app, user); !ok || e != gA {
+		t.Fatalf("entrance = %v %v", e, ok)
+	}
+	if !a.Reaches(app, user) {
+		t.Fatal("a known entrance is not reachable")
+	}
+}
+
+// The list is the whole set: an address that left it is forgotten, and the
+// entrance's other addresses and other entrances' addresses stay.
+func TestLiveListReplacesTheEntrancesEarlierList(t *testing.T) {
+	a, r, _, _ := setup()
+	other := netip.MustParseAddr("10.9.0.6")
+	r.owned[other] = true
+	r.entrance[gB] = true
+	a.HandleLive(gB, app, liveList(other))
+	a.HandleLive(gA, app, liveList(user))
+	a.HandleLive(gA, app, nil)
+	if _, ok := a.Entrance(app, user); ok {
+		t.Fatal("an address that left the list is still remembered")
+	}
+	if e, ok := a.Entrance(app, other); !ok || e != gB {
+		t.Fatal("another entrance's address was forgotten")
+	}
+}
+
+// An address live on two entrances goes to the newer handshake, not to the
+// datagram that arrived last; a user that moved is taken from the old entrance.
+func TestLiveListNewestHandshakeWins(t *testing.T) {
+	a, r, _, _ := setup()
+	r.entrance[gB] = true
+	a.HandleLive(gA, app, liveAt(5, user))
+	a.HandleLive(gB, app, liveAt(3, user)) // older, arrives later
+	if e, _ := a.Entrance(app, user); e != gA {
+		t.Fatalf("an older handshake took the address: %v", e)
+	}
+	a.HandleLive(gB, app, liveAt(9, user))
+	if e, _ := a.Entrance(app, user); e != gB {
+		t.Fatalf("the newer handshake did not take it: %v", e)
+	}
+	// the old entrance's list, sent again later, does not take it back
+	a.HandleLive(gA, app, liveAt(5, user))
+	if e, _ := a.Entrance(app, user); e != gB {
+		t.Fatal("the old entrance took the user back")
+	}
+	// and when it drops the address, the new holder stays
+	a.HandleLive(gA, app, nil)
+	if e, ok := a.Entrance(app, user); !ok || e != gB {
+		t.Fatal("an entrance that no longer lists an address removed another's")
+	}
+}
+
+// A packet through another entrance outranks the handshake it replaces.
+func TestPacketThroughAnotherEntranceOutranksTheLastAnnouncement(t *testing.T) {
+	a, r, _, _ := setup()
+	r.entrance[gB] = true
+	a.HandleLive(gA, app, liveAt(5, user))
+	a.Handle(gB, sfcp.IngressVPNUp, app, v4(user, cont, 8, 17))
+	a.HandleLive(gA, app, liveAt(5, user)) // the same list again
+	if e, _ := a.Entrance(app, user); e != gB {
+		t.Fatalf("entrance = %v", e)
+	}
+}
+
+// Delivery asks again: an entrance that lost its permit, or an address that is
+// no user address any more, is not reachable and nothing is sent.
+func TestReturnAsksAgainAtDelivery(t *testing.T) {
+	a, r, _, l := setup()
+	a.HandleLive(gA, app, liveList(user))
+	r.set(gA, false)
+	if a.Reaches(app, user) {
+		t.Fatal("an entrance without its permit is reachable")
+	}
+	if _, sent := a.Return(app, v4(cont, user, 8, 17)); sent || len(l.sent) != 0 {
+		t.Fatal("a packet went to an entrance that lost its permit")
+	}
+	r.set(gA, true)
+	a.HandleLive(gA, app, liveList(user))
+	delete(r.owned, user)
+	if a.Reaches(app, user) {
+		t.Fatal("a released address is reachable")
+	}
+	if _, sent := a.Return(app, v4(cont, user, 8, 17)); sent || len(l.sent) != 0 {
+		t.Fatal("a packet went to a released address")
+	}
+}
+
+// The checks of a packet apply: a sender without the permit, an address that
+// is no user of the app, and a list that is not whole entries.
+func TestLiveListIsJudgedLikeAPacket(t *testing.T) {
+	a, r, _, _ := setup()
+	a.HandleLive(gB, app, liveList(user))
+	if _, ok := a.Entrance(app, user); ok {
+		t.Fatal("a sender that is no entrance was believed")
+	}
+	foreign := netip.MustParseAddr("10.9.0.99")
+	if err := a.HandleLive(gA, app, liveList(foreign, user)); !errors.Is(err, ErrLiveLagging) {
+		t.Fatalf("an address the books do not show must be asked again, got %v", err)
+	}
+	if _, ok := a.Entrance(app, foreign); ok {
+		t.Fatal("a foreign address was remembered")
+	}
+	if _, ok := a.Entrance(app, user); !ok {
+		t.Fatal("the good address beside a foreign one was dropped")
+	}
+	a.HandleLive(gA, app, []byte{1, 2, 3})
+	if _, ok := a.Entrance(app, user); !ok {
+		t.Fatal("a malformed list changed what was known")
+	}
+	r.set(gA, false)
+	a.HandleLive(gA, app, nil)
+	if _, ok := a.Entrance(app, user); !ok {
+		t.Fatal("a sender that lost its permit changed what was known")
+	}
+}
+
+func TestEncodeLiveIsTwelveBytesPerIPv4UserAndBounded(t *testing.T) {
+	b, cut := EncodeLive([]Live{{user, 7}, {netip.MustParseAddr("fd00::1"), 8}, {netip.MustParseAddr("::ffff:10.9.0.6"), 9}})
+	if cut || len(b) != 2*sfcp.LiveEntrySize || b[0] != 10 || binary.BigEndian.Uint64(b[4:12]) != 7 {
+		t.Fatalf("encoded %v cut=%v", b, cut)
+	}
+	many := make([]Live, sfcp.MaxIngressVPNLive+5)
+	for i := range many {
+		many[i] = Live{netip.AddrFrom4([4]byte{10, 9, byte(i >> 8), byte(i)}), uint64(i)}
+	}
+	if b, cut = EncodeLive(many); !cut || len(b) != sfcp.LiveEntrySize*sfcp.MaxIngressVPNLive {
+		t.Fatalf("a long list: %d bytes cut=%v", len(b), cut)
+	}
+	if err := newAnchorForLive().HandleLiveLocal(sfcp.Identity{7}, app, b[:len(b)-1]); err == nil {
+		t.Fatal("a list that is not whole entries was taken")
+	}
+}
+
+func newAnchorForLive() *Anchor { a, _, _, _ := setup(); return a }
+
+// Taken is an answer: a list from an entrance without the permit is an error,
+// one from the own node needs none.
+func TestHandleLiveAnswers(t *testing.T) {
+	a, _, _, _ := setup()
+	if err := a.HandleLive(gB, app, liveList(user)); err == nil {
+		t.Fatal("a sender that is no entrance was taken")
+	}
+	if err := a.HandleLive(gA, app, liveList(user)); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.HandleLiveLocal(sfcp.Identity{7}, app, liveList(user)); err != nil {
+		t.Fatal(err)
+	}
+	if e, _ := a.Entrance(app, user); e != gA {
+		// the own node's list has the same stamp and does not take it over
+		t.Fatalf("entrance = %v", e)
+	}
+}
+
+// A packet's stamp (old+1) survives the same entrance listing the user again
+// at the lower stamp, so another entrance's stale list does not win either.
+func TestSameEntranceNeverLowersItsOwnStamp(t *testing.T) {
+	a, r, _, _ := setup()
+	r.entrance[gB] = true
+	a.HandleLive(gA, app, liveAt(5, user))
+	a.Handle(gB, sfcp.IngressVPNUp, app, v4(user, cont, 8, 17)) // B holds it at 6
+	a.HandleLive(gB, app, liveAt(2, user))                      // B lists it lower
+	a.HandleLive(gA, app, liveAt(5, user))                      // A's stale list again
+	if e, _ := a.Entrance(app, user); e != gB {
+		t.Fatalf("entrance = %v", e)
+	}
+	a.HandleLive(gA, app, liveAt(7, user)) // a newer handshake on A does take it
+	if e, _ := a.Entrance(app, user); e != gA {
+		t.Fatalf("entrance = %v", e)
+	}
+}
+
+// A user that goes G1 -> G2 -> back to G1 while only listening: each move is a
+// newer handshake reported by the entrance it arrived at, so the last one holds
+// the user, and G2's older list sent again does not take it back.
+func TestListeningUserMovingBackAndForthBetweenEntrances(t *testing.T) {
+	a, r, _, _ := setup()
+	r.entrance[gB] = true
+	a.HandleLive(gA, app, liveAt(10, user)) // on G1
+	a.HandleLive(gB, app, liveAt(20, user)) // moved to G2
+	if e, _ := a.Entrance(app, user); e != gB {
+		t.Fatalf("after the move to G2: %v", e)
+	}
+	a.HandleLive(gA, app, liveAt(30, user)) // back on G1, before G1 released it
+	if e, _ := a.Entrance(app, user); e != gA {
+		t.Fatalf("after the move back to G1: %v", e)
+	}
+	a.HandleLive(gB, app, liveAt(20, user)) // G2 lists its old handshake again
+	if e, _ := a.Entrance(app, user); e != gA {
+		t.Fatalf("a stale list took the user back: %v", e)
+	}
+	a.HandleLive(gB, app, nil) // and G2 lets go
+	if e, ok := a.Entrance(app, user); !ok || e != gA {
+		t.Fatal("G2 letting go removed the user from G1")
+	}
+}
+
 // The log says why the plane did not take a packet, by fixed text; anything
 // else keeps the general text.
 func TestInjectRefusalsHaveTheirOwnReasons(t *testing.T) {

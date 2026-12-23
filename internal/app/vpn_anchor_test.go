@@ -29,18 +29,18 @@ func peerOf(k [32]byte) anchorPeer { return anchorPeer{Key: k, Peer: network.Pac
 func TestVirtualPlanPicksTheFirstReachableCandidate(t *testing.T) {
 	local := key(100)
 	peers := map[string]anchorPeer{"a": peerOf(key(11)), "c": peerOf(key(13))}
-	got := virtualPlans(apps("a", "b", "c"), "x", local, peers, nil)[key(9)]
+	got := virtualPlans(apps("a", "b", "c"), "x", local, peers, nil, nil)[key(9)]
 	if got.Current != key(11) || got.Serve || len(got.Candidates) != 2 {
 		t.Fatalf("plan: current %x serve %t candidates %d", got.Current[:2], got.Serve, len(got.Candidates))
 	}
 	// the first candidate's path closes: the next reachable one is current by
 	// the next plan alone
 	delete(peers, "a")
-	if got = virtualPlans(apps("a", "b", "c"), "x", local, peers, nil)[key(9)]; got.Current != key(13) {
+	if got = virtualPlans(apps("a", "b", "c"), "x", local, peers, nil, nil)[key(9)]; got.Current != key(13) {
 		t.Fatalf("after the first left: current %x", got.Current[:2])
 	}
 	// nothing reachable: no current, the plane drops with its own reason
-	if got = virtualPlans(apps("a", "b", "c"), "x", local, nil, nil)[key(9)]; got.Current != ([32]byte{}) || got.Serve {
+	if got = virtualPlans(apps("a", "b", "c"), "x", local, nil, nil, nil)[key(9)]; got.Current != ([32]byte{}) || got.Serve {
 		t.Fatal("a plan with no reachable candidate picked one")
 	}
 }
@@ -51,7 +51,7 @@ func TestVirtualPlanForACandidateNode(t *testing.T) {
 	local := key(100)
 	deliver := func(app [32]byte) func([]byte) []byte { return func([]byte) []byte { return app[:1] } }
 	peers := map[string]anchorPeer{"b": peerOf(key(12))}
-	got := virtualPlans(apps("a", "b"), "a", local, peers, deliver)[key(9)]
+	got := virtualPlans(apps("a", "b"), "a", local, peers, deliver, nil)[key(9)]
 	if !got.Serve || got.Current != local || got.Deliver == nil || len(got.Candidates) != 1 {
 		t.Fatalf("plan: serve %t current %x deliver %t", got.Serve, got.Current[:2], got.Deliver != nil)
 	}
@@ -60,12 +60,12 @@ func TestVirtualPlanForACandidateNode(t *testing.T) {
 	}
 	// first in the order is another node that is reachable: it is current,
 	// this node still serves
-	got = virtualPlans(apps("b", "a"), "a", local, peers, deliver)[key(9)]
+	got = virtualPlans(apps("b", "a"), "a", local, peers, deliver, nil)[key(9)]
 	if !got.Serve || got.Current != key(12) {
 		t.Fatalf("an earlier reachable candidate is not current: %x", got.Current[:2])
 	}
 	// a node that is not a candidate never gets a delivery
-	if g := virtualPlans(apps("b"), "x", local, peers, deliver)[key(9)]; g.Serve || g.Deliver != nil {
+	if g := virtualPlans(apps("b"), "x", local, peers, deliver, nil)[key(9)]; g.Serve || g.Deliver != nil {
 		t.Fatal("a node that is not a candidate serves")
 	}
 }
@@ -75,12 +75,12 @@ func TestVirtualPlanForACandidateNode(t *testing.T) {
 func TestVirtualPlanFollowsRotatedKeys(t *testing.T) {
 	local := key(100)
 	old := peerOf(key(11))
-	got := virtualPlans(apps("a"), "x", local, map[string]anchorPeer{"a": old}, nil)[key(9)]
+	got := virtualPlans(apps("a"), "x", local, map[string]anchorPeer{"a": old}, nil, nil)[key(9)]
 	if _, ok := got.Candidates[key(11)]; !ok || got.Current != key(11) {
 		t.Fatal("the candidate is not under its key")
 	}
 	rotated := peerOf(key(21))
-	got = virtualPlans(apps("a"), "x", local, map[string]anchorPeer{"a": rotated}, nil)[key(9)]
+	got = virtualPlans(apps("a"), "x", local, map[string]anchorPeer{"a": rotated}, nil, nil)[key(9)]
 	if _, ok := got.Candidates[key(11)]; ok {
 		t.Fatal("the old key is still accepted")
 	}
@@ -88,13 +88,13 @@ func TestVirtualPlanFollowsRotatedKeys(t *testing.T) {
 		t.Fatal("the new key is not accepted and current")
 	}
 	// the plane must be retargeted when only the key changed
-	a := virtualSource(virtualPlans(apps("a"), "x", local, map[string]anchorPeer{"a": old}, nil))
-	b := virtualSource(virtualPlans(apps("a"), "x", local, map[string]anchorPeer{"a": rotated}, nil))
+	a := virtualSource(virtualPlans(apps("a"), "x", local, map[string]anchorPeer{"a": old}, nil, nil))
+	b := virtualSource(virtualPlans(apps("a"), "x", local, map[string]anchorPeer{"a": rotated}, nil, nil))
 	if string(a) == string(b) {
 		t.Fatal("a rotated candidate key does not change the plan's source")
 	}
 	// an entry without a key is not taken
-	if g := virtualPlans(apps("a"), "x", local, map[string]anchorPeer{"a": {}}, nil)[key(9)]; len(g.Candidates) != 0 {
+	if g := virtualPlans(apps("a"), "x", local, map[string]anchorPeer{"a": {}}, nil, nil)[key(9)]; len(g.Candidates) != 0 {
 		t.Fatal("a candidate without a key was taken")
 	}
 }
@@ -208,8 +208,8 @@ func TestTwoNodesMayPickDifferentCandidatesAndBothAreAccepted(t *testing.T) {
 	local := key(100)
 	both := map[string]anchorPeer{"a": peerOf(key(11)), "b": peerOf(key(12))}
 	onlyB := map[string]anchorPeer{"b": peerOf(key(12))}
-	n1 := virtualPlans(apps("a", "b"), "x", local, both, nil)[key(9)]
-	n2 := virtualPlans(apps("a", "b"), "y", local, onlyB, nil)[key(9)]
+	n1 := virtualPlans(apps("a", "b"), "x", local, both, nil, nil)[key(9)]
+	n2 := virtualPlans(apps("a", "b"), "y", local, onlyB, nil, nil)[key(9)]
 	if n1.Current != key(11) || n2.Current != key(12) {
 		t.Fatalf("currents: %x %x", n1.Current[:2], n2.Current[:2])
 	}

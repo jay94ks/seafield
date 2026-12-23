@@ -18,7 +18,7 @@ type Service interface {
 	Seats(ctx context.Context, after uint64) (SeatsAnswer, error)
 	Allowed(ctx context.Context, tenant, app, key, source string) (AllowedAnswer, error)
 	Keys(ctx context.Context, tenant, app string, after uint64) (KeysAnswer, error)
-	Occupy(ctx context.Context, tenant, app, key, address string, up bool) error
+	Occupy(ctx context.Context, tenant, app, key, address string, up bool, at time.Time) error
 	// Command waits until the command of this node differs from the one the
 	// caller holds (after is its Seq).
 	Command(ctx context.Context, after uint64) (CommandAnswer, error)
@@ -114,7 +114,7 @@ func answer(ctx context.Context, s Service, rq Request) (r Response) {
 			return Response{}
 		}
 	case OpOccupy:
-		if err = s.Occupy(ctx, rq.Tenant, rq.App, rq.Key, rq.Address, rq.Up); err == nil {
+		if err = s.Occupy(ctx, rq.Tenant, rq.App, rq.Key, rq.Address, rq.Up, atOf(rq.At)); err == nil {
 			return Response{}
 		}
 	default:
@@ -170,3 +170,11 @@ func (p *preflight) answered() bool {
 
 func (p *preflight) Write(b []byte) (int, error) { p.accept(); return p.Conn.Write(b) }
 func (p *preflight) Read(b []byte) (int, error)  { p.accept(); return p.Conn.Read(b) }
+
+// atOf is the time of a request's At (zero: not given).
+func atOf(ns int64) time.Time {
+	if ns <= 0 {
+		return time.Time{}
+	}
+	return time.Unix(0, ns)
+}

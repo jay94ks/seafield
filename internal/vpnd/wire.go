@@ -59,6 +59,10 @@ type Request struct {
 	Source  string `json:"source,omitempty"` // client endpoint
 	Address string `json:"address,omitempty"`
 	Up      bool   `json:"up,omitempty"`
+	// At is when the handshake of an Occupy up was seen, unix nanoseconds on
+	// this node's clock (0: now). Reported only for a handshake that is not a
+	// normal rekey, so a user that stays put causes no more reports.
+	At int64 `json:"at,omitempty"`
 	// Request is the command a report answers ("" for a report sfvd makes on
 	// its own: at start and after any change it did itself). KeyID names the
 	// key and Key is its public half (base64); both are empty when sfvd holds

@@ -13,6 +13,7 @@
 package vpnforward
 
 import (
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"net/netip"
@@ -79,6 +80,21 @@ type through struct {
 	addr netip.Addr
 }
 
+// holder is the entrance a user address is held through, and the stamp of the
+// handshake that put it there (the entrance's own clock, as announced; a user
+// seen only by a packet has the stamp of what it replaced, plus one).
+type holder struct {
+	entrance sfcp.Identity
+	at       uint64
+}
+
+// Live is one user an entrance holds live: its address and the time its
+// handshake was seen (unix nanoseconds on the entrance's clock).
+type Live struct {
+	Addr netip.Addr
+	At   uint64
+}
+
 // Anchor is the receiving side on node M.
 type Anchor struct {
 	self  sfcp.Identity // this node: an entrance that is this node needs no permit
@@ -87,7 +103,7 @@ type Anchor struct {
 	link  Link
 
 	mu   sync.Mutex
-	from map[through]sfcp.Identity // the entrance an address last came through
+	from map[through]holder // the entrance an address is held through
 
 	stats Stats
 }
@@ -100,7 +116,7 @@ type Stats struct {
 
 // NewAnchor returns the receiving side.
 func NewAnchor(self sfcp.Identity, r Rules, inj Injector, link Link) *Anchor {
-	return &Anchor{self: self, rules: r, inj: inj, link: link, from: map[through]sfcp.Identity{}}
+	return &Anchor{self: self, rules: r, inj: inj, link: link, from: map[through]holder{}}
 }
 
 // Counts returns a copy of the counters.
@@ -147,6 +163,91 @@ func (a *Anchor) HandleLocal(self sfcp.Identity, app [32]byte, packet []byte) {
 	a.accept(self, app, packet)
 }
 
+// ReasonNotOwned is logged for a packet for an address that is no user address
+// of the app (any more): it is dropped, not sent to an entrance.
+const ReasonNotOwned = "a packet came back for an address that is no user address of the app: dropped"
+
+// ReasonBadLive is logged for a Live datagram that is not a list of IPv4
+// addresses.
+const ReasonBadLive = "the live address list of an entrance is malformed"
+
+// ErrLiveLagging is HandleLive's answer when it skipped an address because the
+// committed books it reads do not (yet) show it as a user address of the app: the
+// entrance asks again, so a node that is behind on the books does not make the
+// entrance believe it was told. What could be taken was taken.
+var ErrLiveLagging = errors.New("an address of the live list is no user address of the app in the books this node reads")
+
+// HandleLive takes the list of users entrance from holds live (the VPNLive
+// request). It is judged like a packet: the sender must be an entrance of the
+// app with a port permit, and every address a user of the app (a foreign one is
+// skipped). The entrance's earlier list is replaced (a dropped address is
+// forgotten only while that entrance holds it), and a user another entrance
+// holds with a newer handshake stays there, whatever arrived last, so a user
+// that only listens is reachable after the anchor changed without having to
+// send first. A refusal is an error and changes nothing.
+func (a *Anchor) HandleLive(from sfcp.Identity, app [32]byte, list []byte) error {
+	if why := a.rules.Entrance(app, from); why != "" {
+		a.count(&a.stats.NotEntrance)
+		logsub.Changed(logsub.Network, entranceLogKey(from), "%s", ReasonNotEntrance)
+		return errors.New(ReasonNotEntrance)
+	}
+	logsub.ClearChanged(logsub.Network, entranceLogKey(from))
+	return a.live(from, app, list)
+}
+
+// HandleLiveLocal is HandleLive for the entrance on this very node: no permit
+// is asked.
+func (a *Anchor) HandleLiveLocal(self sfcp.Identity, app [32]byte, list []byte) error {
+	return a.live(self, app, list)
+}
+
+func (a *Anchor) live(entrance sfcp.Identity, app [32]byte, list []byte) error {
+	if len(list)%sfcp.LiveEntrySize != 0 || len(list) > sfcp.LiveEntrySize*sfcp.MaxIngressVPNLive {
+		a.count(&a.stats.BadPacket)
+		logsub.Changed(logsub.Network, "vpn-forward/live", "%s", ReasonBadLive)
+		return errors.New(ReasonBadLive)
+	}
+	logsub.ClearChanged(logsub.Network, "vpn-forward/live")
+	lagging := false
+	listed := make(map[netip.Addr]uint64, len(list)/sfcp.LiveEntrySize)
+	for i := 0; i+sfcp.LiveEntrySize <= len(list); i += sfcp.LiveEntrySize {
+		addr := netip.AddrFrom4([4]byte(list[i : i+4]))
+		if !a.rules.Owns(app, addr) {
+			a.count(&a.stats.ForeignSrc)
+			logsub.Changed(logsub.Network, "vpn-forward/src", "%s", ReasonForeignSrc)
+			lagging = true
+			continue
+		}
+		listed[addr] = binary.BigEndian.Uint64(list[i+4 : i+12])
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for k, h := range a.from {
+		if _, in := listed[k.addr]; k.app == app && h.entrance == entrance && !in {
+			delete(a.from, k)
+		}
+	}
+	for addr, at := range listed {
+		k := through{app, addr}
+		old, had := a.from[k]
+		switch {
+		case had && old.entrance != entrance && old.at >= at:
+			// another entrance holds a newer handshake of this address: the
+			// user is there now, and arrival order does not decide it
+		case had && old.entrance == entrance:
+			// the same entrance never lowers its own stamp: a packet's
+			// old+1 outranks the list it was listed under
+			a.from[k] = holder{entrance, max(old.at, at)}
+		case had || len(a.from) < maxRemembered:
+			a.from[k] = holder{entrance, at}
+		}
+	}
+	if lagging {
+		return ErrLiveLagging
+	}
+	return nil
+}
+
 func (a *Anchor) accept(entrance sfcp.Identity, app [32]byte, packet []byte) {
 	src, _, ok := ParseIP(packet)
 	if !ok {
@@ -174,8 +275,14 @@ func (a *Anchor) accept(entrance sfcp.Identity, app [32]byte, packet []byte) {
 func (a *Anchor) remember(app [32]byte, addr netip.Addr, entrance sfcp.Identity) {
 	k := through{app, addr}
 	a.mu.Lock()
-	if _, ok := a.from[k]; ok || len(a.from) < maxRemembered {
-		a.from[k] = entrance
+	old, ok := a.from[k]
+	switch {
+	case ok && old.entrance == entrance:
+	case ok:
+		// a packet through another entrance outranks the handshake it replaces
+		a.from[k] = holder{entrance, old.at + 1}
+	case len(a.from) < maxRemembered:
+		a.from[k] = holder{entrance, 0}
 	}
 	a.mu.Unlock()
 }
@@ -184,13 +291,21 @@ func (a *Anchor) remember(app [32]byte, addr netip.Addr, entrance sfcp.Identity)
 func (a *Anchor) Entrance(app [32]byte, addr netip.Addr) (sfcp.Identity, bool) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	e, ok := a.from[through{app, addr}]
-	return e, ok
+	h, ok := a.from[through{app, addr}]
+	return h.entrance, ok
+}
+
+// Reaches says whether a packet for the user that has addr can be handed to
+// its entrance now: an entrance is known, still permitted, and the address is
+// still a user's of the app.
+func (a *Anchor) Reaches(app [32]byte, addr netip.Addr) bool {
+	e, ok := a.Entrance(app, addr)
+	return ok && a.rules.Owns(app, addr) && (e == a.self || a.rules.Entrance(app, e) == "")
 }
 
 func (a *Anchor) forgetAddr(app [32]byte, addr netip.Addr, entrance sfcp.Identity) {
 	a.mu.Lock()
-	if a.from[through{app, addr}] == entrance {
+	if a.from[through{app, addr}].entrance == entrance {
 		delete(a.from, through{app, addr})
 	}
 	a.mu.Unlock()
@@ -199,8 +314,8 @@ func (a *Anchor) forgetAddr(app [32]byte, addr netip.Addr, entrance sfcp.Identit
 // Forget drops everything remembered about entrance (its session closed).
 func (a *Anchor) Forget(entrance sfcp.Identity) {
 	a.mu.Lock()
-	for k, e := range a.from {
-		if e == entrance {
+	for k, h := range a.from {
+		if h.entrance == entrance {
 			delete(a.from, k)
 		}
 	}
@@ -215,6 +330,11 @@ func (a *Anchor) Return(app [32]byte, packet []byte) (reply []byte, sent bool) {
 	_, dst, ok := ParseIP(packet)
 	if !ok {
 		a.count(&a.stats.BadPacket)
+		return nil, false
+	}
+	if !a.rules.Owns(app, dst) {
+		a.count(&a.stats.ForeignSrc)
+		logsub.Changed(logsub.Network, "vpn-forward/return-owns", "%s", ReasonNotOwned)
 		return nil, false
 	}
 	e, ok := a.Entrance(app, dst)
@@ -241,6 +361,27 @@ type Entrance struct {
 
 // NewEntrance returns the sending side.
 func NewEntrance(link Link) *Entrance { return &Entrance{link: link} }
+
+// EncodeLive is the list an entrance sends an anchor candidate: 12 bytes per
+// user, the IPv4 address and the handshake time (unix nanoseconds, big
+// endian). Addresses that are not IPv4 are left out; a list longer than
+// sfcp.MaxIngressVPNLive is cut, and cut reports it.
+func EncodeLive(users []Live) (b []byte, cut bool) {
+	b = make([]byte, 0, sfcp.LiveEntrySize*min(len(users), sfcp.MaxIngressVPNLive))
+	for _, u := range users {
+		addr := u.Addr.Unmap()
+		if !addr.Is4() {
+			continue
+		}
+		if len(b) >= sfcp.LiveEntrySize*sfcp.MaxIngressVPNLive {
+			return b, true
+		}
+		v := addr.As4()
+		b = append(b, v[:]...)
+		b = binary.BigEndian.AppendUint64(b, u.At)
+	}
+	return b, false
+}
 
 // Forward sends the packet the user sent to the anchor. When it does not fit
 // the path it returns the ICMP reply for the user, and sent is false.

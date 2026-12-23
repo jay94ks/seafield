@@ -1203,3 +1203,73 @@ func TestAPathThroughARelayMayBeSampledBelow1280(t *testing.T) {
 		t.Fatal("a direct path below 1280 was sampled")
 	}
 }
+
+// The inner budget of a session through a relay is fixed, so the path must
+// follow the outer path: closed or shrunk under the minimum, the path is not
+// current at once and has no limit; another relay's path is untouched; when the
+// outer path recovers the same session is current again.
+func TestAViaPathFollowsTheOuterPath(t *testing.T) {
+	n := newThreeNodesTwoRelays(t)
+	n.setTunnel(true)
+	for _, tr := range []*Transport{n.a, n.v, n.v2, n.b} {
+		tr.SetTransitPolicy(allowAll())
+	}
+	for _, tr := range []*Transport{n.a, n.b} {
+		if err := tr.OnPath(func(context.Context, *Session, []byte, int) error { return nil }, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	n.waitUsableVia(t, n.a, n.pv)
+	n.waitUsableVia(t, n.a, n.pv2)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	s1, err := n.a.DialVia(ctx, n.pb, n.pv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s2, err := n.a.DialVia(ctx, n.pb, n.pv2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	scope := []byte("scope")
+	p1, err := s1.ObservePath(ctx, scope, 1100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p2, err := s2.ObservePath(ctx, scope, 1100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 1. The outer path shrinks under the minimum.
+	outer := n.a.directSession(n.pv.Key)
+	outer.path.mu.Lock()
+	was := outer.path.mtu
+	outer.path.mtu = 1200
+	outer.path.mu.Unlock()
+	if s1.PathCurrent(p1) || s1.PathLimit(p1) != 0 || !s2.PathCurrent(p2) || s2.PathLimit(p2) == 0 {
+		t.Fatalf("shrunk outer: relay1 current=%v limit=%d, relay2 current=%v limit=%d", s1.PathCurrent(p1), s1.PathLimit(p1), s2.PathCurrent(p2), s2.PathLimit(p2))
+	}
+	outer.path.mu.Lock()
+	outer.path.mtu = was
+	outer.path.mu.Unlock()
+	if !s1.PathCurrent(p1) || s1.PathLimit(p1) == 0 {
+		t.Fatal("the same session is not current again after the outer path recovered")
+	}
+	// 2. The outer session closes: not current at once; after this node dials
+	// the relay again the same inner session is current again.
+	_ = outer.conn.CloseWithError(0, "test")
+	deadline := time.Now().Add(5 * time.Second)
+	for s1.PathCurrent(p1) && time.Now().Before(deadline) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if s1.PathCurrent(p1) || s1.PathLimit(p1) != 0 || !s2.PathCurrent(p2) {
+		t.Fatal("closed outer session: path still current, or the other relay's path was touched")
+	}
+	if _, err = n.a.Dial(ctx, n.pv); err != nil {
+		t.Fatal(err)
+	}
+	n.waitUsableVia(t, n.a, n.pv)
+	if !s1.live() || !s1.PathCurrent(p1) {
+		t.Fatal("the inner session did not come back with the outer path")
+	}
+}

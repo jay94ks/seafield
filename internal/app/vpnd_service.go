@@ -6,9 +6,11 @@ import (
 	"context"
 	"errors"
 	"net"
+	"net/netip"
 	"os"
 	"os/user"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -20,6 +22,7 @@ import (
 	"github.com/jay94ks/seafield/internal/sfcp"
 	"github.com/jay94ks/seafield/internal/vpnd"
 	vpnanswer "github.com/jay94ks/seafield/internal/vpnd/answer"
+	"github.com/jay94ks/seafield/internal/vpnforward"
 )
 
 // vpndSocket is where sfvd asks sfcd (docs/reference/unix-sockets). It sits in
@@ -55,28 +58,77 @@ func (h *changeHub) Fire() {
 // node's seats. It is node-local and never written to Raft; sfvd reports every
 // change and re-reports nothing (R14).
 type vpnOccupancy struct {
-	mu   sync.Mutex
-	used map[string]string // tenant/app/credential -> address
+	mu      sync.Mutex
+	used    map[string]vpnUse // tenant/app/user/credential -> use
+	changed func()            // called (without the lock) after a real change
+	clock   func() time.Time  // nil: time.Now
 }
 
-func (o *vpnOccupancy) set(tenant, app, user, credential, address string, up bool) {
+func (o *vpnOccupancy) now() time.Time {
+	if o.clock != nil {
+		return o.clock()
+	}
+	return time.Now()
+}
+
+type vpnUse struct {
+	tenant, app string
+	address     netip.Addr
+	at          uint64 // when the handshake was seen, unix nanoseconds, this node's clock
+}
+
+// set records that a client took (up) or gave back its address. at is when its
+// handshake was seen on sfvd's clock (zero: now); a later at for the address
+// already held is a new handshake (the user came back after another entrance
+// held it) and replaces the stamp.
+func (o *vpnOccupancy) set(tenant, app, user, credential, address string, up bool, at time.Time) {
 	k := tenant + "/" + app + "/" + user + "/" + credential
 	o.mu.Lock()
-	defer o.mu.Unlock()
 	if o.used == nil {
-		o.used = map[string]string{}
+		o.used = map[string]vpnUse{}
 	}
+	changed := false
 	if !up {
 		if _, ok := o.used[k]; ok {
 			delete(o.used, k)
+			changed = true
 			logsub.Infof(logsub.SFCP, "vpn: %s released %s in %s/%s", credential, address, tenant, app)
 		}
-		return
+	} else if addr, err := netip.ParseAddr(address); err == nil {
+		explicit := !at.IsZero()
+		if !explicit {
+			at = o.now()
+		}
+		stamp := uint64(at.UnixNano())
+		old, had := o.used[k]
+		if !had || old.address != addr.Unmap() || explicit && stamp > old.at {
+			o.used[k] = vpnUse{tenant, app, addr.Unmap(), stamp}
+			changed = true
+			if !had || old.address != addr.Unmap() {
+				logsub.Infof(logsub.SFCP, "vpn: %s of %s took %s in %s/%s", credential, user, address, tenant, app)
+			}
+		}
 	}
-	if o.used[k] != address {
-		o.used[k] = address
-		logsub.Infof(logsub.SFCP, "vpn: %s of %s took %s in %s/%s", credential, user, address, tenant, app)
+	notify := o.changed
+	o.mu.Unlock()
+	if changed && notify != nil {
+		notify()
 	}
+}
+
+// live is the addresses in use now, by virtual app, each list sorted.
+func (o *vpnOccupancy) live() map[[32]byte][]vpnforward.Live {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	out := map[[32]byte][]vpnforward.Live{}
+	for _, u := range o.used {
+		id := vpnforward.AppID(u.tenant, u.app)
+		out[id] = append(out[id], vpnforward.Live{Addr: u.address, At: u.at})
+	}
+	for _, list := range out {
+		slices.SortFunc(list, func(a, b vpnforward.Live) int { return a.Addr.Compare(b.Addr) })
+	}
+	return out
 }
 
 // vpndSource gives the answerer this node's view.
@@ -121,8 +173,8 @@ func (s vpndSource) Alive(node string) bool {
 	return false
 }
 
-func (s vpndSource) Occupy(tenant, app, user, credential, address string, up bool) {
-	s.occ.set(tenant, app, user, credential, address, up)
+func (s vpndSource) Occupy(tenant, app, user, credential, address string, up bool, at time.Time) {
+	s.occ.set(tenant, app, user, credential, address, up, at)
 }
 
 // startVPNService opens the socket sfvd asks on and answers it until the
@@ -169,7 +221,11 @@ func (r *Runtime) startVPNService(managementSocket string) error {
 	}()
 	go func() {
 		defer r.wg.Done()
-		a := vpnanswer.New(vpndSource{r: r, hub: hub, occ: &vpnOccupancy{}}, time.Now)
+		occ := &vpnOccupancy{}
+		if n := r.vpnData.Load(); n != nil {
+			occ = n.occ // the entrance announces what it holds live (vpn_announce.go)
+		}
+		a := vpnanswer.New(vpndSource{r: r, hub: hub, occ: occ}, time.Now)
 		a.Ring = r.vpnKeys()
 		if n := r.vpnData.Load(); n != nil && n.carrier != nil {
 			a.Carrier = n.carrier

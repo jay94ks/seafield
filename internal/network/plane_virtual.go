@@ -36,6 +36,14 @@ type VirtualPlan struct {
 	// packet's sender): the plane sends it only after it has let go of its
 	// locks, as the user's own packet, so Deliver never re-enters the plane.
 	Deliver func(packet []byte) (reply []byte)
+	// Knows says whether this node, as an anchor, holds the entrance of the
+	// user that has addr right now (Serve only; nil: no one). A packet from one
+	// user to another that arrives here and whose destination is known goes
+	// to that entrance on the spot, whichever candidate this node thinks is
+	// current: the delivery is local to this node and ends at the entrance, so
+	// it cannot loop, and a packet arrives at one anchor, so it is delivered
+	// once. Without it the packet follows the one outbound rule below.
+	Knows func(addr netip.Addr) bool
 }
 
 // maxUsers bounds the live map of the candidate a user's address last came
@@ -168,6 +176,10 @@ func (p *PacketPlane) injectUser(src netip.Addr, packet []byte) (reply []byte, e
 		return nil, nil
 	}
 	var peer PacketPeer
+	if v, isVirtual := plan.Virtual[target.Owner]; isVirtual && plan.serves(target.Owner) && v.Knows != nil && v.Knows(packetDst(packet)) {
+		p.users.remember(src, p.local)
+		return v.Deliver(packet), nil
+	}
 	if _, isVirtual := plan.Virtual[target.Owner]; isVirtual {
 		// a user to a user: routed by the one outbound rule, delivered or
 		// dropped where it arrives, never sent on

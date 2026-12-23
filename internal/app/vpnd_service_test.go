@@ -26,7 +26,9 @@ func (emptyService) Allowed(context.Context, string, string, string, string) (vp
 func (emptyService) Keys(context.Context, string, string, uint64) (vpnd.KeysAnswer, error) {
 	return vpnd.KeysAnswer{}, nil
 }
-func (emptyService) Occupy(context.Context, string, string, string, string, bool) error { return nil }
+func (emptyService) Occupy(context.Context, string, string, string, string, bool, time.Time) error {
+	return nil
+}
 
 func TestVPNDSocketReplacesAStaleOneAndAnswersItsOwnUser(t *testing.T) {
 	if got := vpndSocket("/run/sfcdp.sock"); got != "/run/sfc/vpnd.sock" {
@@ -76,13 +78,13 @@ func TestChangeHubWakesEveryReaderOnceAndStartsANewChannel(t *testing.T) {
 
 func TestOccupancyTracksUseAndRelease(t *testing.T) {
 	var o vpnOccupancy
-	o.set("lab", "vpn", "ann", "phone", "10.9.0.2", true)
-	o.set("lab", "vpn", "ann", "phone", "10.9.0.2", true) // a repeat changes nothing
+	o.set("lab", "vpn", "ann", "phone", "10.9.0.2", true, time.Time{})
+	o.set("lab", "vpn", "ann", "phone", "10.9.0.2", true, time.Time{}) // a repeat changes nothing
 	if len(o.used) != 1 {
 		t.Fatalf("used = %v", o.used)
 	}
-	o.set("lab", "vpn", "ann", "phone", "10.9.0.2", false)
-	o.set("lab", "vpn", "ann", "phone", "10.9.0.2", false)
+	o.set("lab", "vpn", "ann", "phone", "10.9.0.2", false, time.Time{})
+	o.set("lab", "vpn", "ann", "phone", "10.9.0.2", false, time.Time{})
 	if len(o.used) != 0 {
 		t.Fatalf("used = %v", o.used)
 	}

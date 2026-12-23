@@ -31,7 +31,7 @@ type anchorPeer struct {
 // rule to its own paths; they may differ for a while and that is harmless: a
 // packet is taken from any committed candidate and is never sent on after it
 // arrived. A node that is not a candidate never serves.
-func virtualPlans(apps []vpnforward.AnchorApp, selfNode string, local [32]byte, peers map[string]anchorPeer, deliver func(app [32]byte) func([]byte) []byte) map[[32]byte]network.VirtualPlan {
+func virtualPlans(apps []vpnforward.AnchorApp, selfNode string, local [32]byte, peers map[string]anchorPeer, deliver func(app [32]byte) func([]byte) []byte, knows func(app [32]byte) func(netip.Addr) bool) map[[32]byte]network.VirtualPlan {
 	if len(apps) == 0 {
 		return nil
 	}
@@ -58,6 +58,9 @@ func virtualPlans(apps []vpnforward.AnchorApp, selfNode string, local [32]byte, 
 		}
 		if v.Serve && deliver != nil {
 			v.Deliver = deliver(a.App)
+		}
+		if v.Serve && knows != nil {
+			v.Knows = knows(a.App)
 		}
 		out[a.Owner] = v
 	}
@@ -144,6 +147,17 @@ func (h *vpnHub) Deliver(app [32]byte) func([]byte) []byte {
 		}
 		reply, _ := a.Return(app, packet)
 		return reply
+	}
+}
+
+// Knows returns the plane's question for app: does the anchor hold the
+// entrance of the user that has this address.
+func (h *vpnHub) Knows(app [32]byte) func(netip.Addr) bool {
+	return func(addr netip.Addr) bool {
+		h.mu.Lock()
+		a := h.anchor
+		h.mu.Unlock()
+		return a != nil && a.Reaches(app, addr)
 	}
 }
 

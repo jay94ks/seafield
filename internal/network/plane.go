@@ -24,6 +24,11 @@ type PacketPeer struct {
 	WireKey [32]byte
 	Session *sfcp.Session
 	Path    sfcp.PathPair
+	// Via are this peer's other sessions, through relays, that may carry its
+	// packets (IPv4 only): a packet is taken on any of them with a current
+	// path, whichever session this node sends on, because each end chooses its
+	// own relay. Sending uses Session unless a path choice names one of these.
+	Via []PacketPath
 	// Across are this peer's paths across an open virtual bridge, by the
 	// ID of the network it is a member of there. A server that is a member
 	// of two networks bridged to this one has one path for each: a frame
@@ -32,6 +37,16 @@ type PacketPeer struct {
 	// Empty: Path carries every network, as before.
 	Across map[[16]byte]sfcp.PathPair
 }
+
+// PacketPath is one session and its sampled path. Network is the network the
+// path was sampled for; zero means it carries every network of the peer, as a
+// direct Path does without Across.
+type PacketPath struct {
+	Session *sfcp.Session
+	Path    sfcp.PathPair
+	Network [16]byte
+}
+
 type PacketPlan struct {
 	// WireKey changes transport authentication, never endpoint ownership.
 	WireKey [32]byte
@@ -540,6 +555,11 @@ func (p *PacketPlane) admitted(s *sfcp.Session, f sfcp.Frame) bool {
 	if err != nil || !exists || !plan.Policy.reaches(p.network, source.Network) {
 		return false
 	}
+	if s.Via() != "" && !src.Unmap().Is4() {
+		// Relay paths carry IPv4 only: IPv6 over relays is postponed past
+		// 0.2.0.
+		return false
+	}
 	owner := source.Owner
 	peer, known := plan.Peers[owner]
 	expectedWire := peer.WireKey
@@ -567,6 +587,23 @@ func (p *PacketPlane) admitted(s *sfcp.Session, f sfcp.Frame) bool {
 // devel/design/sfcp-transit.md) will be admitted.
 func (p *PacketPlane) carries(peer PacketPeer, received *sfcp.Session, other [16]byte) bool {
 	if peer.Session == nil || received != nil && peer.Session != received {
+		// A packet arriving through a relay is taken on any of the peer's via
+		// sessions with a current path: no network-specific MTU (it is limited
+		// by the path's own limit when sending) and no bridge paths (a relay
+		// path carries only the network it was sampled for).
+		if received != nil && received.Via() != "" {
+			// Like Path and Across: with Across, a packet of a network needs
+			// the via path sampled for that network; without, one path
+			// carries every network.
+			for _, v := range peer.Via {
+				if v.Session != received || !v.Session.PathCurrent(v.Path) {
+					continue
+				}
+				if len(peer.Across) == 0 && v.Network == ([16]byte{}) || v.Network == other {
+					return true
+				}
+			}
+		}
 		return false
 	}
 	path := peer.Path

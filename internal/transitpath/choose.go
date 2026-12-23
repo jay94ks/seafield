@@ -52,7 +52,7 @@ type Input struct {
 	// DirectLive says the direct path to the peer is up.
 	DirectLive bool
 	Relays     []Relay
-	// Relay paths carry IPv4 only (Jay, 2026-12-22; IPv6 over relays is
+	// Relay paths carry IPv4 only (IPv6 over relays is
 	// postponed past 0.2.0): the plane judges the IP version per packet and
 	// asks the Chooser only for IPv4 packets, so Input has no IPv6 field.
 }

@@ -14,5 +14,5 @@ sfcli app --help
 sfcli --context production --tenant payments --user alice app list
 ```
 
-`context`, `wallet`, 계정·운영 명령군은 `--help`/`-h`로 세부 문법을 안내한다. `identity/version`과 설치 신원 명령의 사용법은 최상위 도움말과 [Quick-start 명령별 사용법](../../quick.md#5-명령별-세부-사용법)을 참조한다. node 구성 변경은 system admin 작업이며 `node shell`은 별도 사용자 scope/노드 grant를 사용한다. 접속할 곳과 기본 tenant는 로컬 [context](../../cli/context.md)이고, 원격 tenant 생성/삭제는 별도 `manage apply` 작업이다.
+`context`, `wallet`, 계정·운영 명령군은 `--help`/`-h`로 세부 문법을 안내한다. `identity/version`과 설치 신원 명령의 사용법은 [명령 참고](../../reference/cli/README.md)를 참조한다. node 구성 변경은 system admin 작업이며 `node shell`은 별도 사용자 scope/노드 grant를 사용한다. 접속할 곳과 기본 tenant는 로컬 [context](../../cli/context.md)이고, 원격 tenant 생성/삭제는 별도 `manage apply` 작업이다.
 

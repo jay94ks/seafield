@@ -844,7 +844,7 @@ func (t *tunnelInstance) Reconcile(v cluster.View, g tunnelView) (result error) 
 	// The virtual apps (VPN users) of this network: read from the committed
 	// candidates and the paths open now; nothing of it is stored.
 	hub := r.vpnAnchors()
-	plan.Virtual = virtualPlans(g.VPN, r.selfNodeID(), r.Identity.Public, anchorPeers, hub.Deliver)
+	plan.Virtual = virtualPlans(g.VPN, r.selfNodeID(), r.Identity.Public, anchorPeers, hub.Deliver, hub.Knows)
 	// An admitted operation retains its original target if a newer source
 	// arrives during its native effect. The next pass processes that source.
 	ctx, cancel := context.WithTimeout(r.ctx, 30*time.Second)

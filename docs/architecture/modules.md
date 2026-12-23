@@ -133,7 +133,7 @@ Secret은 cluster→tenant root→다단 Group→Secret으로 격리한다. priv
 
 bootstrap 계약은 독립 init/대상 cluster join을 명시 선택하고 자기 하나의 확정 구성은 같은 Raft/FSM의 standalone N1/Q1로 실행한다. 초기 앱/tenant/사용자 계정/network/Secret/volume/CD/registry 운영 catalog는 비어 있다. 필수 신원/합의/최초 관리자 등록 anchor와 앱 자원 자동 생성을 구분한다.
 
-실행 중 node 추가/삭제/격리/복귀는 cluster가 현재 권한·구성/과반수와 내구 operation으로 조정하고 각 모듈은 원 native/flow/writer/lease/관측을 정산한다. 가입은 승인된 non-voter로 동기화한 뒤 명시 promote로 투표권을 부여한다. 격리는 vote 구성 제거가 아니며 아직 차단되지 않은 원 node를 Isolated로 보고하지 않는다. 삭제도 실제 owner closure와 원 Raft RemoveServer 결과를 확인한다. 기존 cluster의 단절을 새 standalone/원 데이터 초기화로 바꾸지 않는다. 설치·운영 명령은 [Quick-start](../quick.md)를 따른다.
+실행 중 node 추가/삭제/격리/복귀는 cluster가 현재 권한·구성/과반수와 내구 operation으로 조정하고 각 모듈은 원 native/flow/writer/lease/관측을 정산한다. 가입은 승인된 non-voter로 동기화한 뒤 명시 promote로 투표권을 부여한다. 격리는 vote 구성 제거가 아니며 아직 차단되지 않은 원 node를 Isolated로 보고하지 않는다. 삭제도 실제 owner closure와 원 Raft RemoveServer 결과를 확인한다. 기존 cluster의 단절을 새 standalone/원 데이터 초기화로 바꾸지 않는다. 설치·운영 명령은 [클러스터 시작하기](../ko/start/cluster.md)를 따른다.
 
 ## 컨테이너 lifecycle과 스크립트 실행
 

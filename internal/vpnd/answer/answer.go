@@ -39,7 +39,7 @@ type Source interface {
 	// Alive says whether a node is live now (liveness, not Raft state).
 	Alive(node string) bool
 	// Occupy records that a client key took or gave back its address.
-	Occupy(tenant, app, user, credential, address string, up bool)
+	Occupy(tenant, app, user, credential, address string, up bool, at time.Time)
 }
 
 // ErrBooks is the answer when the committed books cannot be read. It is an
@@ -321,7 +321,7 @@ func (a *Answerer) sourceAllowed(tenant, app, source string) bool {
 }
 
 // Occupy passes a use or release of a client address on to the live table.
-func (a *Answerer) Occupy(ctx context.Context, tenant, app, key, address string, up bool) error {
+func (a *Answerer) Occupy(ctx context.Context, tenant, app, key, address string, up bool, at time.Time) error {
 	a.touch()
 	k, why := a.keysOf(ctx, tenant, app)
 	if why != "" {
@@ -337,7 +337,7 @@ func (a *Answerer) Occupy(ctx context.Context, tenant, app, key, address string,
 	if !found {
 		return errUnknown(vpnd.ReasonKeyUnknown)
 	}
-	a.Src.Occupy(tenant, app, u.ID, c.ID, address, up)
+	a.Src.Occupy(tenant, app, u.ID, c.ID, address, up, at)
 	return nil
 }
 

@@ -45,6 +45,7 @@
 | 45 | vpn-key | unary | 1 (16KiB), 2 (16KiB) | 8 (4) |  |  |
 | 46 | ingress-vpn | datagram | 1 (65703B), 2 (65703B) | – |  |  |
 | 47 | archive-key | unary | 1 (16KiB), 2 (16KiB) | 8 (4) |  |  |
+| 48 | vpn-live | unary | 1 (12448B), 2 (256B) | 16 (8) |  |  |
 <!-- purposes:end -->
 
 ## purpose마다

@@ -183,7 +183,9 @@ func (m *Manager) treeActive() bool {
 	if r == nil {
 		return false
 	}
-	if len(r.view.SlotParent) != 0 {
+	// A registered domain alone is enough: its names answer with their
+	// certificate and the cluster error page even before any app is routed.
+	if len(r.view.SlotParent) != 0 || len(r.view.Domains) != 0 {
 		return true
 	}
 	for _, c := range r.routables {

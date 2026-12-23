@@ -741,6 +741,9 @@ func Open(c config.Node) (*Runtime, error) {
 	if err = r.serveVPNKey(); err != nil {
 		return nil, err
 	}
+	if err = r.serveVPNLive(); err != nil {
+		return nil, err
+	}
 	if err = r.serveNodeDirs(); err != nil {
 		return nil, err
 	}

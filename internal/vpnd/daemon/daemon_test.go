@@ -102,7 +102,7 @@ func (f *sfcd) Allowed(ctx context.Context, tenant, app, key, source string) (vp
 	return vpnd.AllowedAnswer{Reason: vpnd.ReasonKeyUnknown, KeysVersion: f.keys.Version}, nil
 }
 
-func (f *sfcd) Occupy(ctx context.Context, tenant, app, key, address string, up bool) error {
+func (f *sfcd) Occupy(ctx context.Context, tenant, app, key, address string, up bool, at time.Time) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.occ = append(f.occ, fmt.Sprintf("%s up=%v", address, up))

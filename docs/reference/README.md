@@ -49,6 +49,7 @@
 | [명령어 적용대상표](../architecture/command-targets.md) | 명령·옵션·인증 주체·local/cluster/tenant/app 범위 |
 | [CLI·설정](../configuration/cli.md) | 실행 파일의 옵션·설정 탐색·명령 문법·종료 코드 |
 | [sfcli 명령 참고](cli/README.md) | 모든 명령과 옵션. 명령 도움말에서 생성한다 |
+| [node.yaml](node-yaml.md) | 노드 설정 파일의 모든 키 |
 | [app.yaml과 tenant 설정](../architecture/app-and-cluster-spec.md) | 앱 묶음과 관리 자원의 명시 부분 변경 |
 | [클러스터/앱 자원표](../architecture/resource-ownership.md) | 정의·변경·삭제 주체와 앱 참조·수명 |
 | [노드 방화벽](node-firewall.md) | node.yaml `firewall`, `SFC-INPUT` 체인·잠금 규칙, `node-firewall` method·revision+delta·변경 기록, 클러스터 방화벽(`control/firewall`, 필수 규칙, `inherit`) |

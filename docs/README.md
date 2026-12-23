@@ -12,7 +12,7 @@ tenant manager가 Volume·빌드 정책에 사용할 노드 저장 root를 선�
 
 - [이미지 빌드 job](reference/image-build-jobs.md): 고정 입력·원 operation·상태/취소/기록 삭제·owner 정산·가린 로그/cursor·빌드 캐시 관측·노드/컨텍스트별 목록
 
-1. [Quick-start](quick.md)로 단일/3노드 클러스터 구축과 실행 중 노드 추가·제거를 진행한다. [사용 설명서](guides/README.md)에서 전체 사용 순서를 확인한다.
+1. [클러스터 시작하기](start/cluster.md)로 첫 서버를 만들고 서버를 더하고 뺀다. [사용 설명서](guides/README.md)에서 전체 사용 순서를 확인한다.
 2. [sfc 명령](cli/README.md)(새 체계, 옮기는 중)과 [CLI·설정](configuration/cli.md)으로 cluster 등록·login·tenant 선택과 배포 명령을 확인한다.
 3. [app.yaml과 tenant 설정](architecture/app-and-cluster-spec.md)의 책임을 구분하고 [샘플 앱](examples/README.md)을 읽는다.
 4. 로컬 API를 연결하려면 [Unix 소켓 끝점과 프로토콜](reference/unix-sockets.md)을 읽는다.

@@ -100,6 +100,9 @@ func (p *PacketPlane) inboundReason(plan *PacketPlan, s *sfcp.Session, f sfcp.Fr
 	if !known {
 		return "no peer for source owner " + short(a.Owner[:])
 	}
+	if s.Via() != "" && !src.Unmap().Is4() {
+		return "relay paths carry IPv4 only"
+	}
 	if !p.carries(peer, s, a.Network) {
 		return "the peer's path is not current"
 	}

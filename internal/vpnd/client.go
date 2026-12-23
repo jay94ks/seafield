@@ -8,6 +8,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"time"
 )
 
 // Client is sfvd's side: each call dials, sends one request and reads one
@@ -82,8 +83,12 @@ func (c Client) Keys(ctx context.Context, tenant, app string, after uint64) (Key
 }
 
 // Occupy reports that a client key took or released its address.
-func (c Client) Occupy(ctx context.Context, tenant, app, key, address string, up bool) error {
-	_, err := c.call(ctx, Request{Op: OpOccupy, Tenant: tenant, App: app, Key: key, Address: address, Up: up})
+func (c Client) Occupy(ctx context.Context, tenant, app, key, address string, up bool, at time.Time) error {
+	rq := Request{Op: OpOccupy, Tenant: tenant, App: app, Key: key, Address: address, Up: up}
+	if !at.IsZero() {
+		rq.At = at.UnixNano()
+	}
+	_, err := c.call(ctx, rq)
 	return err
 }
 

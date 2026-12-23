@@ -46,7 +46,7 @@ func (s *src) Seats(ctx context.Context, after uint64) ([]ingress.VPNSeat, uint6
 	return append([]ingress.VPNSeat(nil), s.seats...), 1, nil
 }
 func (s *src) Alive(n string) bool { s.mu.Lock(); defer s.mu.Unlock(); return s.alive[n] }
-func (s *src) Occupy(tenant, app, user, cred, address string, up bool) {
+func (s *src) Occupy(tenant, app, user, cred, address string, up bool, _ time.Time) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.occ = append(s.occ, user+"/"+cred+"@"+address)
@@ -237,10 +237,10 @@ func TestSeatsCarryTheAnchorAndTheirVersionMovesOnlyWithTheAnswer(t *testing.T) 
 
 func TestOccupyNamesTheKeysOwnerAndRefusesAStranger(t *testing.T) {
 	a, s := fixture(t, time.Unix(1000, 0))
-	if err := a.Occupy(context.Background(), "lab", "vpn", b64(key(1)), "10.9.0.2", true); err != nil || len(s.occ) != 1 || s.occ[0] != "ann/phone@10.9.0.2" {
+	if err := a.Occupy(context.Background(), "lab", "vpn", b64(key(1)), "10.9.0.2", true, time.Time{}); err != nil || len(s.occ) != 1 || s.occ[0] != "ann/phone@10.9.0.2" {
 		t.Fatalf("occupy: %v %v", err, s.occ)
 	}
-	if err := a.Occupy(context.Background(), "lab", "vpn", b64(key(9)), "10.9.0.2", true); err == nil {
+	if err := a.Occupy(context.Background(), "lab", "vpn", b64(key(9)), "10.9.0.2", true, time.Time{}); err == nil {
 		t.Fatal("a key nobody holds was accepted")
 	}
 }

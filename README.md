@@ -79,13 +79,13 @@ sfcd --config /etc/sfc/node.yaml check
 ```
 
 The full walk-through, from a single-server cluster to adding and removing servers, is in
-[docs/quick.md](docs/quick.md). A complete example app (PHP + MySQL) is in [docs/examples](docs/examples/README.md).
+[docs/start/cluster.md](docs/start/cluster.md). A complete example app (PHP + MySQL) is in [docs/examples](docs/examples/README.md).
 
 ## Documentation
 
 | Topic | Where |
 |---|---|
-| Getting started | [docs/quick.md](docs/quick.md) |
+| Getting started | [docs/start/cluster.md](docs/start/cluster.md) |
 | CLI reference | [docs/cli](docs/cli/README.md) |
 | `app.yaml` and cluster settings | [docs/architecture/app-and-cluster-spec.md](docs/architecture/app-and-cluster-spec.md) |
 | Configuration | [docs/configuration/cli.md](docs/configuration/cli.md) |

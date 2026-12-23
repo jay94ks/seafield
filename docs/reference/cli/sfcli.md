@@ -59,7 +59,7 @@ Example: sfcli --context CONTEXT --tenant TENANT app list
 A context does not create a remote cluster, tenant or membership.
 Multiple saved accounts require --user USER. Acceptance is not runtime health
 or completed teardown; query status or the original result before resuming.
-See docs/quick.md and docs/configuration/cli.md for setup and detailed examples.
+See docs/start/cluster.md and docs/reference/cli/ for setup and detailed examples.
 
 Global --reason TEXT, --incident-id ID and --approved-by ACCOUNT_ID label new
 signed user operations; labels do not replace approval signatures or alter a

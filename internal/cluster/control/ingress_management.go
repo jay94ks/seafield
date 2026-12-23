@@ -536,7 +536,15 @@ func (p Policy) IngressPage(s state.State, session access.Session, at int64, q I
 	if !ok {
 		return out, access.ErrDenied
 	}
-	if q.Tenant != "" && c.AuthorizeSession(session, p.Cluster, p.Issuer(session.Issuer), at, q.Tenant, access.Read, q.Node) != nil {
+	// The node may be a gateway-only one, outside the tenant's nodes, whose
+	// goals are read with the tenant's own right (goalReadNode); each row
+	// below is authorized with its own node. History that names a node needs
+	// the right on that node.
+	readNode := ""
+	if q.Part == "history" {
+		readNode = q.Node
+	}
+	if q.Tenant != "" && c.AuthorizeSession(session, p.Cluster, p.Issuer(session.Issuer), at, q.Tenant, access.Read, readNode) != nil {
 		return out, access.ErrDenied
 	}
 	system := u.SystemAdmin && c.AuthorizeSession(session, p.Cluster, p.Issuer(session.Issuer), at, "", access.ManageCluster, "") == nil

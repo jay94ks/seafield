@@ -367,3 +367,38 @@ func TestADeliveryReplyIsSentBackAfterTheLocksAreLetGo(t *testing.T) {
 		t.Fatalf("delivered %d times", r.got2.n())
 	}
 }
+
+// A packet from one user to another that arrives at an anchor holding the
+// destination's entrance is delivered on the spot, whichever candidate that
+// anchor thinks is current (here M1, which it has no path to). Without the
+// entrance it is dropped as before, and the container rule is not touched.
+func TestAnchorDeliversUserToUserWhenItKnowsTheEntrance(t *testing.T) {
+	r := newVirtualRig(t)
+	known := false
+	setM2 := func(knows func(netip.Addr) bool) {
+		r.m2.SetPlan(PacketPlan{Policy: r.policy, Peers: map[[32]byte]PacketPeer{r.keyX: r.m2ToX}, Virtual: map[[32]byte]VirtualPlan{r.vk: {
+			Candidates: map[[32]byte]PacketPeer{}, Current: r.key1, Serve: true, Deliver: r.got2.take, Knows: knows,
+		}}})
+	}
+	setM2(nil)
+	pkt := ipPacket(r.user.Address, r.user2.Address)
+	if err := r.m2.InjectUser(r.user.Address, pkt); err == nil {
+		t.Fatal("a packet for a user with no known entrance and no path to the current candidate was taken")
+	}
+	setM2(func(a netip.Addr) bool { return known && a == r.user2.Address })
+	if err := r.m2.InjectUser(r.user.Address, pkt); err == nil {
+		t.Fatal("a packet was delivered before the entrance was known")
+	}
+	known = true
+	if err := r.m2.InjectUser(r.user.Address, pkt); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "M2 to deliver to a user it knows the entrance of", func() bool { return r.got2.n() == 1 })
+	// another user's address is not known: still dropped
+	if err := r.m2.InjectUser(r.user.Address, ipPacket(r.user.Address, r.container.Address)); err == nil && r.got2.n() != 1 {
+		t.Fatal("a container's packet was delivered as a user's")
+	}
+	if r.got1.n() != 0 {
+		t.Fatal("delivered at the other candidate")
+	}
+}

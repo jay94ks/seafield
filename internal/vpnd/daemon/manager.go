@@ -23,6 +23,13 @@ const HandshakeLimit = 180 * time.Second
 // is removed without a word to sfcd (it never held its address).
 const PendingLimit = 15 * time.Second
 
+// RekeyAfter is when WireGuard normally starts the next handshake of a session
+// that is in use (120 s); one that comes sooner is a client that started over
+// (another place, a restart), and one later than HandshakeLimit comes after
+// the session expired. A handshake between the two is a normal rekey: the user
+// stayed where it was, and nothing is reported for it.
+const RekeyAfter = 120 * time.Second
+
 // Manager keeps one device per seat sfcd says this node serves, admits the
 // keys sfcd allows, and drops the keys it stops allowing. It only asks: the
 // seats and the key sets come from long waits, every unknown key from one
@@ -101,7 +108,8 @@ type seat struct {
 	peers   map[string]string // key -> address
 	since   map[string]time.Time
 	user    map[string]string
-	live    map[string]bool // peers whose handshake was seen (address held)
+	live    map[string]bool      // peers whose handshake was seen (address held)
+	shake   map[string]time.Time // the last handshake seen of a live peer
 	pending map[string]bool
 }
 
@@ -263,7 +271,7 @@ func (m *Manager) noAnchorLine(s *seat) {
 }
 
 func (m *Manager) start(ctx context.Context, w vpnd.Seat) {
-	s := &seat{Seat: w, cache: &vpnd.AllowCache{Now: m.Now}, keys: map[string]bool{}, peers: map[string]string{}, since: map[string]time.Time{}, live: map[string]bool{}, user: map[string]string{}, pending: map[string]bool{}}
+	s := &seat{Seat: w, cache: &vpnd.AllowCache{Now: m.Now}, keys: map[string]bool{}, peers: map[string]string{}, since: map[string]time.Time{}, live: map[string]bool{}, shake: map[string]time.Time{}, user: map[string]string{}, pending: map[string]bool{}}
 	s.ctx, s.cancel = context.WithCancel(ctx)
 	dev, err := m.Open(w.Port, m.Private, func(key, endpoint string) { m.unknown(s, key, endpoint) })
 	if err != nil {
@@ -365,6 +373,7 @@ func (m *Manager) drop(ctx context.Context, s *seat, key, why string) {
 	delete(s.peers, key)
 	delete(s.since, key)
 	delete(s.live, key)
+	delete(s.shake, key)
 	delete(s.user, key)
 	s.mu.Unlock()
 	if !ok {
@@ -379,7 +388,7 @@ func (m *Manager) drop(ctx context.Context, s *seat, key, why string) {
 	m.Logf("seat %s (%s/%s): a peer left (%s)", s.ID, s.Tenant, s.App, why)
 	rc, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
-	if err := m.Client.Occupy(rc, s.Tenant, s.App, key, addr, false); err != nil {
+	if err := m.Client.Occupy(rc, s.Tenant, s.App, key, addr, false, time.Time{}); err != nil {
 		m.Logf("seat %s: reporting the release of %s failed: %v", s.ID, addr, err)
 	}
 }
@@ -448,7 +457,7 @@ func (m *Manager) admit(ctx context.Context, s *seat, key, endpoint string) {
 
 // confirm reports a peer whose handshake has been seen: now the sender is
 // proven to own the key, so its address is taken and said so.
-func (m *Manager) confirm(s *seat, key string) {
+func (m *Manager) confirm(s *seat, key string, at time.Time) {
 	s.mu.Lock()
 	addr, user := s.peers[key], s.user[key]
 	if s.live[key] || addr == "" {
@@ -456,12 +465,43 @@ func (m *Manager) confirm(s *seat, key string) {
 		return
 	}
 	s.live[key] = true
+	s.shake[key] = at
 	s.mu.Unlock()
 	m.Logf("seat %s (%s/%s): %s joined at %s", s.ID, s.Tenant, s.App, user, addr)
 	rc, cancel := context.WithTimeout(s.ctx, 5*time.Second)
 	defer cancel()
-	if err := m.Client.Occupy(rc, s.Tenant, s.App, key, addr, true); err != nil {
+	if err := m.Client.Occupy(rc, s.Tenant, s.App, key, addr, true, at); err != nil {
 		m.Logf("seat %s: reporting the use of %s failed: %v", s.ID, addr, err)
+	}
+}
+
+// normalRekey says whether a handshake at after one at prev is the rekey of a
+// session in use: not sooner than RekeyAfter and before the session expired.
+func normalRekey(prev, at time.Time) bool {
+	gap := at.Sub(prev)
+	return gap >= RekeyAfter && gap < HandshakeLimit
+}
+
+// rehandshake reports a live peer's new handshake when it is not a normal
+// rekey: the entrance announces users by the time their handshake was seen, and
+// a user that moved to another entrance and back must outrank the stale stamp
+// this one still holds. A steady user sends nothing.
+func (m *Manager) rehandshake(s *seat, key string, at time.Time) {
+	s.mu.Lock()
+	prev, addr := s.shake[key], s.peers[key]
+	if !at.After(prev) || addr == "" {
+		s.mu.Unlock()
+		return
+	}
+	s.shake[key] = at
+	s.mu.Unlock()
+	if normalRekey(prev, at) {
+		return
+	}
+	rc, cancel := context.WithTimeout(s.ctx, 5*time.Second)
+	defer cancel()
+	if err := m.Client.Occupy(rc, s.Tenant, s.App, key, addr, true, at); err != nil {
+		m.Logf("seat %s: reporting a new handshake of %s failed: %v", s.ID, addr, err)
 	}
 }
 
@@ -538,11 +578,13 @@ func (m *Manager) watchHandshakes(ctx context.Context) {
 				}
 				switch {
 				case !live && !at.IsZero():
-					m.confirm(s, k)
+					m.confirm(s, k, at)
 				case !live && m.Now().Sub(joined) > PendingLimit:
 					m.drop(ctx, s, k, "no handshake proved the key")
 				case live && !at.IsZero() && m.Now().Sub(at) > HandshakeLimit:
 					m.drop(ctx, s, k, "no handshake for 3 minutes")
+				case live && !at.IsZero():
+					m.rehandshake(s, k, at)
 				}
 			}
 		}
