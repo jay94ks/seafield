@@ -101,9 +101,9 @@ func TestLivePoolFenceRestartLossAndBound(t *testing.T) {
 	if got := p.Rank("k", "s", []Ordered{ord("t", 2, 1), ord("t", 1, 1)}, nil); len(got) != 0 {
 		t.Fatalf("stopped older backend ranked: %+v", got)
 	}
-	p.SetOrder("k", "s", nil)
+	p.SetOrder("k", "s", []Ordered{ord("t", 2, 1)})
 	if len(p.reports) != 0 || p.Accept(BackendReport{}) {
-		t.Fatal("unordered reports kept")
+		t.Fatal("a report the order moved past is kept")
 	}
 }
 
@@ -188,5 +188,38 @@ func TestLivePoolKeepsTheOwnersDraining(t *testing.T) {
 	p.Accept(r2)
 	if got := p.Rank("k", "s", []Ordered{ord("t", 1, 1)}, nil); len(got) != 1 || got[0].Draining {
 		t.Fatalf("a later report without it serves again: %+v", got)
+	}
+}
+
+// A gateway that is behind its owner in applying Raft ranks an older order, or
+// none, after the owner's only report of the next generation arrived: the
+// report still serves once the order reaches it, and what the order moved past
+// is dropped.
+func TestLivePoolKeepsAReportAheadOfTheOrder(t *testing.T) {
+	const key, service, task = "ingress/app/t/a/http", "admin:3000", "workload/task/t/a/admin"
+	owner, other := [32]byte{1}, [32]byte{2}
+	report := func(o [32]byte, generation, seq uint64) BackendReport {
+		return BackendReport{Key: key, Service: service, Task: task, Generation: generation, Owner: o, Epoch: 1, Seq: seq, Backend: BackendSpec{ID: service + "/admin", Task: task, Generation: generation}}
+	}
+	order := func(generation uint64) []Ordered {
+		return []Ordered{{Task: task, Generation: generation, Owner: owner}}
+	}
+	for name, behind := range map[string][]Ordered{"older generation": order(5), "nothing": nil, "another task": {{Task: task + "-b", Generation: 9, Owner: owner}}} {
+		t.Run(name, func(t *testing.T) {
+			var p LivePool
+			p.SetOrder(key, service, behind)
+			if !p.Accept(report(owner, 5, 1)) || !p.Accept(report(owner, 6, 2)) || !p.Accept(report(other, 6, 1)) {
+				t.Fatal("a report was not accepted")
+			}
+			p.SetOrder(key, service, behind)
+			p.SetOrder(key, service, order(6))
+			got := p.Rank(key, service, order(6), nil)
+			if len(got) != 1 || got[0].Generation != 6 {
+				t.Fatalf("the current generation does not serve: %+v", got)
+			}
+			if len(p.reports) != 1 {
+				t.Fatalf("%d reports kept, want only the ordered one", len(p.reports))
+			}
+		})
 	}
 }

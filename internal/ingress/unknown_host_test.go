@@ -11,6 +11,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/pem"
 	"errors"
+	"io"
 	"math/big"
 	"net"
 	"net/http"
@@ -18,6 +19,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -277,5 +279,83 @@ func TestDeepNameRecoversWhenTheVoterIsUpgraded(t *testing.T) {
 			t.Fatal("the gateway did not recover without a restart", err)
 		}
 		time.Sleep(100 * time.Millisecond)
+	}
+}
+
+// Domain first, app later, under the same gateway and without a restart: a
+// host under a registered domain with a certificate and no route answers the
+// cluster's 404 with its own certificate; once the app is deployed and its
+// route committed, the same host reaches the app with the same certificate.
+
+// Domain first, app later, under the same gateway and without a restart: a
+// host under a registered domain with a certificate and no route answers the
+// cluster's 404 with its own certificate; once the app is deployed and its
+// route committed, the same host reaches the app with the same certificate.
+func TestHostServes404WithItsCertificateThenTheAppOnceDeployed(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
+	defer cancel()
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = io.WriteString(w, "the app") }))
+	defer backend.Close()
+	const name = "my.stg.example.test"
+	m, err := openWithCertificates(ctx, filepath.Join(t.TempDir(), "ingress.db"), boundaryDependencies{}, namedCertificate(t, name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+	m.SetDomainCert(true)
+	endpoint := netip.MustParseAddrPort(ingressPort(t))
+	if err = m.ConfigureGateways(GatewayConfiguration{Local: Gateway{Enabled: true, Addresses: []netip.Addr{endpoint.Addr()}, Ports: []uint16{endpoint.Port()}, AllowedSources: []netip.Prefix{netip.MustParsePrefix("127.0.0.0/8")}, Listeners: []Listener{{ID: "web", Address: endpoint.String(), TLS: true}}}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	m.SetNodeBind("127.0.0.1:1")
+	address := name + ":" + strconv.Itoa(int(endpoint.Port()))
+	// A tree with only a domain already opens the listener.
+	domain := treeApply(t, tree.Tree{}, treeOp(t, tree.OpDomainAdd, "example.test", tree.DomainValue{}))
+	m.SetTree(2, domain, treeTestResolver)
+	m.OpenTree()
+	client := &http.Client{Timeout: 3 * time.Second, Transport: &http.Transport{
+		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			return (&net.Dialer{}).DialContext(ctx, "tcp", endpoint.String())
+		},
+		TLSClientConfig: &tls.Config{InsecureSkipVerify: true, MinVersion: tls.VersionTLS13},
+	}}
+	defer client.CloseIdleConnections()
+	get := func() (code int, body, subject string) {
+		req, _ := http.NewRequestWithContext(ctx, "GET", "https://"+address+"/", nil)
+		res, err := client.Do(req)
+		if err != nil {
+			return -1, err.Error(), ""
+		}
+		defer res.Body.Close()
+		b, _ := io.ReadAll(res.Body)
+		return res.StatusCode, string(b), res.TLS.PeerCertificates[0].Subject.CommonName
+	}
+	until := func(code int) (string, string) {
+		t.Helper()
+		deadline := time.Now().Add(10 * time.Second)
+		for {
+			c, body, subject := get()
+			if c == code {
+				return body, subject
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("answered %d (%s), want %d", c, body, code)
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+	}
+	if _, subject := until(404); subject != name {
+		t.Fatalf("no route yet: the certificate is %q, want the host's own", subject)
+	}
+	spec := sharedTestSpec("team", "app", name, backend.URL)
+	spec.Services[0].Source = &ServiceSource{Service: "web", Port: 8080}
+	if err = m.Reconcile(ctx, "app", 1, 1, &spec); err != nil {
+		t.Fatal(err)
+	}
+	to := tree.SlotValue{Kind: tree.SlotBalance, Entries: []tree.Entry{{ID: "e", Target: tree.Target{Kind: tree.TargetApp, Tenant: "team", Name: "app", Service: "web", Port: 8080}}}}
+	m.SetTree(3, treeApply(t, domain, treeOp(t, tree.OpSlotAdd, address, to)), treeTestResolver)
+	body, subject := until(200)
+	if body != "the app" || subject != name {
+		t.Fatalf("after the deploy: body %q certificate %q", body, subject)
 	}
 }

@@ -85,19 +85,21 @@ func canonicalAppRow(raw []byte) (appRow, bool) {
 	return row, true
 }
 
-func appRowMemoKey(policy [32]byte, raw []byte) [32]byte {
-	h := sha256.New()
-	h.Write(policy[:])
-	h.Write(raw)
-	return [32]byte(h.Sum(nil))
+// appRowMemoKey is the key of a checked row: the Policy and the row's sum.
+func appRowMemoKey(policy, sum [32]byte) [32]byte {
+	return sha256.Sum256(append(policy[:], sum[:]...))
 }
 
-// rowMemo is a bounded map from exact bytes to a value that is never
-// changed after it is stored. Only successes are stored; clearing it only
-// costs work.
+// rowMemo maps exact bytes to a value that is never changed after it is
+// stored. Only successes are stored; losing an entry only costs work. Every
+// app command stores a new form of its app's row, and a decoded row is large,
+// so a decode of the book calls retain: only the rows of that book and of the
+// book retained before it stay (an apply reads the book before and after its
+// command).
 type rowMemo[T any] struct {
-	mu sync.Mutex
-	m  map[[32]byte]T
+	mu    sync.Mutex
+	m     map[[32]byte]T
+	books [2]map[[32]byte]struct{}
 }
 
 func (r *rowMemo[T]) get(key [32]byte) (T, bool) {
@@ -116,10 +118,29 @@ func (r *rowMemo[T]) put(key [32]byte, v T) {
 	r.m[key] = v
 }
 
+// retain drops every row that is neither in keys, the rows of the book just
+// decoded, nor in the other book retained last.
+func (r *rowMemo[T]) retain(keys map[[32]byte]struct{}) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	switch {
+	case maps.Equal(r.books[0], keys):
+	case maps.Equal(r.books[1], keys):
+		r.books[0], r.books[1] = r.books[1], r.books[0]
+	default:
+		r.books[0], r.books[1] = keys, r.books[0]
+	}
+	maps.DeleteFunc(r.m, func(key [32]byte, _ T) bool {
+		_, now := r.books[0][key]
+		_, before := r.books[1][key]
+		return !now && !before
+	})
+}
+
 func (r *rowMemo[T]) forget() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.m = nil
+	r.m, r.books = nil, [2]map[[32]byte]struct{}{}
 }
 
 // appRowsDecoded holds rows decoded canonically. The values are read only:

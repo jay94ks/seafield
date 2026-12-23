@@ -307,11 +307,29 @@ func appRecords(s Snapshot) ([]exportbundle.Record, []string, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	var facts []exportsource.AppFact
-	for _, d := range a.Declarations() {
-		facts = append(facts, exportsource.AppFact{Tenant: d.Tenant, App: d.App, Revision: d.Revision, Standalone: d.Standalone, Down: d.Down, Body: d.Body, Overlays: d.Overlays, LocalBody: d.LocalBody})
+	_, names, err := nodeFacts(s)
+	if err != nil {
+		return nil, nil, err
 	}
-	return exportsource.Apps(facts)
+	facts, notes := appFacts(a.Declarations(), names)
+	records, more, err := exportsource.Apps(facts)
+	return records, append(notes, more...), err
+}
+
+// appFacts turns the declarations into the facts the export reads. A default
+// server is carried by name (names maps a server ID to its name); one that left
+// the cluster is left out with a note.
+func appFacts(declarations []control.AppDeclaration, names map[string]string) ([]exportsource.AppFact, []string) {
+	var facts []exportsource.AppFact
+	var notes []string
+	for _, d := range declarations {
+		node := names[d.DefaultNode]
+		if node == "" && d.DefaultNode != "" {
+			notes = append(notes, fmt.Sprintf("the app %s/%s was placed by default on a server that left the cluster; its default server is not exported", d.Tenant, d.App))
+		}
+		facts = append(facts, exportsource.AppFact{Tenant: d.Tenant, App: d.App, Revision: d.Revision, Standalone: d.Standalone, Down: d.Down, Body: d.Body, Overlays: d.Overlays, LocalBody: d.LocalBody, DefaultNode: node})
+	}
+	return facts, notes
 }
 
 // Notes lists what the export drops or carries with a caveat, for the operator

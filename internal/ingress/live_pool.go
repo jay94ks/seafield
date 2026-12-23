@@ -64,8 +64,8 @@ type serviceKey struct{ key, service string }
 // report (its key, task, generation and owner are in the Raft order the
 // gateway holds) is always kept, evicting the oldest parked unordered report
 // when the pool is full; an unordered one is parked, at most
-// maxUnorderedPerOwner per owner, and SetOrder drops what the order does not
-// list. So a member cannot fill the pool, and cannot crowd out an ordered
+// maxUnorderedPerOwner per owner, and SetOrder drops what the order has moved
+// past. So a member cannot fill the pool, and cannot crowd out an ordered
 // report.
 type LivePool struct {
 	mu      sync.Mutex
@@ -163,9 +163,9 @@ type Ordered struct {
 }
 
 // SetOrder records the Raft order of (key, service) and prunes its reports
-// to it: a report of a generation or owner Raft does not list is dropped (so
-// is a stopped one, once it is ranked out). Reports parked before the order
-// was known stay when the order lists them.
+// to it: a report of a generation or owner Raft has moved past is dropped (so
+// is a stopped one, once it is ranked out). A report ahead of the order stays
+// parked until the order reaches it: its owner sends it only once.
 func (p *LivePool) SetOrder(key, service string, order []Ordered) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -179,10 +179,20 @@ func (p *LivePool) SetOrder(key, service string, order []Ordered) {
 		p.orders[sk] = slices.Clone(order)
 	}
 	for k := range p.reports {
-		if k.key == key && k.service == service && !p.orderedLocked(k) {
+		if k.key == key && k.service == service && !p.orderedLocked(k) && p.passedLocked(k) {
 			delete(p.reports, k)
 		}
 	}
+}
+
+// passedLocked says whether the order lists k's task and has no place left
+// for k: it lists a newer generation, or the same one for another owner. A
+// generation newer than any listed, and a task the order does not list, may
+// still be ordered: the gateway can be behind the owner in applying Raft.
+func (p *LivePool) passedLocked(k poolKey) bool {
+	return slices.ContainsFunc(p.orders[serviceKey{k.key, k.service}], func(o Ordered) bool {
+		return o.Task == k.task && o.Generation >= k.generation
+	})
 }
 
 // Rank builds the backends of (key, service) for the Raft order, which lists

@@ -145,15 +145,16 @@ func (g *sharedGateway) placed(rt *treeRouter, m tree.Match) bool {
 	return rt.view.Placed(m, node, g.kind)
 }
 
-// treeActive reports whether the installed tree serves any slot or a
-// Routable other than the ACME reservation (a registry alone still needs
-// its port).
+// treeActive reports whether the installed tree serves any slot, a registered
+// domain, or a Routable other than the ACME reservation (a registry alone
+// still needs its port). A domain alone is enough: its names answer with
+// their certificate and the cluster error page before any app is routed.
 func (m *Manager) treeActive() bool {
 	r := m.tree.Load()
 	if r == nil {
 		return false
 	}
-	if len(r.view.SlotParent) != 0 {
+	if len(r.view.SlotParent) != 0 || len(r.view.Domains) != 0 {
 		return true
 	}
 	for _, c := range r.routables {

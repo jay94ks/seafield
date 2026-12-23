@@ -45,18 +45,33 @@ func (s Service) eventQuery(ctx context.Context, view cluster.View, session acce
 	return eventlog.Page{}, code
 }
 
+// EventsPage reads one page. A newer sfcd may send events this build does not
+// know: a kind it does not know is kept as it is, and an event it cannot read
+// is left out with the page marked Incomplete and Gap. Neither fails the page,
+// because a follower whose page fails never moves past its cursor.
 func (c Client) EventsPage(ctx context.Context, peer sfcp.Peer, session access.Session, q eventlog.Query) (eventlog.Page, error) {
 	p, err := call(ctx, c, peer, session, api.EventsMethod, q)
 	if err != nil {
 		return eventlog.Page{}, err
 	}
+	return readableEvents(p, q)
+}
+
+func readableEvents(p eventlog.Page, q eventlog.Query) (eventlog.Page, error) {
 	if p.Schema != 1 || p.Cursor == "" || len(p.Cursor) > 1536 || len(p.Items) > 100 {
 		return eventlog.Page{}, sfcp.ErrFrame
 	}
+	items := make([]eventlog.Item, 0, len(p.Items))
 	for _, item := range p.Items {
-		if !item.Event.Valid() || item.ID == "" || item.Cursor == "" || q.Tenant != "" && item.Target.Tenant != q.Tenant || q.App != "" && item.Target.App != q.App {
+		if item.ID == "" || item.Cursor == "" || q.Tenant != "" && item.Target.Tenant != q.Tenant || q.App != "" && item.Target.App != q.App {
 			return eventlog.Page{}, sfcp.ErrFrame
 		}
+		if !item.Event.Readable() {
+			p.Incomplete, p.Gap = true, true
+			continue
+		}
+		items = append(items, item)
 	}
+	p.Items = items
 	return p, nil
 }

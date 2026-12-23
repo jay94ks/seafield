@@ -12,7 +12,7 @@ import (
 func TestAppsCarryTheDocumentAndItsOverlays(t *testing.T) {
 	ov := []deployment.AppFieldOverlay{{Path: []string{"services", "web", "replicas"}, Value: []byte(`3`), Revision: 2, Actor: "u1"}}
 	recs, notes, err := Apps([]AppFact{
-		{Tenant: "shop", App: "web", Revision: 7, Body: []byte("name: web\n"), Overlays: ov, LocalBody: []byte("local: 1\n")},
+		{Tenant: "shop", App: "web", Revision: 7, Body: []byte("name: web\n"), Overlays: ov, LocalBody: []byte("local: 1\n"), DefaultNode: "jay2"},
 		{Tenant: "shop", App: "batch", Revision: 2, Down: true, Body: []byte("name: batch\n")},
 	})
 	if err != nil || len(recs) != 2 || recs[0].OldID != "shop/batch" || recs[1].OldID != "shop/web" || recs[1].OldRevision != 7 || recs[1].HasSecret {
@@ -21,7 +21,7 @@ func TestAppsCarryTheDocumentAndItsOverlays(t *testing.T) {
 	if d := string(recs[0].Data); !strings.Contains(d, `"Down":true`) || !strings.Contains(d, `"Document":"name: batch\n"`) || strings.Contains(d, "Overlays") {
 		t.Fatalf("data = %s", d)
 	}
-	if d := string(recs[1].Data); !strings.Contains(d, `"Path":["services","web","replicas"]`) || !strings.Contains(d, `"LocalDocument":"local: 1\n"`) {
+	if d := string(recs[1].Data); !strings.Contains(d, `"Path":["services","web","replicas"]`) || !strings.Contains(d, `"LocalDocument":"local: 1\n"`) || !strings.Contains(d, `"DefaultNode":"jay2"`) || strings.Contains(string(recs[0].Data), "DefaultNode") {
 		t.Fatalf("data = %s", d)
 	}
 	if len(notes) != 1 || !strings.Contains(notes[0], "shop/web") || !strings.Contains(notes[0], "1 overlay") {

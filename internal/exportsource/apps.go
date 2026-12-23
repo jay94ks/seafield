@@ -21,6 +21,8 @@ type AppFact struct {
 	Body        []byte
 	Overlays    []deployment.AppFieldOverlay
 	LocalBody   []byte
+	// DefaultNode is the server name services naming none were placed on.
+	DefaultNode string
 }
 
 // AppData is the Data of an "apps" item: the declaration only. Nothing of the
@@ -35,6 +37,9 @@ type AppData struct {
 	Document      string
 	Overlays      []deployment.AppFieldOverlay `json:",omitempty"`
 	LocalDocument string                       `json:",omitempty"`
+	// DefaultNode is the server services naming none are placed on. Absent
+	// when the old cluster no longer knows it; the person then names one.
+	DefaultNode string `json:",omitempty"`
 }
 
 // Apps converts the app declarations. OldID is "<tenant>/<app>". It never
@@ -56,7 +61,7 @@ func Apps(all []AppFact) (records []exportbundle.Record, notes []string, err err
 			problems = append(problems, fmt.Errorf("the app %s has no retained original document; its whole declaration (image, services, ports, volumes, routes, egress) would be lost", name))
 			continue
 		}
-		raw, e := json.Marshal(AppData{Tenant: a.Tenant, App: a.App, Down: a.Down, Document: string(a.Body), Overlays: a.Overlays, LocalDocument: string(a.LocalBody)})
+		raw, e := json.Marshal(AppData{Tenant: a.Tenant, App: a.App, Down: a.Down, Document: string(a.Body), Overlays: a.Overlays, LocalDocument: string(a.LocalBody), DefaultNode: a.DefaultNode})
 		if e != nil {
 			return nil, nil, e
 		}

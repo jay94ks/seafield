@@ -25,6 +25,11 @@ type AppDeclaration struct {
 	// local services document, both stored data a redeploy of Body needs.
 	Overlays  []AppFieldOverlay
 	LocalBody []byte
+	// DefaultNode is the server (its ID) that services naming none were placed
+	// on when the newest version was planned. Empty when none was given, or
+	// when the plan of that document is no longer kept (a taken down app
+	// without continuous delivery).
+	DefaultNode string
 }
 
 // Declarations lists every app of the book in key order.
@@ -45,8 +50,31 @@ func (a Apps) Declarations() []AppDeclaration {
 			d.Body = bytes.Clone(v.Body)
 			d.Overlays = slices.Clone(v.Overlays)
 			d.LocalBody = bytes.Clone(v.LocalBody)
+			d.DefaultNode = declaredDefaultNode(e, v.Body)
 		}
 		out = append(out, d)
 	}
 	return out
+}
+
+// declaredDefaultNode reads the default server of the plan that compiled body:
+// the running execution's, else the continuous delivery's accepted one. A plan
+// of another document says nothing about body.
+func declaredDefaultNode(e appEntry, body []byte) string {
+	if len(body) == 0 {
+		return ""
+	}
+	if execution, ok := e.Inventory.Execution(); ok {
+		if doc := execution.Blueprint().OriginalDocument(); doc != nil && bytes.Equal(doc.Body, body) {
+			return doc.DefaultNode
+		}
+	}
+	if e.Delivery != nil {
+		if plan, ok := e.Delivery.AcceptedPlan(); ok {
+			if doc := plan.OriginalDocument(); doc != nil && bytes.Equal(doc.Body, body) {
+				return doc.DefaultNode
+			}
+		}
+	}
+	return ""
 }

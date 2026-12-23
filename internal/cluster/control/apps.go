@@ -234,10 +234,13 @@ func (p Policy) decodeAppsWith(s state.State, raw []byte, revision uint64, rowMe
 	}
 	last = ""
 	policy := p.policyKey()
+	sums, checked := map[[32]byte]struct{}{}, map[[32]byte]struct{}{}
 	for i, row := range disk.Apps {
 		var memoKey [32]byte
 		if rowMemo {
-			memoKey = appRowMemoKey(policy, rows[i])
+			sum := sha256.Sum256(rows[i])
+			memoKey = appRowMemoKey(policy, sum)
+			sums[sum], checked[memoKey] = struct{}{}, struct{}{}
 			if hit, ok := appRowsChecked.get(memoKey); ok {
 				// Every check that reads only this row passed for these exact
 				// bytes; these are the ones that read the catalog, the order
@@ -269,7 +272,7 @@ func (p Policy) decodeAppsWith(s state.State, raw []byte, revision uint64, rowMe
 			}
 			delivery, inventory = &d, d.Inventory()
 		} else {
-			inventory, err = decodeInventoryOnce(row.Inventory)
+			inventory, err = deployment.DecodeInventory(row.Inventory)
 		}
 		if err != nil {
 			return a, invariantFailure("row-inventory " + deployment.StoredAppRefusal(nil, row.Inventory))
@@ -336,6 +339,10 @@ func (p Policy) decodeAppsWith(s state.State, raw []byte, revision uint64, rowMe
 	}
 	if p.validateMoveAppOrigins(s, a) != nil {
 		return a, invariantFailure("move-origins")
+	}
+	if rowMemo {
+		appRowsDecoded.retain(sums)
+		appRowsChecked.retain(checked)
 	}
 	return a, nil
 }

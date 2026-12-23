@@ -8,12 +8,65 @@ import (
 	"errors"
 	"io"
 	"net"
+	"runtime"
 	"sync/atomic"
 	"testing"
 	"time"
+	"weak"
 
 	"github.com/jay94ks/seafield/internal/identity"
+	"github.com/quic-go/quic-go"
 )
+
+// A gateway closes a backend connection without reading to its end (a health
+// check, a finished response). Nothing of it may stay with the session.
+func TestIngressConnectCloseKeepsNoStream(t *testing.T) {
+	session, _ := checkerProbeWirePair(t, func(server *Transport) error {
+		return server.OnIngressConnect(func(_ context.Context, _ *Session, request []byte) (io.ReadWriteCloser, []byte, error) {
+			if string(request) == `{"x":"refuse"}` {
+				return nil, []byte(`{"Code":"denied"}`), nil
+			}
+			return pipeBackend(t), []byte(`{"Code":""}`), nil
+		})
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	var kept []weak.Pointer[quic.Stream]
+	for i := range 100 {
+		request := []byte(`{"x":"accept"}`)
+		if i%2 == 1 {
+			request = []byte(`{"x":"refuse"}`)
+		}
+		stream, _, err := session.OpenIngressConnect(ctx, request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		kept = append(kept, weak.Make(stream.(connectStream).Stream))
+		if i%2 == 0 {
+			if _, err := stream.Write([]byte("ping")); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := io.ReadFull(stream, make([]byte, 4)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		_ = stream.Close()
+	}
+	left := len(kept)
+	for deadline := time.Now().Add(10 * time.Second); left != 0 && time.Now().Before(deadline); {
+		time.Sleep(50 * time.Millisecond)
+		runtime.GC()
+		left = 0
+		for _, w := range kept {
+			if w.Value() != nil {
+				left++
+			}
+		}
+	}
+	if left != 0 {
+		t.Fatalf("%d of %d closed connections are still held by the session", left, len(kept))
+	}
+}
 
 // pipeBackend is the owner's side of a backend connection: it echoes what
 // it reads, upper-cased by one byte, so the test sees both directions.

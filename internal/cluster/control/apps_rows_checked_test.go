@@ -4,6 +4,7 @@ package control
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/json"
 	"testing"
 )
@@ -93,8 +94,57 @@ func TestAppsRowMemoAgreesWithFullDecode(t *testing.T) {
 	// A different Policy never reuses the rows.
 	other := f.p
 	other.Issuers = append(other.Issuers, [32]byte{9})
-	if appRowMemoKey(other.policyKey(), raw) == appRowMemoKey(f.p.policyKey(), raw) {
+	if sum := sha256.Sum256(raw); appRowMemoKey(other.policyKey(), sum) == appRowMemoKey(f.p.policyKey(), sum) {
 		t.Fatal("policy not in the row key")
+	}
+}
+
+// A deploy writes the app's row again at every step. The memos keep the rows
+// of the last two books, not one decoded row per step.
+func TestAppsRowMemosDropRowsOfOlderBooks(t *testing.T) {
+	f, _, _ := observedTaskFixture(t, "docker")
+	raw, revision, err := readCheckpoint(f.s, AppsKey, f.p.Cluster, f.p.TrustRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	forgetAppRowMemos()
+	var book appCheckpoint
+	if canonical(raw, &book) != nil || len(book.Apps) == 0 || len(book.Apps[0].Versions) == 0 {
+		t.Fatal("fixture has no app version")
+	}
+	step := func(i int) []byte {
+		next := book
+		next.Apps = append([]appRow{}, book.Apps...)
+		row := &next.Apps[0]
+		row.Versions = append([]appVersion{}, row.Versions...)
+		row.Versions[0].CompletedAt = row.Versions[0].AcceptedAt + uint64(i) + 1
+		out, err := json.Marshal(next)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	limit := 2 * len(book.Apps)
+	for i := range 40 {
+		// An apply reads the book before and after its command.
+		for _, at := range []int{i, i + 1, i} {
+			if _, err := f.p.decodeAppsWith(f.s, step(at), revision, true); err != nil {
+				t.Fatal(i, err)
+			}
+		}
+		if d, c := len(appRowsDecoded.m), len(appRowsChecked.m); d > limit || c > limit {
+			t.Fatalf("after %d steps the memos hold %d decoded and %d checked rows, want at most %d", i+1, d, c, limit)
+		}
+	}
+	// The rows of both books of the last apply are still there.
+	for _, at := range []int{39, 40} {
+		var parts appCheckpointRows
+		if err := json.Unmarshal(step(at), &parts); err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := appRowsChecked.get(appRowMemoKey(f.p.policyKey(), sha256.Sum256(parts.Apps[0]))); !ok {
+			t.Fatalf("the row of step %d was dropped", at)
+		}
 	}
 }
 
