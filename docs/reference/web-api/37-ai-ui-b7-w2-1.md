@@ -1,4 +1,4 @@
-## AI 설정 (UI-B7, W2.1, 시스템 관리자)
+## AI 설정 (W2.1, 시스템 관리자)
 
 AI 기능은 모두 sfc-web 안에서 돈다(sfcd는 AI를 모른다). Claude·OpenAI API 키는 봉인 파일(`ai-key-claude`·`ai-key-openai`, 봉인 키 `SFC_WEB_SEAL_KEY`)에만 있고, bbolt에는 끝 4자리·등록한 사람·시각과 그 키로 읽은 모델 목록만 둔다. 키는 응답·로그·감사에 나오지 않는다. 공급자는 공식 Go SDK(`anthropic-sdk-go/v2`, `openai-go/v3`)로 부른다. 공급자 주소는 `SFC_WEB_AI_CLAUDE_URL`·`SFC_WEB_AI_OPENAI_URL`(비우면 공식 API, 프록시용)이다.
 

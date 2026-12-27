@@ -72,7 +72,7 @@
 | 21 vault-value | `app/vault_builtin.go` | Member(handler가 voter 확인) | [VaultValue](rules/32-vault-value.md) |
 | 22 change-watch | `userauth/change_watch.go` | UserAuth, Respond | [변경 watch](../../reference/change-watch.md) |
 | 24 volume-fs | `volumeshare` | Member(handler가 consumer binding 확인) | 연산 하나가 스트림 하나, 데이터는 확장 tag 128 |
-| 27 node-key | `app/node_key.go` | Member | 노드가 지금 넣어 둔 노드 키(넣음 여부, 지문, 만료)를 답한다. 넣기·지우기는 노드가 커밋된 view로 스스로 한다(노드 키) |
+| 27 node-key | `app/node_key.go` | Member | 노드가 지금 넣어 둔 노드 키(넣음 여부, 지문, 만료)를 답한다. 넣기·지우기는 노드가 커밋된 view로 스스로 한다 |
 | 26 topic | `internal/sfcp/topics.go` | Member(handler가 가족 ACL 확인) | [Topic 채널](05-reports.md#topic-채널) |
 | 29 registry-push | `userauth/registry_push.go` | UserAuth, Respond | 스트림 하나가 저장소 하나. kind 1은 서명된 Begin(자격·권한은 여기서 한 번), kind 5는 Begin에 묶인 단계(have·blob·manifest·done), kind 4는 blob·manifest 본문 조각(조각마다 답 없음, 본문 끝에 한 번 답). 노드가 registry owner에 직접 쓴다 |
 | 49 folder-build | `userauth/folder_build.go` | UserAuth, Respond, 중계는 Member | 스트림 하나가 폴더 하나(`sfcli build <folder>`). kind 1은 서명된 Begin(빌드 이름·테넌트·repository·태그·Dockerfile·build arg·빌더 노드). 받은 노드가 빌더가 아니면 kind 3으로 한 번만 중계한다. kind 5는 Begin에 묶인 단계(list·piece·commit), kind 4는 압축한 1MiB 조각을 128KiB 이하로 나눈 것이다. 빌더는 가지지 않은 내용만 요청하고, 조각마다 디스크에 쓴 뒤 답한다. 마지막 commit의 서명 하나가 Begin과 폴더 해시를 묶는다. 빌더는 그때 권한과 정책을 다시 판정한다. Raft 쓰기는 없다 |

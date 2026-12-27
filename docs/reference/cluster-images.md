@@ -1,6 +1,6 @@
 # 서버별 클러스터 이미지 합치기
 
-같은 서버의 여러 내장 registry가 같은 blob(digest)을 가지면, 그 서버의 클러스터 이미지 저장소에 한 벌만 두고 각 registry는 참조만 가진다(설계 2단계). 각 registry의 repository·manifest·태그·사용량은 그대로다. 합치기는 한 서버 안에서만 일어난다.
+같은 서버의 여러 내장 registry가 같은 blob(digest)을 가지면, 그 서버의 클러스터 이미지 저장소에 한 벌만 두고 각 registry는 참조만 가진다. 각 registry의 repository·manifest·태그·사용량은 그대로다. 합치기는 한 서버 안에서만 일어난다.
 
 ## 서버별 켜기·끄기
 
@@ -11,7 +11,7 @@
   "schema": 1,
   "action": "set-image-merge",
   "expected": 0,
-  "payload": { "Node": "jay2", "Enabled": true }
+  "payload": { "Node": "node-b", "Enabled": true }
 }
 ```
 
@@ -48,4 +48,4 @@ CLI는 `sfcli node image-merge list`와 `sfcli node image-merge set NODE on|off`
 - `cluster-images` (`control.ClusterImagesQuery{Node, After}`): 클러스터 관리(ManageCluster). digest 순으로 한 번에 500개까지, `Next`가 있으면 그 값을 `After`로 다음 쪽을 읽는다. 행은 digest, 크기, 참조 수, 참조가 0이면 풀린 때와 폐기 예정 시각(`Unreferenced`, `DiscardAt`, Unix ms)이다. 어느 작업 공간·repository가 참조하는지는 보이지 않는다. 합계는 저장소 전체 기준이다: `Count`, `Unreferenced`(폐기 대기 수), `StoredBytes`(한 벌만 둔 크기), `SavedBytes`(합치지 않았다면 registry들이 더 가졌을 크기), `ReservedBytes`(기본 저장 경로의 예약). 저장소가 없으면 `Code` `no-store`, `Merging`은 그 서버의 합치기 설정이다.
 - `cluster-images-discard` (`control.ClusterImagesDiscard{Node, Digests}`): 시스템 관리자. 참조가 0인 blob을 유예 없이 바로 지운다. `Digests`를 비우면 폐기 대기 전부, 주면 그중 참조 0인 것만(한 번에 500개까지). 참조가 남은 blob은 건드리지 않는다. 답은 지운 수와 크기다.
 
-CLI는 `sfcli node image-merge blobs NODE`와 `sfcli node image-merge discard NODE [DIGEST...] --now`다([sfcli node](../cli/node.md#이미지-합치기)). 웹 단추는 웹 데몬 스레드가 붙인다.
+CLI는 `sfcli node image-merge blobs NODE`와 `sfcli node image-merge discard NODE [DIGEST...] --now`다([sfcli node](../cli/node.md#이미지-합치기)).

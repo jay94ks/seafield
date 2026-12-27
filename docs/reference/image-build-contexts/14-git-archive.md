@@ -1,6 +1,6 @@
 ## Git archive와 보존 버전 게시
 
-RQ6 구현 중·마지막 실행 검증 전이다. 원 Git plan의 User/owner relay·SDK/CLI와 관리 게시를 설명한다. 자동 관측·version/build 제출은 아래 절을 따르며 실제 BuildKit/push 전체 경로의 최종 검증은 RQ6 마지막에 수행한다. source 보관 성공을 이미지 빌드 성공으로 판단하지 않는다.
+원 Git plan의 User/owner relay·SDK/CLI와 관리 게시를 설명한다. 자동 관측·version/build 제출은 아래 절을 따르며 실제 BuildKit/push 전체 경로의 최종 검증은 마지막에 수행한다. source 보관 성공을 이미지 빌드 성공으로 판단하지 않는다.
 
 `GitSavePlan`은 `{Schema:1,Tenant,Context,ID,Creator,Root,ContextRevision,PolicyRevision,Dockerfile,ExpandedLimit,Commit,Tree:[32],CreatedAt,ExpiresAt}`다. Commit은 확인한 소문자40자리 Git SHA-1, Tree는 같은 ZIP/tree 해석의 지문이며 ID/기한·원 context/policy/root에 고정한다. 시간은 Unix seconds, 생성 이후 최대24시간이다. 저장 재개에서 ref를 다시 따라 다른 commit으로 바꾸지 않는다.
 
@@ -26,9 +26,8 @@ unlink/fsync→Removed/Returning→실제 descriptor Close/원 Return→Returned
 
 반환된 Transferred plan의 재조회는 원 archive pin을 열어 같은 AdoptGit/ZIP 검사로
 SavedGit을 반환한다. stage 재할당·source refetch·새 plan 생성은 하지 않는다. 폐기된
-부분 plan의 ID는 재사용하지 않는다. 이 연결은 RQ6 마지막 실행 검증 전이며 전체
+부분 plan의 ID는 재사용하지 않는다. 이 연결은 마지막 실행 검증 전이며 전체
 tenant 입력 반환의 완료를 뜻하지 않는다.
-
 
 ### Git 보관의 사용자 메시지와 CLI
 
@@ -42,5 +41,4 @@ Proof는 `{Schema:1,Plan:[32],At,ExpiresAt,Nonce:[32],Signature:base64}`다. 사
 sfcli build context upload source --id publish-git-one
 sfcli build context versions source
 ```
-
 

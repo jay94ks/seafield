@@ -1,6 +1,6 @@
 ## 편집 draft의 사용자 메시지
 
-RQ6 구현 중인 경계다. 파일/metadata 편집·조각 전송 경로와 보존 version 게시·물리 회수의 연결을 구분한다. 아래 편집을 이미지 빌드·push 성공으로 판단하지 않는다.
+구현 중인 경계다. 파일/metadata 편집·조각 전송 경로와 보존 version 게시·물리 회수의 연결을 구분한다. 아래 편집을 이미지 빌드·push 성공으로 판단하지 않는다.
 
 같은 User 목적8에서 method=`build-draft`, Params `{Tenant, Request: DraftRequest}`를 보내고 응답 `Data: DraftResponse`를 받는다. Unix/QUIC가 같은 형식을 사용한다. 설치 member relay는 `image-build-draft-owner`이며 기존 관리 연결만 사용한다. 별도 socket/HTTP 파일 노드를 만들지 않는다.
 
@@ -57,8 +57,7 @@ freeze·cursor·별도 revision/digest는 보내지 않는다. CLI는 원 EDIT.j
 본문 회수 뒤에도 유지한다. NOT_INITIALIZED는 읽을 native 기록이 없다는 뜻이며 외부
 효과 미실행이나 재제출 허가를 증명하지 않는다. 모든 조회는 read transaction만 사용하고
 파일/root pin/draft를 생성·열거나 상태를 변경하지 않는다. CLI는 OK에0, 그 외 상태는
-출력 후3을 반환한다. 이 연결은 RQ6 마지막 실행 검증 전이다.
+출력 후3을 반환한다.
 
-편집 내용은 원 node의 private 입력이다. 공유 cluster context 정의 변경과 immutable version 게시·빌드 수락은 기존 signed User/Raft 경계를 사용한다. 저장소는 tenant/context·원 Root·Generation으로 원 namespace/inode를 찾고, 현재 설정 revision은 요청 권한·snapshot 경계로 사용한다. 기존 namespace/파일·freeze/서명을 이동·복사·재작성하지 않는다. 원 자료나 pin이 유실되거나 일치하는 과거 namespace가 모호하면 빈 draft로 초기화하지 않고 오류를 반환한다. 설정 한도가 낮아져도 기존 파일의 조회와 사용량을 늘리지 않는 편집을 허용하지만 freeze/새 빌드의 입력 검사는 현재 한도를 적용한다. draft metadata의8MiB reopen 예산은 메모리/decoder 경계이며 디스크 hard quota를 뜻하지 않는다. freeze의 공개 수락 경계는 아래 절을 따르며 미완료 blob/retained scope 전체 회수는 RQ6의 남은 구현이다. 현재 수명의 미사용 본문과 CAS가 지나간 미완료 파일 정리는 아래 절을 따른다.
-
+편집 내용은 원 node의 private 입력이다. 공유 cluster context 정의 변경과 immutable version 게시·빌드 수락은 기존 signed User/Raft 경계를 사용한다. 저장소는 tenant/context·원 Root·Generation으로 원 namespace/inode를 찾고, 현재 설정 revision은 요청 권한·snapshot 경계로 사용한다. 기존 namespace/파일·freeze/서명을 이동·복사·재작성하지 않는다. 원 자료나 pin이 유실되거나 일치하는 과거 namespace가 모호하면 빈 draft로 초기화하지 않고 오류를 반환한다. 설정 한도가 낮아져도 기존 파일의 조회와 사용량을 늘리지 않는 편집을 허용하지만 freeze/새 빌드의 입력 검사는 현재 한도를 적용한다. draft metadata의8MiB reopen 예산은 메모리/decoder 경계이며 디스크 hard quota를 뜻하지 않는다. freeze의 공개 수락 경계는 아래 절을 따르며 미완료 blob/retained scope 전체는 아직 회수하지 않는다. 현재 수명의 미사용 본문과 CAS가 지나간 미완료 파일 정리는 아래 절을 따른다.
 

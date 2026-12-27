@@ -1,6 +1,6 @@
 # VPS 서버 자동 가입 (.well-known, SSH)
 
-클러스터가 만든 VPS 서버(`sfcli vps create`)가 클러스터의 외부 접속 경로(ingress)로 sfcd를 받고 가입하는 방법이다. 설계: VPS 서버 §4.
+클러스터가 만든 VPS 서버(`sfcli vps create`)가 클러스터의 외부 접속 경로(ingress)로 sfcd를 받고 가입하는 방법이다.
 
 ## 순서
 

@@ -34,7 +34,7 @@ sfcli app down shop
 - `--no-wait`: 노드가 받기만 하면 돌아온다.
 - `--wait-timeout 15m`: 기다리는 시간. 넘기면 종료 코드 4로 돌아오지만 배포는 계속된다.
 - 새 컨테이너를 옛 컨테이너 옆에 띄울 수 없는 교체(volume, 고정 주소 등)는 새 이미지가 서버에 있어야 옛 컨테이너를 내린다(기능 `app-image-first-v1`). 그 서버가 받기를 5초부터 두 배씩, 최대 5분 간격으로 다시 시도하는 동안 옛 컨테이너는 계속 응답한다. 없는 태그, 레지스트리 오류, 만료된 토큰, 디스크 부족은 모두 기다리며, 배포 스스로 실패하지 않는다. 내용을 고친 새 배포가 첫 wave를 이어받고, `app down`도 된다. 서버가 옛 컨테이너를 내리기 전에는 받을 수 없는 이미지(그 서버에 옛 컨테이너가 없거나, 옛 바인딩에 없는 자격 증명이 필요한 경우)는 확인 없이 지나가고 leader 로그에 남는다.
-- 기다리는 동안 healthy가 아닌 이유가 바뀔 때마다 `waiting: TASK_EXITED api on jay2 (exit 2)`처럼 한 줄씩 적는다. 컨테이너가 시작조차 못 하거나(`TASK_FAILED`) 30초 넘게 계속 0이 아닌 코드로 끝나면(`TASK_EXITED`) 기다리지 않고 그 이유를 적은 뒤 종료 코드 1로 돌아온다(결과를 모르는 4가 아니다). 배포는 그대로이니 `sfcli app logs APP SERVICE`로 원인을 보고 app.yaml을 고쳐 다시 배포하거나 `sfcli app down APP`으로 내린다.
+- 기다리는 동안 healthy가 아닌 이유가 바뀔 때마다 `waiting: TASK_EXITED api on node-b (exit 2)`처럼 한 줄씩 적는다. 컨테이너가 시작조차 못 하거나(`TASK_FAILED`) 30초 넘게 계속 0이 아닌 코드로 끝나면(`TASK_EXITED`) 기다리지 않고 그 이유를 적은 뒤 종료 코드 1로 돌아온다(결과를 모르는 4가 아니다). 배포는 그대로이니 `sfcli app logs APP SERVICE`로 원인을 보고 app.yaml을 고쳐 다시 배포하거나 `sfcli app down APP`으로 내린다.
 - 새 ingress 줄의 상태 확인이 통과하지 않아 기다리면 `waiting: listener … is not healthy: mnn.example/mnn-s2 -> garage-s2:3900: GET / answered 403 (backend …)`처럼 줄, 서비스와 포트, 확인의 응답을 적는다.
 - Ctrl-C는 기다리기만 멈추고 배포를 멈추지 않는다.
 - 끊긴 작업은 `sfcli op show ID`로 확인하고 `sfcli op resume ID`로 같은 작업을 이어 간다. 새 배포를 보내지 않는다.

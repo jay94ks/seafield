@@ -1,6 +1,6 @@
 # sfcli provider: 외부 공급자 계정
 
-Hostinger, iwinv, Let's Encrypt 같은 외부 공급자 계정을 한곳에서 연결한다. 계정 하나를 DNS, VPS, 인증서(ACME)가 함께 쓴다. 모두 시스템 관리자 명령이다. 설계: 외부 공급자 계정.
+Hostinger, iwinv, Let's Encrypt 같은 외부 공급자 계정을 한곳에서 연결한다. 계정 하나를 DNS, VPS, 인증서(ACME)가 함께 쓴다. 모두 시스템 관리자 명령이다.
 
 | 명령 | 하는 일 |
 |---|---|

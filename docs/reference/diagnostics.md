@@ -1,6 +1,6 @@
 # 진단과 debug 로그
 
-sfcd의 진단과 debug 로그는 노드마다 그 노드의 node.yaml로만 켠다. 진단 기록은 Raft에 쓰지 않고 그 노드 sfcd의 메모리에만 둔다. 설계: devel/design/diagnostics.md.
+sfcd의 진단과 debug 로그는 노드마다 그 노드의 node.yaml로만 켠다. 진단 기록은 Raft에 쓰지 않고 그 노드 sfcd의 메모리에만 둔다.
 
 ## node.yaml
 
@@ -60,7 +60,7 @@ debug 줄을 쓰는 기능은 아직 아래뿐이다. 다른 기능은 켜도 de
 | `refusals` | 최근 거절 기록(아래 "거절 이유"). 많으면 `--after N`으로 이어 읽는다. 기록은 256건뿐이라, 서명이 틀린 요청이 많이 오면 그 거절로 차서 앞선 거절이 밀려난다(`Gap`). 그런 요청은 계정을 모르므로 actor가 비어 있다. debug 줄도 기능마다 초당 200줄까지만 남는다 |
 | `events` | 그 노드에 관한 최근 사건 기록 100건(진단 묶음과 같은 줄) |
 | `waits` | 그 노드의 깨움 구독(무엇을 기다리는지, 깨운 횟수, 마지막 시각)과 사건 루프 단계(마지막으로 돈 이유, 걸린 시간, 다음 기한, 오류). 안전 패스가 이유 없이 바꾼 것을 찾으면 `missed reason`으로 보인다. 단계가 이유를 빠뜨렸다는 뜻이다 |
-| `problems` | 그 노드에서 지금 실패하고 있는 사건 루프 단계(R18 `problems` 표): 단계 이름(`waits`와 같은 이름), 이 원인을 처음 본 시각, 마지막 실패 시각, 횟수, 오류 한 줄(2KiB까지). 풀린 단계는 빠진다. 실패하는 단계가 너무 많아 답 한 번(96KiB)에 다 들어가지 않으면 오류 한 줄을 256바이트로 줄이고, 그래도 넘치면 뒤 항목을 빼고 뺀 개수(`Omitted`)를 알려 준다. 메모리에만 있어서 sfcd를 다시 시작하면 비어 있다가 다음 실패부터 다시 찬다. 이 topic을 모르는 옛 sfcd에 물으면 sfcli가 그렇다고 알려 준다 |
+| `problems` | 그 노드에서 지금 실패하고 있는 사건 루프 단계(`problems` 표): 단계 이름(`waits`와 같은 이름), 이 원인을 처음 본 시각, 마지막 실패 시각, 횟수, 오류 한 줄(2KiB까지). 풀린 단계는 빠진다. 실패하는 단계가 너무 많아 답 한 번(96KiB)에 다 들어가지 않으면 오류 한 줄을 256바이트로 줄이고, 그래도 넘치면 뒤 항목을 빼고 뺀 개수(`Omitted`)를 알려 준다. 메모리에만 있어서 sfcd를 다시 시작하면 비어 있다가 다음 실패부터 다시 찬다. 이 topic을 모르는 옛 sfcd에 물으면 sfcli가 그렇다고 알려 준다 |
 | `journal` | 그 노드 sfcd가 연 자원 journal의 모든 항목: journal 파일, key, 원하는 것과 적용된 것(있음/없음, generation), 진행 중인 작업(apply/remove, 단계), 붙잡은 수, 멈춤·불확실 표시. 설정 내용(Spec)과 checkpoint는 넣지 않는다. 많으면 `--after N`(행 수)으로 이어 읽는다 |
 | `net` | 그 노드 sfcd가 도는 망 namespace(호스트), 또는 `--container C`로 고른 그 노드 컨테이너의 namespace를 netlink로 읽은 것: 링크(종류·상태·MTU·master·주소), 모든 표의 경로, 정책 규칙(fwmark 포함), 이웃, 허용 목록 sysctl(`ip_forward`, `rp_filter`, `forwarding`, conntrack 수와 한도 …). 외부 도구를 부르지 않는다. 응답 한도를 넘으면 이웃, 경로 순으로 줄이고 그렇다고 알린다. **`diagnostics.enabled: true`인 노드에서만** 읽힌다 |
 | `nft` | 그 노드의 nftables 규칙 전체: table, chain(종류·hook·우선순위·정책), 규칙마다 handle과 식. `--table T`로 table 하나만, `--grep TEXT`로 그 글이 든 규칙만 본다. mark는 `--grep 0x5fc0e9e5`처럼 nft(8)가 쓰는 대로 주면 커널이 들고 있는 바이트 순서로도 찾는다. iptables-legacy 표가 있으면 읽지 못한다는 것만 알린다. 응답 한도를 넘으면 뒤 규칙부터 줄이고 그렇다고 알린다. **`diagnostics.enabled: true`인 노드에서만** 읽힌다 |
@@ -73,7 +73,7 @@ debug 줄을 쓰는 기능은 아직 아래뿐이다. 다른 기능은 켜도 de
 
 ## 거절 이유
 
-sfcd가 요청을 거절하면 응답에 이유(`Refusal`)를 함께 보낸다. sfcli는 오류 줄 끝 괄호 안에 그 이유를 보인다. 예: `user request: denied (NO_GRANT: this account has no diagnostics-read grant for this server ...; on control/diagnostics-read jay2)`. 지금 이유를 다는 곳은 로그인 세션 검사(`SESSION_EXPIRED`, `SESSION_REVOKED`, `CLOCK_SKEW`와 시계 차이, `ACCOUNT_CHANGED`, `CREDENTIAL_DISABLED`, `APPROVAL_NEEDED`, `REQUEST_SIGNATURE`, `SESSION_INVALID`)와 진단 읽기(`NO_GRANT`, `NOT_MEMBER`), 없는 대상(`NOT_FOUND`, `NOT_RUNNING`)이다.
+sfcd가 요청을 거절하면 응답에 이유(`Refusal`)를 함께 보낸다. sfcli는 오류 줄 끝 괄호 안에 그 이유를 보인다. 예: `user request: denied (NO_GRANT: this account has no diagnostics-read grant for this server ...; on control/diagnostics-read node-b)`. 지금 이유를 다는 곳은 로그인 세션 검사(`SESSION_EXPIRED`, `SESSION_REVOKED`, `CLOCK_SKEW`와 시계 차이, `ACCOUNT_CHANGED`, `CREDENTIAL_DISABLED`, `APPROVAL_NEEDED`, `REQUEST_SIGNATURE`, `SESSION_INVALID`)와 진단 읽기(`NO_GRANT`, `NOT_MEMBER`), 없는 대상(`NOT_FOUND`, `NOT_RUNNING`)이다.
 
 | 코드 | 뜻 |
 |---|---|
@@ -90,7 +90,7 @@ sfcd가 요청을 거절하면 응답에 이유(`Refusal`)를 함께 보낸다. 
 | `REVISION_DIFFERS` | 변경을 준비한 뒤 그 책이 바뀌었다. 책 이름, 보낸 revision, 지금 revision을 보인다. 예: `rejected: the record changed (revision differs); read it again (REVISION_DIFFERS: ...; on control/catalog (sent revision 41, now 44))` |
 | `RECORD_CHANGED` | 책은 그대로인데 변경이 가리킨 항목이 바뀌었거나 맞지 않는다. 보낸 항목 revision을 보인다 |
 | `VOLUME_NOT_READY` | 레지스트리를 만들려는데 가리킨 볼륨이 아직 만들어지는 중이다(결과 코드 `REGISTRY_VOLUME_NOT_READY`). 볼륨 이름을 보이며, 준비됨이 되면 다시 만든다 |
-| `CLOCK_SKEW` | 변경에 서명한 컴퓨터의 시계, 또는 로그인을 발급한 서버의 시계가 이 서버보다 클러스터 허용 시차(기본 60초, `sfcli cluster clock-skew`)를 넘게 앞선다. 차이와 허용값을 보인다. 예: `clock skew: this change was signed by a computer whose clock is 90s ahead of this server's, and the cluster allows 60s ...; signed 1m30s ahead of this server's clock`. 시계가 늦은 쪽은 sfcli가 서명하기 전에 알아채고 `clock skew: this computer's clock is 1m30s behind the cluster's, and the cluster allows 1m0s` 오류로 멈춘다 (설계) |
+| `CLOCK_SKEW` | 변경에 서명한 컴퓨터의 시계, 또는 로그인을 발급한 서버의 시계가 이 서버보다 클러스터 허용 시차(기본 60초, `sfcli cluster clock-skew`)를 넘게 앞선다. 차이와 허용값을 보인다. 예: `clock skew: this change was signed by a computer whose clock is 90s ahead of this server's, and the cluster allows 60s ...; signed 1m30s ahead of this server's clock`. 시계가 늦은 쪽은 sfcli가 서명하기 전에 알아채고 `clock skew: this computer's clock is 1m30s behind the cluster's, and the cluster allows 1m0s` 오류로 멈춘다 |
 | `SIGNED_IN_FUTURE` | 옛 서버가 `CLOCK_SKEW` 대신 보내는 코드 |
 | `OPERATION_STALE` | 서버 시계로 5분보다 오래전에 서명한 변경이다. 다시 준비해야 한다 |
 

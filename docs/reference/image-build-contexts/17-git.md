@@ -10,4 +10,4 @@ Snapshot은 JobSpec에서 Number만 0으로 한 JSON에 `sfc-imagebuild-automati
 
 보호된 Secret Group의 승인이 필요하면 기존 Vault 승인 API의 Origin에 원 put-build-context operation을 전달한다. 현재 성공 관측·원 정의·policy revision으로 해당 auto job의 정확한 image-build purpose/consumer 사용 대상을 유도한다. 다른 commit·앱·registry-source의 승인을 빌리지 않는다. 계정/권한을 확인한 사용자만 승인할 수 있고 노드 보고는 Group 비밀번호 승인으로 인정하지 않는다.
 
-수락 뒤 실제 build/push/로그·취소/종료는 기존 builder worker와 job API를 사용한다. job 조회의 optional Automatic=true는 이 경로에서 수락했음을 나타내며 queued를 실행 성공으로 표시하지 않는다. version의 At는 자동 게시의 실제 수락 시각이다. 같은 auto ID의 기존 job은 실행 중·성공·실패·삭제 상태 모두 새 자동 제출을 막는다. 다음 commit은 같은 컨텍스트의 이전 자동 job이 실제 terminal closure를 보고한 뒤 수락한다. retry/resume에서 원 시작 시각·archive 기한을 갱신하거나 실패를 새 ID로 숨기지 않는다. 전체 실제 사용자/SDK 성공과 Group 승인 만료·단절/재개·정산은 RQ6 마지막 검증 대상이다.
+수락 뒤 실제 build/push/로그·취소/종료는 기존 builder worker와 job API를 사용한다. job 조회의 optional Automatic=true는 이 경로에서 수락했음을 나타내며 queued를 실행 성공으로 표시하지 않는다. version의 At는 자동 게시의 실제 수락 시각이다. 같은 auto ID의 기존 job은 실행 중·성공·실패·삭제 상태 모두 새 자동 제출을 막는다. 다음 commit은 같은 컨텍스트의 이전 자동 job이 실제 terminal closure를 보고한 뒤 수락한다. retry/resume에서 원 시작 시각·archive 기한을 갱신하거나 실패를 새 ID로 숨기지 않는다.

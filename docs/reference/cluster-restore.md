@@ -1,6 +1,6 @@
 # 전체 복구 (`sfcd restore`)
 
-voter를 **모두** 잃었을 때(화재, 디스크 동시 손상, 실수로 상태 디렉터리 삭제) 새 노드 한 대에서 [클러스터 백업](cluster-backup.md) 파일로 같은 클러스터를 다시 세운다. 남은 voter가 있으면 쓰지 않는다. 과반만 잃었으면 [정족수 복구](quorum-recovery.md)를 쓴다. 설계는 devel/design/cluster-backup-and-recovery.md의 B4다.
+voter를 **모두** 잃었을 때(화재, 디스크 동시 손상, 실수로 상태 디렉터리 삭제) 새 노드 한 대에서 [클러스터 백업](cluster-backup.md) 파일로 같은 클러스터를 다시 세운다. 남은 voter가 있으면 쓰지 않는다. 과반만 잃었으면 [정족수 복구](quorum-recovery.md)를 쓴다.
 
 ## 절차
 

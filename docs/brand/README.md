@@ -21,13 +21,13 @@ Seafield Cluster와 Seafield Engine(`sfed`)의 로고 파일이다. 두 로고�
 
 ## 어떻게 만들었나
 
-마크와 글자 SVG는 원본 이미지를 색 영역별로 벡터 추적한 것이다. 원본은 그러데이션이 있는 그림이라 SVG는 색을 클러스터 5색, 엔진 4색으로 줄였다. 작은 아이콘 SVG는 손으로 그렸다. 원본 그림과 추적 스크립트는 비공개 개발 저장소 `devel/design/brand-source/`에 있다.
+마크와 글자 SVG는 원본 이미지를 색 영역별로 벡터 추적한 것이다. 원본은 그러데이션이 있는 그림이라 SVG는 색을 클러스터 5색, 엔진 4색으로 줄였다. 작은 아이콘 SVG는 손으로 그렸다.
 
 웹 UI는 이 파일의 복사본을 `apps/sfc-web/web/public/`(favicon)과 `apps/sfc-web/web/src/assets/brand/`(머리글·로그인 마크)에 두고 쓴다(PR #731). 로고를 바꾸면 그 복사본도 같이 바꾼다.
 
 ## 캐릭터
 
-`characters/`에는 Jay가 준 클러스터 캐릭터 그림이 있다. 파란 머리 "클러스터 여신님"은 Seafield Cluster를 사람으로 그린 것이고(Moby 고래가 바뀐 모습), 빨간 작은 로봇은 Seafield Engine 노드 정령이다. 저장소 크기를 줄이려고 모두 webp로 넣었다(원본 PNG는 넣지 않는다).
+`characters/`에는 클러스터 캐릭터 그림이 있다. 파란 머리 "클러스터 여신님"은 Seafield Cluster를 사람으로 그린 것이고(Moby 고래가 바뀐 모습), 빨간 작은 로봇은 Seafield Engine 노드 정령이다. 저장소 크기를 줄이려고 모두 webp로 넣었다(원본 PNG는 넣지 않는다).
 
 | 파일 | 내용 |
 |---|---|

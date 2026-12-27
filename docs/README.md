@@ -2,7 +2,7 @@
 
 Sfc는 특정 tenant의 앱/서비스를 `app.yaml`로 배포하고 관리하는 MVP 엔진이다. 클러스터 관리 자원은 관리 명령(`tenant`·`network`·`route`, `manage apply`)으로 구성한다.
 
-이 디렉터리는 **사용 설명서·API/입력 명세·주요 알고리즘·메커니즘 설명**을 담는다. 개발 계획·검토/변경 기록·시험 절차·검증 결과는 루트 devel/에 둔다.
+이 디렉터리는 **사용 설명서·API/입력 명세·주요 알고리즘·메커니즘 설명**을 담는다.
 
 ## 처음 사용하는 경우
 
@@ -12,7 +12,7 @@ tenant manager가 Volume·빌드 정책에 사용할 노드 저장 root를 선�
 
 - [이미지 빌드 job](reference/image-build-jobs.md): 고정 입력·원 operation·상태/취소/기록 삭제·owner 정산·가린 로그/cursor·빌드 캐시 관측·노드/컨텍스트별 목록
 
-1. [Quick-start](quick.md)로 단일/3노드 클러스터 구축과 실행 중 노드 추가·제거를 진행한다. [사용 설명서](guides/README.md)에서 전체 사용 순서를 확인한다.
+1. [클러스터 시작하기](start/cluster.md)로 첫 서버를 만들고 서버를 더하고 뺀다. [사용 설명서](guides/README.md)에서 전체 사용 순서를 확인한다.
 2. [sfc 명령](cli/README.md)(새 체계, 옮기는 중)과 [CLI·설정](configuration/cli.md)으로 cluster 등록·login·tenant 선택과 배포 명령을 확인한다.
 3. [app.yaml과 tenant 설정](architecture/app-and-cluster-spec.md)의 책임을 구분하고 [샘플 앱](examples/README.md)을 읽는다.
 4. 로컬 API를 연결하려면 [Unix 소켓 끝점과 프로토콜](reference/unix-sockets.md)을 읽는다.
@@ -51,9 +51,7 @@ tenant manager가 Volume·빌드 정책에 사용할 노드 저장 root를 선�
 
 ## 관리 기준
 
-문서의 지원 범위는 실제 구현을 기준으로 쓴다. 계획이나 과거 시험의 한계를 현재 제품의 지원 여부로 대신하지 않는다. 실행 이력·완료 근거는 HISTORY, 남은 작업은 Milestones, 원 검증 자료는 검증 기록에서 확인한다.
-
-`development/`, `testing/`, `proposals/`는 과거 기록과 시험 코드의 참조를 보존하는 호환 심볼릭 링크다. 실제 파일은 `devel/`에 있으며 새 문서는 정식 경로를 사용한다.
+문서의 지원 범위는 실제 구현을 기준으로 쓴다. 계획이나 과거 시험의 한계를 현재 제품의 지원 여부로 대신하지 않는다.
 
 사용자·tenant 관리 화면의 조회 API는 [사용자·구성원 조회](reference/user-catalog.md)를 따른다.
 

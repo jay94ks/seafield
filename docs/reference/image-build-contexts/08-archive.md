@@ -20,5 +20,4 @@ native header가 전체 draft/Git stage의 후속 종료 근거가 된다.
 
 같은 owner 순환 pass에서 context당 최대4건을 처리하며 원 evidence cursor로 다음
 대상에 진행한다. 보호·완료 행 때문에 뒤의 원 자료가 계속 제외되지 않도록 순환한다.
-이 연결은 RQ6 마지막 실행 검증 전이다.
 

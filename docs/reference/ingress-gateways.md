@@ -60,7 +60,7 @@ gateway와 앱 노드 사이의 노드 연결이 끊겨도 요청과 실시간 �
 
 동시 요청이 가득 차면 요청은 바로 거절되지 않고 대기열에서 자리를 기다린다. 대기열이 가득 차거나 `queueWait`가 지나면 `503`과 `Retry-After`로 답한다. 이 거절 사유는 바뀔 때만 로그에 한 줄 남는다(`ingress ... refuses requests: queue-full | queue-timeout`).
 
-앱의 `x-sfc.ingress`는 줄 목록이다. 한 줄은 주소(`host`, `path`, `ports`)와 대상(`service`, `port`), 그 자리 하나의 설정이다(인그레스 트리 설계). `services`의 일반 컨테이너 선언과 이름 기반 네트워크 참조는 기존 app.yaml 계약을 따른다.
+앱의 `x-sfc.ingress`는 줄 목록이다. 한 줄은 주소(`host`, `path`, `ports`)와 대상(`service`, `port`), 그 자리 하나의 설정이다. `services`의 일반 컨테이너 선언과 이름 기반 네트워크 참조는 기존 app.yaml 계약을 따른다.
 
 ```yaml
 x-sfc:
@@ -116,7 +116,7 @@ x-sfc:
 
 앱을 배포하는 것 자체가 그 앱의 host를 ingress에 맵핑하는 허가다. 따로 host 허가를 받지 않아도 된다. 배포 때 남는 검사는 넷이다.
 
-- 테넌트 앱의 route host는 인그레스 트리가 정한다(인그레스 트리, [sfcli ingress](../cli/ingress.md)). 자기 테넌트 도메인 point 아래면 app.yaml `x-sfc.ingress` 줄이 바로 slot이 된다. 등록된 도메인 아래가 아니면 그 줄은 slot이 되지 않고 AutoStatus에 `INGRESS_DOMAIN_UNKNOWN`이 남는다. 클러스터 수준 도메인 아래 host는 `Pending` host point로 cluster manager가 `domain-approve`할 때까지 열리지 않는다. 지금 배포하면 기다리게 될 host는 `app diff` 응답의 `AppDiff.WaitingHosts`로 미리 보인다.
+- 테넌트 앱의 route host는 인그레스 트리가 정한다([sfcli ingress](../cli/ingress.md)). 자기 테넌트 도메인 point 아래면 app.yaml `x-sfc.ingress` 줄이 바로 slot이 된다. 등록된 도메인 아래가 아니면 그 줄은 slot이 되지 않고 AutoStatus에 `INGRESS_DOMAIN_UNKNOWN`이 남는다. 클러스터 수준 도메인 아래 host는 `Pending` host point로 cluster manager가 `domain-approve`할 때까지 열리지 않는다. 지금 배포하면 기다리게 될 host는 `app diff` 응답의 `AppDiff.WaitingHosts`로 미리 보인다.
 - 클러스터 앱(웹 등)이 쓰는 host는 다른 앱이 쓸 수 없다.
 
 공유 주소의 `*` 규칙은 시스템 관리자만 만든다. 앱 종료는 다른 앱의 규칙이나 공유 소켓을 제거하지 않는다.

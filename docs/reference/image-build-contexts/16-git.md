@@ -10,6 +10,5 @@ Git.Automatic=true인 컨텍스트는 담당 노드의 sfcd가 Git ref를 주기
 
 내부 member Management image-build-git-observation-report의 입력은 `{Schema:1,Kind:"git-observation",Cluster:[32],Owner:[32],Definition:[32],Tenant,Expected,RootRevision,Epoch,At,Result:ImageBuildSourceResult,Signature:base64}`다. Definition은 원 수락 put-build-context의 OperationBytes SHA-256이다. Owner는 `sfc-imagebuild-git-observation-1\0`과 Signature=null인 표준 JSON의 연결을 Ed25519로 서명한다. Expected는 이전 관측 Revision(최초0), RootRevision은 기존 ImageBuildKey의 전역 CAS다. 설치된 정확한 owner와 원 사용자 승인을 함께 검사하고 현재 epoch·context/policy revision·결과 shape·시각을 확인한 뒤 기존 ModuleReport/Raft로 저장한다. Unix 사용자 메시지로 노드 관측을 직접 입력하거나 새 User operation을 합성하지 않는다.
 
-자동 관측 뒤의 보관/제출은 다음 절을 따른다. 관측·수동 source 확인·자동 제출의 실제 인증/Git/SFCP 경로와 거부·종료는 RQ6 마지막 검증에 포함한다.
-
+자동 관측 뒤의 보관/제출은 다음 절을 따른다.
 

@@ -26,4 +26,4 @@ Reconcile은 확정된 Desired를 현재 Applied·Pending·관측과 비교해 �
 
 검사 pass는 컨테이너 Gone이나 Volume fence의 증거를 대신하지 않는다. 영수증 회수와 native 종료도 별개다. 양성 종료/결과가 확인될 때만 해당 내구 참조를 정산한다.
 
-구현 경계는 [reconcile](../../internal/reconcile/), 상세 journal 계약은 개발 설계, 자원별 책임은 [자원표](../architecture/resource-ownership.md)를 따른다.
+구현 경계는 [reconcile](../../internal/reconcile/), 자원별 책임은 [자원표](../architecture/resource-ownership.md)를 따른다.

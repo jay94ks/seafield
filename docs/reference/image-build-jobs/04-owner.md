@@ -100,7 +100,7 @@ join하고 원 native를 유한 cleanup으로 정리한 뒤 DB/RootManager를 �
 Bearer 자격은 원 source owner에서 교환하며 관리·빌드 Applied를 실제 성공으로 해석하지 않는다.
 새 SourceContent 작업의 외부 source 인증/TLS는 원 owner가 담당하며, 기존 직접 pull
 모드는 원 고정 CA/daemon 설정을 유지한다. 내장 registry 게시에는 원 serving chain을
-호출별 publisher client에 적용한다. 실제 native/private TLS 경계 검증은 남아 있다. 전체 RQ6 수락은
+호출별 publisher client에 적용한다. 실제 native/private TLS 경계 검증은 남아 있다. 전체 수락은
 이 범위와 cache/Git/자료 회수·실제 사용자 경로 검증까지 포함한다.
 
 `image-build-job-report`의 형식은
@@ -150,6 +150,4 @@ Closure.At은 실제 종료 증거를 고정한 시각이며 report.At보다 늦
 원 native journal이 없으면 신규 작업으로 재생성하지 않는다.
 현재 권한이 회수돼도 설치 owner의 정리 보고는 별도로 수락하지만, timeout/연결 단절·원 관측 부재만으로
 closure를 만들 수 없다. 실제 Docker/BuildKit 실행·push·로그·Secret 공급과 tenant 전체 삭제의
-owner 조율은 RQ6 마지막 실제 어댑터 검증에서 함께 확인한다.
-
 

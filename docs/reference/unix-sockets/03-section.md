@@ -9,10 +9,9 @@
 
 `sfcd`는 설치 복구 뒤 관리 listener를 연다. 기동 이벤트의 `management_socket`에서 실제 주소를 확인할 수 있다. listener가 열렸다는 사실과 현재 Raft leader/quorum·앱 Healthy는 별도다.
 
-
 ## cluster app 전용 소켓
 
-node.yaml `cluster_apps`에서 켠 cluster app마다 sfcd가 관리 소켓을 하나 더 연다(cluster apps). 호스트 소켓을 연 직후에 열고, 종료할 때 함께 닫는다.
+node.yaml `cluster_apps`에서 켠 cluster app마다 sfcd가 관리 소켓을 하나 더 연다. 호스트 소켓을 연 직후에 열고, 종료할 때 함께 닫는다.
 
 | 항목 | 값 |
 |---|---|

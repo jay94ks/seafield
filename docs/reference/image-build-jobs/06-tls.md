@@ -32,5 +32,4 @@ plain HTTP·insecure skip verify·추가 mirror·keypair를 만들지 않는다.
 BuildKit daemon의 TLS 설정은 host 단위다. 같은 authority의 여러 source가 서로 다른 CA
 집합(기본 trust와 custom CA의 혼합 포함)을 요구하면 임의 union/fallback을 하지 않고
 충돌을 반환한다. 동일한 집합은 인증서/host 순서와 중복을 정규화해 재사용한다. 실제
-권한 철회·source 변경·TLS 실패·정리와 rootless 경계의 성공 근거는 RQ6 마지막 검증 대상이다.
 

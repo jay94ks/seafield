@@ -15,6 +15,6 @@ RootManager Return 뒤 Returned를 정산한다. 삭제 또는 반환 뒤 기록
 이미 Spool의 별도 namespace에 채택된 archive는 이 디렉터리 삭제로 제거하지 않는다.
 준비된 archive가 아직 인계되지 않았거나 원 header의 인계가 미완료면 전체 디렉터리
 삭제를 보류한다. 먼저 archive의 독립 수명에서 원 inode와 참조를 정산해야 한다.
-그 archive와 Git stage의 참조/본문 회수는 위 독립 정산을 따른다. 이 연결은 RQ6 마지막 실행
+그 archive와 Git stage의 참조/본문 회수는 위 독립 정산을 따른다. 이 연결은 마지막 실행
 검증 전이며, 모든 입력 자료의 회수 완료를 뜻하지 않는다.
 

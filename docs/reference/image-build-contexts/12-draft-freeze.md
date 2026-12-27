@@ -1,6 +1,6 @@
 ## draft freeze와 보존 버전 게시
 
-RQ6 구현 중·마지막 실행 검증 전이다. 같은 `build-draft`에 Kind=`freeze`, 원 Scope, Freeze(plan), Proof를 보낸다. Edit/Data/Revision/Digest/Offset은 별도로 지정하지 않는다. 성공은 `DraftResponse.Code:FROZEN`과 `Frozen`이며 PENDING은 원 미완료 archive를 보존한다. FROZEN을 공유 version이나 실제 build/push 성공으로 판단하지 않는다.
+같은 `build-draft`에 Kind=`freeze`, 원 Scope, Freeze(plan), Proof를 보낸다. Edit/Data/Revision/Digest/Offset은 별도로 지정하지 않는다. 성공은 `DraftResponse.Code:FROZEN`과 `Frozen`이며 PENDING은 원 미완료 archive를 보존한다. FROZEN을 공유 version이나 실제 build/push 성공으로 판단하지 않는다.
 
 Freeze plan은 `{Schema:1,Scope,ID,Creator,Revision,Draft:[32],CreatedAt,ExpiresAt}`다. Scope는 draft-plan의 원 값, Revision/Draft는 선택한 draft-tree의 revision/지문, Creator는 현재 사용자 ID다. 시간은 Unix seconds이며 CreatedAt>0, ExpiresAt은 생성 이후 최대24시간이다. 값·ID·기한은 prepared JSON에서 고정하며 재실행에서 자동 최신화하지 않는다. Proof는 기존 형식에서 Edit=freeze plan 지문, Transfer=`{Kind:"freeze"}`를 사용한다. 사용자 서명/현재 ManageRegistry·publish-build-draft operation ceiling·등록 context/policy/root/owner·quorum을 확인한다. 짧은 transport proof의 갱신은 같은 freeze plan의 재조회를 허용할 뿐 snapshot이나 기한을 바꾸지 않는다.
 
@@ -14,5 +14,4 @@ Frozen은 `{Schema:1,Plan,Scope:UploadScope,Fact:SealReceipt,Signature:base64}`�
 sfcli build draft freeze editable --id save-editable-one
 sfcli build context versions editable
 ```
-
 

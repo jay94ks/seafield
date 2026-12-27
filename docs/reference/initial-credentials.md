@@ -36,7 +36,7 @@ Raft에는 owner 서명 공개 write fact와 계정 verifier reference가 들어
 
 `builtin`은 모든 노드에 있다. 외부 Vault를 설정하지 않으면 이것이 기본이다. 외부 Vault의 profile 이름으로 `builtin`은 쓸 수 없다. digest(receipt)는 아래 공개 InitialRequest만 대상으로 하며 password/token·검증값의 digest가 아니다.
 
-`builtin` 기록의 ID는 SHA-256("sfc-builtin-credential-id-1\0" ‖ verifier reference)의 hex다. 기록의 공개 칸(Cluster·Reference·Receipt·User·Credential·Method·At·Sealer)은 평문이고 보호 재료만 `Sealed`(nonce 12B ‖ 암호문)에 있다. 키는 `HKDF-SHA256(클러스터 마스터 키, salt = ID, info = "sfc/credential/v1")`이며 공개 칸 전체가 AAD다. 마스터 키는 voter의 로컬 저장소에만 있다(인증서 보관함과 같은 키). 그래서 non-voter·Raft 스냅샷·백업에는 암호문만 남는다. 쓰기는 voter가 서명한 노드 보고 `credential-store-report` 하나로 한다: `put`은 같은 ID가 없을 때만, `consume`은 소비되지 않은 기록에 한 번만 적용된다. builtin `issue-initial-credential`은 같은 요청의 기록이 Raft에 있을 때만 적용된다. 새 `put`이 적용될 때 어느 계정도 가리키지 않고 그 `put`의 At보다 7일 넘게 오래된 기록은 지운다. 기록은 최대 4096개다.
+`builtin` 기록의 ID는 SHA-256("sfc-builtin-credential-id-1\0" ‖ verifier reference)의 hex다. 기록의 공개 칸(Cluster·Reference·Receipt·User·Credential·Method·At·Sealer)은 평문이고 보호 재료만 `Sealed`(nonce 12B ‖ 암호문)에 있다. 키는 `HKDF-SHA256(클러스터 마스터 키, salt = ID, info = "sfc/credential/v1")`이며 공개 칸 전체가 AAD다. 마스터 키는 voter의 로컬 저장소에만 있다. 그래서 non-voter·Raft 스냅샷·백업에는 암호문만 남는다. 쓰기는 voter가 서명한 노드 보고 `credential-store-report` 하나로 한다: `put`은 같은 ID가 없을 때만, `consume`은 소비되지 않은 기록에 한 번만 적용된다. builtin `issue-initial-credential`은 같은 요청의 기록이 Raft에 있을 때만 적용된다. 새 `put`이 적용될 때 어느 계정도 가리키지 않고 그 `put`의 At보다 7일 넘게 오래된 기록은 지운다. 기록은 최대 4096개다.
 
 builtin 발급의 owner(`--node`)는 voter여야 한다. 마스터 키가 아직 없는 노드는 아무것도 쓰기 전에 `unavailable`로 답한다. 로그인할 때 non-voter는 비밀값을 받기 전 ticket 단계에서 `not-leader`와 leader를 알려 주고, 클라이언트는 그 voter에 다시 연결한다. password/token은 relay하지 않는다.
 
@@ -61,7 +61,7 @@ OneTime=true token은 검증이 통과한 뒤 같은 provider에서 한 번만 �
 | Seconds | token의 로그인 유효 기간(3600·86400·604800). password는 0(생략) |
 | Replace, Self, Key, Challenge, Proof | 생략하면 위의 옛 형식이다(직렬화에도 나타나지 않아 receipt와 서명 바이트가 그대로다). `Replace`는 관리자가 계정의 활성 비밀번호를 한 entry에서 바꾸는 것, `Self`는 계정이 자기 비밀번호를 정하는 것이다. 둘 다 password 전용이고 함께 쓰지 못하며, 둘 다 기능 `account-self-password`(non-baseline)가 모든 멤버에 있어야 한다. `Self`이고 활성 비밀번호가 없으면 `Key`(그 계정의 활성 키 ID)와 새 `Challenge`(32 byte)와 `Proof`(그 키가 `SelfPasswordProofBytes`(cluster, user, ExpectedUserRevision, Credential, Key, Challenge)에 한 ed25519 서명)가 필요하다 |
 
-세 method는 typed method다(`Params`/`Data`, R09). 다른 Request 필드나 모르는 Params 필드는 `denied`다. owner 연결에서만 답하며 typed 조회 경로로는 닿지 않는다.
+세 method는 typed method다(`Params`/`Data`). 다른 Request 필드나 모르는 Params 필드는 `denied`다. owner 연결에서만 답하며 typed 조회 경로로는 닿지 않는다.
 
 `initial-credential-stage`의 `Params`는 `{Request:InitialRequest,Secret?:base64(password bytes)}`다. password에는 원문1–1024 byte가 필요하고 token에는 Secret을 넣지 않는다. 새 private write는 At부터300초 안에만 시작한다. 성공 `Data`는 `{Fact,Token?}`이다. `Fact={Request,Signature}`는 owner 서명이며 provider write를 관측했다는 사실만 증명한다. `Token`은 token의 첫 성공 응답에만 있는 base64(byte[]) 필드다. 소비자는 token 원문을 최종 사용자에게 전달하기 전 아래 공개 계정 적용이 성공했는지 확인하고, 실패/종료 시 memory를 지운다.
 

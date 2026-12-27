@@ -21,4 +21,4 @@ context 추가는 노드 공개키 확인이 필요하고(`-y`로 건너뛸 수 
 
 wallet은 이름 있는 개인키와 login 자격을 보관한다. 패스워드에서 Argon2id로 암호 키를 유도하고 저장마다 무작위 IV를 사용한다. 계정 자격은 서로 공존하며 현재 대상에 후보가 여러 개면 `--user NAME`을 요구한다. 최근 login 계정을 임의 선택하지 않는다.
 
-socket의 wire는 [Unix API](../reference/unix-sockets.md), 명령과 파일 형식의 설계는 CLI 명령과 파일 형식을 따른다. 한 사용자에게 등록한 여러 개인키의 선택과 같은 username의 현재 wallet session, 계정 revision 변경 시 회수 범위는 [사용자 자격](security.md#사용자당-여러-인증-키)을 따른다.
+ 한 사용자에게 등록한 여러 개인키의 선택과 같은 username의 현재 wallet session, 계정 revision 변경 시 회수 범위는 [사용자 자격](security.md#사용자당-여러-인증-키)을 따른다.

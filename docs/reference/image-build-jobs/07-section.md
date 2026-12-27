@@ -61,5 +61,4 @@ Start 전에 연결하며 stdout/stderr는 별도 Secret prefix 상태로 가린
 반환하며 daemon 오류 본문은 공개 실패에 넣지 않는다. 로그 EOF나 수신 중단은 Docker
 Wait/종료 증거가 아니다. 재시작 후 유실된 로그를 raw history로 복원하지 않는다.
 가린 로그 저장·페이지 조회는 아래 API를 사용한다. 실제 worker 전체 기동/종료 연결과
-전체 사용자 경로의 마지막 검증은 진행 중이다.
 

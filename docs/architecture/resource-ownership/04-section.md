@@ -47,14 +47,11 @@ Tunnel reconnect job은 시스템 관리 자원 `control/tunnel-reconnects`가 �
 
 순차 교체의 파동 cursor와 Previous 원 claim은 같은 앱 Inventory/Execution의 metadata다. 별도 앱·노드 agent·새 DB/승인 주체를 만들지 않는다. 아직 교체하지 않은 원 Task와 그 Secret/Volume/주소 pin은 보존하고, 선택된 원 종료/삭제 증명 뒤에만 새 세대가 소비한다. 조회된 원 native의 건강을 새 목표의 적용 성공으로 취급하지 않는다. 원 operation의 최종 Finish 전에는 전체 배포 성공을 기록하지 않는다.
 
-
 ### CD의 별도 새 서비스 추가분
 
 로컬 추가분은 해당 tenant/app 소유의 별도 source 문서다. 현재 Deploy 권한 사용자가 signed `put-app-local-services`/`clear-app-local-services`로 전체 교체/제거하고, 앱은 공유 망/Volume/Secret을 이름으로 빌린다. Git 서비스나 관리 자원을 수정하지 않는다. Git 원문·현재 실행 source·추가분의 바이트/버전/작성자를 구분하고 새 sync가 수락한 local grant를 원 BindingSource에 보존한다. 현재 후보를 clear해도 원 실행의 참조를 지우지 않으며 실제 종료/positive closure/Binding 반환 뒤 정산한다. 원 CD 등록자 권한과 새 작성자의 자원 권한을 서로 대체하지 않는다. [CLI와 수명](../../reference/cd-inspection.md#별도-로컬-서비스-추가분)을 따른다.
 
-
 순차 replica 교체의 held native는 원 BindingSource grant·recipe·journal과 원 주소/입력 참조를 유지한다. 파동의 정확한 종료 closure 밖 자원은 검사·원 native 복구를 계속할 수 있지만 선택된 종료 대상과 whole-app down은 면제하지 않는다. DNS 가용성 필터가 이름·IPAM/망 참조나 Secret/Volume 소비자를 반환하지 않으며, 모든 원 대상의 positive closure 뒤에만 이전 실행의 읽기용 recipe 정보를 회수한다.
-
 
 명시 replica Ingress의 서비스 연결은 instance identity 목록이며 Task의 세대별 lifetime pin과 구분한다. listener는 원 source/망 pin을 유지하고 backend별 원 요청 lease·네트워크 consumer는 교체 journal이 소유한다. 기존 요청 정산 전 backend pin을 반환하지 않으며 Task 종료나 새 generation으로 원 consumer를 덮어쓰지 않는다. backend 집합·현재 권한·관측의 변화는 새 사용자 앱이나 새 rollout을 만들지 않는다. listener/선언 변경의 cold 교체는 별도 계획/종료 계약을 따른다.
 
@@ -74,11 +71,11 @@ Tunnel reconnect job은 시스템 관리 자원 `control/tunnel-reconnects`가 �
 
 내장 이미지 reference의 게시 시각은 registry owner가 manifest/태그를 수락할 때 같은 metadata DB 트랜잭션으로 기록한다. 사용자 임의 timestamp·image config Created로 대체하지 않으며, 기존 원문에 시각 fact가 없으면 읽기에서 채우지 않는다. 목록/graph 용량은 같은 retained Store의 투영이며 새 공유 관리 자원이나 Volume writer가 아니다. 외부 source 목록은 원 reader의 자격/CA·선택 범위를 사용하고 사용자에게 원문 자격을 반환하지 않는다. [이미지 목록 계약](../../reference/registry-images.md)을 따른다.
 
-명시 이미지 정리의 native owner는 기존 registry Store의 manifest/ref/pub fact와 원 maintenance receipt를 같은 DB에서 관리하고 파일 unlink는 원 GC intent로 정산한다. tenant 관리자의 signed delete-registry-image/gc-registry가 원 run/target/grant를 공유 job으로 고정하며 같은 pending job이 새 push·이미지 소비·정의 교체/stop·drain과 원장 회수를 막는다. 원 작업은 owner node activity에 포함하고 tenant 전체 삭제도 미정산 maintenance가 있으면 시작하지 않는다. 원 worker는 실제 I/O/양성 결과 전에 pin을 반환하지 않는다. 태그 제거·digest/manifest 제거·물리 blob 회수는 별개 효과이며 registry/app 종료가 이를 자동 수행하지 않는다. [계약](../../reference/registry-maintenance.md)과 남은 검증을 따른다.
+명시 이미지 정리의 native owner는 기존 registry Store의 manifest/ref/pub fact와 원 maintenance receipt를 같은 DB에서 관리하고 파일 unlink는 원 GC intent로 정산한다. tenant 관리자의 signed delete-registry-image/gc-registry가 원 run/target/grant를 공유 job으로 고정하며 같은 pending job이 새 push·이미지 소비·정의 교체/stop·drain과 원장 회수를 막는다. 원 작업은 owner node activity에 포함하고 tenant 전체 삭제도 미정산 maintenance가 있으면 시작하지 않는다. 원 worker는 실제 I/O/양성 결과 전에 pin을 반환하지 않는다. 태그 제거·digest/manifest 제거·물리 blob 회수는 별개 효과이며 registry/app 종료가 이를 자동 수행하지 않는다.
 
 내장 registry push 자격의 repository/만료 범위와 원 maintenance fence는 그 registry의 기존 owner DB에 속한다. 원문 자격·Session을 기록하거나 별도 공유 관리 자원으로 복제하지 않는다. 현재 권한 검증 뒤 token 발급 전에 기록하며 native GC의 양성 원 결과와 함께 fence를 반환한다. 이 local 기록은 사용자/Raft job의 허가·정산을 대체하지 않는다.
 
-일괄 정리의 native 항목 receipt는 같은 원 부모 operation 안에서 Item으로 구분한다. 별도 사용자 작업·앱 자원·Volume writer가 아니며 같은 부모의 일반 단건 결과와 다른 namespace에 둔다. digest 제거는 당시 별칭 집합의 지문까지 metadata transaction 직전에 검사하고 새 별칭으로 원 선택을 확대하지 않는다. 원자 receipt/retired blob과 GC의 원 증거·같은 DB 복구는 기존 소유권을 유지한다. 공개 일괄 action의 남은 연결은 마일스톤에서 관리한다.
+일괄 정리의 native 항목 receipt는 같은 원 부모 operation 안에서 Item으로 구분한다. 별도 사용자 작업·앱 자원·Volume writer가 아니며 같은 부모의 일반 단건 결과와 다른 namespace에 둔다. digest 제거는 당시 별칭 집합의 지문까지 metadata transaction 직전에 검사하고 새 별칭으로 원 선택을 확대하지 않는다. 원자 receipt/retired blob과 GC의 원 증거·같은 DB 복구는 기존 소유권을 유지한다.
 
 외부 이미지 삭제는 원 사용자 maintenance job이 image target·source 정의/승인 ReadSet·owner를 소유하고, 자격/CA 값은 기존 source reader가 일시 공급한다. 단회 DELETE의 원 응답 유실은 unknown 이미지 fence/원 작업으로 보존하며 source/tenant 이름 변경으로 우회하지 않는다. source reader는 실제 Secret/HTTP I/O join 후 원 closure로 사용 참조를 반환하고 Closed에 증거를 보존할 수 있다. 이 반환은 원격 효과의 완료나 이미지 참조 반환이 아니며, 관측 부재·새 ID로 정산하지 않는다. [정확한 경계](../../reference/registry-maintenance.md#외부-registry-삭제)를 따른다.
 
@@ -90,14 +87,12 @@ Tunnel reconnect job은 시스템 관리 자원 `control/tunnel-reconnects`가 �
 
 빌드 TLS 자료의 정의는 원 tenant registry source의 CA 참조 또는 내장 registry의 serving chain이다. 원 reader/provider 승인과 registry owner가 공개 인증서만 공급하고 builder는 원 frozen authority의 job-private read-only config를 소유한다. private key/password/Vault 원문과 host CA 저장소를 소유하지 않는다. native TLS/Trust optional 필드는 기존 journal을 변경하지 않으며 원 controls 전송 뒤 다른 trust로 대체하지 않는다. 같은 host의 서로 다른 root 집합은 union하지 않는다([형식·수명](../../reference/image-build-jobs/06-tls.md)).
 
-
 빌드 cache 관측은 원 cache를 보유한 node의 observations DB가 소유한다. cache의
 정체성은 tenant/context/등록 root/builder digest이며 job 재실행과 분리한다. 원 finite
 SDK daemon이 사용량을 읽고 현재 사용자 Read/ManageRegistry·node 권한으로 조회한다.
 관측 시각·항목별 사용 여부는 과거 관측이지 cache 삭제/원 root 반환 허가가 아니다.
 원 native journal·배타 참조·실제 종료/I/O join을 조회 자료로 대체하지 않는다.
 [캐시 관측 페이지](../../reference/image-build-jobs/10-section.md)를 따른다.
-
 
 빌드 종료 자동 cache 정리는 원 job의 수락 정책과 현재 실행 허가로 원 finite daemon이
 수행한다. 같은 등록 root/cache 배타 참조 아래 SDK가 live 참조를 확인하고 실제 prune한다.
@@ -166,7 +161,6 @@ Edit 지문의 result-purpose proof로 native metadata만 읽는다. 설정 변�
 실제 완료 전에는 입력 본문의 보호를 해제하지 않는다. 현재 freeze·준비/채택된 archive·
 전체 과거 draft 수명과 혼합하지 않는다. [입력 수명](../../reference/image-build-contexts/07-freeze.md)을 따른다.
 
-
 freeze/Git 보관의 과거 결과는 현재 creator/권한과 result-purpose proof로 원 native
 metadata만 읽는다. 저장된 seal이 있을 때만 원 signing bytes의 owner 증거를 복원하며
 내구 삭제가 확인된 경우 Reclaimed를 표시한다. 조회는 원 plan/commit/기한을 연장하거나
@@ -178,12 +172,10 @@ cache inventory의 namespace 목록은 보존한 공유 job Spec의 tenant/conte
 바이트 삭제가 아니다. 대표 job이 바뀌어도 같은 cache의 원 관측을 사용하고 현재 tenant/
 node 권한으로만 읽는다. [목록/요약 경계](../../reference/image-build-jobs/12-section.md)를 따른다.
 
-
 보존 cache 항목 조회는 cache-ID/node의 현재 tenant 권한과 보존 공유 Spec의 cache 정체성을
 사용한다. 대표 job의 생성·기록 삭제 수명과 별개이며 관측을 만든 원 native job/SDK 증거는
 계속 필요하다. 항목·요약이 같은 검사를 사용하고 원 증거 유실을 빈 cache로 복구하지 않는다.
 [selector·cursor 계약](../../reference/image-build-jobs/13-cache-id.md)을 따른다.
-
 
 수동 build cache 정리의 정의·수락은 tenant/node ManageRegistry 사용자, 실행은 원 cache의
 설치 owner가 담당한다. 원 보존 job ID/Spec digest로 root/cache/builder를 고정하며 앱은
@@ -191,12 +183,10 @@ node 권한으로만 읽는다. [목록/요약 경계](../../reference/image-bui
 사용처에 포함하고 원 job 삭제 표시로 참조를 잃지 않는다. cache 내용 정리는 Docker
 이미지 삭제나 registry GC와 구분한다. [현재 수락/대기 계약](../../reference/image-build-jobs/14-section.md)을 따른다.
 
-
 수동 cache 정리의 begin은 일반 빌드와 같은 tenant 동시성·node/tenant CPU/메모리
 예약을 사용한다. unknown/권한 회수로 반환하지 않고 설치 원 owner의 실제 native
 종료 보고가 공유 FSM에 수락된 뒤 반환한다. [owner 보고](../../reference/image-build-jobs/14-section.md#수동-cache-정리의-owner-보고와-예산)는
 기존 ImageBuildKey 안의 원 intent에 고정하며 별도 자원 DB나 가짜 build job을 만들지 않는다.
-
 
 수동 cache 정리의 native admission은 원 사용자 intent와 보존 Source Spec을 별도로
 고정한다. 새 build job을 만들지 않으며 원 node observations DB에서 cache 점유와
@@ -205,13 +195,11 @@ RootManager lease만 빌리고 새 root/cache를 자동 생성하지 않는다. 
 점유이며 daemon Ready·SDK 삭제·종료 증거가 아니다. cleanup-only 수락은 후속 실행
 권한으로 승격하지 않는다. 기존 build의 종료 재조회로 다른 정리의 점유를 반환하지 않는다.
 
-
 수동 cache 정리의 원 maintenance 디렉터리와 유한 daemon은 같은 native record의
 소유물이다. 보존 Source job의 입력/출력 디렉터리를 재사용하지 않고 output/socket과
 원 cache만 mount한다. 빌드와 정리는 같은 Docker SDK 생성·일치·시작·종료 코어를
 쓰지만 공유 job/사용자 승인은 구분한다. SDK reader/FD가 종료되기 전 Remove·cache
 반환을 하지 않으며 known native의 실제 종료에 새 quorum을 요구하지 않는다.
-
 
 수동 cache 정리의 종료는 원 Outcome·native 완료 서명으로 보존한다. output unlink/
 부모 fsync 뒤 cache owner 반환과 Closed를 같은 node DB 변경으로 확정하고 cache
@@ -219,19 +207,16 @@ bytes/cache-root lease는 유지한다. 기존 scheduler는 최신 quorum/CAS에
 원 intent의 완료를 보고한다. 로컬 공유 metadata 부재만으로 원 파일·점유·결과를
 버리지 않고 known native 정지에 한정한다. 원 완료는 새 보고 envelope와 구분한다.
 
-
 수동 정리의 SDK 관측은 원 maintenance journal과 node 관측 DB의 소유물이다. 원
 intent/source/cache inode·마지막 성공 snapshot을 같은 DB 변경으로 기록하고 item/
 summary는 해당 원 생산자를 검사한다. public ObservedKind/ObservedBy는 실행 출처를
 알리는 지문이며 권한이나 새 관리 자원이 아니다. 실패한 재관측으로 기존 성공을
 지우거나 독립 Prune 결과·실제 종료를 판정하지 않는다.
 
-
 노드/컨텍스트 cache 일괄 계획은 사용자 CLI의 검토 입력이다. 공유 관리 자원은 각
 기존 단일 cache 정리이며 같은 batch prefix의 독립 원 journal을 사용한다. 계획은
 cache 소유권·사용자 권한을 부여하지 않고 app/CD 자원도 생성하지 않는다. 순차
 수락의 일부 결과를 전체 atomic 성공이나 모든 cache의 실제 종료로 표시하지 않는다.
-
 
 FROM의 복수 Bearer scope는 자격 소유권을 바꾸지 않는다. 같은 job의 원 signed begin에 예약된 repository들이 같은 owner·external reader 선택/세대·ReadSet을 사용하는 경우에만 한 토큰 교환으로 묶는다. 자격·CA·사용 참조는 원 reader에 남고, 각 원 입력의 현재 권한을 교환 전후 확인한다. 노드/host가 같다는 이유로 다른 reader의 자격을 합치거나 요청 거부·token 교환 종료만으로 원 job의 참조를 반환하지 않는다.
 
@@ -249,7 +234,6 @@ OCI session store의 metadata/이름 없는 layer 파일은 solve 동안만 유�
 취소/I/O join·FD Close 뒤 기존 테넌트 수명으로 반환한다. source 자격이나 CA를
 builder의 host별 자격으로 합치지 않으며 다른 source의 승인/캐시로 대체하지 않는다.
 
-
 Ingress의 일시 block은 별도 cluster 관리 자원(`control/ingress-management`)이며 앱 목표/Task가 아니다. 시스템 또는 tenant Network 관리자가 명시 범위와 record CAS로 생성·해제·연장한다. 앱 종료·target 부재·만료로 원 ID/사용자 승인 기록을 자동 삭제하지 않는다. 앱 배포가 곧 그 host의 맵핑 허가이며, 시스템 관리자의 tenant host 정책은 정해 둔 경우에만 host를 좁힌다. 최근 요청 계수/가린 오류/Applied·Runtime.BlockRevision 관측은 node-local 운영 자료이며 Raft 목표와 혼합하지 않는다. BlockRevision은 실제 설치 정책의 receipt이며 해제된 목표 ID의 부재를 적용 완료로 대체하지 않는다. [Ingress 운영](../../reference/ingress-management.md)을 따른다.
 
 공유 node gateway의 주소·listener 설정은 시스템 관리자가 `set-node-gateways`로 소유한다. 앱은 이름으로 빌리며 파일 초기값과 클러스터 목표/실제 적용 revision을 구분한다. 활성 TCP/HTTP3 UDP listener는 direct Compose ports와 같은 node host namespace를 예약하고, 앱 종료로 shared listener를 반환하지 않는다. 원 gateway claim은 신원 교체·단절로 자동 해제하지 않고 정확한 CAS 교체만 허용한다.
@@ -259,4 +243,3 @@ Ingress의 일시 block은 별도 cluster 관리 자원(`control/ingress-managem
 새 앱 계획의 Planned 상태가 기존 확정 Ingress source/claim·로컬 journal의 소유권을 대체하지 않는다. 원 source가 그대로인 동안 정확한 원 Native를 선택하고, 실제 변경은 새 stage/원 결과와 현재 native 허가를 확인한다. 다음 계획의 stage 부재를 원 listener 부재로 해석하거나 새 ID로 재생성하지 않는다.
 
 클러스터 인증서 보관함(`control/certificates`)은 시스템 관리자 자원이다. 앱·shared gateway는 TLS 수신 주소에서 SNI 호스트로 빌리며 앱 종료로 항목을 삭제하지 않는다. 공개 chain/봉인 ciphertext와 signed receipt는 Raft, version key는 현재 holder의 identity로 봉인된 node DB가 소유한다. 보호 입력 intent·원 결과는 원 sealer에 보존하고 새 owner가 receipt를 합성하지 않는다. 삭제/만료의 확정 fence 이후에만 해당 payload/key를 정리한다. [인증서 보관함](../../reference/certificate-store.md)을 따른다.
-

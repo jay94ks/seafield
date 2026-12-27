@@ -22,6 +22,6 @@
 | 개인 키 로그인 | 고정한 노드가 세션을 발급하지 못하면 리더에게 전달하고 발급자를 `SessionIssuer`로 보증한다. |
 | 비밀번호·토큰 로그인 | 규칙 4. |
 | 앱 계획 스트림 | 팔로워가 리더로 전달한다. |
-| registry 자격(`registry login`, `registry export/import`) | 규칙 3을 따른다. 물어본 노드가 서명하도록 고친다(이미지 스레드). |
+| registry 자격(`registry login`, `registry export/import`) | 규칙 3을 따른다. 물어본 노드가 서명하도록 고친다. |
 
 새 명령을 만들 때 이 규칙을 지킨다. 리더만 아는 값이 필요하면 로컬 method에 리더 주소를 묻지 말고, 노드가 리더로 전달하는 method를 쓴다.

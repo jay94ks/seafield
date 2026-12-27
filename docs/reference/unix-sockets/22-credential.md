@@ -10,8 +10,7 @@ User kind1 `events`는 typed method다. 공통 Session/challenge 서명과 `Para
 
 CD 조회의 행/값/분할 형식과 권한·cursor 계약은 [CD 이력·설정값·변경점](../cd-inspection.md)을 따른다. history/diff는 로그인 사용자 Read이며 별도 관리 변경·Secret 입력을 섞지 않는다.
 
-
-### RQ5 순차 교체 상태
+### 순차 교체 상태
 
 앱 조회의 AppView에는 optional `Replacement:{Wave,Waves,Node,Phase}`가 있다. Wave는1부터 시작하고 Phase는 `retiring`·`applying`·`complete`다. `complete`는 모든 노드의 교체 진행 조건을 통과한 상태이며, 앱 전체 배포 성공은 원 Operation의 실제 Finish로 별도 판별한다. 원 Operation.ID·Blueprint·resource별 request ID는 파동마다 바뀌지 않는다.
 
@@ -21,11 +20,9 @@ CD 조회의 행/값/분할 형식과 권한·cursor 계약은 [CD 이력·설�
 
 파동 retirement의 `KeepExecution:true`는 같은 원 Execution을 보존한다. 원 claim·retirement ID·서명된 종료/삭제 결과와 파동 좌표가 함께 검증되며, 해당 필드를 지워 일반 전체 종료로 바꾸거나 종료 증명 없이 다음 파동으로 건너뛴 checkpoint는 거부한다. 교체하지 않은 Task의 Secret/Volume/주소 참조는 반환하지 않는다.
 
-
 내부 Ingress 관측 계약: 기존 signed `app-progress`의 Observation에 optional `IngressBackends:[{Key,Generation,Revision}]`가 추가된다. 정확한 현재/held Task ref의 정렬·고유 목록이며 Ingress stage만 보낼 수 있다. listener 소유자가 실제 balancer의 신선한 정상 backend를 관측하여 작성한다. 다음 파동은 대상 새 Task health와 해당 새 ref를 모두 요구하고, 과거 ref나 listener의 단순 Ready를 새 세대 성공으로 해석하지 않는다. 빈 목록은 새 backend 준비를 증명하지 않는다. 사용자 Unix API의 신규 명령이나 실행 승인이 아니며 기존 node report/원 operation·tenant·WorkKey·CAS·사용자 grant 검증을 유지한다.
 
-
-### RQ5 `begin-app` 대상 CAS
+### `begin-app` 대상 CAS
 
 기존 plain 앱 갱신에는 `AppView.BeginTarget`을 `AppBegin.Target`에 고정할 수 있다. `Expected`는 읽은 inventory revision floor이고 `UserOperation`은 그 원 root/epoch/ID와 Target을 함께 서명한다. 유효한 Target이 있는 요청만 기존 `ModuleAppCAS` kind를 사용한다. 지문은 원 Origin/sync, Scope, down/pending 의도, 원 active operation/plan/status, retirement, task restart/log clear 의도를 포함하며 health sequence/시각과 완료 시각·독립 upload revision은 제외한다. 현재 Target 일치와 미래 좌표 거부 뒤 같은 reducer가 원 Blueprint·현재 권한/배치/quota/소스·writer/retirement를 다시 검증한다. CAS가 native 종료나 가용성을 보장하지 않는다.
 
@@ -42,7 +39,6 @@ User `image-usages`의 참조 범위·행/Match 형식·동일 root cursor와 �
 외부 source의 실제 pull 결과·제한 코드·완료/보고 시각·페이지 형식은 [실제 이미지 받기 관측](../external-registries.md#실제-이미지-받기-결과-조회)을 따른다. 로그인/HEAD 시험·캐시 재사용은 실제 다운로드 성공으로 기록하지 않는다.
 
 User `registry-catalog`의 repository/이미지 행·게시 시각·Live/untagged 한계·cursor는 [Registry 이미지 목록](../registry-images.md)을 따른다. 조회를 위해 별도 registry 자격을 사용자에게 발급하지 않는다.
-
 
 Registry maintenance의 선택 External=true는 승인된 외부 source를 선택한다. 서명 target에는 원 reader 세대/정의·승인 ReadSet을 고정하고 내장 Run과 혼합하지 않는다. 외부 digest DELETE는 원 응답으로만 종결하며 401/403은 DENIED, 405/501은 UNSUPPORTED, 전송 후 응답 유실은 Result 없는 unknown이다. unknown의 원 이미지 fence는 유지하며 다른 source ID·새 원 작업으로 우회하지 않는다. 실제 source I/O join과 원 reader closure는 원격 효과 정산과 별개다. [전체 형식·단회 전송·종료 코드](../registry-maintenance.md#외부-registry-삭제)를 따른다.
 

@@ -8,7 +8,7 @@
 {"Schema":1,"Method":"users","Nonce":[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],"Params":{"After":"..."}}
 ```
 
-위 객체는 인증 envelope의 Body 내용 예시다. 실제 client는 매 요청 새 Nonce와 현재 연결 challenge의 요청 서명을 만든다. typed method라 `Params:{After?}`만 받고 Request의 다른 필드는 모두 거부한다(R09). 현재 활성 system-admin과 Session의 ManageCluster scope가 모두 필요하다.
+위 객체는 인증 envelope의 Body 내용 예시다. 실제 client는 매 요청 새 Nonce와 현재 연결 challenge의 요청 서명을 만든다. typed method라 `Params:{After?}`만 받고 Request의 다른 필드는 모두 거부한다. 현재 활성 system-admin과 Session의 ManageCluster scope가 모두 필요하다.
 
 응답 `Data:{Users,Next?,Revision}`의 `Users`는 ID 오름차순이며 각 행은 다음 형식이다.
 
@@ -54,7 +54,6 @@
 
 관리 변경은 [명령 대상표의 typed payload](../architecture/command-targets/09-tenant-typed-payload.md)를 따른다. 조회는 새 계정·membership·tenant를 만들지 않는다.
 
-
 ## Credential의 동작 제한
 
 `Credential.Operations`는 선택 typed 관리 action 이름 목록이다. 생략하면 기존 역할·Session scope를 따르고, 지정하면 그 두 권한에 더해 목록과 교집합을 검사한다. 빈 목록·중복·와일드카드는 허용하지 않는다. 관리자 `add-credential`(`sfcli user key add --operations restart-task,pause-app-cd`)이 키를 더할 때 이 metadata를 정하며(나중에 바꾸지 않는다), 실제 action 이름을 사용한다. read query·자신의 정확한 logout은 관리 action을 새로 승인하지 않는다. 목록에 계정/키 관리 action을 주면 그 action 자체가 새 credential과 계정 정책을 바꿀 수 있으므로 자동 대응 키에는 필요한 조치 이름만 부여한다.
@@ -71,7 +70,7 @@ Operations는 공개 목록에 포함되고 보호 verifier 참조는 포함하�
 
 ## 자격별 revision
 
-사용자 계정 공통 계약의 필수 규칙 "자격 하나의 변경은 그것만 끊는다"를 X10 기능 `account-credential-revisions-v1`로 켠다. 재초기화는 필요 없다.
+자격 하나의 변경은 그것만 끊는다. 이 동작은 기능 `account-credential-revisions-v1`로 켠다. 재초기화는 필요 없다.
 
 - **켜기.** 모든 멤버가 이 기능을 가진 동안 sfcd는 꺼진 catalog의 첫 관리 변경 항목에 이 기능을 붙인다. 그 항목이 적용될 때 catalog meta에 `CredentialRevisions:true`가 생기고, 같은 항목에서 모든 계정의 `AuthRevision`을 그때의 `Revision`으로, 모든 credential의 `Revision`을 그 계정의 `Revision`으로 채운다. 그래서 켤 때 끊기는 Session은 없다. 한 번 켜지면 계속 켜져 있고, 그 뒤 항목에는 기능을 붙이지 않는다. 따로 쓰는 항목이 없으므로 유휴 쓰기는 0이다.
 - **꺼진 동안.** 저장 형식은 지금과 바이트 하나까지 같다. 새 필드를 담은 입력은 Invalid다.
@@ -83,4 +82,4 @@ Operations는 공개 목록에 포함되고 보호 verifier 참조는 포함하�
 - **철회 기록.** `revoke-session`의 Expected와 기록의 `AccountRevision`은 `AuthRevision`이다. 철회 기록은 `AuthRevision`이 바뀔 때만 지운다.
 - **본인 키 추가.** `add-credential`의 Expected와 증명(`CredentialAdditionBytes`)이 묶는 revision은 계정의 지금 `Revision`이다. Session의 `AccountRevision`이 아니다. 다른 credential이 바뀐 뒤 옛 값을 보내면 ConditionFailed가 나므로, 계정을 다시 읽고 다시 시도한다.
 - **같은 작업을 다시 보낼 때.** sfcd가 붙이는 기능은 ledger digest에 들어간다. 응답을 잃은 작업을 Resume할 때 그사이 catalog가 켜져 붙는 기능이 달라지면, FSM은 같은 RequestID의 다른 digest로 보고 RequestConflict로 거절한다(두 번 적용되지 않는다). sfcd는 결과 조회와 그 거절 뒤에 그 항목이 가졌을 수 있는 기능 묶음으로 원래 결과를 찾아 돌려준다.
-- **ledger rotation.** 기능을 쓴 항목이 한 번이라도 적용되면 `control/features-used`가 생긴다. 그 기록 때문에 `rotate-ledger`가 늘 ConditionFailed가 되던 것은 X10 기능 `state-ledger-rotation-v1`로 고친다. 모든 멤버가 가지면 sfcd가 `rotate-ledger` 항목에 그 기능을 붙이고, 그 항목에서만 그 기록을 건너뛴다. 기능이 없는 항목의 판정은 그대로다.
+- **ledger rotation.** 기능을 쓴 항목이 한 번이라도 적용되면 `control/features-used`가 생긴다. 그 기록 때문에 `rotate-ledger`가 늘 ConditionFailed가 되던 것은 기능 `state-ledger-rotation-v1`로 고친다. 모든 멤버가 가지면 sfcd가 `rotate-ledger` 항목에 그 기능을 붙이고, 그 항목에서만 그 기록을 건너뛴다. 기능이 없는 항목의 판정은 그대로다.

@@ -8,7 +8,7 @@ typed method는 요청과 응답이 그 method만의 타입 하나로 정해진 
 
 - Request는 `Schema`, `Method`, `Nonce`, `Params`만 가진다. 다른 필드가 있거나 `Params`가 없으면 `denied`다.
 - `Params`는 그 method의 요청 타입으로 엄격하게 푼다. 모르는 필드가 있거나, 풀어서 다시 인코딩한 바이트가 원래 바이트와 다르면 `denied`다(빈 요청은 정확히 `{}`).
-- 성공 Reply는 `Schema`, `Code:"ok"`, `Data`(와 경로 필드 `Node`·`RelayedBy`)만 가진다. `Data`는 그 method의 응답 타입이다. 실패 Reply는 `Code`와, 있으면 기호 코드 `InputCode`(대문자·숫자·`_`, 64바이트 이하), 그리고 있으면 거절 이유 `Refusal`(`api.Refusal`: 기호 `Code`, 한 줄 `Reason`, 선택 `Target`·`Wait`·`Skew`, 진단 설계 C2)만 가진다. `Refusal`에는 비밀 값이 없고, 다른 작업 공간 자원의 존재를 드러내지 않는다. 옛 클라이언트는 이 칸을 건너뛴다.
+- 성공 Reply는 `Schema`, `Code:"ok"`, `Data`(와 경로 필드 `Node`·`RelayedBy`)만 가진다. `Data`는 그 method의 응답 타입이다. 실패 Reply는 `Code`와, 있으면 기호 코드 `InputCode`(대문자·숫자·`_`, 64바이트 이하), 그리고 있으면 거절 이유 `Refusal`(`api.Refusal`: 기호 `Code`, 한 줄 `Reason`, 선택 `Target`·`Wait`·`Skew`)만 가진다. `Refusal`에는 비밀 값이 없고, 다른 작업 공간 자원의 존재를 드러내지 않는다. 옛 클라이언트는 이 칸을 건너뛴다.
 - 같은 major 안에서 sfcd는 응답(Reply와 `Data`)에 필드를 더할 수 있다. 클라이언트는 응답의 모르는 필드를 건너뛴다. 요청은 위처럼 언제나 엄격하다.
 - Session과 연결 서명(S)이 필요하다.
 
@@ -21,7 +21,6 @@ typed method는 요청과 응답이 그 method만의 타입 하나로 정해진 
 | `login` | 세션 없음; typed `Params:{Ticket,Proof,LoginClient?}` | `Data`=Session: 같은 연결에 묶인 개인키 proof 검증. 이 노드가 세션을 발급하지 않으면 봉투째 leader로 넘긴다 |
 | `credential-challenge` | 세션 없음; typed `Params:{Username,AuthMethod=password 또는 token,Credential?}` | `Data`=Ticket: 보호 backend 자격 선택 |
 | `credential-login` | TLS client key 서명; typed `Params:{Ticket,Secret,LoginClient?}` | `Data`=Session: 비밀번호/토큰 검증. AuthMethod/Username/Credential은 Ticket 안에만 있다. Params는 처리 뒤 지운다 |
-| `recovery-challenge` | 세션 없음, 투표 노드만(아니면 `not-session-issuer`); typed `Params:{Username}` | `Data`=RecoveryTicket: 이 연결의 세션 키·challenge에 묶인 카드 질문 10칸, 5분 기한. 없는 계정·잠긴 카드도 같은 `denied`. 설계 |
 | `recovery-answer` | 같은 연결의 세션 키 서명; typed `Params:{Ticket,Serial,Answers}` | `Data:{Matched,Left,Session?,Card?}`. 결과를 Raft(`recovery-report`)에 쓴 뒤 답한다. 맞으면 복구 세션(`recover`, 600초)과 새 카드 칸 값을 한 번만 준다. 일련번호가 틀리면 세지 않고 `denied` |
 | `recovery-approve` | 세션 없음, 이 노드 관리 소켓의 root(`unix-uid:0`)만; typed `Params:{Username,Request,DryRun}` | `Data:{Username,Request,CardState,CardSerial,RequestAt,Approvals,Needed,Issued,Card?}`. 첫 승인은 `Username`으로 DryRun 확인을 받고, 그 답의 `Request`를 함께 보내 같은 ID로 요청을 연다. 다른 voter는 `Request`만 보내 합류한다. 과반에 닿는 승인이 새 카드를 만들어 칸 값을 그 root에만 준다. Code `already-approved`·`conflict`(그사이 다른 요청이 열림)·`denied`(local root에는 `Refusal` `RECOVERY_APPROVAL`로 이유를 준다) |
 | `recovery-card-new` | owner 연결의 S(넘기지 않음), 투표 노드만; typed `Params:{User}` | `Data:{Credential,Card}`: 키·비밀번호를 가진 적 없는 계정의 첫 카드를 봉인해 한 번만 준다. 본인 또는 system admin. 카드는 `add-credential`·`issue-initial-credential`의 `RecoveryCard`로 넣는다 |
@@ -65,7 +64,7 @@ node 추가/삭제, tenant·망·Volume·Vault 정책 변경 같은 쓰기는 �
 
 | Method | 입력 | 응답·의미 |
 |---|---|---|
-| `approvals` | S; `{Tenant?, Kinds?, States?, Mine?, After?}` | `Data:{Items?, Next?, Revision}`: 승인 항목(공통 계약). `Tenant`가 없으면 클러스터 범위(모든 테넌트의 host 요청)이고 시스템 관리자만 항목을 받는다. `Tenant`가 있으면 그 테넌트에 권한이 하나라도 있어야 하고 host·route·브릿지·CD 후보·비밀값 묶음 항목을 받는다. `States`는 기본 `pending`, `Mine`은 `CanDecide` 항목만. Key(`kind/id`) 순 64개씩, `After`는 앞 쪽의 마지막 Key. 결정은 항목의 `Approve`/`Deny`를 `submit`으로 보낸다(`Expected` = 항목 `Revision`) |
+| `approvals` | S; `{Tenant?, Kinds?, States?, Mine?, After?}` | `Data:{Items?, Next?, Revision}`: 승인 항목. `Tenant`가 없으면 클러스터 범위(모든 테넌트의 host 요청)이고 시스템 관리자만 항목을 받는다. `Tenant`가 있으면 그 테넌트에 권한이 하나라도 있어야 하고 host·route·브릿지·CD 후보·비밀값 묶음 항목을 받는다. `States`는 기본 `pending`, `Mine`은 `CanDecide` 항목만. Key(`kind/id`) 순 64개씩, `After`는 앞 쪽의 마지막 Key. 결정은 항목의 `Approve`/`Deny`를 `submit`으로 보낸다(`Expected` = 항목 `Revision`) |
 
 ### 클러스터·노드·관리 자원
 
@@ -80,7 +79,7 @@ node 추가/삭제, tenant·망·Volume·Vault 정책 변경 같은 쓰기는 �
 | `tenant-retirement` | S; typed `Params:{Tenant,After?}` | `Data`=tenant 종료·owner 정산 상태(`control.TenantRetirementStatus`). system-admin/ManageCluster 전용 |
 | `resources` | typed `Params:{Tenant?,After?}` | `Data:{RootRevision,Index,Revision,NetworkRevision,QuotaRevision,Items,Next?}`. 빈 Tenant는 ManageCluster, 아니면 tenant Read. 8행 페이지 |
 | `network-dns-names` | typed `Params:{Tenant,Network}` | `Data:{Managed,Revision,Zone,Names,Records}`. 그 tenant 망의 DNS 이름. tenant Read |
-| `dns-upstreams` | typed `Params:{Tenant?,App?}` | `Data:{Schema,Revision,BookRoot,Own,Inherited,Effective,Removed?,FailureKeep?,Editable}`. upstream DNS 한 단계(빈 Tenant는 클러스터, App은 그 앱). 클러스터는 Read나 ManageCluster, 테넌트·앱은 tenant Read. 변경은 `submit`의 `configure-dns-upstreams`(설계) |
+| `dns-upstreams` | typed `Params:{Tenant?,App?}` | `Data:{Schema,Revision,BookRoot,Own,Inherited,Effective,Removed?,FailureKeep?,Editable}`. upstream DNS 한 단계(빈 Tenant는 클러스터, App은 그 앱). 클러스터는 Read나 ManageCluster, 테넌트·앱은 tenant Read. 변경은 `submit`의 `configure-dns-upstreams` |
 | `dns-deny-impact` | typed `Params:{Tenant?,Entry}` | `Data:{Tenants,Apps}`. 그 단계에 Entry 금지를 더하면 실제 목록에서 줄을 잃는 테넌트·앱 수. 클러스터 ManageCluster, 테넌트 ManageNetwork |
 | `dns-upstream-status` | typed `Params:{Node?,Tenant?}` | `Data:{Nodes:[{Node,Items:[{Tenant?,App?,Upstream,LastOK?,LastFailure?,LastKind?,RTTms?,Failing?,Answered?,Failed?}]}],Missing?}`. 노드마다 sfcd가 메모리에 둔 upstream 상태(시각은 Unix ms). 빈 Node는 모든 정식 멤버, 빈 Tenant는 클러스터 보기(모든 테넌트와 클러스터 앱, 클러스터 Read나 ManageCluster), Tenant는 그 테넌트 앱만(tenant Read) |
 | `dns-upstream-failures` | typed `Params:{Node?,Tenant?,App?,Upstream?,Kind?,Since?,Until?,After?,Limit}` | `Data:{Items:[{Schema,ID,Node,At,LastAt,Count,Upstream,Tenant?,App?,Kind,Name?,Reason?}],Next?,Counts?,Missing?}`. 노드 로컬 실패 기록, 최신 먼저(Limit 1–100). Kind는 `timeout`, `refused`, `servfail`, `network`, `egress-cache`(앱 바깥 연결 도메인을 sfcd가 풀지 못함; 그 기록만 Name·Reason이 있고 Upstream은 묻는 곳이 없었으면 `none`). Counts는 맞는 기록 전체의 종류별 실패 수. 권한은 `dns-upstream-status`와 같고, App은 Tenant가 있어야 한다. 노드 사이는 `dns-upstream-observe`(멤버만) |
@@ -153,4 +152,3 @@ node 추가/삭제, tenant·망·Volume·Vault 정책 변경 같은 쓰기는 �
 `users`·`tenant-members`의 정확한 행 형식·페이지 한도·revision 충돌은 [사용자·구성원 조회](../user-catalog.md)를 따른다. 기존 user-credentials의 공개 필드 이름/타입을 재사용하지만 목록에는 보호 backend의 VerifierRef를 포함하지 않는다. 구성원 조회는 tenant의 명시 membership과 암묵적 활성 system-admin을 보여 주며 credential 목록은 노출하지 않는다.
 
 페이지의 다음 cursor는 응답의 `Data.Next`(`raft-status`는 `Data.NodesNext`)를 그대로 다음 `Params.After`로 보낸다. After는 최대512바이트이며 위에서 표시한 페이지 method만 허용한다. `tenant-retirement`의 cursor는 TenantRetirementStatus 안에 있다. 페이지 크기를 클라이언트가 임의로 지정하는 필드는 없다. revision이 바뀐 페이지를 하나의 snapshot으로 합치지 않는다.
-

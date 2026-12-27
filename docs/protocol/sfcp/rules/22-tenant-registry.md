@@ -58,7 +58,7 @@ Group selector의 accepted operation에는 같은 등록에 고정된 명시 mov
 
 node 전용 route-dispatch 보고의 ModuleReport Target은 늘 `route-dispatch`이며 RequestID는 그 Target/원 서명 봉투에 고정된다. Apps root는 basis 좌표이고 reducer가 현재 원 ref/generation/lifetime/owner·boot/journal/native spec/operation·양측 권한을 검증해 동일 dispatch만 확정한다. zero/future basis·권한 회수/철회/종료·원 identity 교체·epoch/replay floor는 거부한다. 앱 관측의 app-observation Target과 다른 효과 전이다. Unknown 봉투를 재서명하지 않는다. native Apply는 기존 fresh permit/원 로컬 journal/boot 검증을 별도로 요구한다. 자체 schema 번호는1이다.
 
-새 route dispatch Target을 사용하기 전 control/owner 전체에 같은 고정 제품을 정지·배치한다. schema1이라는 이유로 이전 제품과 새 Target의 혼합 실행을 호환으로 간주하지 않는다. 원 legacy log의 해석은 보존하며 혼합 버전 rolling upgrade는 이 변경의 완료 근거에 포함하지 않는다.
+새 route dispatch Target을 사용하기 전 control/owner 전체에 같은 고정 제품을 정지·배치한다. schema1이라는 이유로 이전 제품과 새 Target의 혼합 실행을 호환으로 간주하지 않는다. 원 legacy log의 해석은 보존한다.
 
 `AppDeliveryRequest`/`AppDeliveryWorkRequest`의 optional `TargetCAS` read mode가 참이면 응답에 optional `Target`을 준다. 새 progress의 Target은 서명된 source ticket/input 또는 `appSyncTarget` 지문이며 health/bookkeeping을 제외한다. nil은 과거 CD revision mode 그대로다. 같은 artifact/intent의 기준 rebase와 수락은 한 reducer transaction이며 원 Choice/서명/ID를 다시 쓰지 않는다.
 

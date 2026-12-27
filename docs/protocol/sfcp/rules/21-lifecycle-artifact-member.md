@@ -32,5 +32,5 @@ AppPlanRequest의 PrepareSources/SourceProvider는 읽기 전용 preflight다. �
 
 User source stream의 signed typed Request의 Params에는 Upload(original intent signature의 domain-separated SHA-256)를 넣는다. 새 수신기는 bounded bytes를 받기 전에 tenant/descriptor/원 token의 UploadHold를 내구 저장하고 stream join 뒤에만 메모리 보호를 반환한다. SourceFact의 optional Upload는 같은 token을 node 서명에 포함하며 content digest·SDK·schema1을 바꾸지 않는다. recover는 같은 descriptor/token의 조회이고 hold 생성/새 전송/재로그인 ID 교체가 아니다. token 없는 legacy 요청/원 서명 bytes는 유지하며 원 작업이 입증되지 않은 cache는 보존한다. 등록/Use 수락과 같은 FSM 변경의 compact Publications 영수증은 원 tenant/owner/token→content digest를 snapshot 뒤에도 보존한다.
 
-내부 Management kind16(read)의 checker-cache-gc-fence는 installed member·Latest quorum 전용이며 payload는 없다. 응답은 schema1·cluster/owner·index/epoch/lifecycle root revision이다. node collector는 같은 root의 로컬 catalog와 현재 index를 대조하고 원 업로드·등록/앱·로컬 미정산 실행·stream을 보호한 뒤 실제 blob 값을 sync 삭제한다. quorum 불가면 보존하고 이 fence로 새 스크립트/native 실행을 허가하지 않는다. 상세 quota/수명은 D6를 따른다.
+내부 Management kind16(read)의 checker-cache-gc-fence는 installed member·Latest quorum 전용이며 payload는 없다. 응답은 schema1·cluster/owner·index/epoch/lifecycle root revision이다. node collector는 같은 root의 로컬 catalog와 현재 index를 대조하고 원 업로드·등록/앱·로컬 미정산 실행·stream을 보호한 뒤 실제 blob 값을 sync 삭제한다. quorum 불가면 보존하고 이 fence로 새 스크립트/native 실행을 허가하지 않는다.
 

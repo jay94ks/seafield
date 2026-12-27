@@ -6,9 +6,9 @@
 sfcli logs --app shop --container web -f             # 앱 shop의 web 컨테이너
 sfcli logs --app shop --container web --instance workload/task/t/shop/web-2
 sfcli logs --standalone debug                         # 단독 컨테이너
-sfcli logs --node jay2 web --tail 500                 # jay2에서 도는 클러스터 앱 web
-sfcli logs --node jay2 --container 3f9a2c             # jay2가 보관한 아무 컨테이너 로그(이름이나 ID 앞부분)
-sfcli logs --node jay2 --sfcd --sub network --level debug -f   # jay2 sfcd의 망 debug 로그
+sfcli logs --node node-b web --tail 500                 # node-b에서 도는 클러스터 앱 web
+sfcli logs --node node-b --container 3f9a2c             # node-b가 보관한 아무 컨테이너 로그(이름이나 ID 앞부분)
+sfcli logs --node node-b --sfcd --sub network --level debug -f   # node-b sfcd의 망 debug 로그
 ```
 
 ## 대상 고르기

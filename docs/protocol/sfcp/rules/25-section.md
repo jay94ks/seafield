@@ -10,7 +10,7 @@ node 간 owner 조회는 기존 member Management의 `container-observe`, 최신
 
 ### ContainerSession — purpose15
 
-purpose15는 컨테이너 interactive exec·logs follow·top/stats watch용 schema1 양방향 확장이다. Unix/TLS와 QUIC은 같은 사용자 인증·원 intent·owner/현재 quorum permit·record를 사용한다. 일반 User의 유한 container-observe와 별도 목적이며 terminal 데이터를 일반 관리 명령으로 해석하지 않는다. 기능 확인/resolve에서 Supported를 받지 못하면 이 기능의 지원을 가정하지 않는다. 구현·검증의 완료 근거는 루트 MILESTONES/HISTORY를 따른다.
+purpose15는 컨테이너 interactive exec·logs follow·top/stats watch용 schema1 양방향 확장이다. Unix/TLS와 QUIC은 같은 사용자 인증·원 intent·owner/현재 quorum permit·record를 사용한다. 일반 User의 유한 container-observe와 별도 목적이며 terminal 데이터를 일반 관리 명령으로 해석하지 않는다. 기능 확인/resolve에서 Supported를 받지 못하면 이 기능의 지원을 가정하지 않는다.
 
 | kind | 송신 주체 | TLV1 | TLV2 |
 |---|---|---|---|
@@ -29,7 +29,6 @@ User purpose의 기존 인증 envelope로 `users`·`tenant-members`를 Unix/TLS�
 
 User의 `my-credentials` 및 signed Operation `add-credential`/`disable-credential`은 schema1을 유지한다. 새 `credentials` scope는 Tenant=*에서만 유효하며 기본 password/private-key 새 login에 포함하고 과거 발급 Session을 변경하지 않는다. 정확한 소유 증명 bytes·재결합·pin·voter 선택은 [client 인증](../../../reference/client-authentication.md)에 있다.
 
-
 `UserOperation.Reason`은 선택 `{Text,IncidentID,ApprovedBy}` 표시 metadata다. operation signature와 원 request identity에 함께 고정되며 submit/result/resume의 성공한 원 결과에 `OperationReason`으로 반환한다. Text는 UTF-8 최대512자, IncidentID는 최대128바이트(개행/NUL 금지), ApprovedBy는 선택 계정 ID다. ApprovedBy는 제출자의 표시이고 그 계정의 승인 signature가 아니다. 관리 권한·Secret Group 승인·독립 사용자 승인을 대체하지 않는다. nil일 때 기존 schema1 서명 bytes를 유지한다. 기존 원 operation을 result/resume할 때 metadata를 바꿔 다시 서명하지 않는다.
 
 ### Secret 전달과 로그 가림
@@ -44,7 +43,7 @@ inspect의 큰 Result.Detail은 DetailPart(무작위 Snapshot, 연속 Offset, �
 
 ### 명시 사용자 Task 재시작
 
-RQ4의 User `task-restart-plan`/`task-restart-status`와 서명 `restart-task`는 [Task 재시작 계약](../../../reference/task-actions.md)의 payload를 사용한다. 노드 간 Management `task-restart-permit`은 원 수락 행의 현재 허가를 quorum으로 읽고, `task-restart-report`는 Schema1/Kind=task-restart/Cluster/Reporter/Tenant/App/Operation/Expected/RootRevision/Epoch/At/Control/Signature를 보낸다. 서명 domain은 `sfc-task-restart-report-1\x00`, 원 요청 지문은 `sfc-task-restart-request-1\x00`와 원 OperationBytes의 SHA-256이다. 진행 보고는 사용자 승인을 생성하지 않는다. 새 instance의 Observation.Restart.User는 원 Operation/Request와 완료 Control을 같은 Apps 상태에서 검증한다. lifecycle checker의 기존 Program/Checker/Status 증거와 구별하며 둘을 혼합하지 않는다.
+User `task-restart-plan`/`task-restart-status`와 서명 `restart-task`는 [Task 재시작 계약](../../../reference/task-actions.md)의 payload를 사용한다. 노드 간 Management `task-restart-permit`은 원 수락 행의 현재 허가를 quorum으로 읽고, `task-restart-report`는 Schema1/Kind=task-restart/Cluster/Reporter/Tenant/App/Operation/Expected/RootRevision/Epoch/At/Control/Signature를 보낸다. 서명 domain은 `sfc-task-restart-report-1\x00`, 원 요청 지문은 `sfc-task-restart-request-1\x00`와 원 OperationBytes의 SHA-256이다. 진행 보고는 사용자 승인을 생성하지 않는다. 새 instance의 Observation.Restart.User는 원 Operation/Request와 완료 Control을 같은 Apps 상태에서 검증한다. lifecycle checker의 기존 Program/Checker/Status 증거와 구별하며 둘을 혼합하지 않는다.
 
 노드 scheduling은 기존 User signed operation의 `cordon-node`/`uncordon-node`, payload `{ID}`(cordon-node는 `{ID, Reason?}`, Reason은 256자 이하 한 줄)와 scheduling Expected CAS로 변경한다. 기존 `members` 결과의 `NodeLifecycle[].Scheduling`은 Enabled/Revision만 노출한다. 변경자의 원 grant는 Members 내부 검증에 보존하고 public scheduling 조회에 반환하지 않는다. 이는 노드 설치 키·Raft membership 변경이나 native 명령이 아니다.
 

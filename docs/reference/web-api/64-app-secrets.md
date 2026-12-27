@@ -1,6 +1,6 @@
 # 앱 범위 비밀값과 값 생성기
 
-설계는 app-secrets다(S5, 웹). 코드는 [vault_apps.go](../../../internal/web/server/vault_apps.go)와 [vault_generate.go](../../../internal/web/server/vault_generate.go)에 있다. sfcd에 새 작업은 없다. 웹은 짧은 이름을 저장 ID로 바꿔 지금 쓰는 보관함 작업(`vault-create`·`vault-revoke`·`vault-retire`, 값 넣기)을 그대로 부른다. 범위 규칙은 sfcd가 검사한다.
+ 코드는 [vault_apps.go](../../../internal/web/server/vault_apps.go)와 [vault_generate.go](../../../internal/web/server/vault_generate.go)에 있다. sfcd에 새 작업은 없다. 웹은 짧은 이름을 저장 ID로 바꿔 지금 쓰는 보관함 작업(`vault-create`·`vault-revoke`·`vault-retire`, 값 넣기)을 그대로 부른다. 범위 규칙은 sfcd가 검사한다.
 
 ## 저장 ID
 

@@ -3,7 +3,7 @@
 schema1의 job은 보존 컨텍스트 version과 공개 빌드 설정을 고정하는 관리 자원이다.
 계획·수락·현재 상태 조회·취소·기록 삭제와 owner 보고 경계를 설명한다. 실제 rootless
 BuildKit 실행·Vault secret 공급·내장 registry push·단계 로그·cache 집행은 아직 연결 중이며,
-`queued`나 관리 `Applied`는 이미지가 생성됐다는 뜻이 아니다. RQ6 실행 계획을 따른다.
+`queued`나 관리 `Applied`는 이미지가 생성됐다는 뜻이 아니다.
 
 ## 절 목록
 

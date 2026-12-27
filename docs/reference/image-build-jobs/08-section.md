@@ -43,7 +43,6 @@ job당 최대8MiB를 같은 node observations DB의8KiB 조각으로 보관한�
 표시한다. 첫 session의 스트림 단절·강제 종료도 Gap으로 표시할 수 있다. 누락된 출력을 Docker raw history로 복원하지 않는다. 로그 writer/stream이
 끝나야 workspace/root를 정산할 수 있다. 기록 삭제의 Raft 확정과 원 native completion을
 확인한 owner만 로그 bytes를 회수하며 원 job/종료 증거는 보존한다. worker의 삭제 sweep
-연결과 전체 경계 검증은 RQ6에 포함한다.
 
 ```sh
 sfcli build logs build-one
@@ -53,7 +52,6 @@ sfcli build logs build-one -f
 
 CLI는 페이지를 차례로 읽어 출력하고, `-f`는 빌드가 끝날 때까지 계속 읽는다. SDK `Client.ImageBuildLogs`는 MaxBytes·페이지 길이·
 대상 tenant/job·원 cursor root/offset과 다음 cursor를 검증한다. UI 구현은 별도 작업 범위다.
-
 
 출력은 `oci-layout`의 외부 규격 1.0.0과 하나의 결과를 가리키는 `index.json`을 사용한다.
 결과가 다중 플랫폼 index이면 flatten하지 않고 그 index와 하위 manifest를 보존한다.
@@ -66,5 +64,4 @@ OCI 라이브러리는 확인한 원 layout FD에서 읽는다. 라이브러리�
 끝난 뒤 해당 reader를 닫아야 테넌트 삭제와 cache 점유 반환이 가능하다. 검사 실패 시
 reader를 반환하며 원 작업의 실패·정리는 실제 owner가 별도로 정산한다. 출력 검사 성공은
 registry 게시나 공유 job 성공의 증거가 아니다.
-
 

@@ -4,7 +4,6 @@
 
 `sfcli manage self-credentials`는 현재 로그인 계정의 verifier 없는 공개 credential/계정 revision을 출력한다. 본인 key 변경은 기존 `manage apply`가 `add-credential`/`disable-credential` payload를 받아 처리한다. 다른 계정의 키는 `sfcli user key add/disable`로 다룬다. proof·credentials scope·현재/원 Session·독립 승인·새 연결 재사용은 [client 인증](../../reference/client-authentication.md)을 따른다.
 
-
 사용자 인증의 관리 명령에는 전역 `--reason TEXT`, `--incident-id ID`, `--approved-by ACCOUNT_ID`를 지정할 수 있다. 첫 원 operation을 만들 때만 서명 metadata로 고정하고, result/resume은 저장된 원 metadata를 보존한다. approved-by는 표시이며 승인 proof가 아니다. 로컬 profile/wallet 명령이나 node-key 인증을 사용자 operation으로 바꾸지 않는다. 예: `sfcli --reason autofix --incident-id incident-1 --tenant shop manage apply --change change.json --request-id fixed-id`. credential 추가의 `--operations`는 [공개 계정 계약](../../reference/user-catalog.md)의 typed action 이름으로 제한한다.
 
 ### 앱 Secret 공급 선언
@@ -17,7 +16,7 @@
 
 ### Task 하나 재시작
 
-`app restart APP SERVICE`는 원 대상을 확인하고 확인 질문(스크립트는 `-y`) 뒤 같은 native의 Stop/Start를 요청한다. `--instance TASK_KEY`는 논리 Task를 명시한다. `sfcli op show ID`로 실제 진행을 읽는다. 같은 ID의 재실행은 원 journal/결과를 사용하며 현재 실행 시각에 맞춰 재계획하지 않는다. 사유 전역 옵션은 새 서명 operation에만 적용한다. 현재 RQ4 연결/검증 단계와 wire 필드는 [Task 재시작 계약](../../reference/task-actions.md)을 참조한다.
+`app restart APP SERVICE`는 원 대상을 확인하고 확인 질문(스크립트는 `-y`) 뒤 같은 native의 Stop/Start를 요청한다. `--instance TASK_KEY`는 논리 Task를 명시한다. `sfcli op show ID`로 실제 진행을 읽는다. 같은 ID의 재실행은 원 journal/결과를 사용하며 현재 실행 시각에 맞춰 재계획하지 않는다. 사유 전역 옵션은 새 서명 operation에만 적용한다. 현재 연결/검증 단계와 wire 필드는 [Task 재시작 계약](../../reference/task-actions.md)을 참조한다.
 
 `node cordon/uncordon NODE --preview`는 현재 scheduling revision을 보여 준다. 변경은 `--expected-revision N --request-id ID`를 사용하고 첫 revision은0이다. `node status`의 `NodeLifecycle[].Scheduling`과 lifecycle node revision/epoch를 구분한다. [운영 조치](../../reference/task-actions.md#노드의-새-배치-제외복원)를 따른다.
 

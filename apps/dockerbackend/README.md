@@ -10,7 +10,7 @@ RV5의 사용자 exec 시험도 이 shell-free 이미지에서 수행한다. `--
 
 `--shutdown-delay <duration>`는 HTTP backend를 실행하면서 SIGTERM/SIGQUIT 수신 후 명시한 유한 시간(0–1시간)을 기다리고 코드0으로 종료한다. 서비스별 stop signal/grace 안의 느린 종료와 유예 초과 강제 종료 입력에 사용한다. 지연은 이 fixture의 앱 동작이며 Seafield Cluster 엔진에 별도 이미지 특례를 넣지 않는다.
 
-시험 이미지는 현재 소스로 명시 빌드하고 고정 digest를 사용한다. 다른 입력의 과거 이미지/검증 성공을 새 종료 모드의 실행 근거로 재사용하지 않는다. 빌드·실제 컨테이너 검증은 해당 마일스톤의 마지막 검증에서 수행한다.
+시험 이미지는 현재 소스로 명시 빌드하고 고정 digest를 사용한다. 다른 입력의 과거 이미지/검증 성공을 새 종료 모드의 실행 근거로 재사용하지 않는다.
 
 `--route-serve`는 유한한 cross-tenant 시험 입력이다. TCP33100/33101과 IPv4 UDP53100/53101에서 최대1024바이트를 echo하며 TCP 동시 접속은8개로 제한한다. SIGTERM/SIGINT로 종료하고 컨테이너의 실제 Wait는 fixture가 확인한다. IP 패킷을 전달하거나 Seafield Cluster 권한/flow 정산을 대신하지 않는다.
 
