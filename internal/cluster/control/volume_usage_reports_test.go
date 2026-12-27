@@ -5,6 +5,7 @@ package control
 import (
 	"github.com/jay94ks/seafield/internal/access"
 	"testing"
+	"time"
 
 	"github.com/jay94ks/seafield/internal/observability"
 	"github.com/jay94ks/seafield/internal/workload/volumes"
@@ -45,5 +46,32 @@ func TestAttachVolumeUsage(t *testing.T) {
 	AttachVolumeUsage(rows, []observability.Report{newer, report("node-a", "t/@tenant/a", 1, now, now-20)}, now)
 	if *rows[0].UsedBytes != 512 {
 		t.Fatalf("newest scan not kept %+v", rows[0])
+	}
+}
+
+// The owner's own host report says why a Restoring archive waits; an owner with
+// no fresh host report is shown as silent, never with an invented reason, and
+// rows that are not Restoring are left alone.
+func TestAttachArchiveWaits(t *testing.T) {
+	now := uint64(time.Now().UnixMilli())
+	scope := volumes.Scope{Tenant: "t1"}
+	rows := func() []VolumeArchiveView {
+		return []VolumeArchiveView{
+			{Scope: scope, ID: "a-1", Node: "node-a", Phase: "Restoring"},
+			{Scope: scope, ID: "a-2", Node: "node-b", Phase: "Restoring"},
+			{Scope: scope, ID: "a-3", Node: "node-a", Phase: "Restoring"},
+			{Scope: scope, ID: "a-4", Node: "node-a", Phase: "Archived"},
+		}
+	}
+	host := func(node string, at uint64, waits ...observability.ArchiveWait) observability.Report {
+		return observability.Report{Node: node, At: at, Host: &observability.Host{ArchiveWaits: waits}}
+	}
+	got := rows()
+	AttachArchiveWaits(got, []observability.Report{host("node-a", now, observability.ArchiveWait{Tenant: "t1", ID: "a-1", Code: "ARCHIVE_KEY_MISSING"}), host("node-b", now-10*60*1000)}, now)
+	want := []string{"ARCHIVE_KEY_MISSING", ArchiveOwnerSilent, "", ""}
+	for i, w := range want {
+		if got[i].Waiting != w {
+			t.Errorf("row %s: waiting %q, want %q", got[i].ID, got[i].Waiting, w)
+		}
 	}
 }

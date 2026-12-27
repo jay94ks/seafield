@@ -36,7 +36,10 @@ func (u User) WithPrivateKeyDisabled(id string) (User, error) {
 		}
 		u.Credentials[i].Enabled = false
 		u.Revision = 0
-		if !validUser(u) || !slices.ContainsFunc(u.Credentials, func(c Credential) bool { return c.Enabled }) {
+		// What is left must be a way back in: compat passwords, tokens and
+		// federation rules and VPN keys never log in to the cluster. A
+		// recovery card counts, the account can be recovered with it.
+		if !validUser(u) || !slices.ContainsFunc(u.Credentials, func(c Credential) bool { return c.Enabled && !compatMethod(c.Method) && c.Method != VPNKey }) {
 			return User{}, ErrInvalid
 		}
 		return u, nil

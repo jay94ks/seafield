@@ -784,6 +784,21 @@ on('DELETE', '/me/sessions/:id', (m, body) => {
     otherSessions.set(user.id, othersOf(user.id).filter((x) => x.id !== m[0]));
   });
 });
+on('GET', '/t/:t/apps/:app/alerts', () => {
+  requireSession();
+  return ok({ items: [] });
+});
+on('GET', '/users/:u/sessions', (m) => {
+  const { user } = requireSession();
+  requireAdmin(user);
+  const u = fx.users.find((x) => x.id === m[0] || x.username === m[0]);
+  if (!u) return err(404, 'not-found', '사용자를 찾지 못했습니다.');
+  return ok({ items: othersOf(u.id), missing: [] });
+});
+on('GET', '/node-cli-policy', () => {
+  requireAdmin(requireSession().user);
+  return ok({ revision: 3, disable_node_cli_operation: false });
+});
 on('GET', '/me/logins', (_m, _b, query) => {
   requireSession();
   const t = (min: number) => new Date(Date.now() - min * 60_000).toISOString();
@@ -1850,6 +1865,10 @@ on('GET', '/tenants', () => {
   const { user } = requireSession();
   return ok(page(visibleTenants(user).map((t): D.DTenantView => ({ id: t, revision: fx.tenantRev[t] ?? 1, role: roleIn(user, t) ?? 'manager' })), 22));
 });
+on('GET', '/tenant-summaries', () => {
+  const { user } = requireSession();
+  return ok({ items: visibleTenants(user).map((t) => ({ id: t, phase: 'active', enabled: true, members: Object.keys(fx.memberships[t] ?? {}).length, nodes: (fx.tenantNodes[t] ?? []).length, apps: 2, networks: 1, volumes: 1 })) });
+});
 on('GET', '/tenants/:t', (m) => {
   const { user } = requireSession();
   requireTenant(user, m[0]);
@@ -1923,15 +1942,15 @@ on('GET', '/users/:u', (m) => {
   return ok({ ...rest, credentials: credentialsOf(u), accountRevision: accountRevision(u), invite: inviteOf(u) });
 });
 
-// 계정 지우기 계획 (#1389 확인 창). carol은 단독 컨테이너 2 · 빌드 업로드 5를 남긴다
+// 계정 지우기 계획 (#1389 확인 창). carol은 단독 컨테이너 2를 남긴다
 on('GET', '/users/:u/delete-plan', (m) => {
   const { user } = requireSession();
   requireAdmin(user);
   const u = fx.users.find((x) => x.id === m[0] || x.username === m[0]);
   if (!u) return err(404, 'not-found', '사용자를 찾지 못했습니다.');
-  const leftovers = u.username === 'carol' ? { standalone: 2, buildUploads: 5, buildJobs: 0 } : { standalone: 0, buildUploads: 0, buildJobs: 0 };
+  const leftovers = u.username === 'carol' ? { standalone: 2, buildJobs: 0 } : { standalone: 0, buildJobs: 0 };
   const code = u.id === user.id ? 'DELETE_SELF' : u.enabled ? 'USER_ENABLED' : retiredUserIds.size >= 4096 ? 'ACCOUNT_TOMBSTONES_FULL' : undefined;
-  return ok({ user: u.id, username: u.username, revision: accountRevision(u), ...(code ? { code } : {}), leftovers: { ...leftovers, total: leftovers.standalone + leftovers.buildUploads + leftovers.buildJobs }, maxTombstones: 4096, tombstones: 812 + retiredUserIds.size });
+  return ok({ user: u.id, username: u.username, revision: accountRevision(u), ...(code ? { code } : {}), leftovers: { ...leftovers, total: leftovers.standalone + leftovers.buildJobs }, maxTombstones: 4096, tombstones: 812 + retiredUserIds.size });
 });
 
 // 초대 링크 (UI-23A, 51-invite-links.md). 초대는 계정의 한 번 쓰는 자격 증명(invite-<만료>-<8hex>)이고,

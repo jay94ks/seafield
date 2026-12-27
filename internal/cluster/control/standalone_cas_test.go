@@ -172,7 +172,12 @@ func TestStandaloneManagementCASRejectsStaleIntentFutureCoordinatesAndCurrentRev
 // These are declared adapter facts; no Docker or transport pass is claimed.
 func standaloneNativeCASFixture(t *testing.T) (*backupCoreFixture, string, string) {
 	t.Helper()
-	f, scope := standaloneCoreFixture(t, "temp")
+	return standaloneNativeFixture(t, "temp")
+}
+
+func standaloneNativeFixture(t *testing.T, lifetime string) (*backupCoreFixture, string, string) {
+	t.Helper()
+	f, scope := standaloneCoreFixture(t, lifetime)
 	managedDNSTaskCoreSubmit(t, f, scope, deployment.ResourceKey("network-ref", "tenant", scope, "lan/node-a"), true, state.Applied)
 	applyDNSCoreReport(t, f, managedDNSCoreReport(t, f, f.node), state.Applied)
 	task := deployment.ResourceKey("task", "tenant", scope, "debug")
@@ -231,7 +236,7 @@ func uploadStandaloneCASPlan(t *testing.T, f *backupCoreFixture, scope, name, up
 		f.apply(fmt.Sprintf("%s-part-%d", upload, index), "put-app-part", uint64(index+1), AppUploadPart{Tenant: "tenant", ID: upload, Index: index, Data: encoded[start:min(len(encoded), start+deployment.ArtifactPartBytes)]}, state.Applied)
 	}
 	target := entry.standaloneTarget()
-	return AppBegin{Standalone: &StandaloneDefinition{Name: name, Lifetime: "temp", Mode: "shell"}, Target: &target, Tenant: "tenant", App: scope, Deployment: "deploy", Upload: upload, Operation: upload}
+	return AppBegin{Standalone: &StandaloneDefinition{Name: name, Lifetime: entry.Standalone.Lifetime, Mode: "shell"}, Target: &target, Tenant: "tenant", App: scope, Deployment: "deploy", Upload: upload, Operation: upload}
 }
 
 func TestStandaloneUpCASUsesSameTargetForKeepAndRejectsCompetingDefinition(t *testing.T) {

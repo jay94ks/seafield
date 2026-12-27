@@ -72,7 +72,7 @@ func (c *dnsPolicyCache) unavailable(ctx context.Context, view dnsPolicyView, na
 	c.mu.Lock()
 	if e, ok := c.unavail[name]; ok && e.at == now && e.view.sameOrNewer(view) {
 		c.mu.Unlock()
-		return slices.Clone(e.refs), nil
+		return e.refs, nil
 	}
 	c.mu.Unlock()
 	release, err := c.slot(ctx)
@@ -84,7 +84,7 @@ func (c *dnsPolicyCache) unavailable(ctx context.Context, view dnsPolicyView, na
 	if e, ok := c.unavail[name]; ok && e.at == now && e.view.sameOrNewer(view) {
 		c.mu.Unlock()
 		release()
-		return slices.Clone(e.refs), nil
+		return e.refs, nil
 	}
 	c.mu.Unlock()
 	refs, err := compute()
@@ -148,7 +148,7 @@ func (c *dnsPolicyCache) current(ctx context.Context, view dnsPolicyView, name d
 	if cacheable || c.view.sameOrNewer(view) {
 		if p, ok := c.entries[name]; ok {
 			c.mu.Unlock()
-			return ownDNSPolicy(p), nil
+			return p, nil
 		}
 	}
 	key := dnsPolicyWorkKey{view, name}
@@ -201,7 +201,7 @@ func (c *dnsPolicyCache) current(ctx context.Context, view dnsPolicyView, name d
 		if work.err != nil {
 			return services.DNSOwnerPolicy{}, work.err
 		}
-		return ownDNSPolicy(work.policy), nil
+		return work.policy, nil
 	}
 	if len(c.working) < maxDNSPolicyCacheEntries {
 		work = &dnsPolicyWork{done: make(chan struct{})}
@@ -252,9 +252,13 @@ func (c *dnsPolicyCache) current(ctx context.Context, view dnsPolicyView, name d
 	if contextErr != nil {
 		return services.DNSOwnerPolicy{}, contextErr
 	}
-	return ownDNSPolicy(p), nil
+	return p, nil
 }
 
+// ownDNSPolicy makes the copy the cache keeps: one clone when a policy is
+// resolved, never one per query. Every query of the same view then reads the
+// same slices, so the owner treats a policy as read-only (its builders copy
+// what they sort or extend; TestDNSConfigIsReadOnlyForTheOwner holds them to it).
 func ownDNSPolicy(p services.DNSOwnerPolicy) services.DNSOwnerPolicy {
 	p.Unavailable = slices.Clone(p.Unavailable)
 	// Catalog, Networks and Authority expose immutable transitions. The

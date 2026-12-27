@@ -1,0 +1,10 @@
+[
+ {
+  "kind": "image-merge",
+  "oldId": "node-a",
+  "oldRevision": 1,
+  "data": {
+   "Node": "node-a"
+  }
+ }
+]

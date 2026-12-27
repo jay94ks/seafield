@@ -148,7 +148,7 @@ func ExplainModule(before State, c Command, validate Validator, reduce Reducer, 
 func applyModuleStage(before, candidate State, index uint64, c Command, validate Validator, reduce Reducer, admitPatch ModulePatchAuthorizer) (State, Result, string) {
 	old := before.Object(c.Key)
 	result := Result{Code: Invalid, Index: index, Revision: old.Revision, Generation: old.Generation}
-	if reduce == nil || !strings.HasPrefix(c.Key, "control/") || len(c.Key) <= len("control/") || len(c.Key) > 512 || !utf8.ValidString(c.Key) || c.Delete || c.Target != "" && !scopedAppReport(c) || c.Rights != 0 || len(c.Value) > 64<<10 {
+	if reduce == nil || !strings.HasPrefix(c.Key, "control/") || len(c.Key) <= len("control/") || len(c.Key) > 512 || !utf8.ValidString(c.Key) || c.Delete || c.Target != "" && !scopedAppReport(c) || c.Rights != 0 || len(c.Value) > MaxValue {
 		return candidate, result, "command"
 	}
 	if c.Expected != old.Revision && (c.Kind != ModuleUpload && c.Kind != ModuleAppDown && !scopedAppReport(c) && !nodeShellUserOperation(c) && !catalogUserOperation(c) && !certificateUserOperation(c) && !ingressTreeUserOperation(c) && !ingressAppliedReport(c) || c.Expected > old.Revision) {
@@ -181,7 +181,7 @@ func applyModuleStage(before, candidate State, index uint64, c Command, validate
 		// validator enforces its native lifecycle transition. Neither permits
 		// creating a raw source or resurrecting a retired tombstone here.
 		existingNative := !control && namespaceRights(key) != 0 && before.Object(key).Present && validate != nil && admitPatch != nil
-		if !control && !existingNative || len(key) > 512 || !utf8.ValidString(key) || len(value) > 64<<10 || value == nil && !before.Object(key).Present && !purgeablePart(before, c, key) {
+		if !control && !existingNative || len(key) > 512 || !utf8.ValidString(key) || len(value) > MaxValue || value == nil && !before.Object(key).Present && !purgeablePart(before, c, key) {
 			return candidate, result, "patch-key"
 		}
 		if key != c.Key && !strings.HasPrefix(key, c.Key+"/") {

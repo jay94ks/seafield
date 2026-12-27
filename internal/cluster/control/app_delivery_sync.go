@@ -258,6 +258,11 @@ func (p Policy) continueCDSync(s state.State, entry appEntry, at uint64) (appEnt
 		return entry, err
 	}
 	carryDomainPermit(&ctx, entry)
+	apps, err := p.Apps(s)
+	if err != nil {
+		return entry, err
+	}
+	deployment.DeliveryVerdicts(&ctx, apps.BoundNeeds(scope.Tenant, scope.App))
 	ctx.Project, ctx.Deployment, ctx.Actor = scope.App, scope.Deployment, d.Principal()
 	if begin, err := appOriginBegin(entry.Origin, scope); err == nil {
 		ctx.DefaultNode = begin.DefaultNode
@@ -385,6 +390,7 @@ func (p Policy) reduceUserCD(s state.State, a Apps, op UserOperation) (map[strin
 		return appRefusal("the tenant's planning context does not read", err)
 	}
 	carryDomainPermit(&ctx, entry)
+	deployment.DeliveryVerdicts(&ctx, a.BoundNeeds(scope.Tenant, scope.App))
 	ctx.Project, ctx.Deployment, ctx.Actor = scope.App, scope.Deployment, d.Principal()
 	if begin, err := appOriginBegin(entry.Origin, scope); err == nil {
 		ctx.DefaultNode = begin.DefaultNode

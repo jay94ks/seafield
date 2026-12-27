@@ -22,7 +22,7 @@ func managedNetworkFixture(t *testing.T) (*fixture, Compose, PlanningContext) {
 	ctx.Features["network-reference"] = true
 	quotas, _ := tenancy.NewQuotas(f.cluster)
 	for _, scope := range []string{"", "tenant"} {
-		for _, node := range []string{"node-a", "node-b"} {
+		for _, node := range []string{srvA, srvB} {
 			var err error
 			quotas, err = quotas.Set(f.c, "admin", 0, tenancy.NodeLimit{Tenant: scope, Node: node, Owner: ctx.Nodes[node].Key, Networks: 4, Capacity: workload.Resources{CPU: 4e9, Memory: 4 << 30}, MaxConsumers: 8, PacketQueuePackets: 8, PacketQueueBytes: 16384}, ctx.Networks)
 			if err != nil {
@@ -31,7 +31,7 @@ func managedNetworkFixture(t *testing.T) (*fixture, Compose, PlanningContext) {
 		}
 	}
 	d := tenancy.TUNDefinition{Tenant: "tenant", Name: "shared-services", Members: []tenancy.TUNNode{}}
-	for _, node := range []string{"node-a", "node-b"} {
+	for _, node := range []string{srvA, srvB} {
 		declared := c.Networks["app"].Sfc
 		pool := declared.Pools[node]
 		d.Members = append(d.Members, tenancy.TUNNode{Node: node, Owner: ctx.Nodes[node].Key, Pools: []tenancy.Subnet{{ID: "pool", Prefix: mustPrefix(pool.CIDR), Gateway: mustAddr(pool.Gateway), MTU: declared.MTU}}})
@@ -108,7 +108,7 @@ func TestP0ManagedNetworkAppReferencesFreezeGroupAndGenericReturnRoutes(t *testi
 				t.Fatal(err)
 			}
 			service := "web"
-			if ref.Node == "node-b" {
+			if ref.Node == srvB {
 				service = "db"
 			}
 			declared := c.Services[service]
@@ -164,7 +164,7 @@ func TestP0ManagedNetworkAppReferencesFreezeGroupAndGenericReturnRoutes(t *testi
 
 func TestP0ManagedNetworkRemoteIngressUsesOriginalBorrowedSources(t *testing.T) {
 	f, c, ctx := managedNetworkFixture(t)
-	i := &IngressDeclaration{Node: "node-b", Host: "generic.test", Listeners: []ListenerDeclaration{{Address: "192.0.2.12:8080"}}, Runtime: IngressRuntime{MaxRequests: 2, MaxConnections: 8, MaxHeaderBytes: 4096, MaxBodyBytes: 1 << 20, BufferBytes: 128 << 10, RequestTimeoutMS: 30000, DialTimeoutMS: 1000, ResponseHeaderTimeoutMS: 2000, HealthIntervalMS: 100}}
+	i := &IngressDeclaration{Node: srvB, Host: "generic.test", Listeners: []ListenerDeclaration{{Address: "192.0.2.12:8080"}}, Runtime: IngressRuntime{MaxRequests: 2, MaxConnections: 8, MaxHeaderBytes: 4096, MaxBodyBytes: 1 << 20, BufferBytes: 128 << 10, RequestTimeoutMS: 30000, DialTimeoutMS: 1000, ResponseHeaderTimeoutMS: 2000, HealthIntervalMS: 100}}
 	i.Backend.Service, i.Backend.Port, i.Backend.HealthPath = "web", 8080, "/readyz"
 	c.Sfc.Ingress = i
 	b, err := CompileApp(c, f.c, ctx)
@@ -198,7 +198,7 @@ func TestP0ManagedNetworkRemoteIngressUsesOriginalBorrowedSources(t *testing.T) 
 	}
 	found := false
 	for _, step := range b.Steps() {
-		found = found || step.Kind == "network-ref" && step.Node == "node-b"
+		found = found || step.Kind == "network-ref" && step.Node == srvB
 	}
 	if !found {
 		t.Fatal("listener-only node omitted its managed network borrow")

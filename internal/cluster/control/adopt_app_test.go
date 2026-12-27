@@ -279,3 +279,26 @@ func TestAdoptAppDisabledApprover(t *testing.T) {
 		}
 	}
 }
+
+// The image digests of an item are kept for the first deployment, and one
+// that does not read refuses the item.
+func TestAdoptAppImages(t *testing.T) {
+	f := managedDNSTaskCoreFixture(t)
+	image := deployment.AdoptedImage{Task: "web", Ref: "docker.io/library/nginx:1", Digest: "docker.io/library/nginx@sha256:" + strings.Repeat("a", 64)}
+	bad := image
+	bad.Digest = "docker.io/library/other@sha256:" + strings.Repeat("a", 64)
+	q := uploadAppItem(t, f, "bad", AppAdoptionData{Tenant: "tenant", App: "kept", Document: adoptAppDocument("kept"), DefaultNode: "node-a", Images: []deployment.AdoptedImage{bad}})
+	if _, r := f.try("admin", AdoptAppAction, 0, q); r.Code != state.NotMet || !strings.Contains(r.Reason, "image digests") {
+		t.Fatalf("code %v reason %q", r.Code, r.Reason)
+	}
+	q = uploadAppItem(t, f, "good", AppAdoptionData{Tenant: "tenant", App: "kept", Document: adoptAppDocument("kept"), DefaultNode: "node-a", Images: []deployment.AdoptedImage{image}})
+	f.apply("adopt", AdoptAppAction, 0, q, state.Applied)
+	apps, err := f.p.Apps(f.s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, images, err := f.p.oldContainers(f.s, apps, "tenant")
+	if err != nil || len(images["kept"]) != 1 || images["kept"][0] != image {
+		t.Fatal(images, err)
+	}
+}

@@ -22,7 +22,7 @@ import (
 
 // Real member QUIC and private DB below; the provider's native/quorum callback
 // is simulated. These tests do not prove Runtime's durable effect ownership.
-func checkerProbeWirePair(t *testing.T, register func(*Transport) error) (*Session, *Transport) {
+func checkerProbeWirePair(t testing.TB, register func(*Transport) error) (*Session, *Transport) {
 	t.Helper()
 	a, err := identity.Create(t.TempDir())
 	if err != nil {

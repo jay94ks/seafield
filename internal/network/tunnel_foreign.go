@@ -95,6 +95,30 @@ func (m *TunnelManager) ForeignDevices() ([]string, error) {
 	return notes, nil
 }
 
+// RemovedDevice is what a device held when it was removed.
+type RemovedDevice struct {
+	Name, Alias       string
+	Addresses, Routes []string
+}
+
+func heldBy(link netlink.Link) (RemovedDevice, error) {
+	a := link.Attrs()
+	out := RemovedDevice{Name: a.Name, Alias: a.Alias}
+	addresses, err := netlink.AddrList(link, netlink.FAMILY_ALL)
+	if err != nil {
+		return out, err
+	}
+	for _, x := range addresses {
+		out.Addresses = append(out.Addresses, x.IPNet.String())
+	}
+	routes, err := netlink.RouteListFiltered(netlink.FAMILY_ALL, &netlink.Route{LinkIndex: a.Index}, netlink.RT_FILTER_OIF)
+	if err != nil {
+		return out, err
+	}
+	out.Routes = routePrefixes(routes)
+	return out, nil
+}
+
 func routePrefixes(routes []netlink.Route) []string {
 	var out []string
 	for _, r := range routes {
@@ -118,11 +142,14 @@ func routePrefixes(routes []netlink.Route) []string {
 // an earlier cluster, and its routes take this cluster's prefixes. A device
 // something still uses is kept and returned in kept, with its routes.
 //
+// With tunOnly, bridges are left alone. record, when set, is told what a TUN
+// holds before it is removed; its error keeps the device.
+//
 // own must name the devices of every owner this sfcd runs (the current key
 // and the earlier keys it retains). It is called after the device list is
 // read: a journal names a device before the device is made, so a device
 // made meanwhile is named.
-func RemoveIdleForeignDevices(own func() map[string]bool) (removed, kept []string, err error) {
+func RemoveIdleForeignDevices(own func() map[string]bool, tunOnly bool, record func(RemovedDevice) error) (removed, kept []string, err error) {
 	links, err := netlink.LinkList()
 	if err != nil {
 		return nil, nil, err
@@ -138,7 +165,7 @@ func RemoveIdleForeignDevices(own func() map[string]bool) (removed, kept []strin
 		a := link.Attrs()
 		tun := strings.HasPrefix(a.Name, "mt") && strings.HasPrefix(a.Alias, tunnelAliasPrefix)
 		bridge := link.Type() == "bridge" && sfcBridgeName(a.Name)
-		if mine[a.Name] || !tun && !bridge {
+		if mine[a.Name] || !tun && !bridge || tunOnly && !tun {
 			continue
 		}
 		idle := tun && a.RawFlags&unix.IFF_LOWER_UP == 0 || bridge && !ports[a.Index]
@@ -146,6 +173,15 @@ func RemoveIdleForeignDevices(own func() map[string]bool) (removed, kept []strin
 			routes, _ := netlink.RouteListFiltered(netlink.FAMILY_ALL, &netlink.Route{LinkIndex: a.Index}, netlink.RT_FILTER_OIF)
 			kept = append(kept, fmt.Sprintf("%s [%s]", a.Name, strings.Join(routePrefixes(routes), " ")))
 			continue
+		}
+		if record != nil {
+			held, err := heldBy(link)
+			if err == nil {
+				err = record(held)
+			}
+			if err != nil {
+				return removed, kept, fmt.Errorf("record what %s holds before it is removed: %w", a.Name, err)
+			}
 		}
 		if err := netlink.LinkDel(link); err != nil && !missingLink(err) {
 			return removed, kept, fmt.Errorf("remove idle foreign device %s: %w", a.Name, err)

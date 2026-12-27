@@ -6,13 +6,14 @@ import { createContext, useContext, useEffect, useMemo, useRef, useState } from 
 import { Link, Route, Routes, useLocation, useNavigate, useParams } from 'react-router-dom';
 import YAML from 'yaml';
 import { enc } from '../api/client';
-import { app as fetchApp, appBasePath, appPath, appRevisions, appSource, appTasks, containerPath } from '../api/endpoints';
+import { app as fetchApp, appBasePath, appPath, appRevisions, appSource, appTasks, containerPath, appFailures, failureLine } from '../api/endpoints';
 import { usePhone } from '../lib/viewport';
 import { useMobileTop } from '../mobile/top';
 import type { AppRevision, AppView, DiffLine, TaskView } from '../api/types';
 import { useAuth, useTenantRole } from '../auth/session';
 import { Badge, Card, Hash, HealthBadge, HelpBox, KV, PageHeader, Segmented } from '../components/ui';
 import { GraphView } from '../components/graph/GraphView';
+import { AppEditForm } from '../components/AppEditForm';
 import { Empty, ErrorBand, Load } from '../components/states';
 import { Refresh } from '../components/Refresh';
 import { Tabs } from '../components/Tabs';
@@ -30,6 +31,7 @@ import { DeployFlow, Steps, type FlowStep } from './DeployFlow';
 import { PlacementTab } from './Placement';
 import { CdPauseDialog, CdTab } from './AppCd';
 import { AppIncidentTab } from './AppIncident';
+import { AppGaveUp } from '../components/AppGaveUp';
 import { AppEgressTab, AppIngressTab } from './AppTabs';
 import { appLive, ingressLive, opsLive } from '../lib/liveTopics';
 import { ingress } from '../api/ingress';
@@ -195,6 +197,7 @@ export function AppDetailPage() {
           </>
         }
       />
+      <AppGaveUp tenant={tenant} app={app} />
       {!phone && <RelatedStrip relations={relations} />}
       <Tabs
         label={tr('앱 탭')}
@@ -332,6 +335,9 @@ function MOverview({ a, shape }: { a: AppView; shape?: Shape }) {
 function Overview({ a, shape, srcError }: { a: AppView; shape?: Shape; srcError?: unknown }) {
   const who = useUserNames(a.tenant);
   const tasks = useHubTasks();
+  // 건강하지 않으면 왜인지: 지금 작업의 실패한 단계와 사유
+  const sick = a.health === 'healthy' ? undefined : a.lastOp?.id;
+  const why = usePoll((s) => (sick ? appFailures(a.tenant, a.app, sick, s) : Promise.resolve([])), [a.tenant, a.app, sick, a.observedAt], 0, appLive(a.tenant, a.app)).data;
   return (
     <>
       <HelpBox terms={tr('앱 (app) · 서비스 (service) · 컨테이너 (Task) · 망 · 데이터 저장소 · 비밀값 (이름 참조)')}>
@@ -349,6 +355,13 @@ function Overview({ a, shape, srcError }: { a: AppView; shape?: Shape; srcError?
               [tr('점유 자원'), a.claims],
             ]}
           />
+          {sick && !!why?.length && (
+            <ul className="note er small">
+              {why.map((line) => (
+                <li key={line}>{failureLine(line)}</li>
+              ))}
+            </ul>
+          )}
           {a.lastOp?.failed && <div className="note er small">{tr('마지막 작업이 실패했습니다. 버전 기록에서 바뀐 점을 확인하세요.')}</div>}
         </Card>
         <Card title={tr('앱 구성 (app.yaml 기준)')}>
@@ -400,7 +413,7 @@ function Edit({ a, current }: { a: AppView; current?: string }) {
   const carried = (loc.state as { yaml?: string; from?: string } | null) ?? null;
   const [text, setText] = useState<string>();
   const [step, setStep] = useState<FlowStep>(1);
-  const [view, setView] = useState<'yaml' | 'graph'>('yaml');
+  const [view, setView] = useState<'yaml' | 'form' | 'graph'>('yaml');
   const value = text ?? carried?.yaml ?? current ?? '';
   const scope = `${a.tenant}/${a.app}`;
   const stored = useStoredDraft<string>('app-edit', carried?.yaml ? undefined : scope);
@@ -428,14 +441,15 @@ function Edit({ a, current }: { a: AppView; current?: string }) {
           onChange={setView}
           options={[
             ['yaml', 'app.yaml'],
+            ['form', tr('폼')],
             ['graph', tr('그래프')],
           ]}
         />
-        <span className="small muted">{tr('폼으로 고치려면 app.yaml을 복사해 새 앱 배포의 폼을 쓰세요.')}</span>
         <span className="grow" />
         {un.badge}
       </div>
       <Steps step={step} />
+      {view === 'form' && <AppEditForm tenant={a.tenant} yaml={value} onChange={setText} />}
       {view === 'graph' && <GraphView tenant={a.tenant} yaml={value} onChange={setText} app={{ name: a.app, deployment: a.deployment }} canSave={canDeploy} />}
       <div className="main-side">
         <div className="primary col" style={{ gap: 16 }}>

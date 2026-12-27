@@ -42,6 +42,7 @@ func (d Directory) Clone() Directory {
 			n.Adoptions[i] = a
 		}
 	}
+	n.Lost, n.LostKinds = slices.Clone(d.Lost), slices.Clone(d.LostKinds)
 	if d.Runtime != nil {
 		runtime := RuntimeState{Topology: bytes.Clone(d.Runtime.Topology)}
 		if d.Runtime.Operations != nil {

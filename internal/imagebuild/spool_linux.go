@@ -6,7 +6,6 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/sha256"
-	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -43,17 +42,12 @@ type Transactions interface {
 }
 
 type localUpload struct {
-	Scope                      UploadScope
-	Device, Inode              uint64
-	Received                   uint32
-	Invalid, Deleting, Deleted bool
-	Seal                       *SealReceipt                `json:",omitempty"` // unsigned native evidence, signed at reply
-	Generated                  *[32]byte                   `json:",omitempty"`
-	Unpublished                *GeneratedArchiveRetirement `json:",omitempty"`
-}
-type localPart struct {
-	Digest [32]byte
-	Stored bool
+	Scope                       UploadScope
+	Device, Inode               uint64
+	Complete, Deleting, Deleted bool
+	Seal                        *SealReceipt                `json:",omitempty"` // unsigned native evidence, signed at reply
+	Generated                   *[32]byte                   `json:",omitempty"`
+	Unpublished                 *GeneratedArchiveRetirement `json:",omitempty"`
 }
 
 // OpenSpool creates only a private child of the already pinned descriptor.
@@ -147,11 +141,6 @@ func openSpool(rootFD int, root nodestorage.Reference, db Transactions, create b
 }
 
 func scopeName(s UploadScope) string { hash := s.Hash(); return hex.EncodeToString(hash[:]) }
-func partKey(index uint32) []byte {
-	key := []byte{'p', 0, 0, 0, 0}
-	binary.BigEndian.PutUint32(key[1:], index)
-	return key
-}
 func (s *Spool) bucket(tx *bolt.Tx, scope UploadScope) *bolt.Bucket {
 	b := tx.Bucket(spoolBucket)
 	if b == nil {
@@ -181,7 +170,7 @@ func (s *Spool) header(scope UploadScope) (localUpload, error) {
 }
 func decodeSpoolHeader(raw []byte, scope UploadScope) (localUpload, error) {
 	var h localUpload
-	if json.Unmarshal(raw, &h) != nil || h.Scope != scope || h.Received > scope.Parts() || (h.Device == 0) != (h.Inode == 0) || h.Inode == 0 && (h.Received != 0 || h.Seal != nil) || h.Generated != nil && (*h.Generated == ([32]byte{}) || h.Inode == 0 || h.Received != 0 && h.Received != scope.Parts()) || h.Unpublished != nil && !h.Unpublished.valid(h) {
+	if json.Unmarshal(raw, &h) != nil || h.Scope != scope || (h.Device == 0) != (h.Inode == 0) || h.Inode == 0 && (h.Complete || h.Seal != nil) || h.Generated != nil && (*h.Generated == ([32]byte{}) || h.Inode == 0) || h.Unpublished != nil && !h.Unpublished.valid(h) {
 		return localUpload{}, ErrStorage
 	}
 	return h, nil
@@ -202,14 +191,11 @@ func (s *Spool) check(scope UploadScope) error {
 	}
 	return nil
 }
-func (s *Spool) file(h localUpload, write bool) (*os.File, error) {
-	if h.Deleted || h.Deleting || write && h.Seal != nil {
+func (s *Spool) file(h localUpload) (*os.File, error) {
+	if h.Deleted || h.Deleting {
 		return nil, ErrStorage
 	}
 	flags := uint64(unix.O_RDONLY | unix.O_CLOEXEC | unix.O_NOFOLLOW)
-	if write {
-		flags = unix.O_RDWR | unix.O_CLOEXEC | unix.O_NOFOLLOW
-	}
 	fd, err := unix.Openat2(int(s.dir.Fd()), scopeName(h.Scope)+".zip", &unix.OpenHow{Flags: flags, Resolve: unix.RESOLVE_BENEATH | unix.RESOLVE_NO_SYMLINKS | unix.RESOLVE_NO_MAGICLINKS | unix.RESOLVE_NO_XDEV})
 	if err != nil {
 		return nil, ErrStorage
@@ -223,94 +209,8 @@ func (s *Spool) file(h localUpload, write bool) (*os.File, error) {
 	return file, nil
 }
 
-// Begin follows the committed shared scope. A crash after the creation intent
-// may adopt only an empty, private, regular original filename. Once an inode is
-// recorded, a missing/replaced file never becomes a fresh empty upload.
-func (s *Spool) Begin(ctx context.Context, scope UploadScope) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.check(scope) != nil {
-		return ErrStorage
-	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	var h localUpload
-	var recorded bool
-	err := s.db.View(func(tx *bolt.Tx) error {
-		b := s.bucket(tx, scope)
-		if b == nil || b.Get(spoolHeader) == nil {
-			return nil
-		}
-		var err error
-		h, err = decodeSpoolHeader(b.Get(spoolHeader), scope)
-		recorded = err == nil
-		return err
-	})
-	if err == nil && !recorded {
-		err = s.db.Update(func(tx *bolt.Tx) error {
-			parent := tx.Bucket(spoolBucket)
-			if parent != nil {
-				parent = parent.Bucket(s.key)
-			}
-			if parent == nil {
-				return ErrStorage
-			}
-			b, err := parent.CreateBucketIfNotExists([]byte(scopeName(scope)))
-			if err != nil {
-				return err
-			}
-			// A concurrent initializer may have committed after our View.
-			if before := b.Get(spoolHeader); before != nil {
-				h, err = decodeSpoolHeader(before, scope)
-				return err
-			}
-			h.Scope = scope
-			raw, _ := json.Marshal(h)
-			return b.Put(spoolHeader, raw)
-		})
-	}
-	if h.Invalid && err == nil {
-		return ErrDigest
-	}
-	if err != nil || h.Deleted || h.Deleting || h.Generated != nil {
-		return ErrStorage
-	}
-	if h.Inode != 0 {
-		file, err := s.file(h, false)
-		if err != nil {
-			return err
-		}
-		return file.Close()
-	}
-	name := scopeName(scope) + ".zip"
-	fd, err := unix.Openat(int(s.dir.Fd()), name, unix.O_RDWR|unix.O_CREAT|unix.O_EXCL|unix.O_CLOEXEC|unix.O_NOFOLLOW, 0600)
-	if errors.Is(err, unix.EEXIST) {
-		fd, err = unix.Openat2(int(s.dir.Fd()), name, &unix.OpenHow{Flags: unix.O_RDWR | unix.O_CLOEXEC | unix.O_NOFOLLOW, Resolve: unix.RESOLVE_BENEATH | unix.RESOLVE_NO_SYMLINKS | unix.RESOLVE_NO_MAGICLINKS | unix.RESOLVE_NO_XDEV})
-	}
-	if err != nil {
-		return ErrStorage
-	}
-	file := os.NewFile(uintptr(fd), "imagebuild-upload")
-	defer file.Close()
-	var stat unix.Stat_t
-	if err := unix.Fstat(fd, &stat); err != nil || stat.Size != 0 || stat.Mode&unix.S_IFMT != unix.S_IFREG || stat.Mode&0777 != 0600 || stat.Nlink != 1 || stat.Uid != uint32(os.Geteuid()) {
-		return ErrStorage
-	}
-	if file.Sync() != nil || s.dir.Sync() != nil {
-		return ErrStorage
-	}
-	h.Device, h.Inode = uint64(stat.Dev), stat.Ino
-	return s.save(h)
-}
-
 func signingKey(scope UploadScope, key ed25519.PrivateKey) bool {
 	return len(key) == ed25519.PrivateKeySize && string(key.Public().(ed25519.PublicKey)) == string(scope.Root.Key[:])
-}
-func signPart(scope UploadScope, index uint32, digest [32]byte, key ed25519.PrivateKey) PartReceipt {
-	r := PartReceipt{Schema: 1, Scope: scope.Hash(), Index: index, Length: uint32(scope.PartLength(index)), Digest: digest}
-	r.Signature = ed25519.Sign(key, PartReceiptBytes(r))
-	return r
 }
 func fileDigest(ctx context.Context, f *os.File, length int64) ([32]byte, error) {
 	hash := sha256.New()
@@ -326,186 +226,9 @@ func fileDigest(ctx context.Context, f *os.File, length int64) ([32]byte, error)
 	return digest, nil
 }
 
-// Put stores unordered, fixed-offset parts. Native intent precedes WriteAt and
-// fsync; native completion precedes the signed receipt. A pending part can only
-// be recovered with the exact same bytes, never overwritten by a new payload.
-func (s *Spool) Put(ctx context.Context, scope UploadScope, index uint32, data []byte, key ed25519.PrivateKey) (PartReceipt, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.check(scope) != nil || scope.PartLength(index) == 0 || len(data) != scope.PartLength(index) || !signingKey(scope, key) {
-		return PartReceipt{}, ErrInvalid
-	}
-	if err := ctx.Err(); err != nil {
-		return PartReceipt{}, err
-	}
-	h, err := s.header(scope)
-	if err != nil || h.Deleted || h.Deleting || h.Generated != nil {
-		return PartReceipt{}, ErrStorage
-	}
-	if h.Invalid {
-		return PartReceipt{}, ErrDigest
-	}
-	digest := sha256.Sum256(data)
-	var part localPart
-	err = s.db.Update(func(tx *bolt.Tx) error {
-		b := s.bucket(tx, scope)
-		if b == nil {
-			return ErrStorage
-		}
-		if raw := b.Get(partKey(index)); raw != nil {
-			if json.Unmarshal(raw, &part) != nil {
-				return ErrStorage
-			}
-			if part.Digest != digest {
-				return ErrConflict
-			}
-			return nil
-		}
-		if h.Seal != nil {
-			return ErrConflict
-		}
-		part.Digest = digest
-		raw, _ := json.Marshal(part)
-		return b.Put(partKey(index), raw)
-	})
-	if err != nil {
-		return PartReceipt{}, err
-	}
-	if part.Stored {
-		return s.readStoredPart(ctx, scope, index, digest, h, key)
-	}
-	file, err := s.file(h, !part.Stored)
-	if err != nil {
-		return PartReceipt{}, err
-	}
-	defer file.Close()
-	offset := int64(index) * scope.PartSize()
-	if n, err := file.WriteAt(data, offset); err != nil || n != len(data) {
-		return PartReceipt{}, ErrStorage
-	}
-	if err := file.Sync(); err != nil {
-		return PartReceipt{}, ErrStorage
-	}
-	if h.Received+1 == scope.Parts() {
-		actual, err := fileDigest(ctx, file, scope.Length)
-		if err != nil {
-			return PartReceipt{}, err
-		}
-		if actual != scope.Digest {
-			h.Invalid = true
-			if err := s.save(h); err != nil {
-				return PartReceipt{}, ErrStorage
-			}
-			return PartReceipt{}, ErrDigest
-		}
-	}
-	part.Stored = true
-	h.Received++
-	err = s.db.Update(func(tx *bolt.Tx) error {
-		b := s.bucket(tx, scope)
-		if b == nil {
-			return ErrStorage
-		}
-		raw, _ := json.Marshal(part)
-		if err := b.Put(partKey(index), raw); err != nil {
-			return err
-		}
-		raw, _ = json.Marshal(h)
-		return b.Put(spoolHeader, raw)
-	})
-	if err != nil {
-		return PartReceipt{}, ErrStorage
-	}
-	return signPart(scope, index, digest, key), nil
-}
-
-// RecoverPart only rechecks a completed original slot. A shared confirmation
-// cannot authorize recreating a lost local header, file, pending part or pin.
-func (s *Spool) RecoverPart(ctx context.Context, scope UploadScope, index uint32, digest [32]byte, key ed25519.PrivateKey) (PartReceipt, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.check(scope) != nil || scope.PartLength(index) == 0 || digest == ([32]byte{}) || !signingKey(scope, key) {
-		return PartReceipt{}, ErrInvalid
-	}
-	if err := ctx.Err(); err != nil {
-		return PartReceipt{}, err
-	}
-	h, err := s.header(scope)
-	if err != nil || h.Deleted || h.Deleting || h.Generated != nil || h.Invalid {
-		return PartReceipt{}, ErrStorage
-	}
-	err = s.db.View(func(tx *bolt.Tx) error {
-		var part localPart
-		b := s.bucket(tx, scope)
-		if b == nil || json.Unmarshal(b.Get(partKey(index)), &part) != nil || !part.Stored {
-			return ErrStorage
-		}
-		if part.Digest != digest {
-			return ErrConflict
-		}
-		return nil
-	})
-	if err != nil {
-		return PartReceipt{}, err
-	}
-	return s.readStoredPart(ctx, scope, index, digest, h, key)
-}
-
-func (s *Spool) readStoredPart(ctx context.Context, scope UploadScope, index uint32, digest [32]byte, h localUpload, key ed25519.PrivateKey) (PartReceipt, error) {
-	if err := ctx.Err(); err != nil {
-		return PartReceipt{}, err
-	}
-	file, err := s.file(h, false)
-	if err != nil {
-		return PartReceipt{}, err
-	}
-	defer file.Close()
-	actual := make([]byte, scope.PartLength(index))
-	if n, err := file.ReadAt(actual, int64(index)*scope.PartSize()); err != nil || n != len(actual) || sha256.Sum256(actual) != digest {
-		return PartReceipt{}, ErrStorage
-	}
-	if err := ctx.Err(); err != nil {
-		return PartReceipt{}, err
-	}
-	return signPart(scope, index, digest, key), nil
-}
-
-// Seal reuses the same ZIP validator as admission/build consumers. Only the
-// tree fingerprint/count/size enter a signed receipt; the large tree stays
-// native and is reconstructed from the immutable original artifact.
-func (s *Spool) Seal(ctx context.Context, scope UploadScope, key ed25519.PrivateKey) (SealReceipt, Tree, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.check(scope) != nil || !signingKey(scope, key) {
-		return SealReceipt{}, Tree{}, ErrInvalid
-	}
-	h, err := s.header(scope)
-	if err != nil || h.Invalid || h.Received != scope.Parts() {
-		return SealReceipt{}, Tree{}, ErrConflict
-	}
-	file, err := s.file(h, false)
-	if err != nil {
-		return SealReceipt{}, Tree{}, err
-	}
-	defer file.Close()
-	digest, err := fileDigest(ctx, file, scope.Length)
-	if err != nil {
-		return SealReceipt{}, Tree{}, err
-	}
-	if digest != scope.Digest {
-		return SealReceipt{}, Tree{}, ErrDigest
-	}
-	tree, err := InspectZIP(ctx, file, scope.Length, scope.Dockerfile, scope.ExpandedLimit)
-	if err != nil {
-		return SealReceipt{}, Tree{}, err
-	}
-	receipt, err := s.persistSeal(h, tree, key)
-	return receipt, tree, err
-}
-
 func (s *Spool) persistSeal(h localUpload, tree Tree, key ed25519.PrivateKey) (SealReceipt, error) {
 	scope := h.Scope
-	if !signingKey(scope, key) || h.Invalid || h.Deleted || h.Deleting || h.Received != scope.Parts() || len(tree.Entries) == 0 || len(tree.Entries) > MaxTreeEntries || tree.Bytes < 0 || tree.Bytes > scope.ExpandedLimit {
+	if !signingKey(scope, key) || h.Deleted || h.Deleting || !h.Complete || len(tree.Entries) == 0 || len(tree.Entries) > MaxTreeEntries || tree.Bytes < 0 || tree.Bytes > scope.ExpandedLimit {
 		return SealReceipt{}, ErrStorage
 	}
 	receipt := SealReceipt{Schema: 1, Scope: scope.Hash(), ZIP: scope.Digest, Tree: tree.Digest(), Entries: uint32(len(tree.Entries)), ExpandedBytes: tree.Bytes}
@@ -566,10 +289,10 @@ func (s *Spool) Open(ctx context.Context, scope UploadScope, receipt SealReceipt
 		return nil, ErrInvalid
 	}
 	h, err := s.header(scope)
-	if err != nil || h.Invalid || h.Unpublished != nil || h.Seal == nil || string(SealReceiptBytes(*h.Seal)) != string(SealReceiptBytes(receipt)) {
+	if err != nil || h.Unpublished != nil || h.Seal == nil || string(SealReceiptBytes(*h.Seal)) != string(SealReceiptBytes(receipt)) {
 		return nil, ErrStorage
 	}
-	file, err := s.file(h, false)
+	file, err := s.file(h)
 	if err != nil {
 		return nil, err
 	}
@@ -595,10 +318,10 @@ func (s *Spool) CheckSeal(scope UploadScope, receipt SealReceipt) error {
 		return ErrInvalid
 	}
 	h, err := s.header(scope)
-	if err != nil || h.Invalid || h.Unpublished != nil || h.Seal == nil || string(SealReceiptBytes(*h.Seal)) != string(SealReceiptBytes(receipt)) {
+	if err != nil || h.Unpublished != nil || h.Seal == nil || string(SealReceiptBytes(*h.Seal)) != string(SealReceiptBytes(receipt)) {
 		return ErrStorage
 	}
-	file, err := s.file(h, false)
+	file, err := s.file(h)
 	if err != nil {
 		return err
 	}
@@ -617,10 +340,10 @@ func (s *Spool) Inspect(ctx context.Context, scope UploadScope, receipt SealRece
 		return Tree{}, ErrInvalid
 	}
 	h, err := s.header(scope)
-	if err != nil || h.Invalid || h.Unpublished != nil || h.Seal == nil || string(SealReceiptBytes(*h.Seal)) != string(SealReceiptBytes(receipt)) {
+	if err != nil || h.Unpublished != nil || h.Seal == nil || string(SealReceiptBytes(*h.Seal)) != string(SealReceiptBytes(receipt)) {
 		return Tree{}, ErrStorage
 	}
-	file, err := s.file(h, false)
+	file, err := s.file(h)
 	if err != nil {
 		return Tree{}, err
 	}
@@ -642,46 +365,46 @@ func (s *Spool) Inspect(ctx context.Context, scope UploadScope, receipt SealRece
 	return tree, nil
 }
 
-// Reclaim requires a committed close/consume and the caller's current shared
+// Reclaim requires the caller's current shared
 // context-version/job reference check under its admission fence. It preserves
 // an original deletion intent across crashes and never reinitializes its ID.
-func (s *Spool) Reclaim(upload Upload, referenced bool) error {
+func (s *Spool) Reclaim(scope UploadScope, referenced bool) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.reclaim(upload, referenced)
+	return s.reclaim(scope, referenced)
 }
 
-func (s *Spool) reclaim(upload Upload, referenced bool) error {
-	if upload.Validate() != nil || !upload.Closed || s.check(upload.Scope) != nil {
+func (s *Spool) reclaim(scope UploadScope, referenced bool) error {
+	if s.check(scope) != nil {
 		return ErrInvalid
 	}
-	if referenced || s.readers[upload.Scope.Hash()] != 0 {
+	if referenced || s.readers[scope.Hash()] != 0 {
 		return ErrUsed
 	}
-	// A held parent pin can precede Begin's native creation intent. Under the
-	// caller's closed shared scope/gate, a healthy DB with no scope bucket and
-	// no original filename proves this adapter never started creating bytes.
-	// Existing malformed buckets or unexpected files are never initialized.
+	// A held parent pin can precede the archive's adoption. With the caller's
+	// reference check and gate, a healthy DB with no scope bucket and no
+	// original filename shows that no bytes were kept for this scope. Existing
+	// malformed buckets or unexpected files are never initialized.
 	missing := false
-	if err := s.db.View(func(tx *bolt.Tx) error { missing = s.bucket(tx, upload.Scope) == nil; return nil }); err != nil {
+	if err := s.db.View(func(tx *bolt.Tx) error { missing = s.bucket(tx, scope) == nil; return nil }); err != nil {
 		return ErrStorage
 	}
 	if missing {
 		var stat unix.Stat_t
-		if err := unix.Fstatat(int(s.dir.Fd()), scopeName(upload.Scope)+".zip", &stat, unix.AT_SYMLINK_NOFOLLOW); !errors.Is(err, unix.ENOENT) {
+		if err := unix.Fstatat(int(s.dir.Fd()), scopeName(scope)+".zip", &stat, unix.AT_SYMLINK_NOFOLLOW); !errors.Is(err, unix.ENOENT) {
 			return ErrStorage
 		}
 		return s.db.Update(func(tx *bolt.Tx) error {
 			parent := tx.Bucket(spoolBucket).Bucket(s.key)
-			b, err := parent.CreateBucket([]byte(scopeName(upload.Scope)))
+			b, err := parent.CreateBucket([]byte(scopeName(scope)))
 			if err != nil {
 				return err
 			}
-			raw, _ := json.Marshal(localUpload{Scope: upload.Scope, Deleted: true})
+			raw, _ := json.Marshal(localUpload{Scope: scope, Deleted: true})
 			return b.Put(spoolHeader, raw)
 		})
 	}
-	h, err := s.header(upload.Scope)
+	h, err := s.header(scope)
 	if err != nil {
 		return err
 	}
@@ -689,10 +412,10 @@ func (s *Spool) reclaim(upload Upload, referenced bool) error {
 		return nil
 	}
 	if h.Inode == 0 {
-		// Recover only a zero-byte creation intent: no successful part was
-		// possible before attachment. Do not create a file just to reclaim it.
+		// A header without an inode is a creation intent: only a zero-byte
+		// file can belong to it. Do not create a file just to reclaim it.
 		var stat unix.Stat_t
-		err := unix.Fstatat(int(s.dir.Fd()), scopeName(upload.Scope)+".zip", &stat, unix.AT_SYMLINK_NOFOLLOW)
+		err := unix.Fstatat(int(s.dir.Fd()), scopeName(scope)+".zip", &stat, unix.AT_SYMLINK_NOFOLLOW)
 		if errors.Is(err, unix.ENOENT) {
 			h.Deleted = true
 			return s.save(h)
@@ -706,7 +429,7 @@ func (s *Spool) reclaim(upload Upload, referenced bool) error {
 		}
 	}
 	if !h.Deleting {
-		file, err := s.file(h, false)
+		file, err := s.file(h)
 		if err != nil {
 			return err
 		}
@@ -721,7 +444,7 @@ func (s *Spool) reclaim(upload Upload, referenced bool) error {
 	// Even recovery only unlinks the same original inode. A replacement is
 	// never removed. Absence is acceptable solely after our durable intent;
 	// this API makes no physical reclaimed-byte claim for that ambiguous case.
-	name := scopeName(upload.Scope) + ".zip"
+	name := scopeName(scope) + ".zip"
 	var stat unix.Stat_t
 	err = unix.Fstatat(int(s.dir.Fd()), name, &stat, unix.AT_SYMLINK_NOFOLLOW)
 	if err == nil {
@@ -739,18 +462,11 @@ func (s *Spool) reclaim(upload Upload, referenced bool) error {
 	}
 	h.Deleted, h.Deleting = true, false
 	return s.db.Update(func(tx *bolt.Tx) error {
-		b := s.bucket(tx, upload.Scope)
+		b := s.bucket(tx, scope)
 		if b == nil {
 			return ErrStorage
 		}
-		// Keep the tombstone; remove bounded per-part metadata only after bytes
-		// are actually gone and the parent directory has been synchronized.
-		cursor := b.Cursor()
-		for key, _ := cursor.Seek([]byte{'p'}); key != nil && len(key) == 5 && key[0] == 'p'; key, _ = cursor.Next() {
-			if err := cursor.Delete(); err != nil {
-				return err
-			}
-		}
+		// Keep the tombstone.
 		raw, _ := json.Marshal(h)
 		return b.Put(spoolHeader, raw)
 	})

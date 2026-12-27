@@ -21,7 +21,7 @@ import { usePhone } from '../lib/viewport';
 import { MIngressDetail } from './MIngressDetail';
 import { eulReul } from '../lib/josa';
 import { BlockDialog, ReleaseDialog, UnlinkDialog } from './Ingress';
-import { ingressLive, kindsLive } from '../lib/liveTopics';
+import { ingressBlocksLive, ingressLive, kindsLive } from '../lib/liveTopics';
 import { tr } from '../i18n';
 import { NodeName, nodeName } from '../lib/nodeNames';
 import { paths } from '../lib/paths';
@@ -50,7 +50,7 @@ function DesktopIngressDetail() {
   const admin = !!session.user.systemAdmin;
   const canNet = admin || session.tenants.some((t) => t.id === tenant && t.role === 'manager');
   const dq = usePoll((s) => ingressApp(tenant, app, s, pickNode), [tenant, app, pickNode], 30_000, ingressLive(tenant));
-  const bq = usePoll((s) => ingressBlocks(s), [], 30_000, ingressLive(tenant));
+  const bq = usePoll((s) => ingressBlocks(s), [], 30_000, ingressBlocksLive(tenant));
   const vq = usePoll((s) => ingress({ tenant }, s), [tenant], 0, ingressLive(tenant));
   const [block, setBlock] = useState<BlockScope | 'app'>();
   const [release, setRelease] = useState<IngressBlock>();

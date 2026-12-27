@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/jay94ks/seafield/internal/access"
+	"github.com/jay94ks/seafield/internal/cluster/control"
 	"github.com/jay94ks/seafield/internal/web/seal"
 	"github.com/jay94ks/seafield/internal/web/sfc"
 )
@@ -246,6 +247,62 @@ func TestACMERenewAsAutomation(t *testing.T) {
 	}
 	if op, _ := f.store.GetOp("u-sfc-web", o["storeOp"].(string)); op == nil || op.User != "u-sfc-web" || op.Username != "sfc-web" {
 		t.Fatalf("store op signer: %+v", op)
+	}
+}
+
+// A certificate whose key a force removal accepted losing is issued again at
+// once by the automatic renewal, before its renewal date; one that is not marked
+// waits for its date.
+func TestACMEReissuesACertificateWhoseKeyWasLost(t *testing.T) {
+	f, _, ca, fake := acmeFixture(t)
+	acct := newAccount(t, f)
+	if code, out := f.do("POST", "/api/v1/acme/certs", map[string]any{"name": "shop", "names": []string{"shop.example.com"}, "account": acct}); code != 201 {
+		t.Fatalf("add cert: %d %v", code, out)
+	}
+	f.do("POST", "/api/v1/acme/certs/shop/issue", map[string]any{"opId": "a1b2c3d4-0000-4000-8000-0000000000c1"})
+	if o := lastOrder(waitCert(t, f, "shop")); o["state"] != "done" {
+		t.Fatalf("issue: %v", o)
+	}
+	makeAutomation(t, f, "sfc-web", "a1b2c3d4-0000-4000-8000-0000000000c2", true, true)
+	notDue := func() {
+		c, _ := f.store.GetACMECert("shop")
+		c.AutoRenew, c.NextRenew, c.NextTry = true, time.Now().Add(30*24*time.Hour), time.Time{}
+		f.store.PutACMECert(c)
+	}
+	notDue()
+	f.srv.acmeTick()
+	if ca.Issued() != 1 {
+		t.Fatalf("an unmarked certificate was issued again: %d", ca.Issued())
+	}
+	fake.SetLostSecrets([]control.LostName{{Kind: control.HolderCertKey, ID: "0000000000000001", Names: []string{"other.example.com"}}})
+	f.srv.acmeTick()
+	if ca.Issued() != 1 {
+		t.Fatalf("another certificate's loss issued this one: %d", ca.Issued())
+	}
+	fake.SetLostSecrets([]control.LostName{{Kind: control.HolderCertKey, ID: "0000000000000002", Names: []string{"shop.example.com"}}})
+	f.srv.acmeTick()
+	if o := lastOrder(waitCert(t, f, "shop")); o["state"] != "done" || o["auto"] != true || ca.Issued() != 2 {
+		t.Fatalf("the lost certificate was not issued again: %v issued=%d", o, ca.Issued())
+	}
+	// The mark stays in the cluster (the old record is still there) and the
+	// new certificate is not due: one mark, one issue, however often the tick runs.
+	for range 3 {
+		notDue()
+		f.srv.acmeTick()
+		waitCert(t, f, "shop")
+	}
+	if ca.Issued() != 2 {
+		t.Fatalf("a mark that was handled issued again: %d", ca.Issued())
+	}
+	// The new record being lost is a new mark: once more.
+	fake.SetLostSecrets([]control.LostName{
+		{Kind: control.HolderCertKey, ID: "0000000000000002", Names: []string{"shop.example.com"}},
+		{Kind: control.HolderCertKey, ID: "0000000000000003", Names: []string{"shop.example.com"}},
+	})
+	notDue()
+	f.srv.acmeTick()
+	if o := lastOrder(waitCert(t, f, "shop")); o["state"] != "done" || ca.Issued() != 3 {
+		t.Fatalf("a new mark was not issued: %v issued=%d", o, ca.Issued())
 	}
 }
 

@@ -13,6 +13,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
+	"github.com/jay94ks/seafield/internal/buildinfo"
 	"github.com/jay94ks/seafield/internal/cli"
 	"github.com/jay94ks/seafield/internal/cluster/control"
 	"github.com/jay94ks/seafield/internal/cluster/lifecycle"
@@ -35,6 +36,8 @@ listeners, load balancing and drains on top of the app's routes.`,
 			ingressDetailCommand(g, "show", "mappings", "Show one ingress: routes, backends, listeners and certificates"),
 			ingressDetailCommand(g, "metrics", "metrics", "Show the last 60 seconds of request metrics of one ingress"),
 			ingressDetailCommand(g, "errors", "errors", "Show recent failed requests of one ingress"),
+			ingressLimitsCommand(g),
+			ingressHealthCommand(g),
 			ingressHistoryCommand(g),
 			ingressBlocksCommand(g),
 			ingressBlockCommand(g),
@@ -45,6 +48,7 @@ listeners, load balancing and drains on top of the app's routes.`,
 			ingressDrainCommand(g, "undrain"),
 			ingressTreeCommand(g),
 			ingressSlotCommand(g),
+			ingressErrorCommand(g),
 			ingressDomainCommand(g),
 			ingressPortCommand(g),
 			ingressPortPermitCommand(g),
@@ -111,6 +115,31 @@ func ingressPages(c *cli.Context, g *globals, s *session, q control.IngressQuery
 	return errors.New("too many pages; narrow the query with --node or --app")
 }
 
+// ingressList reads q with ingress-list, where every member has it; listed is
+// false where one does not, and the mappings are then read one a call.
+func (g *globals) ingressList(c *cli.Context, s *session, q control.IngressQuery) (rows []control.IngressMapping, listed bool, err error) {
+	rows = []control.IngressMapping{}
+	features, err := g.clusterFeatures(c, s)
+	if err != nil || !features.Has(buildinfo.MemberIngressListV1) {
+		return rows, false, err
+	}
+	list := control.IngressListQuery{Node: q.Node, Tenant: q.Tenant, App: q.App}
+	for range 1024 {
+		ctx, cancel := g.Deadline(c)
+		page, err := s.Client.IngressList(ctx, s.Target, s.Stored.Session, list)
+		cancel()
+		if err != nil {
+			return rows, true, err
+		}
+		rows = append(rows, page.Mappings...)
+		if page.Next == "" || page.Next == list.After {
+			return rows, true, nil
+		}
+		list.After = page.Next
+	}
+	return rows, true, errors.New("too many pages; narrow the query with --node or --app")
+}
+
 func ingressListCommand(g *globals) *cli.Command {
 	var scope ingressScope
 	return &cli.Command{
@@ -125,11 +154,13 @@ func ingressListCommand(g *globals) *cli.Command {
 			if err != nil {
 				return err
 			}
-			rows := []control.IngressMapping{}
-			err = ingressPages(c, g, s, q, func(p control.IngressPage) uint32 {
-				rows = append(rows, p.Mappings...)
-				return 0
-			})
+			rows, listed, err := g.ingressList(c, s, q)
+			if err == nil && !listed {
+				err = ingressPages(c, g, s, q, func(p control.IngressPage) uint32 {
+					rows = append(rows, p.Mappings...)
+					return 0
+				})
+			}
 			if err != nil {
 				return err
 			}
@@ -193,6 +224,65 @@ func ingressDetailCommand(g *globals, verb, part, short string) *cli.Command {
 			fmt.Fprintf(c.Out, "Key:     %s\nApp:     %s/%s\nNode:    %s\nState:   %s\nRoutes:  %d\nBackends: %d\nBlocks:  %d\n", m.Key, m.Tenant, m.App, m.Node, ingressState(m), m.RoutesTotal, m.BackendsTotal, m.BlocksTotal)
 			fmt.Fprintln(c.Out, "\nDetails (use -o yaml for everything):")
 			return cli.Print(c.Out, cli.YAML, parts, nil)
+		}),
+	}
+}
+
+func ingressLimitsCommand(g *globals) *cli.Command {
+	const short = "Show the limits in force on each route of one ingress"
+	return &cli.Command{
+		Name:  "limits",
+		Args:  "KEY",
+		Short: short,
+		Long:  short + ", as the node serving it applies them. KEY is a key from 'sfcli ingress list'.",
+		Run: g.withSession(func(c *cli.Context, s *session, args []string) error {
+			if len(args) != 1 || args[0] == "" {
+				return cli.Usagef("limits needs one ingress key from 'sfcli ingress list'")
+			}
+			tenant, err := g.Tenant(s, false)
+			if err != nil {
+				return err
+			}
+			rows := []ingress.RouteLimitView{}
+			found, state := false, ""
+			err = ingressPages(c, g, s, control.IngressQuery{Tenant: tenant, Key: args[0], Part: "limits"}, func(p control.IngressPage) uint32 {
+				if len(p.Mappings) != 1 {
+					return 0
+				}
+				m := p.Mappings[0]
+				found = true
+				if m.Runtime == nil {
+					state = ingressState(m)
+				}
+				rows = append(rows, m.Limits...)
+				return m.Next
+			})
+			if err != nil {
+				return err
+			}
+			if !found {
+				return fmt.Errorf("ingress %q not found", args[0])
+			}
+			if state != "" {
+				return fmt.Errorf("the node serving %q reports no limits: %s", args[0], state)
+			}
+			return cli.Print(c.Out, g.output.Format(), rows, func() cli.Rows {
+				t := cli.Rows{Header: []string{"route", "address", "timeout", "idle", "response", "max body", "requests", "from"}}
+				span := func(ms int64) string {
+					if ms == 0 {
+						return "none"
+					}
+					return (time.Duration(ms) * time.Millisecond).String()
+				}
+				for _, r := range rows {
+					requests := "-"
+					if r.Requests != 0 {
+						requests = strconv.Itoa(r.Requests)
+					}
+					t.Add(r.Route, r.Address, span(r.TimeoutMS), span(r.IdleMS), span(r.ResponseMS), strconv.FormatInt(r.BodyBytes, 10), requests, r.Source)
+				}
+				return t
+			})
 		}),
 	}
 }

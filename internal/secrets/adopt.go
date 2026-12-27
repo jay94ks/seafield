@@ -19,6 +19,13 @@ type Adoption struct {
 	OldID        string
 	OldRevision  uint64
 	Order        []string `json:",omitempty"`
+	// AtRevision is the object's revision when it was adopted (an external
+	// reference secret is then Active and nothing but a person changes it) and
+	// ACL the access list it was adopted with (a group changes revision with
+	// every child): what "as the adoption left it" is compared with when a later
+	// export takes it over (adopt_replace.go).
+	AtRevision uint64 `json:",omitempty"`
+	ACL        *ACL   `json:",omitempty"`
 }
 
 func (a Adoption) valid(o Object) bool {
@@ -68,7 +75,7 @@ func (t Tree) AdoptStatus(id, exportDigest string) string {
 func (t Tree) Adopted() map[string]Object {
 	out := map[string]Object{}
 	for _, o := range t.objects {
-		if o.Adopted == nil || o.Kind == Secret && o.Status != Active {
+		if o.Adopted == nil || o.Status == Retired || o.Kind == Secret && o.Status != Active {
 			continue
 		}
 		out[o.Adopted.OldID] = ownObject(o)
@@ -118,6 +125,9 @@ func (t Tree) AdoptRoot(c access.Catalog, actor string, o Object, a Adoption) (T
 	root.Revision = n.revision
 	root.PolicyRevision = n.revision
 	a.Order = slices.Clone(a.Order)
+	a.AtRevision = root.Revision
+	rootACL := ownACL(root.ACL)
+	a.ACL = &rootACL
 	root.Adopted = &a
 	n.objects[root.ID] = root
 	return n, nil
@@ -185,6 +195,9 @@ func (t Tree) Adopt(c access.Catalog, actor string, o Object, a Adoption) (Tree,
 		o.Status = ReferencePending
 	}
 	a.Order = slices.Clone(a.Order)
+	a.AtRevision = o.Revision
+	acl := ownACL(o.ACL)
+	a.ACL = &acl
 	o.Adopted = &a
 	n.objects[o.ID] = ownObject(o)
 	parent = ownObject(parent)

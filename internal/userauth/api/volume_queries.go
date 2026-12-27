@@ -44,7 +44,9 @@ type VolumeQuery struct {
 	Volume control.VolumeSelector
 }
 
-func (q VolumeQuery) Valid() bool { return lifecycle.ValidID(q.Tenant) && q.Volume.Valid() }
+// Valid takes a tenant volume too; a method that serves only app volumes
+// refuses it in its own policy read.
+func (q VolumeQuery) Valid() bool { return lifecycle.ValidID(q.Tenant) && q.Volume.Named() }
 
 // VolumeUsageReply is the owner's measured usage of one volume, checked
 // against the committed index it was read at.

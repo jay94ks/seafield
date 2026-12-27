@@ -56,7 +56,7 @@ type archiveKeyReply struct {
 	Schema uint8
 	// Refusal is a fixed symbolic code (ARCHIVE_KEY_...); empty when the node did it.
 	Refusal     string                        `json:",omitempty"`
-	Boxes       []clusterbackup.SealedMaster  `json:",omitempty"`
+	Boxes       []clusterbackup.SealedKey     `json:",omitempty"`
 	Seal        *control.ArchiveSealStatement `json:",omitempty"`
 	Fingerprint string                        `json:",omitempty"`
 }
@@ -230,8 +230,7 @@ func (r *Runtime) serveArchiveKey() error {
 // archiveKeyAsker says whether key is a current voter of the cluster the view
 // shows: only a voter (the leader, for an administrator it authorized) asks.
 func archiveKeyAsker(policy control.Policy, view cluster.View, key [32]byte) bool {
-	members, err := policy.Members(view.State)
-	return err == nil && members.VoterKey(key)
+	return policy.VoterKey(view.State, key)
 }
 
 // askArchiveKey is the leader's side: this node answers for itself, any other

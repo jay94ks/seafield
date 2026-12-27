@@ -27,12 +27,15 @@ type archiveView struct {
 	TarBytes    uint64 `json:"tarBytes,omitempty"`  // the files, packed size before compression
 	DataBytes   uint64 `json:"dataBytes,omitempty"` // the package on disk
 	Failure     string `json:"failure,omitempty"`
-	Revision    uint64 `json:"revision"`
+	// Waiting is the owner's live reason (ARCHIVE_KEY_MISSING) or
+	// OWNER_NOT_REPORTED for a Restoring archive; never committed state.
+	Waiting  string `json:"waiting,omitempty"`
+	Revision uint64 `json:"revision"`
 }
 
 func archiveRow(j control.VolumeArchiveView) archiveView {
 	return archiveView{ID: j.ID, Node: j.Node, Store: j.Root, Phase: j.Phase, Compression: string(j.Compression), MaxBytes: j.MaxBytes,
-		TarBytes: j.TarBytes, DataBytes: j.DataBytes, Failure: j.Failure, Revision: j.Revision}
+		TarBytes: j.TarBytes, DataBytes: j.DataBytes, Failure: j.Failure, Waiting: j.Waiting, Revision: j.Revision}
 }
 
 // volumeArchives reads the volume's archive rows (sfcd keeps the latest

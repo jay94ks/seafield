@@ -122,18 +122,3 @@ func TestBuildSourceReadOnlyRequestCannotSelectAnotherRepository(t *testing.T) {
 		}
 	}
 }
-
-func TestBuildTransferShapeCannotSmuggleManagementOrRawSealInput(t *testing.T) {
-	r := api.BuildZIPTransferQuery{Tenant: "tenant", Request: imagebuild.Transfer{Upload: "original", Kind: "seal", Expected: 1}}
-	if !r.Valid() {
-		t.Fatal("valid seal rejected")
-	}
-	other := r
-	other.Request.Data = []byte("another body")
-	if other.Valid() {
-		t.Fatal("seal raw bytes accepted")
-	}
-	if strict([]byte(`{"Tenant":"tenant","Request":{"Upload":"original","Kind":"seal","Expected":1},"Operation":{}}`), &api.BuildZIPTransferQuery{}) == nil {
-		t.Fatal("operation on transfer boundary")
-	}
-}

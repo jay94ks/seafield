@@ -1,0 +1,20 @@
+[
+ {
+  "kind": "node-shell",
+  "oldId": "policy",
+  "oldRevision": 1,
+  "data": {
+   "Enabled": false,
+   "MaxSessions": 4,
+   "IdleSeconds": 1800,
+   "Grants": [
+    {
+     "User": "dev",
+     "Nodes": [
+      "node-a"
+     ]
+    }
+   ]
+  }
+ }
+]

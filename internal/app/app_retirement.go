@@ -30,6 +30,13 @@ func (r *Runtime) retirementProgress(ctx context.Context, v cluster.View, app co
 	report.Retire = &detail
 	return r.sendAppProgress(ctx, report)
 }
+func (r *Runtime) reportRemovalRefusal(ctx context.Context, v cluster.View, app control.AppView, retirement deployment.RetirementView, key string, detail control.AppRetirementProgress, code state.Code) error {
+	report := r.newAppProgress(v, app, "retire-collect", key, nil)
+	report.Operation = retirement.ID
+	report.Retire = &detail
+	report.Refused = &code
+	return r.sendAppProgress(ctx, report)
+}
 func projectionClaimRef(claim deployment.Claim) (workload.InputRef, error) {
 	var goal deployment.GoalCommand
 	if claim.Step.Kind != "inputs" || json.Unmarshal([]byte(claim.Command.Value), &goal) != nil || !strings.HasPrefix(claim.Native, "projection/") {
@@ -113,7 +120,7 @@ func (r *Runtime) reconcileAppRetirements(ctx context.Context, v cluster.View, a
 			// node cleanup let them go: the owner can no longer sign Gone.
 			cleaned := r.controlPolicy.CleanedKey(v.State)
 			abandonedHere := func(c deployment.Claim) bool {
-				return c.Step.Owner != ([32]byte{}) && c.Step.Owner != r.Identity.Public && cleaned(c.Step.Owner) && r.Engine().IsLeader()
+				return c.Step.Kind != "stop-old" && c.Step.Kind != "fetch-images" && c.Step.Owner != ([32]byte{}) && c.Step.Owner != r.Identity.Public && cleaned(c.Step.Owner) && r.Engine().IsLeader()
 			}
 			for _, target := range retirement.Targets {
 				if target.Closed {
@@ -125,6 +132,14 @@ func (r *Runtime) reconcileAppRetirements(ctx context.Context, v cluster.View, a
 						if len(allocations) != 0 {
 							allClosed = false
 							if abandonedHere(c) && target.Abandoned != 0 {
+								reason, err := r.abandonedReleaseWaits(v, apps, allocations)
+								if err != nil {
+									return false, err
+								}
+								if reason != "" {
+									wait(c.Step.Key, "%s", reason)
+									continue
+								}
 								return true, r.retirementProgress(ctx, v, app, retirement, "retire-addresses", c.Step.Key, control.AppRetirementProgress{Phase: "abandon"})
 							}
 							if c.Step.Owner == r.Identity.Public {
@@ -146,10 +161,10 @@ func (r *Runtime) reconcileAppRetirements(ctx context.Context, v cluster.View, a
 				}
 				allClosed = false
 				c := target.Original
-				metadata := c.Step.Kind == "delivery" && c.Step.Owner == ([32]byte{}) && r.Engine().IsLeader()
+				metadata := (c.Step.Kind == "delivery" && c.Step.Owner == ([32]byte{}) || c.Step.Kind == "stop-old" || c.Step.Kind == "fetch-images") && r.Engine().IsLeader()
 				stood := abandonedHere(c)
 				abandoned := stood && !c.Step.Retain
-				if !metadata && !stood && c.Step.Owner != r.Identity.Public {
+				if !metadata && !stood && (c.Step.Owner != r.Identity.Public || c.Step.Kind == "stop-old" || c.Step.Kind == "fetch-images") {
 					continue
 				}
 				if !i.CanRetire(c.Step.Key) {
@@ -228,8 +243,10 @@ func (r *Runtime) reconcileAppRetirements(ctx context.Context, v cluster.View, a
 						continue
 					}
 					if m.Result != nil {
+						r.commandAnswered(m.Command, stepName(app, c.Step.Key))
+						r.forgetRefusal(&m.Command)
 						if m.Result.Code != state.Applied {
-							return false, fmt.Errorf("original retirement %s %s rejected: %d", c.Step.Key, phase, m.Result.Code)
+							return false, fmt.Errorf("retirement of %s stopped: the %s command was refused with code %d; run `sfcli app down %s --tenant %s` to try it again", c.Step.Key, phase, m.Result.Code, app.App, app.Tenant)
 						}
 						continue
 					}
@@ -257,6 +274,17 @@ func (r *Runtime) reconcileAppRetirements(ctx context.Context, v cluster.View, a
 						}
 					}
 					if m.Dispatchable() {
+						if phase == "drain" && i.ClosingLine(c.Step.Key) {
+							why, err := r.lineTeardownWait(v, app.Tenant, app.App)
+							if err != nil {
+								return false, err
+							}
+							if why != "" {
+								wait(c.Step.Key, "%s", why)
+								break
+							}
+							wait(c.Step.Key, "")
+						}
 						if phase == "drain" && c.Step.Kind == "task" && !abandoned {
 							// Prepare before stopping (Z3): the image this deploy
 							// plans for the Task is on this server first.
@@ -295,6 +323,10 @@ func (r *Runtime) reconcileAppRetirements(ctx context.Context, v cluster.View, a
 						if reply.Committed == nil {
 							return true, errors.New("original retirement command outcome unknown")
 						}
+						if code := reply.Committed.Result.Code; code != state.Applied {
+							r.rememberRefusal(m.Command, code)
+							return true, r.reportRemovalRefusal(ctx, v, app, retirement, c.Step.Key, detail, code)
+						}
 						return true, nil
 					}
 					raw, err := state.EncodeCommand(m.Command)
@@ -312,10 +344,14 @@ func (r *Runtime) reconcileAppRetirements(ctx context.Context, v cluster.View, a
 					if found.Found && found.Result != nil {
 						return true, r.retirementProgress(ctx, v, app, retirement, "retire-collect", c.Step.Key, detail)
 					}
+					if code, ok := r.refusalOf(m.Command); ok {
+						return true, r.reportRemovalRefusal(ctx, v, app, retirement, c.Step.Key, detail, code)
+					}
 					if m.Journal.Pending.Phase == reconcile.Dispatched {
 						return true, r.retirementProgress(ctx, v, app, retirement, "retire-unknown", c.Step.Key, detail)
 					}
 					wait(c.Step.Key, "%s is %s with no result yet", phase, retirePhaseName(m.Journal.Pending.Phase))
+					r.sendCommandAgain(ctx, v.State, m.Command, stepName(app, c.Step.Key))
 					break
 				}
 				if target.Drain == nil || target.Drain.Result == nil || target.Drain.Result.Code != state.Applied || target.Proof != nil || target.Abandoned != 0 && !abandoned {

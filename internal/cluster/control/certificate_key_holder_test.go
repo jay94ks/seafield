@@ -6,12 +6,14 @@ import (
 	"crypto/ed25519"
 	"fmt"
 	"net/netip"
+	"slices"
 	"testing"
 
 	"github.com/jay94ks/seafield/internal/certstore"
 	"github.com/jay94ks/seafield/internal/cluster/state"
 	"github.com/jay94ks/seafield/internal/ingress"
 	"github.com/jay94ks/seafield/internal/ingress/tree"
+	"github.com/jay94ks/seafield/internal/nodeseal"
 )
 
 // A voter holds every certificate key, whatever the record says; a key that is
@@ -118,4 +120,73 @@ func mustRecord(f *backupCoreFixture, id certstore.CertID) (certstore.CertRecord
 		f.t.Fatal(err)
 	}
 	return books.Record(id)
+}
+
+// A certificate key is held by the nodes the committed state lets open it, so
+// a voter may leave only when the receipts of those holders, a gateway node
+// among them, show the key still has holders: the gateway node's receipt counts
+// toward the floor, a record nobody but the voters opens has the voters as its
+// holders, and the node leaving is never one of them.
+func TestCertificateKeyReceiptsAreAskedOfTheNodesThatHoldTheKey(t *testing.T) {
+	f, bKey := gatewayDiffFixtureWithKey(t)
+	book, err := f.p.IngressTree(f.s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.apply("tree-domain", IngressTreeChangeAction, book.Roots[IngressClusterScope], IngressTreeChange{Scope: IngressClusterScope, Ops: []tree.Op{ingressOp(t, tree.OpDomainAdd, "example.zip", tree.DomainValue{Owner: tree.Owner{Kind: tree.OwnerCluster}})}}, state.Applied)
+	setNodeGatewaysWith(t, f, "node-b", bKey, ingress.GatewayConfiguration{External: ingress.Gateway{Enabled: true, Addresses: []netip.Addr{netip.MustParseAddr("192.0.2.10")}, Ports: []uint16{443}, Listeners: []ingress.Listener{{ID: "outside", Address: "192.0.2.10:443", TLS: true}}}})
+	a, b := [32]byte(f.node.Public().(ed25519.PublicKey)), [32]byte(bKey.Public().(ed25519.PublicKey))
+	f.sealReport(f.node, [32]byte{1}, f.s.Object(NodeSealsKey).Revision, state.Applied)
+	f.sealReport(bKey, [32]byte{2}, f.s.Object(NodeSealsKey).Revision, state.Applied)
+	put := func(id certstore.CertID, names ...string) {
+		r := certstore.CertRecord{ID: id, Names: names, Source: certstore.SourceUpload, Creator: "admin", Request: fmt.Sprintf("rec-%d", id)}
+		f.apply(r.Request, "create-cert-record", 0, CertRecordPut{r}, state.Applied)
+	}
+	put(1, "my.stg.example.zip")
+	put(2, "other.example")
+	members, err := f.p.Members(f.s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	needs, err := f.p.certKeyNeeds(f.s, members, "node-gone")
+	if err != nil || len(needs) != 2 {
+		t.Fatalf("needs %+v %v", needs, err)
+	}
+	holders := map[string][][32]byte{}
+	for _, n := range needs {
+		if n.Kind != HolderCertKey {
+			t.Fatalf("kind %q", n.Kind)
+		}
+		holders[n.Entry.ID] = n.Candidates
+	}
+	has := func(id certstore.CertID, k [32]byte) bool { return slices.Contains(holders[id.String()], k) }
+	if !has(1, a) || !has(1, b) {
+		t.Fatalf("the voter and the gateway node hold the key of a name the gateway serves: %x", holders[certstore.CertID(1).String()])
+	}
+	if !has(2, a) || has(2, b) {
+		t.Fatalf("a record the gateway node cannot open is held by the voters only: %x", holders[certstore.CertID(2).String()])
+	}
+	// The node leaving is not a holder of anything.
+	if gone, err := f.p.certKeyNeeds(f.s, members, "node-b"); err != nil || slices.Contains(gone[0].Candidates, b) {
+		t.Fatalf("the leaving node still holds %+v %v", gone, err)
+	}
+
+	// Receipts: the gateway node's receipt counts toward the first record's floor.
+	at := int64(1000)
+	receipt := func(key ed25519.PrivateKey, missing ...string) nodeseal.HolderReceipt {
+		holder := [32]byte(key.Public().(ed25519.PublicKey))
+		return nodeseal.SignReceipt(nodeseal.HolderReceipt{Cluster: f.p.Cluster, Target: "node-gone", Kind: HolderCertKey, Set: nodeseal.Expected(needs, holder, HolderCertKey, missing), Missing: missing, At: at}, key)
+	}
+	_, code := f.p.holderDecide(needs, "node-gone", false, &HolderEvidence{Receipts: []nodeseal.HolderReceipt{receipt(f.node), receipt(bKey)}}, at)
+	if code != state.Applied {
+		t.Fatalf("both holders answered: %v", code)
+	}
+	if w, code := f.p.holderDecide(needs, "node-gone", false, &HolderEvidence{Receipts: []nodeseal.HolderReceipt{receipt(f.node)}}, at); code == state.Applied {
+		t.Fatalf("the gateway node did not answer but the removal went on: %q", joinWrites(w))
+	}
+	// The gateway node lacks the first key: its receipt is valid and the key is
+	// under the floor.
+	if _, code := f.p.holderDecide(needs, "node-gone", false, &HolderEvidence{Receipts: []nodeseal.HolderReceipt{receipt(f.node), receipt(bKey, certstore.CertID(1).String())}}, at); code == state.Applied {
+		t.Fatal("a key missing at a holder passed the floor")
+	}
 }

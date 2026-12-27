@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/jay94ks/seafield/internal/ingress/tree"
+	"github.com/jay94ks/seafield/internal/logsub"
 	"github.com/jay94ks/seafield/internal/sfcp/sfcptest"
 )
 
@@ -29,6 +30,8 @@ type grantDeps struct {
 	boundaryDependencies
 	target  string
 	refuse  string
+	later   atomic.Bool            // refuse from now on
+	code    atomic.Pointer[string] // refuse from now on with this code
 	dials   atomic.Int64
 	last    atomic.Pointer[BackendSpec]
 	acquire atomic.Int64
@@ -60,6 +63,12 @@ func (d *grantDeps) DialGrant(ctx context.Context, b BackendSpec) (net.Conn, err
 	if d.refuse != "" {
 		return nil, &GrantError{Code: d.refuse}
 	}
+	if d.later.Load() {
+		return nil, &GrantError{Code: "denied"}
+	}
+	if code := d.code.Load(); code != nil {
+		return nil, &GrantError{Code: *code}
+	}
 	return (&net.Dialer{}).DialContext(ctx, "tcp", d.target)
 }
 
@@ -76,6 +85,10 @@ func startGrantApp(t *testing.T, ctx context.Context, deps *grantDeps, normalURL
 
 // startGrantAppAt keeps the instance under key. viaGrant makes it the owned
 // instance of a gateway-only node's goal (Spec.ViaGrant, no normal backend).
+// grantSpecTweak changes the spec startGrantAppAt reconciles (a test sets it
+// and puts it back).
+var grantSpecTweak func(*Spec)
+
 func startGrantAppAt(t *testing.T, ctx context.Context, deps *grantDeps, normalURL, key string, viaGrant bool) (*Manager, netip.AddrPort) {
 	t.Helper()
 	m, err := Open(ctx, filepath.Join(t.TempDir(), "ingress.db"), deps)
@@ -91,6 +104,9 @@ func startGrantAppAt(t *testing.T, ctx context.Context, deps *grantDeps, normalU
 		t.Fatal(err)
 	}
 	s := sharedTestSpec("team", key, "g.test", normalURL)
+	if grantSpecTweak != nil {
+		grantSpecTweak(&s)
+	}
 	s.Services[0].Source = &ServiceSource{Service: "web", Port: 8080}
 	granted := grantBackend(s.Services[0].Backends[0], strings.Repeat("ab", 32))
 	granted.ID, granted.Task, granted.Port = "w2", "task/w2", 8080
@@ -184,6 +200,47 @@ func TestGrantRefusalLeavesTheNormalBackend(t *testing.T) {
 			}
 			if deps.dials.Load() == 0 {
 				t.Fatal("the granted backend was never tried")
+			}
+		})
+	}
+}
+
+// A grant refused after the backend has served (its task is being stopped, or
+// its server died) fails no request: the connection reached nothing, so each
+// one goes to the other backend, body and all.
+func TestGrantRefusedSuddenlyFailsNoRequest(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	normal := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		io.WriteString(w, "normal"+string(raw))
+	}))
+	defer normal.Close()
+	granted := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, "granted") }))
+	defer granted.Close()
+	for _, method := range []string{"GET", "POST"} {
+		t.Run(method, func(t *testing.T) {
+			deps := &grantDeps{boundaryDependencies: boundaryDependencies{}, target: strings.TrimPrefix(granted.URL, "http://")}
+			_, address := startGrantApp(t, ctx, deps, normal.URL)
+			time.Sleep(300 * time.Millisecond)
+			deps.later.Store(true)
+			client := &http.Client{Timeout: 3 * time.Second, Transport: &http.Transport{DisableKeepAlives: true}}
+			for range 20 {
+				sent, want := io.Reader(nil), "normal"
+				if method == "POST" {
+					sent, want = strings.NewReader("-body"), "normal-body"
+				}
+				req, _ := http.NewRequestWithContext(ctx, method, "http://"+address.String()+"/", sent)
+				req.Host = "g.test"
+				response, err := client.Do(req)
+				if err != nil {
+					t.Fatal(err)
+				}
+				raw, _ := io.ReadAll(response.Body)
+				response.Body.Close()
+				if response.StatusCode != 200 || string(raw) != want {
+					t.Fatalf("%d %q", response.StatusCode, raw)
+				}
 			}
 		})
 	}
@@ -378,5 +435,27 @@ func TestViaGrantMarkIsWhatAllowsAGrantUnderACommittedKey(t *testing.T) {
 	}
 	if _, err := DecodeSpec(string(marshal(s))); err == nil {
 		t.Fatal("a committed spec decoded with a grant: the verdict on committed specs changed")
+	}
+}
+
+// With no other backend the refusal is answered, and the failure line still
+// names the backend that refused.
+func TestGrantRefusalOfTheOnlyBackendIsNamedInTheLog(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var out lockedBuffer
+	previous := logsub.Default()
+	logsub.SetDefault(logsub.New(&out, 1<<16))
+	defer logsub.SetDefault(previous)
+	granted := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, "granted") }))
+	defer granted.Close()
+	deps := &grantDeps{boundaryDependencies: boundaryDependencies{}, target: strings.TrimPrefix(granted.URL, "http://")}
+	_, address := startGrantAppAt(t, ctx, deps, "http://127.0.0.1:1", "grant/app-g#1.0", true)
+	deps.later.Store(true)
+	if status, _ := grantGet(t, ctx, address); status != http.StatusBadGateway {
+		t.Fatal(status)
+	}
+	if line := out.String(); !strings.Contains(line, "request to backend w2 generation 1") {
+		t.Fatalf("the refused backend is not named: %s", line)
 	}
 }

@@ -1,0 +1,17 @@
+[
+ {
+  "kind": "domains",
+  "oldId": "shop.test",
+  "oldRevision": 1,
+  "data": {
+   "Op": "domain-add",
+   "Address": "shop.test",
+   "Value": {
+    "Owner": {
+     "Kind": "tenant",
+     "Tenant": "shop"
+    }
+   }
+  }
+ }
+]

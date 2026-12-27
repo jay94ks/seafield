@@ -113,7 +113,7 @@ func (c *realConn) appOperation(ctx context.Context, m, tenant string, q control
 		app = v.Standalone
 	}
 	out := AppOperation{Tenant: v.Tenant, App: app, ID: v.ID, Status: v.Operation.Status, Failed: v.Operation.Failed,
-		Submitter: v.Operation.Submitter, CompletedAt: int64(v.Operation.CompletedAt), Steps: append([]string{}, v.Waiting...)}
+		Submitter: v.Operation.Submitter, CompletedAt: int64(v.Operation.CompletedAt), Steps: append([]string{}, v.Waiting...), Failures: v.Failures}
 	// TagMove.Key is the Task resource key workload/task/<tenant>/<app>/<instance>.
 	prefix := "workload/task/" + v.Tenant + "/" + app + "/"
 	for _, m := range v.TagMoved {
@@ -272,7 +272,7 @@ func planChanges(changes []deployment.Change) ([]PlanChange, string) {
 // AppPlan.Standalone stays nil.
 func (c *realConn) AppPlan(ctx context.Context, req AppPlanRequest) (AppPlan, error) {
 	const m = "app-plan-stream"
-	q := control.AppPlanRequest{Document: req.Document, Project: req.Project, Deployment: req.Deployment, Node: req.Node, Diff: req.Diff, ReplaceAll: req.ReplaceAll, Move: req.Move, Standalone: req.Standalone}
+	q := control.AppPlanRequest{Document: req.Document, Project: req.Project, Deployment: req.Deployment, Node: req.Node, Diff: req.Diff, ReplaceAll: req.ReplaceAll, Prune: req.Prune, Move: req.Move, Standalone: req.Standalone}
 	raw, err := realCall(ctx, c, m, func(u userauth.Client, s access.Session) ([]byte, error) {
 		return u.StreamAppPlan(ctx, c.peer, s, req.Tenant, q)
 	})
@@ -294,7 +294,7 @@ func (c *realConn) AppPlan(ctx context.Context, req AppPlanRequest) (AppPlan, er
 		}
 		out.App = d.App
 		out.Changes, out.Diff = planChanges(d.Changes)
-		out.WaitingHosts, out.IngressSlots, out.Replacement = d.WaitingHosts, d.IngressSlots, d.Replacement
+		out.WaitingHosts, out.IngressSlots, out.Replacement, out.FollowsGit = d.WaitingHosts, d.IngressSlots, d.Replacement, d.FollowsGit
 	default:
 		b, err := deployment.DecodeBlueprint(raw)
 		if err != nil || req.Standalone != nil && b.CheckStandaloneInput() != nil {

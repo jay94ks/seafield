@@ -1,0 +1,11 @@
+[
+ {
+  "kind": "dns-records",
+  "oldId": "domains-1",
+  "oldRevision": 1,
+  "data": {
+   "Domain": "domains-1",
+   "Records": []
+  }
+ }
+]

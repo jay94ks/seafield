@@ -232,7 +232,11 @@ func volumeListCommand(g *globals) *cli.Command {
 					if v.UsedBytes != nil {
 						used = cli.Size(*v.UsedBytes).String()
 					}
-					row := []any{volumeName(v.Scope), v.Owner.Node, v.Phase, volumeSizeText(v.CapacityBytes), used, v.Consumers}
+					phase := v.Phase
+					if v.Waiting != "" {
+						phase += ": " + v.Waiting
+					}
+					row := []any{volumeName(v.Scope), v.Owner.Node, phase, volumeSizeText(v.CapacityBytes), used, v.Consumers}
 					if all {
 						row = append([]any{v.Scope.Tenant}, row...)
 					}
@@ -273,11 +277,11 @@ func volumeShowCommand(g *globals) *cli.Command {
 func volumeUsageCommand(g *globals) *cli.Command {
 	return &cli.Command{
 		Name:  "usage",
-		Args:  "APP/VOLUME",
+		Args:  "APP/VOLUME|VOLUME",
 		Short: "Measure how much space a volume uses now",
-		Long:  "Asks the node that holds the volume to measure it. The result is a measurement, not a quota.",
+		Long:  "Asks the node that holds the volume to measure it. The result is a measurement, not a quota. A registered volume has no app: use its name alone.",
 		Run: func(c *cli.Context, args []string) error {
-			ref, err := volumeArg(args, 1, "usage needs one volume name", true)
+			ref, err := volumeArg(args, 1, "usage needs one volume name", false)
 			if err != nil {
 				return err
 			}
@@ -368,7 +372,7 @@ func (g *globals) volumeChange(c *cli.Context, s *session, f *changeFlags, summa
 	}
 	last := ""
 	for {
-		s.fresh(c.Ctx) // the wait can outlive the 5-minute CLI session
+		s.fresh(c.Ctx) // the wait can outlive the 30-minute CLI session
 		ctx, cancel := g.Deadline(c)
 		p, err := volumeProgress(ctx, s, action, raw)
 		cancel()

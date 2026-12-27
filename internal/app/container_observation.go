@@ -167,6 +167,7 @@ func (r *Runtime) observeContainerPage(ctx context.Context, read control.Contain
 		}
 		return result, err
 	}
+	r.catchLogs(ctx, read.Target.NativeID)
 	result, err = r.workload.ObserveContainerLogWindow(ctx, read.Target, read.Query)
 	if errors.Is(err, containerops.ErrLogWindowLimit) {
 		result.Truncated, result.LogCode = false, "LOG_WINDOW_LIMIT"

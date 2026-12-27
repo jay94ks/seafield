@@ -191,3 +191,57 @@ func TestInventoryAcceptsPolicyRestartThenExitBeforePublication(t *testing.T) {
 		t.Fatal("inventory lost original command, previous exit, or restarted exit")
 	}
 }
+
+// An app Task started again after the engine stopped it: the completed start
+// is accepted, also after the server rebooted, and only for the container and
+// generation that was stopped.
+func TestStartOfAnAppTaskAfterAnEngineStopIsRecorded(t *testing.T) {
+	x := restartingExecution(t)
+	key := ResourceKey("task", "tenant", "php-mysql", "web")
+	x.before(key)
+	x.completeStep(key)
+	for _, step := range x.b.Steps() {
+		if stage, _ := x.e.Stage(step.Key); stage.Result == nil {
+			x.completeStep(step.Key)
+		}
+	}
+	old := x.observation(key, false, false)
+	old.StartedAt = 50_000_000_000
+	old.Exit = &engine.ContainerExit{StartedAt: old.StartedAt, FinishedAt: 99_000_000_000, Code: 137}
+	old = signCompletion(x, old)
+	x.save(x.e.Observe(x.e.Revision(), old, x.now))
+	x.now = 102
+	o := x.observation(key, true, false)
+	o.StartedAt = 101_000_000_000
+	before, after := sha256.Sum256([]byte("boot before")), sha256.Sum256([]byte("boot after"))
+	o.OwnerBoot = hex.EncodeToString(after[:])
+	o.Restart = &TaskRestart{User: &UserRestart{Operation: "app-task-restart-1", Request: sha256.Sum256([]byte("request"))}, PreviousExit: old.Exit, Control: checker.ContainerControl{Schema: 1, RunID: hex.EncodeToString(before[:]), RequestDigest: sha256.Sum256([]byte("request")), Action: checker.StartContainer, Phase: checker.ControlCompleted, Target: contract.Target{Service: "web", TaskKey: key, NativeID: o.Native, Owner: hex.EncodeToString(o.Owner[:]), OwnerBoot: hex.EncodeToString(before[:]), Generation: o.Generation, Revision: o.Revision, StartedAt: time.Unix(0, old.StartedAt).UTC().Format(time.RFC3339Nano)}}}
+	for _, change := range []func(*Observation){
+		func(o *Observation) { o.Restart.Control.Target.TaskKey += "-other" },
+		func(o *Observation) { o.Restart.Control.Target.NativeID += "-other" },
+		func(o *Observation) { o.Restart.Control.Target.Generation-- },
+		func(o *Observation) {
+			o.Restart.Control.Target.StartedAt = time.Unix(40, 0).UTC().Format(time.RFC3339Nano)
+		},
+		func(o *Observation) { o.Restart.User.Request[0]++ },
+	} {
+		bad := o
+		proof := o.Restart.Clone()
+		bad.Restart = &proof
+		change(&bad)
+		bad = signCompletion(x, bad)
+		if _, err := x.e.Observe(x.e.Revision(), bad, x.now); err == nil {
+			t.Fatal("accepted", bad.Restart.Control.Target)
+		}
+	}
+	o = signCompletion(x, o)
+	x.save(x.e.Observe(x.e.Revision(), o, x.now))
+	// The recorded start stays valid for later entries and after a restore.
+	stage, _ := x.e.Stage(key)
+	heartbeat := x.observation(key, true, false)
+	heartbeat.StartedAt, heartbeat.OwnerBoot = o.StartedAt, o.OwnerBoot
+	proof := stage.Observation.Restart.Clone()
+	heartbeat.Restart = &proof
+	heartbeat = signCompletion(x, heartbeat)
+	x.save(x.e.Observe(x.e.Revision(), heartbeat, x.now))
+}

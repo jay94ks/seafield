@@ -40,6 +40,10 @@ func TestProjectionStoreParksTheLentOriginalGeneration(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer nextStage.Destroy()
+	// The node asks Ready first, while the record still holds the original.
+	if ready, err := m.Ready(ctx, projectionReference(next)); err != nil || ready {
+		t.Fatal("unpublished next generation", ready, err)
+	}
 	nextRef, err := m.Publish(ctx, next, nextStage, 2, 2)
 	if err != nil {
 		t.Fatal("next generation blocked by the lent original", err)

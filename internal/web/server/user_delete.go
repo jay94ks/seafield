@@ -16,10 +16,9 @@ type userDeletePlanView struct {
 	Revision  uint64 `json:"revision"`
 	Code      string `json:"code,omitempty"`
 	Leftovers struct {
-		Standalone   int `json:"standalone"`
-		BuildUploads int `json:"buildUploads"`
-		BuildJobs    int `json:"buildJobs"`
-		Total        int `json:"total"`
+		Standalone int `json:"standalone"`
+		BuildJobs  int `json:"buildJobs"`
+		Total      int `json:"total"`
 	} `json:"leftovers"`
 	Tombstones    int `json:"tombstones"`
 	MaxTombstones int `json:"maxTombstones"`
@@ -40,7 +39,7 @@ func (s *Server) handleUserDeletePlan(w http.ResponseWriter, r *http.Request, ws
 			return out, err
 		}
 		out.User, out.Username, out.Revision, out.Code = p.User, p.Username, p.Revision, p.Code
-		out.Leftovers.Standalone, out.Leftovers.BuildUploads, out.Leftovers.BuildJobs = p.Leftovers.Standalone, p.Leftovers.BuildUploads, p.Leftovers.BuildJobs
+		out.Leftovers.Standalone, out.Leftovers.BuildJobs = p.Leftovers.Standalone, p.Leftovers.BuildJobs
 		out.Leftovers.Total = p.Leftovers.Total()
 		out.Tombstones, out.MaxTombstones = p.Tombstones, p.MaxTombstones
 		if out.MaxTombstones == 0 {

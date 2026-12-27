@@ -130,6 +130,13 @@ type Node struct {
 		// behind NAT, such as an ingress gateway). node.yaml dial: false.
 		InboundOnly bool
 	}
+	// Standby is node.yaml standby: this sfcd waits beside another cluster's
+	// on the same server. It starts only what is its own (its data folder, its
+	// port, its Raft) and holds off everything that touches the server or the
+	// outside: the engine, devices, ingress, the firewall, the web, the shell and
+	// the jobs that write outside this cluster. The settings in the rest of the
+	// file are the final ones; turning standby off and restarting uses them.
+	Standby bool `json:",omitempty"`
 	// Modules is derived from node.yaml containers, ingress and
 	// cluster_apps.web: network, workload and ingress, always all three.
 	Modules map[string]Module

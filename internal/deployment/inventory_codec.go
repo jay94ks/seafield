@@ -73,9 +73,9 @@ func (a Inventory) validRemoval(c Claim, p RemovalProof) bool {
 	if !identifier(p.ID) || p.Revision == 0 || p.Delete == nil || !p.Delete.valid() || p.Delete.Result == nil || p.Delete.Result.Code != state.Applied || !p.Delete.Command.Delete || p.Delete.Command.Key != c.Step.Key || p.Delete.Command.Value != "" || p.Delete.Result.Generation != c.Result.Generation {
 		return false
 	}
-	if c.Step.Owner == ([32]byte{}) {
+	if c.Step.Owner == ([32]byte{}) || deleteOnly(c) {
 		r := retirementRecord{ID: p.ID, Revision: p.Revision, Submitter: p.Delete.Command.Actor, Epoch: p.Delete.Command.Epoch}
-		return c.Step.Kind == "delivery" && p.Drain == nil && p.Proof == nil && p.Delete.Command == retireCommand(r, c, "delete", "", c.Result.Revision, true)
+		return deleteOnly(c) && p.Drain == nil && p.Proof == nil && p.Delete.is(retireCommand(r, c, "delete", "", c.Result.Revision, true))
 	}
 	if p.Abandoned != 0 {
 		// A node cleanup stood for Gone: Drain, then Delete, no Proof write.
@@ -88,7 +88,7 @@ func (a Inventory) validRemoval(c Claim, p RemovalProof) bool {
 		}
 		original.Lifecycle = &schema.Lifecycle{Drain: true, Nonce: retirementNonce(a.d.Cluster, p.ID+"/"+string(goal(p.Revision)), c.Step.Key, c.Result.Generation)}
 		r := retirementRecord{ID: p.ID, Revision: p.Revision, Submitter: p.Delete.Command.Actor, Epoch: p.Delete.Command.Epoch}
-		return bytes.Equal(goal(original), goal(drained)) && p.Drain.Command == retireCommand(r, c, "drain", string(goal(drained)), c.Result.Revision, false) && p.Delete.Command == retireCommand(r, c, "delete", "", p.Drain.Result.Revision, true)
+		return bytes.Equal(goal(original), goal(drained)) && p.Drain.is(retireCommand(r, c, "drain", string(goal(drained)), c.Result.Revision, false)) && p.Delete.is(retireCommand(r, c, "delete", "", p.Drain.Result.Revision, true))
 	}
 	if p.Drain == nil || p.Proof == nil || !p.Drain.valid() || !p.Proof.valid() || p.Drain.Result == nil || p.Proof.Result == nil || p.Drain.Result.Code != state.Applied || p.Proof.Result.Code != state.Applied || p.Drain.Command.Expected != c.Result.Revision || p.Proof.Command.Expected != p.Drain.Result.Revision || p.Delete.Command.Expected != p.Proof.Result.Revision || p.Drain.Result.Generation != c.Result.Generation || p.Proof.Result.Generation != c.Result.Generation || schema.VerifyGone(c.Step.Owner, a.d.Cluster, c.Step.Key, c.Result.Generation, []byte(p.Drain.Command.Value), p.Gone) != nil {
 		return false
@@ -103,7 +103,7 @@ func (a Inventory) validRemoval(c Claim, p RemovalProof) bool {
 	}
 	original.Lifecycle.Proof = p.Gone
 	r := retirementRecord{ID: p.ID, Revision: p.Revision, Submitter: p.Delete.Command.Actor, Epoch: p.Delete.Command.Epoch}
-	return bytes.Equal(goal(original), goal(proved)) && p.Drain.Command == retireCommand(r, c, "drain", string(goal(drained)), c.Result.Revision, false) && p.Proof.Command == retireCommand(r, c, "proof", string(goal(proved)), p.Drain.Result.Revision, false) && p.Delete.Command == retireCommand(r, c, "delete", "", p.Proof.Result.Revision, true)
+	return bytes.Equal(goal(original), goal(proved)) && p.Drain.is(retireCommand(r, c, "drain", string(goal(drained)), c.Result.Revision, false)) && p.Proof.is(retireCommand(r, c, "proof", string(goal(proved)), p.Drain.Result.Revision, false)) && p.Delete.is(retireCommand(r, c, "delete", "", p.Proof.Result.Revision, true))
 }
 
 // A completed Noop still records the original effect while that SAME effect
@@ -163,7 +163,7 @@ func (a Inventory) ValidateRefusal() string {
 		}
 	}
 	if d.Active != nil {
-		e := Execution{*d.Active}
+		e := a.withLeftRoutes(Execution{d: *d.Active})
 		if bad := e.ValidateRefusal(); bad != "" {
 			return "EXECUTION_" + bad
 		}
@@ -217,12 +217,12 @@ func (a Inventory) ValidateRefusal() string {
 				}
 			}
 			if t.Superseded {
-				if c.Step.Retain || !r.KeepExecution || t.Drain != nil || t.Proof != nil || t.Delete != nil || t.Retained != nil || t.Closed && !a.validRemoval(c, RemovalProof{r.ID, r.Revision, nil, nil, nil, t.Gone, true, t.Abandoned}) || !t.Closed && (len(t.Gone) != 0 || t.Abandoned != 0) {
+				if c.Step.Retain || !r.KeepExecution && !r.Surge || t.Drain != nil || t.Proof != nil || t.Delete != nil || t.Retained != nil || t.Closed && !a.validRemoval(c, RemovalProof{r.ID, r.Revision, nil, nil, nil, t.Gone, true, t.Abandoned}) || !t.Closed && (len(t.Gone) != 0 || t.Abandoned != 0) {
 					return "INVENTORY_SUPERSEDED"
 				}
 				continue
 			}
-			if t.Abandoned != 0 && (c.Step.Owner == ([32]byte{}) || t.Proof != nil || len(t.Gone) != 0 || c.Step.Retain && (!t.Closed || t.Retained != nil)) {
+			if t.Abandoned != 0 && (c.Step.Owner == ([32]byte{}) || deleteOnly(c) || t.Proof != nil || len(t.Gone) != 0 || c.Step.Retain && (!t.Closed || t.Retained != nil)) {
 				return "INVENTORY_ABANDONED"
 			}
 			if c.Step.Retain {
@@ -232,15 +232,15 @@ func (a Inventory) ValidateRefusal() string {
 			} else {
 				var g GoalCommand
 				_ = json.Unmarshal([]byte(c.Command.Value), &g)
-				if c.Step.Owner == ([32]byte{}) && (c.Step.Kind != "delivery" || t.Drain != nil || t.Proof != nil || t.Delete == nil) {
+				if (c.Step.Owner == ([32]byte{}) || deleteOnly(c)) && (!deleteOnly(c) || t.Drain != nil || t.Proof != nil || t.Delete == nil) {
 					return "INVENTORY_DELIVERY_TARGET"
 				}
-				if c.Step.Owner != ([32]byte{}) && (t.Drain == nil || t.Drain.Command.Expected != c.Result.Revision) {
+				if c.Step.Owner != ([32]byte{}) && !deleteOnly(c) && (t.Drain == nil || t.Drain.Command.Expected != c.Result.Revision) {
 					return "INVENTORY_DRAIN_MISSING"
 				}
 				if t.Drain != nil {
 					g.Lifecycle = &schema.Lifecycle{Drain: true, Nonce: retirementNonce(d.Cluster, r.ID+"/"+string(goal(r.Revision)), c.Step.Key, c.Result.Generation)}
-					if t.Drain.Command != retireCommand(*r, c, "drain", string(goal(g)), c.Result.Revision, false) {
+					if !t.Drain.is(retireCommand(*r, c, "drain", string(goal(g)), c.Result.Revision, false)) {
 						return "INVENTORY_DRAIN_COMMAND"
 					}
 				}
@@ -249,7 +249,7 @@ func (a Inventory) ValidateRefusal() string {
 				}
 				if t.Proof != nil {
 					g.Lifecycle.Proof = t.Gone
-					if t.Proof.Command != retireCommand(*r, c, "proof", string(goal(g)), t.Drain.Result.Revision, false) {
+					if !t.Proof.is(retireCommand(*r, c, "proof", string(goal(g)), t.Drain.Result.Revision, false)) {
 						return "INVENTORY_PROOF_COMMAND"
 					}
 				}
@@ -260,13 +260,13 @@ func (a Inventory) ValidateRefusal() string {
 							return "INVENTORY_DELETE_PROOF"
 						}
 						expected = t.Drain.Result.Revision
-					} else if c.Step.Owner != ([32]byte{}) {
+					} else if c.Step.Owner != ([32]byte{}) && !deleteOnly(c) {
 						if t.Proof == nil || t.Proof.Result == nil || t.Proof.Result.Code != state.Applied {
 							return "INVENTORY_DELETE_PROOF"
 						}
 						expected = t.Proof.Result.Revision
 					}
-					if t.Delete.Command != retireCommand(*r, c, "delete", "", expected, true) {
+					if !t.Delete.is(retireCommand(*r, c, "delete", "", expected, true)) {
 						return "INVENTORY_DELETE_COMMAND"
 					}
 				}

@@ -25,6 +25,9 @@ func (r *Runtime) serveVolumeTransfers() error {
 		return nil
 	}
 	return r.Mesh.OnVolumeTransfer(func(ctx context.Context, s *sfcp.Session, q sfcp.VolumeTransferRequest) (sfcp.VolumeSource, error) {
+		if err := r.refuseInStandby("volume-transfer"); err != nil {
+			return sfcp.VolumeSource{}, err
+		}
 		selection, err := schema.Decode[moveTransferSelection](q.Metadata)
 		if err != nil || selection.Schema != 1 || selection.Selection.Scope.Cluster != r.controlPolicy.Cluster {
 			return sfcp.VolumeSource{}, sfcp.ErrAdmission

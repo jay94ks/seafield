@@ -110,9 +110,9 @@ func TestDeliveryIntentRebasePreservesOnlyCASAndUsageDifferences(t *testing.T) {
 
 func TestDeliveryDefaultPlacementIsFrozenOnlyForRegisteredAppSources(t *testing.T) {
 	f, ctx, b, _ := acceptedDeliveryAdapterFixture(t)
-	ctx.DefaultNode = "node-a"
+	ctx.DefaultNode = srvA
 	frozen, err := CompileApp(b.d.Input, f.c, ctx)
-	if err != nil || frozen.CDDefaultNode() != "node-a" {
+	if err != nil || frozen.CDDefaultNode() != srvA {
 		t.Fatal("source lost original default placement", err)
 	}
 	raw, err := frozen.Encode()
@@ -120,7 +120,7 @@ func TestDeliveryDefaultPlacementIsFrozenOnlyForRegisteredAppSources(t *testing.
 		t.Fatal(err)
 	}
 	restored, err := DecodeBlueprint(raw)
-	if err != nil || restored.CDDefaultNode() != "node-a" {
+	if err != nil || restored.CDDefaultNode() != srvA {
 		t.Fatal("snapshot changed default placement", err)
 	}
 	input := b.d.Input
@@ -129,12 +129,12 @@ func TestDeliveryDefaultPlacementIsFrozenOnlyForRegisteredAppSources(t *testing.
 	if err != nil || ordinary.CDDefaultNode() != "" {
 		t.Fatal("non-CD format acquired a source default field", err)
 	}
-	ordinary.d.DefaultNode = "node-a"
+	ordinary.d.DefaultNode = srvA
 	raw, _ = ordinary.Encode()
 	if _, err := DecodeBlueprint(raw); err == nil {
 		t.Fatal("non-CD checkpoint accepted a source default")
 	}
-	ctx.DefaultNode = "../node-a"
+	ctx.DefaultNode = "../" + srvA
 	if _, err := CompileApp(b.d.Input, f.c, ctx); err == nil {
 		t.Fatal("invalid source placement frozen")
 	}

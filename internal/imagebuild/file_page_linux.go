@@ -26,10 +26,10 @@ func (s *Spool) OpenFile(scope UploadScope, seal SealReceipt, entry Entry) (*Fil
 		return nil, ErrInvalid
 	}
 	h, err := s.header(scope)
-	if err != nil || h.Invalid || h.Unpublished != nil || h.Seal == nil || string(SealReceiptBytes(*h.Seal)) != string(SealReceiptBytes(seal)) {
+	if err != nil || h.Unpublished != nil || h.Seal == nil || string(SealReceiptBytes(*h.Seal)) != string(SealReceiptBytes(seal)) {
 		return nil, ErrStorage
 	}
-	file, err := s.file(h, false)
+	file, err := s.file(h)
 	if err != nil {
 		return nil, err
 	}

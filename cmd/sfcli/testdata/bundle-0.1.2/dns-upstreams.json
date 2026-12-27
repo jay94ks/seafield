@@ -1,0 +1,14 @@
+[
+ {
+  "kind": "dns-upstreams",
+  "oldId": "cluster",
+  "oldRevision": 1,
+  "data": {
+   "Scope": "cluster",
+   "Allow": [
+    "server"
+   ],
+   "FailureKeep": "7d"
+  }
+ }
+]

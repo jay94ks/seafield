@@ -93,16 +93,6 @@ func (q BuildDraftQuery) Valid() bool {
 	return lifecycle.ValidID(q.Tenant) && q.Request.Valid()
 }
 
-// BuildZIPTransferQuery sends one part of, or seals, a build ZIP upload.
-type BuildZIPTransferQuery struct {
-	Tenant  string
-	Request imagebuild.Transfer
-}
-
-func (q BuildZIPTransferQuery) Valid() bool {
-	return lifecycle.ValidID(q.Tenant) && q.Request.Valid()
-}
-
 // ImageBuildJobPlanMethod needs the begin-image-build operation and the
 // tenant's ManageRegistry. A fresh report from the build server can rule
 // it out with build-disabled.
@@ -131,7 +121,3 @@ var SaveBuildGitMethod = Method[SaveBuildGitQuery, imagebuild.GitSaveResponse]{N
 // BuildDraftMethod needs the tenant's ManageRegistry; edits also carry
 // the user's signed proof.
 var BuildDraftMethod = Method[BuildDraftQuery, imagebuild.DraftResponse]{Name: "build-draft"}
-
-// BuildZIPTransferMethod needs the tenant's ManageRegistry; parts carry
-// the user's signed proof.
-var BuildZIPTransferMethod = Method[BuildZIPTransferQuery, control.ImageBuildIOResult]{Name: "build-zip-transfer"}

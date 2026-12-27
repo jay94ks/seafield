@@ -100,7 +100,7 @@ func (r *Runtime) builtinWrite(ctx context.Context, permit control.VaultWritePer
 	default:
 		values := q.Values
 		if q.Adopt != nil {
-			opened, ok := r.openAdoptedSecret(ctx, q)
+			opened, ok := r.openAdoptedSecret(ctx, q, w.Request.Object, w.Request.ID)
 			if !ok {
 				// Refused before anything was stored: the write did not happen.
 				fact.Outcome = reconcile.EffectNotApplied
@@ -368,7 +368,7 @@ func (r *Runtime) openBuiltinLeaf(permit control.AppInputFetchPermit) (secrets.F
 	}
 	key, err := r.openBuiltinKey(v)
 	if err != nil {
-		return secrets.Fetched{}, secrets.ErrProvider
+		return secrets.Fetched{}, r.unreadableBuiltin(v)
 	}
 	defer clear(key)
 	values, err := secrets.OpenBuiltinValue(key, v)
@@ -439,7 +439,7 @@ func (r *Runtime) openBuiltinVerifier(ctx context.Context, realm string, binding
 	}
 	key, err := r.openBuiltinKey(v)
 	if err != nil {
-		return secrets.Fetched{}, secrets.ErrProvider
+		return secrets.Fetched{}, r.unreadableBuiltin(v)
 	}
 	defer clear(key)
 	values, err := secrets.OpenBuiltinValue(key, v)
@@ -447,4 +447,23 @@ func (r *Runtime) openBuiltinVerifier(ctx context.Context, realm string, binding
 		return secrets.Fetched{}, secrets.ErrProvider
 	}
 	return secrets.Fetched{Reference: binding.Reference, Values: values}, nil
+}
+
+// unreadableBuiltin is the answer when the data key of v could not be opened:
+// secrets.ErrLost when a force removal accepted losing it, else the plain
+// provider failure. It looks at the mark only after opening failed, so a holder
+// that comes back from a backup still opens the value.
+func (r *Runtime) unreadableBuiltin(v secrets.BuiltinValue) error {
+	ctx, cancel := context.WithTimeout(r.ctx, 2*time.Second)
+	defer cancel()
+	view, err := r.physicalOwners()[0].currentView(ctx)
+	if err != nil || view.Local {
+		return secrets.ErrProvider
+	}
+	if r.controlPolicy.LostSecret(view.State, control.HolderVault, control.VaultHolderID(v.Realm, v.Kind, v.Object, v.Revision), v.Digest()) {
+		// The caller answers as for any provider failure; the reason is only here.
+		logsub.Changed(logsub.Engine, "vault-value-lost/"+v.Realm+"/"+v.Object, "vault value %s/%s revision %d was lost when a node was removed; set it again (sfcli node lost lists the lost secrets)", v.Realm, v.Object, v.Revision)
+		return secrets.ErrLost
+	}
+	return secrets.ErrProvider
 }

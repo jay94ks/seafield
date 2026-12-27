@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -23,6 +24,13 @@ type fakeLedger struct {
 	keys    map[string][]byte   // the data key of each record, as the voters' boxes hold it
 	blobs   map[[32]byte][]byte // the sealed payloads, as the voters' stores hold them
 	records map[string]BuiltinRecord
+	lost    map[string]bool // records a force removal accepted losing
+}
+
+func (l *fakeLedger) Lost(_ context.Context, r BuiltinRecord) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.lost[r.ID]
 }
 
 func (l *fakeLedger) Cluster() [32]byte { return [32]byte{41} }
@@ -169,5 +177,32 @@ func TestBuiltinProfileNameIsReservedForTheClusterStore(t *testing.T) {
 	b, err := NewBackends(ledger, other)
 	if err != nil || b.DefaultProfile() != "system" || !b.Has(BuiltinProfile) {
 		t.Fatal("an installed external provider is the default, builtin stays", err)
+	}
+}
+
+// A record that cannot be opened is a plain denial, unless a removal accepted
+// losing it: then the reader says so, still as a denial; and a holder that
+// comes back (the record opens) is read as before, mark or not.
+func TestLostRecordSaysItWasLost(t *testing.T) {
+	ledger := &fakeLedger{ready: true, records: map[string]BuiltinRecord{}, lost: map[string]bool{}}
+	store := builtinStore{ledger}
+	ref, err := Reference("vault/" + BuiltinProfile + "/o1@1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := BuiltinRecord{Schema: 1, Cluster: ledger.Cluster(), ID: BuiltinID("vault/" + BuiltinProfile + "/o1@1"), Reference: "vault/" + BuiltinProfile + "/o1@1"}
+	ledger.records[rec.ID] = rec
+	if _, err = store.Fetch(context.Background(), ref); !errors.Is(err, ErrDenied) || errors.Is(err, ErrLost) {
+		t.Fatalf("an unreadable record that was not lost: %v", err)
+	}
+	_, plain := store.Fetch(context.Background(), ref)
+	ledger.lost[rec.ID] = true
+	_, err = store.Fetch(context.Background(), ref)
+	if !errors.Is(err, ErrLost) || !errors.Is(err, ErrDenied) {
+		t.Fatalf("a lost record was not told apart for the log: %v", err)
+	}
+	// The outside answer is the denial of a wrong password, word for word.
+	if err.Error() != ErrDenied.Error() || err.Error() != plain.Error() {
+		t.Fatalf("a lost record answers differently from a denial: %q vs %q", err, plain)
 	}
 }

@@ -48,10 +48,13 @@ func NewReal(cfg RealConfig) (Client, error) {
 	if err := cfg.valid(); err != nil {
 		return nil, err
 	}
-	return realClient{cfg}, nil
+	return realClient{cfg: cfg, extraReads: make(chan struct{}, extraReads)}, nil
 }
 
-type realClient struct{ cfg RealConfig }
+type realClient struct {
+	cfg        RealConfig
+	extraReads chan struct{} // shared by every login
+}
 
 func (r realClient) Dial(ctx context.Context) (Conn, error) {
 	if err := ctx.Err(); err != nil {
@@ -69,7 +72,7 @@ func (r realClient) Dial(ctx context.Context) (Conn, error) {
 		clear(self.Private)
 		return nil, fail("dial", CodeTransport, err.Error())
 	}
-	return &realConn{c: userauth.Client{Cluster: r.cfg.Cluster, Self: self, Mesh: mesh, Peers: []sfcp.Peer{peer}, SessionLifetime: WebSessionSeconds}, peer: peer}, nil
+	return &realConn{c: userauth.Client{Cluster: r.cfg.Cluster, Self: self, Mesh: mesh, Peers: []sfcp.Peer{peer}, SessionLifetime: WebSessionSeconds}, peer: peer, extraReads: r.extraReads, lanes: newLanes()}, nil
 }
 
 // WebSessionSeconds is the session length sfc-web asks at login (user
@@ -84,6 +87,12 @@ const WebSessionSeconds = 1800
 type realConn struct {
 	c    userauth.Client
 	peer sfcp.Peer
+
+	lanes lanes // the read connections (real_lanes.go), mu
+	// the cluster's common features, and until when that holds, mu
+	common      []string
+	commonUntil time.Time
+	extraReads  chan struct{}
 
 	// calls is held shared by every exchange in flight; Close takes it
 	// exclusively so it never wipes the session key under a running call.
@@ -105,11 +114,17 @@ func (c *realConn) Close() error {
 		return nil
 	}
 	c.closed, c.ticket, c.session = true, nil, nil
+	extra := c.lanes.clients // lane makes none once closed
 	c.mu.Unlock()
 	// Closing the transport first ends calls in flight (a long file
 	// transfer too) instead of waiting them out; every call that passed
 	// open holds calls shared, so the key is wiped only after they return.
 	err := c.c.Mesh.Close()
+	for _, x := range extra {
+		if x != nil {
+			err = errors.Join(err, x.Mesh.Close())
+		}
+	}
 	c.calls.Lock()
 	defer c.calls.Unlock()
 	clear(c.c.Self.Private)
@@ -331,7 +346,12 @@ func (c *realConn) Whoami(ctx context.Context) (Whoami, error) {
 		return Whoami{}, err
 	}
 	defer done()
-	reply, err := c.c.Whoami(ctx, c.peer, s)
+	u, free, err := c.lane(ctx, m)
+	if err != nil {
+		return Whoami{}, err
+	}
+	defer free()
+	reply, err := u.Whoami(ctx, c.peer, s)
 	if err != nil {
 		return Whoami{}, realError(m, err)
 	}
@@ -345,7 +365,12 @@ func (c *realConn) Tenants(ctx context.Context) ([]TenantView, error) {
 		return nil, err
 	}
 	defer done()
-	reply, err := c.c.Tenants(ctx, c.peer, s)
+	u, free, err := c.lane(ctx, m)
+	if err != nil {
+		return nil, err
+	}
+	defer free()
+	reply, err := u.Tenants(ctx, c.peer, s)
 	if err != nil {
 		return nil, realError(m, err)
 	}
@@ -361,7 +386,13 @@ func (c *realConn) SelectTenant(ctx context.Context, tenant string) (TenantView,
 	if err != nil {
 		return TenantView{}, err
 	}
-	reply, err := c.c.SelectTenant(ctx, c.peer, s, tenant)
+	u, free, err := c.lane(ctx, m)
+	if err != nil {
+		done()
+		return TenantView{}, err
+	}
+	reply, err := u.SelectTenant(ctx, c.peer, s, tenant)
+	free()
 	done()
 	if err != nil {
 		return TenantView{}, realError(m, err)
@@ -463,7 +494,12 @@ func (c *realConn) operation(ctx context.Context, m string, raw SignedOp) (Resul
 	case "submit":
 		reply, err = c.c.Operation(ctx, c.peer, op, false)
 	case "result":
-		reply, err = c.c.Result(ctx, c.peer, s, op)
+		u, free, busy := c.lane(ctx, m)
+		if busy != nil {
+			return Result{}, false, busy
+		}
+		defer free()
+		reply, err = u.Result(ctx, c.peer, s, op)
 	default:
 		reply, err = c.c.Resume(ctx, c.peer, s, op)
 	}

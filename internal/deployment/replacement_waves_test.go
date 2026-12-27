@@ -45,7 +45,7 @@ func replacementEditFixtureWith(t *testing.T, prepare, edit func(Compose), shape
 	if prepare != nil {
 		prepare(input)
 	}
-	i := &IngressDeclaration{Node: "node-a", Host: "app.test", Listeners: []ListenerDeclaration{{Address: "192.0.2.11:8080"}}, Runtime: IngressRuntime{MaxRequests: 2, MaxConnections: 8, MaxHeaderBytes: 4096, MaxBodyBytes: 1 << 20, BufferBytes: 128 << 10, RequestTimeoutMS: 30000, DialTimeoutMS: 1000, ResponseHeaderTimeoutMS: 2000, HealthIntervalMS: 100}}
+	i := &IngressDeclaration{Node: srvA, Host: "app.test", Listeners: []ListenerDeclaration{{Address: "192.0.2.11:8080"}}, Runtime: IngressRuntime{MaxRequests: 2, MaxConnections: 8, MaxHeaderBytes: 4096, MaxBodyBytes: 1 << 20, BufferBytes: 128 << 10, RequestTimeoutMS: 30000, DialTimeoutMS: 1000, ResponseHeaderTimeoutMS: 2000, HealthIntervalMS: 100}}
 	i.Backend.Service, i.Backend.Port, i.Backend.HealthPath = "web", 8080, "/readyz"
 	if shape != nil {
 		shape(i)
@@ -104,7 +104,7 @@ func TestReplacementPlanUsesExactNativeClosureAndLeavesOtherNodeUntouched(t *tes
 		t.Fatal("no node-at-a-time replacement plan", plan, err)
 	}
 	seen := map[string]bool{}
-	for index, node := range []string{"node-a", "node-b"} {
+	for index, node := range []string{srvA, srvB} {
 		wave := plan.Waves[index]
 		id := (TaskInstance{Service: "web", Node: node, Ordinal: 1}).ResourceID()
 		key := ResourceKey("task", "tenant", "php-mysql", id)
@@ -144,7 +144,7 @@ func TestReplacementPlanUsesExactNativeClosureAndLeavesOtherNodeUntouched(t *tes
 func TestReplacementPlanCoversOneTaskEditedOnItsNode(t *testing.T) {
 	inventory, target, _, _ := replacementEditFixture(t, func(input Compose) {
 		web := input.Services["web"]
-		web.Sfc.Node, web.Sfc.Nodes, web.Sfc.PerNode = "node-a", nil, 0
+		web.Sfc.Node, web.Sfc.Nodes, web.Sfc.PerNode = srvA, nil, 0
 		input.Services["web"] = web
 	}, func(input Compose) {
 		web := input.Services["web"]
@@ -168,8 +168,8 @@ func TestReplacementPlanCoversOneTaskEditedOnItsNode(t *testing.T) {
 
 func TestReplacementPlanRefusesCrossNodeLifetimeCascade(t *testing.T) {
 	inventory, target := replacementPlanFixture(t)
-	first := ResourceKey("task", "tenant", "php-mysql", "web/node-a/r1")
-	second := ResourceKey("task", "tenant", "php-mysql", "web/node-b/r1")
+	first := ResourceKey("task", "tenant", "php-mysql", "web/"+srvA+"/r1")
+	second := ResourceKey("task", "tenant", "php-mysql", "web/"+srvB+"/r1")
 	index := inventory.claim(second)
 	// This models an original cross-node lifetime edge, including historical
 	// mistakenly chained replicas. It must not be relabeled as rollout order.

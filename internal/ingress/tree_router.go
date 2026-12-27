@@ -11,9 +11,11 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -53,6 +55,8 @@ type treeRouter struct {
 	// passPorts are the ports a TLS passthrough seat of the tree sits on: a
 	// gateway on one of them reads each connection's server name first.
 	passPorts map[uint16]bool
+	// hiddenViews caches the tree without one slot (withoutPending).
+	hiddenViews sync.Map
 }
 
 // SetTree installs revision of the tree for routing. The gate is not
@@ -75,7 +79,20 @@ func (m *Manager) SetTree(revision uint64, t tree.Tree, appOf TreeTargetResolver
 		}
 	}
 	m.noteUnpermitted(m.tree.Load(), r, t)
+	// The remembered target is per slot address: a path taken out and put back
+	// (a new slot ID) keeps it.
+	addresses := make(map[string]bool, len(t.Slots))
+	for _, slot := range t.Slots {
+		addresses[slot.Address.String()] = true
+	}
+	m.treeLast.Range(func(k, _ any) bool {
+		if !addresses[k.(string)] {
+			m.treeLast.Delete(k)
+		}
+		return true
+	})
 	m.tree.Store(r)
+	m.noteUnnamed()
 	m.markTreeReady()
 	m.gatewayMu.Lock()
 	for _, g := range m.gateways {
@@ -162,7 +179,7 @@ func (g *sharedGateway) treeKnowsHost(name string) bool {
 		return false
 	}
 	m := rt.view.Match(h, g.gatewayPort(), "/")
-	return treeOwns(m) && g.placed(rt, m)
+	return treeOwns(m) && g.placed(rt, m) && rt.hostOpen(g.manager, m, g.kind)
 }
 
 // placed reports whether this node and gateway serve the match
@@ -224,8 +241,11 @@ func (g *sharedGateway) serveTree(w http.ResponseWriter, r *http.Request, name s
 	port := g.gatewayPort()
 	match := rt.view.Match(name, port, r.URL.Path)
 	// A path another node or gateway is placed on is no route here (404).
-	if !treeOwns(match) || !g.placed(rt, match) {
+	if !treeOwns(match) || !g.placed(rt, match) || match.Slot != "" && !rt.slotOpen(g.manager, rt.view.Tree().Slots[match.Slot], g.kind) {
 		return false
+	}
+	if match.Slot != "" {
+		match = g.withoutPending(rt, match, name, port, r.URL.Path)
 	}
 	x := &treeExchange{g: g, rt: rt, match: match, name: name, port: port}
 	if match.Routable != "" && rt.routables[match.Routable].kind.Family() == tree.KindACME.Family() {
@@ -291,7 +311,7 @@ func (x *treeExchange) slot(w http.ResponseWriter, r *http.Request, slot tree.Sl
 		serveRedirect(w, r, slot, x.name, x.match.Rest, x.replyStatus)
 		return
 	}
-	binding, route, entry, ok := rt.pick(m, r, slot, now)
+	binding, route, entry, ok := rt.pick(m, r, slot, x.g.kind, now)
 	if !ok {
 		// No entry on or with a target: the slot is as if voted off. An
 		// entry that is on and names an app whose Spec is not here or is
@@ -315,7 +335,13 @@ func (x *treeExchange) slot(w http.ResponseWriter, r *http.Request, slot tree.Sl
 		defer counter.Add(-1)
 	}
 	failure := new(string)
-	ctx := context.WithValue(r.Context(), gatewayRequestKey{}, gatewayRequest{Gateway: x.g.kind, Route: route.ID, Tree: &route, Failure: failure})
+	// The mappables above belong to the address asked for, not to the slot an
+	// error rule handed the request to.
+	var chain []string
+	if intercept {
+		chain = x.match.Chain
+	}
+	ctx := context.WithValue(r.Context(), gatewayRequestKey{}, gatewayRequest{Gateway: x.g.kind, Route: route.ID, Tree: &route, Failure: failure, Turned: m.turned(slot.ID, entry, chain)})
 	minimal := rt.minimalErrors(x.match)
 	if !intercept || !minimal && !rt.hasErrorRules(x.match, slot.ID) {
 		binding.instance.ServeHTTP(w, r.WithContext(ctx))
@@ -397,13 +423,106 @@ func (rt *treeRouter) awaitingApp(slot tree.Slot) bool {
 	return false
 }
 
+// pending says whether the slot is one that is not served yet: every entry on
+// names a service of a listener that moves its service list, the service was
+// added by a move and has had no healthy backend here yet (or is not in the
+// listener yet), and no backend of it is up now. Such a slot answers as if it
+// were not there. The state is the listener's node-local record, so it holds
+// across a restart; a service of an app's first deploy is never joining.
+func (rt *treeRouter) pending(m *Manager, slot tree.Slot, now, clock uint64) bool {
+	index := m.treeApps.Load()
+	if slot.Kind != tree.SlotBalance || rt.appOf == nil || index == nil {
+		return false
+	}
+	// A slot that is off or held as a whole answers by that status.
+	if slot.Off || m.slotHeld(slot.ID, "", now) {
+		return false
+	}
+	// A path that served before and whose old target is still up keeps going
+	// there (keptTarget), whatever is above it.
+	if _, ok := rt.keptTarget(m, slot, nil, now, clock); ok {
+		return false
+	}
+	on := false
+	for _, e := range slot.Entries {
+		if e.Off || m.slotHeld(slot.ID, e.ID, now) {
+			continue
+		}
+		on = true
+		tenant, app, ok := rt.appOf(e.Target)
+		if !ok {
+			return false
+		}
+		b, ok := (*index)[tenant+"\x00"+app]
+		if !ok || !b.spec.ServiceSet {
+			return false
+		}
+		service, known := targetService(b.spec, e.Target)
+		if known && (b.instance.serviceUp(service, clock) || !b.instance.joining(service)) {
+			return false
+		}
+		// A listener that is dropping services (a move is under way) and no
+		// old target to read: answer 503 here, never from the app above.
+		if b.instance.holding() {
+			return false
+		}
+	}
+	return on
+}
+
+// withoutPending answers a request whose slot is not served yet by matching
+// again on the tree without every such slot (nested new paths included),
+// until the match is not pending. The slot it ends on must be owned and
+// placed here as the first match was; if none is, the first match stays and
+// answers 503 as before.
+func (g *sharedGateway) withoutPending(rt *treeRouter, match tree.Match, name string, port uint16, path string) tree.Match {
+	m := g.manager
+	now, clock := uint64(time.Now().Unix()), uint64(time.Now().UnixMilli())
+	var hidden []string
+	cur := match
+	for cur.Slot != "" && rt.pending(m, rt.view.Tree().Slots[cur.Slot], now, clock) {
+		hidden = append(hidden, cur.Slot)
+		slices.Sort(hidden)
+		cur = rt.hidden(hidden).Match(name, port, path)
+		if len(hidden) > 16 {
+			return match
+		}
+	}
+	if len(hidden) == 0 {
+		return match
+	}
+	if cur.Slot == "" || !treeOwns(cur) || !g.placed(rt, cur) {
+		return match
+	}
+	return cur
+}
+
+// hidden is the view of the tree without the given slots, built once per set
+// for this tree.
+func (rt *treeRouter) hidden(slotIDs []string) *tree.View {
+	key := strings.Join(slotIDs, "\x00")
+	if v, ok := rt.hiddenViews.Load(key); ok {
+		return v.(*tree.View)
+	}
+	t := rt.view.Tree()
+	slots := make(map[string]tree.Slot, len(t.Slots))
+	for id, s := range t.Slots {
+		if !slices.Contains(slotIDs, id) {
+			slots[id] = s
+		}
+	}
+	t.Slots = slots
+	v, _ := rt.hiddenViews.LoadOrStore(key, tree.Build(t))
+	return v.(*tree.View)
+}
+
 // pick chooses the slot's entry by its Rotation and names the Spec Service
 // it sends to, as the route the instance serves.
-func (rt *treeRouter) pick(m *Manager, r *http.Request, slot tree.Slot, now uint64) (gatewayBinding, Route, string, bool) {
+func (rt *treeRouter) pick(m *Manager, r *http.Request, slot tree.Slot, gateway string, now uint64) (gatewayBinding, Route, string, bool) {
 	index := m.treeApps.Load()
 	var all []treeCandidate
 	for _, e := range slot.Entries {
-		if e.Off || m.slotHeld(slot.ID, e.ID, now) || rt.appOf == nil || index == nil {
+		if e.Off || m.slotHeld(slot.ID, e.ID, now) || rt.appOf == nil || index == nil || !gatewayIncludes(rt.entryGateway(m, slot, e), gateway) {
 			continue
 		}
 		tenant, app, ok := rt.appOf(e.Target)
@@ -421,11 +540,6 @@ func (rt *treeRouter) pick(m *Manager, r *http.Request, slot tree.Slot, now uint
 		}
 		all = append(all, treeCandidate{e, b, service})
 	}
-	if len(all) == 0 {
-		return gatewayBinding{}, Route{}, "", false
-	}
-	// Entries whose service has a backend up now come first; with none
-	// up, all stay and the instance answers backends-empty.
 	clock := uint64(time.Now().UnixMilli())
 	up := all[:0:0]
 	for _, x := range all {
@@ -433,6 +547,16 @@ func (rt *treeRouter) pick(m *Manager, r *http.Request, slot tree.Slot, now uint
 			up = append(up, x)
 		}
 	}
+	if len(up) == 0 {
+		if last, ok := rt.keptTarget(m, slot, all, now, clock); ok {
+			return last.binding, rt.routeFor(m, slot, last), last.entry.ID, true
+		}
+	}
+	if len(all) == 0 {
+		return gatewayBinding{}, Route{}, "", false
+	}
+	// Entries whose service has a backend up now come first; with none
+	// up, all stay and the instance answers backends-empty.
 	if len(up) != 0 {
 		all = up
 	}
@@ -479,20 +603,98 @@ func (rt *treeRouter) pick(m *Manager, r *http.Request, slot tree.Slot, now uint
 	default:
 		c = all[(rt.next[slot.ID].Add(1)-1)%uint64(len(all))]
 	}
-	route := Route{ID: "tree/" + slot.ID + "/" + c.entry.ID, Host: slot.Address.Host, Prefix: "/", Service: c.service, Gateway: "both"}
+	if len(up) != 0 && c.binding.spec.ServiceSet {
+		if v, ok := m.treeLast.Load(slot.Address.String()); !ok || func() bool {
+			l := v.(*treeCandidate)
+			return l.binding.instance != c.binding.instance || l.service != c.service || l.entry.ID != c.entry.ID
+		}() {
+			kept := c
+			m.treeLast.Store(slot.Address.String(), &kept)
+		}
+	}
+	return c.binding, rt.routeFor(m, slot, c), c.entry.ID, true
+}
+
+// keptTarget is the candidate that served slot last, when the slot now
+// names only services of a listener that moves its service list with no
+// backend up (the service the path moved to is not here yet or not healthy
+// yet) and the one it served is still up: the path goes on there until the
+// new service can answer. A slot with nothing on, or one held, never uses it.
+func (rt *treeRouter) keptTarget(m *Manager, slot tree.Slot, current []treeCandidate, now, clock uint64) (treeCandidate, bool) {
+	v, ok := m.treeLast.Load(slot.Address.String())
+	if !ok {
+		return treeCandidate{}, false
+	}
+	last := *v.(*treeCandidate)
+	if !last.binding.spec.ServiceSet || last.binding.instance.controlDraining.Load() || !last.binding.instance.serviceUp(last.service, clock) {
+		return treeCandidate{}, false
+	}
+	// Only the instance the app has now: after a down or a replacement the
+	// remembered one may be closed.
+	if index := m.treeApps.Load(); index == nil || (*index)[last.binding.spec.Tenant+"\x00"+last.binding.spec.App].instance != last.binding.instance {
+		return treeCandidate{}, false
+	}
+	for _, x := range current {
+		if x.binding.instance != last.binding.instance || !x.binding.spec.ServiceSet {
+			// Another app, or a listener without the mark: not a move of one.
+			return treeCandidate{}, false
+		}
+	}
+	waiting := false
+	for _, e := range slot.Entries {
+		if tenant, app, ok := rt.appOf(e.Target); ok && !e.Off && !m.slotHeld(slot.ID, e.ID, now) && tenant == last.binding.spec.Tenant && app == last.binding.spec.App {
+			waiting = true
+		}
+	}
+	return last, waiting
+}
+
+func (rt *treeRouter) routeFor(m *Manager, slot tree.Slot, c treeCandidate) Route {
+	route := Route{ID: "tree/" + slot.ID + "/" + c.entry.ID, Host: slot.Address.Host, Prefix: "/", Service: c.service, Gateway: rt.entryGateway(m, slot, c.entry)}
 	if len(c.entry.Target.Balance) != 0 {
 		var b Balance
 		if json.Unmarshal(c.entry.Target.Balance, &b) == nil && b.Validate() == nil {
 			route.Balance = &b
 		}
 	}
+	tenant, app, _ := rt.appOf(c.entry.Target)
+	route.Limits = m.slotLimits(slot, AppSlot{tenant, app, slot.ID}, c.binding.spec)
+	return route
+}
+
+// AppSlot names an app's tree slot.
+type AppSlot struct{ Tenant, App, Slot string }
+
+// SetAppLimits installs the route limits of the apps' own ingress lines,
+// used for a slot that has none of its own.
+func (m *Manager) SetAppLimits(limits map[AppSlot]RouteLimits) { m.appLimits.Store(&limits) }
+
+// slotLimits are the limits of one request on slot: the slot's own, else
+// those of the app's ingress line. A line's `requests` is not applied: the
+// instance's bound and its queue hold.
+func (m *Manager) slotLimits(slot tree.Slot, key AppSlot, spec Spec) *RouteLimits {
+	var l RouteLimits
+	maxRequests := spec.MaxRequests
 	if len(slot.Limits) != 0 {
-		var l RouteLimits
-		if json.Unmarshal(slot.Limits, &l) == nil && l.Validate(c.binding.spec.MaxRequests) == nil {
-			route.Limits = &l
+		if json.Unmarshal(slot.Limits, &l) != nil {
+			return nil
 		}
+	} else {
+		declared := m.appLimits.Load()
+		if declared == nil {
+			return nil
+		}
+		found := false
+		if l, found = (*declared)[key]; !found {
+			return nil
+		}
+		maxRequests = m.maxRequests(spec)
+		l.Requests = maxRequests
 	}
-	return c.binding, route, c.entry.ID, true
+	if l.Validate(maxRequests) != nil {
+		return nil
+	}
+	return &l
 }
 
 func entryWeight(e tree.Entry) uint32 {
@@ -544,7 +746,7 @@ func (m *Manager) treeRoutes(s Spec) []Route {
 				continue
 			}
 			if service, ok := targetService(s, e.Target); ok {
-				out = append(out, Route{ID: "tree/" + slot.ID + "/" + e.ID, Host: slot.Address.Host, Prefix: "/", Service: service, Gateway: "both"})
+				out = append(out, Route{ID: "tree/" + slot.ID + "/" + e.ID, Host: slot.Address.Host, Prefix: "/", Service: service, Gateway: rt.entryGateway(m, slot, e)})
 			}
 		}
 	}
@@ -738,6 +940,10 @@ func (rt *treeRouter) hasTarget(m *Manager, slot tree.Slot, index *map[string]ga
 func (i *instance) serviceUp(service string, now uint64) bool {
 	i.mu.Lock()
 	defer i.mu.Unlock()
+	return i.serviceUpLocked(service, now)
+}
+
+func (i *instance) serviceUpLocked(service string, now uint64) bool {
 	j, ok := i.record.Balances[service]
 	if !ok {
 		return false
@@ -749,4 +955,49 @@ func (i *instance) serviceUp(service string, now uint64) bool {
 		}
 	}
 	return false
+}
+
+// What the tree has done since to the route that was chosen for a request.
+const (
+	routeStays = iota
+	// routeMoved: the entry is off and another of the slot takes over.
+	routeMoved
+	// routeStopped: the address no longer serves its app.
+	routeStopped
+)
+
+// turned reports, against the tree as it is when asked, what has become of the
+// slot, the entry and the mappables on the way.
+func (m *Manager) turned(slot, entry string, chain []string) func() int {
+	chain = slices.Clone(chain)
+	return func() int {
+		rt := m.tree.Load()
+		if rt == nil {
+			return routeStays
+		}
+		for _, id := range chain {
+			if n := rt.view.Nodes[id]; n != nil && n.Point != nil && n.Point.Off {
+				return routeStopped
+			}
+		}
+		s, ok := rt.view.Tree().Slots[slot]
+		if !ok {
+			return routeStays
+		}
+		off, other := false, false
+		for _, e := range s.Entries {
+			if e.ID == entry {
+				off = e.Off
+			} else if !e.Off {
+				other = true
+			}
+		}
+		switch {
+		case s.Off || off && !other:
+			return routeStopped
+		case off:
+			return routeMoved
+		}
+		return routeStays
+	}
 }

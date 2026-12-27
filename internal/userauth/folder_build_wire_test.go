@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/jay94ks/seafield/internal/access"
+	"github.com/jay94ks/seafield/internal/buildpermit"
 	"github.com/jay94ks/seafield/internal/cluster/control"
 	"github.com/jay94ks/seafield/internal/identity"
 	"github.com/jay94ks/seafield/internal/imagebuild"
@@ -59,6 +60,8 @@ type folderCluster struct {
 	commits int
 	failAt  int
 	code    string
+	// run, when set, makes the builder node build what it receives.
+	run func(context.Context, buildpermit.Signed, func(FolderBuildReply)) imagebuild.JobResult
 	// atPiece, when set, runs on the builder before each piece is stored.
 	atPiece func()
 }
@@ -112,7 +115,7 @@ func newFolderCluster(t *testing.T, relayed bool) *folderCluster {
 		if q.Tenant != "tenant" {
 			return control.FolderBuildPlace{}, "denied"
 		}
-		return control.FolderBuildPlace{Owner: owner, Policy: imagebuild.Policy{WorkspaceBytes: folderTestLimit}}, f.code
+		return control.FolderBuildPlace{Owner: owner, Policy: imagebuild.Policy{WorkspaceBytes: folderTestLimit, Seconds: 600, Platforms: []string{"linux/amd64"}}}, f.code
 	}
 	open := func(context.Context, access.Session, FolderBuildBegin, control.FolderBuildPlace) (FolderTarget, string) {
 		return FolderTarget{Limit: folderTestLimit, Open: func(_ context.Context, list imagebuild.FolderList) (FolderSink, error) {
@@ -125,7 +128,14 @@ func newFolderCluster(t *testing.T, relayed bool) *folderCluster {
 			if err != nil {
 				return nil, err
 			}
-			return &folderTestSink{FolderReceive: r, store: s, out: f.out, failAt: f.failAt, commits: &f.commits, atPiece: f.atPiece}, nil
+			sink := &folderTestSink{FolderReceive: r, store: s, out: f.out, failAt: f.failAt, commits: &f.commits, atPiece: f.atPiece}
+			if f.run != nil {
+				if err := os.RemoveAll(f.out); err != nil || os.Mkdir(f.out, 0o755) != nil {
+					return nil, imagebuild.ErrStorage
+				}
+				return folderTestRunner{sink, f.run}, nil
+			}
+			return sink, nil
 		}}, "ok"
 	}
 	serve := func(x *sfcp.Transport, self *identity.Identity, builds FolderTargetOpener) {
@@ -304,5 +314,81 @@ func TestFolderBuildBeginNamesOneTarget(t *testing.T) {
 		if q.valid(now) {
 			t.Fatal(name, "accepted")
 		}
+	}
+}
+
+type folderTestRunner struct {
+	*folderTestSink
+	run func(context.Context, buildpermit.Signed, func(FolderBuildReply)) imagebuild.JobResult
+}
+
+func (r folderTestRunner) Run(ctx context.Context, p buildpermit.Signed, report func(FolderBuildReply)) imagebuild.JobResult {
+	return r.run(ctx, p, report)
+}
+
+func TestFolderBuildFollowsTheBuild(t *testing.T) {
+	for name, relayed := range map[string]bool{"direct": false, "relayed": true} {
+		t.Run(name, func(t *testing.T) {
+			f := newFolderCluster(t, relayed)
+			dir := t.TempDir()
+			if err := os.WriteFile(filepath.Join(dir, "Dockerfile"), []byte("FROM alpine:3\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			gone := make(chan error, 1)
+			hold := false
+			f.run = func(ctx context.Context, p buildpermit.Signed, report func(FolderBuildReply)) imagebuild.JobResult {
+				if !p.Valid() || len(p.Permit.Images) != 1 {
+					return imagebuild.JobResult{Code: "BUILD_FAILED"}
+				}
+				report(FolderBuildReply{Code: "waiting", Reason: "node quota", Limit: 600})
+				report(FolderBuildReply{Code: "log", Data: make([]byte, FolderLogBytes+1)})
+				if hold {
+					<-ctx.Done()
+					gone <- ctx.Err()
+				}
+				return imagebuild.JobResult{Code: "OK", Image: "registry/shop/web@sha256:x", Bytes: 1}
+			}
+			folder, err := imagebuild.ScanFolder(context.Background(), dir, "Dockerfile", folderTestLimit)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer folder.Close()
+			q := FolderBuildBegin{Tenant: "tenant", ID: "web-1", Repository: "shop/web", Tags: []string{"1"}, Dockerfile: "Dockerfile", Node: "node-a"}
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			var reason string
+			logged := 0
+			_, result, err := f.client.BuildFolder(ctx, f.peer, f.session, q, folder, nil, func(r FolderBuildReply) {
+				reason += r.Reason
+				logged += len(r.Data)
+			})
+			if err != nil || result.Code != "OK" || reason != "node quota" || logged != FolderLogBytes+1 {
+				t.Fatal(result, reason, logged, err)
+			}
+			hold = true
+			leave, leaveNow := context.WithCancel(ctx)
+			_, _, err = f.client.BuildFolder(leave, f.peer, f.session, q, folder, nil, func(FolderBuildReply) { leaveNow() })
+			if err == nil {
+				t.Fatal("a cancelled build answered")
+			}
+			select {
+			case <-gone:
+			case <-time.After(10 * time.Second):
+				t.Fatal("the builder node did not see the client leave")
+			}
+		})
+	}
+}
+
+func TestFolderBacklogDropsTheOldestLog(t *testing.T) {
+	b := &folderBacklog{ready: make(chan struct{}, 1)}
+	b.add(FolderBuildReply{Code: "waiting", Reason: "node quota"})
+	for range folderLogBacklog/FolderLogBytes + 3 {
+		b.add(FolderBuildReply{Code: "log", Data: make([]byte, FolderLogBytes)})
+	}
+	first, _ := b.next()
+	second, _ := b.next()
+	if first.Code != "waiting" || second.Dropped != 3*FolderLogBytes || b.logs > folderLogBacklog {
+		t.Fatal(first.Code, second.Dropped, b.logs)
 	}
 }

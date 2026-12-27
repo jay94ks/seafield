@@ -37,8 +37,14 @@ Usage: sfcli op list [options]
 
 Operations still sending or running are first checked with the server (the
 newest 16, a few seconds each) so a settled one is not shown as unfinished
-just because the command that sent it was interrupted. A server that cannot
-be reached leaves the saved state as it is.
+just because the command that sent it was interrupted. One that cannot be
+checked (the server is not reached, the login has expired) keeps its saved
+state, which is marked "(not checked)" with the reason said once on stderr and
+in the "unchecked" field of -o json.
+
+The list is what was sent from this computer, not a list from the cluster.
+With --tenant, only the operations sent for that tenant are shown; operations
+saved without a tenant (cluster-wide ones) are left out and counted on stderr.
 
 Options:
   --local  do not ask the server; show the saved states

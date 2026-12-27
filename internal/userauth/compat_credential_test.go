@@ -49,6 +49,8 @@ func (l engineLedger) Payload(_ context.Context, r credentials.BuiltinRecord) ([
 	}
 	return bytes.Clone(b.([]byte)), nil
 }
+func (engineLedger) Lost(context.Context, credentials.BuiltinRecord) bool { return false }
+
 func (l engineLedger) OpenKey(_ context.Context, r credentials.BuiltinRecord) ([]byte, error) {
 	k, ok := engineLedgerKeys.Load(r.ID)
 	if !ok {

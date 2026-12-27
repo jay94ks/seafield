@@ -3,17 +3,18 @@
 package app
 
 import (
-	"slices"
-	"sync"
-
 	"context"
 	"errors"
-	"github.com/jay94ks/seafield/internal/logsub"
+	"fmt"
+	"slices"
+	"sync"
 	"time"
 
 	"github.com/jay94ks/seafield/internal/buildinfo"
 	"github.com/jay94ks/seafield/internal/cluster/control"
 	"github.com/jay94ks/seafield/internal/cluster/state"
+	"github.com/jay94ks/seafield/internal/logsub"
+	"github.com/jay94ks/seafield/internal/workload"
 	"github.com/jay94ks/seafield/internal/workload/membudget"
 )
 
@@ -150,6 +151,34 @@ func (r *Runtime) workloadMemoryStatus() *WorkloadMemory {
 	return m
 }
 
+// noteSliceBudget sets the workloads slice's budget, with protected bytes of
+// explicit reservations, and logs once when it was
+// set, changed or could not be set.
+func (r *Runtime) noteSliceBudget(b membudget.Budget, protected uint64) {
+	found, err := writeSliceBudget(b, protected)
+	line := sliceBudgetNote(found, err, b)
+	if last := r.sliceBudget.Swap(&line); line == "" || last != nil && *last == line {
+		return
+	}
+	if err != nil {
+		logsub.Warnf(logsub.Engine, "%s", line)
+		return
+	}
+	logsub.Infof(logsub.Engine, "%s", line)
+}
+
+// sliceBudgetNote is the log line of the slice's state, empty while the slice
+// does not exist: a node without containers has none.
+func sliceBudgetNote(found bool, err error, b membudget.Budget) string {
+	switch {
+	case err != nil:
+		return fmt.Sprintf("memory budget of the workloads not applied to %s: %v", workload.SliceDir(workload.WorkloadsSlice), err)
+	case !found:
+		return ""
+	}
+	return fmt.Sprintf("memory budget of the workloads: memory.high %d, memory.swap.high %d bytes", b.RAM, b.Swap)
+}
+
 // softMemoryLimits is the soft limits of a new container with memory limit.
 func (r *Runtime) softMemoryLimits(limit, reservation uint64) (membudget.Soft, bool) {
 	b, ok := r.memoryBudget()
@@ -157,13 +186,6 @@ func (r *Runtime) softMemoryLimits(limit, reservation uint64) (membudget.Soft, b
 		return membudget.Soft{}, false
 	}
 	return membudget.For(limit, reservation, b), true
-}
-
-// budgetCapacity is the memory capacity a node reports: what workloads may
-// reserve under the budget, but never below what they already reserve, so a
-// node that was already over it keeps running and only takes no new work.
-func budgetCapacity(capacity, used uint64, b membudget.Budget) uint64 {
-	return max(min(capacity, b.RAM), used)
 }
 
 var errHardwareReport = errors.New("node hardware report was not applied")

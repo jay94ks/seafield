@@ -6,7 +6,7 @@ import { api } from './client';
 import { tr } from '../i18n';
 import type { Tone } from '../components/ui';
 
-export type OpsAlertKind = 'node-down' | 'quorum-degraded' | 'disk-low' | 'memory-low' | 'certificate-expiring' | 'certificate-expired' | 'alerts-blind';
+export type OpsAlertKind = 'node-down' | 'quorum-degraded' | 'disk-low' | 'memory-low' | 'certificate-expiring' | 'certificate-expired' | 'start-gave-up' | 'alerts-blind';
 
 export interface OpsAlert {
   key: string;
@@ -21,6 +21,9 @@ export interface OpsAlert {
   tenant?: string;
   app?: string;
   host?: string;
+  /** start-gave-up: 컨테이너("서비스/인스턴스")와 종료 코드 */
+  task?: string;
+  exitCode?: number;
   /** node-down: 그 노드에 앱이 있던 테넌트별 앱 */
   apps?: Record<string, string[]>;
   /** 장애 대응이 같은 노드·같은 신호로 연 사건 ID */
@@ -28,8 +31,10 @@ export interface OpsAlert {
 }
 
 export const opsAlerts = (signal?: AbortSignal) => api.get<{ items: OpsAlert[] | null }>('/ops-alerts', signal);
+/** 앱 화면의 열린 start-gave-up 경보 (그 앱을 보는 사람 누구나) */
+export const appAlerts = (tenant: string, app: string, signal?: AbortSignal) => api.get<{ items: OpsAlert[] | null }>(`/t/${encodeURIComponent(tenant)}/apps/${encodeURIComponent(app)}/alerts`, signal).then((r) => r.items ?? []);
 
-const ERROR_KINDS = new Set(['node-down', 'quorum-degraded', 'certificate-expired', 'alerts-blind']);
+const ERROR_KINDS = new Set(['node-down', 'start-gave-up', 'quorum-degraded', 'certificate-expired', 'alerts-blind']);
 /** error = 빨강, warning = 주황 (캔버스 ①) */
 export const alertTone = (a: OpsAlert): Extract<Tone, 'er' | 'wa'> => (ERROR_KINDS.has(a.kind) ? 'er' : 'wa');
 
@@ -49,6 +54,8 @@ export function alertTag(a: OpsAlert): string {
       return tr('인증서');
     case 'alerts-blind':
       return tr('경보 못 받음');
+    case 'start-gave-up':
+      return tr('시작 포기');
     default:
       return a.kind;
   }
@@ -77,6 +84,8 @@ export function alertLink(a: OpsAlert): { to: string; label: string } | undefine
   if (a.kind === 'alerts-blind') return { to: '/incidents/policy', label: tr('장애 대응 설정') };
   if (a.incident) return { to: `/incidents/${encodeURIComponent(a.incident)}`, label: tr('사건 보기') };
   switch (a.kind) {
+    case 'start-gave-up':
+      return a.tenant && a.app ? { to: `/t/${encodeURIComponent(a.tenant)}/apps/${encodeURIComponent(a.app)}`, label: tr('앱') } : undefined;
     case 'node-down':
     case 'memory-low':
       return node ? { to: node, label: tr('노드') } : undefined;

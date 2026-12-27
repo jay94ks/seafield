@@ -9,7 +9,6 @@ import (
 
 	"github.com/jay94ks/seafield/internal/buildinfo"
 	"github.com/jay94ks/seafield/internal/cluster/state"
-	"github.com/jay94ks/seafield/internal/deployment"
 	"github.com/jay94ks/seafield/internal/tenancy"
 	"github.com/jay94ks/seafield/internal/workload"
 	"github.com/jay94ks/seafield/internal/workload/membudget"
@@ -96,15 +95,11 @@ func TestPlanningUsesCommittedHardware(t *testing.T) {
 	want := membudget.Derive(membudget.Host{RAM: 8 * gib, Swap: 4 * gib}, membudget.Overrides{})
 	// The budget is only data until a plan names the feature.
 	nb, ok := after.Budgets["node-a"]
-	if !ok || nb.RAM != want.RAM || nb.Swap != want.Swap {
+	if !ok || nb.Total != want.RAM || nb.Swap != want.Swap {
 		t.Fatalf("budget %+v, want %d %d", nb, want.RAM, want.Swap)
 	}
-	if after.Nodes["node-a"].Capacity.Memory != before.Nodes["node-a"].Capacity.Memory || after.Nodes["node-a"].SwapBudget != 0 {
-		t.Fatal("rows changed the verdict of a plan that does not name the feature")
-	}
-	after.Features = map[string]bool{deployment.FeatureMemoryBudget: true}
-	if n := after.WithBudgets().Nodes["node-a"]; n.Capacity.Memory != want.RAM || n.SwapBudget != want.Swap {
-		t.Fatalf("capacity %d swap %d, want %d %d", n.Capacity.Memory, n.SwapBudget, want.RAM, want.Swap)
+	if after.Nodes["node-a"].Capacity.Memory != before.Nodes["node-a"].Capacity.Memory {
+		t.Fatal("rows changed the capacity")
 	}
 	// An administrator's node quota caps the budget: its swap is the swap
 	// budget (it was stored and shown before, now it is enforced), and its
@@ -114,7 +109,7 @@ func TestPlanningUsesCommittedHardware(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if nb := capped.Budgets["node-a"]; nb.Swap != gib || nb.RAM > 2*gib {
+	if nb := capped.Budgets["node-a"]; nb.Swap != gib || nb.Total > 2*gib {
 		t.Fatalf("quota did not cap the budget: %+v", nb)
 	}
 }
@@ -154,7 +149,7 @@ func TestPlanningUsesNodeMemoryOverrides(t *testing.T) {
 	}
 	// The node derives from the same row and the same quota merge.
 	want := membudget.Derive(membudget.Host{RAM: 8 * gib, Swap: 4 * gib}, membudget.Merge(row.Overrides(), membudget.Overrides{}))
-	if nb := got.Budgets["node-a"]; nb.RAM != want.RAM || nb.Swap != want.Swap || want.Reserve != 3*gib || want.Swap != gib {
+	if nb := got.Budgets["node-a"]; nb.Total != want.RAM || nb.Swap != want.Swap || want.Reserve != 3*gib || want.Swap != gib {
 		t.Fatalf("planner budget %+v, node budget %+v", nb, want)
 	}
 	// Idle: the same values again are not a write (R14).

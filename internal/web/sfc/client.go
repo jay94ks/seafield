@@ -71,6 +71,9 @@ type Conn interface {
 
 	Whoami(ctx context.Context) (Whoami, error)
 	Tenants(ctx context.Context) ([]TenantView, error)
+	// TenantSummaries pages `tenant-summaries`; ErrNoTenantSummaries from an
+	// sfcd without it.
+	TenantSummaries(ctx context.Context, after string) (Page[TenantSummary], error)
 	SelectTenant(ctx context.Context, tenant string) (TenantView, error)
 	// UserCredentials: `user-credentials` (typed Data, system
 	// admin).
@@ -106,6 +109,9 @@ type Conn interface {
 	// OwnSessions: `own-sessions` — the caller's sessions that may still be
 	// open, newest first. Ending one is `revoke-session`.
 	OwnSessions(ctx context.Context) (SessionsPage, error)
+	// UserSessions: `user-sessions` — the same for the account with this ID
+	// (system admin).
+	UserSessions(ctx context.Context, user string) (SessionsPage, error)
 	// Users: `users` (userauth.UsersPage, system admin).
 	Users(ctx context.Context, after string) (Page[PublicUser], error)
 	// TenantMembers: `tenant-members` (userauth.TenantMembersPage, system
@@ -357,6 +363,10 @@ type Conn interface {
 	// ManageRoutes; rows the session may not see are left out. A node
 	// without an ingress answers Code INGRESS_HEALTH_UNAVAILABLE.
 	IngressHealth(ctx context.Context, op control.IngressHealth) (control.IngressHealthResult, error)
+	// QueryIngressHealthList and NodeDrains read every node in one call.
+	// ErrNoHealthList while the cluster lacks member-health-list-v1.
+	QueryIngressHealthList(ctx context.Context, q control.IngressHealthListQuery) (control.IngressHealthList, error)
+	NodeDrains(ctx context.Context) (control.NodeDrains, error)
 	// ClusterImages: `cluster-images`, ManageCluster. One page (500 by
 	// digest) of one server's shared image blobs with the store's totals;
 	// Code "no-store" when the server has none. Which tenant or repository
@@ -504,6 +514,10 @@ type Conn interface {
 	// ingress-unblock / ingress-block-extend {control.IngressBlockSelection}
 	// Expected = block Revision.
 	QueryIngresses(ctx context.Context, q control.IngressQuery) (control.IngressPage, error)
+	// QueryIngressList: `ingress-list`, up to control.IngressListMax mappings
+	// in one call. ErrNoIngressList while the cluster lacks the feature; read
+	// them with QueryIngresses then.
+	QueryIngressList(ctx context.Context, q control.IngressListQuery) (control.IngressList, error)
 
 	// --- standalone containers: REQ-29 (mock) ---
 
@@ -710,6 +724,7 @@ const (
 	ActionBeginVolumeRestore  = "begin-volume-restore"
 	ActionCancelVolumeRestore = "cancel-volume-restore"
 	ActionSetVolumeCapacity   = "set-volume-capacity"
+	ActionSetVolumeRemote     = "set-volume-remote"
 	ActionDeleteVolume        = "delete-volume"
 	ActionBeginVolumeMove     = "begin-volume-move"
 	ActionCancelVolumeMove    = "cancel-volume-move"

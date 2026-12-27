@@ -45,6 +45,7 @@ func IsolationCoversBridge(s IsolationSpec, key string, target reconcile.Resourc
 	if err != nil {
 		return false
 	}
+	device = LocalDevice(device)
 	for _, binding := range s.Bridges {
 		if binding.Device != device || !binding.Managed {
 			continue

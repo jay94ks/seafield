@@ -42,6 +42,11 @@ type NodeLimit struct {
 	// 2026-11-27: a 16G swap partition, of which sfcli uses 8G). Only
 	// node-wide limits have it.
 	Swap uint64 `json:",omitempty"`
+	// Adopted is where an adopted limit came from (an export of an older
+	// cluster). Only the adopt command sets it; any other change of the limit
+	// stores one without it, which is how a later import sees the limit was
+	// changed here.
+	Adopted *Adopted `json:",omitempty"`
 }
 
 // NewNodeLimit holds the values a new node-wide limit starts with for what
@@ -309,9 +314,51 @@ func (q Quotas) Set(c access.Catalog, actor string, expected uint64, v NodeLimit
 	if !c.SystemAllowed(actor) {
 		return q, access.ErrDenied
 	}
-	// An administrator's limit is never a default one.
+	// An administrator's limit is never a default one, and carries no
+	// adoption: only Adopt makes that claim.
 	v.Default = false
+	v.Adopted = nil
 	return q.set(c, expected, v, networks)
+}
+
+// Adopt is Set for a limit that comes from an export: the stored limit
+// remembers the item it was made from.
+func (q Quotas) Adopt(c access.Catalog, actor string, expected uint64, v NodeLimit, networks Networks, a Adopted) (Quotas, error) {
+	if !c.SystemAllowed(actor) {
+		return q, access.ErrDenied
+	}
+	if !a.valid() {
+		return q, ErrPolicy
+	}
+	v.Default = false
+	v.Adopted = &Adopted{ExportDigest: a.ExportDigest, OldID: a.OldID, OldRevision: a.OldRevision}
+	return q.set(c, expected, v, networks)
+}
+
+// Unadopt takes an adopted limit back: it deletes the stored limit (the server
+// then has its default node-wide limit again, a tenant shares the node-wide one),
+// only when nothing is reserved under it and no network is held on it. The
+// caller names the revision it read; a limit that is not adopted is never
+// deleted here.
+func (q Quotas) Unadopt(c access.Catalog, actor, tenant, node string, expected uint64, networks Networks) (Quotas, error) {
+	if !c.SystemAllowed(actor) {
+		return q, access.ErrDenied
+	}
+	key := quotaKey(tenant, node)
+	v, ok := q.limits[key]
+	if !ok || v.Adopted == nil || v.Revision != expected {
+		return q, access.ErrConflict
+	}
+	used, err := q.Usage(tenant, node)
+	if err != nil || used != (workload.Resources{}) || networks.ReservedCount(tenant, node) != 0 {
+		return q, ErrPolicy
+	}
+	n, err := q.clone()
+	if err != nil {
+		return q, err
+	}
+	delete(n.limits, key)
+	return n, nil
 }
 
 func (q Quotas) set(c access.Catalog, expected uint64, v NodeLimit, networks Networks) (Quotas, error) {
@@ -576,7 +623,7 @@ func (q Quotas) encode(complete bool) ([]byte, error) {
 		}
 	}
 	for k, v := range q.limits {
-		if k != quotaKey(v.Tenant, v.Node) || v.Default || !validID(v.Node) || v.Tenant != "" && !validID(v.Tenant) || v.Owner == ([32]byte{}) || v.Revision == 0 || v.Revision > q.revision || v.Networks > maxNetworks || v.MaxConsumers < 0 || v.MaxConsumers > maxConsumers || !validPacketLimit(v) || !validIngressLimit(v) {
+		if k != quotaKey(v.Tenant, v.Node) || v.Default || !validID(v.Node) || v.Tenant != "" && !validID(v.Tenant) || v.Owner == ([32]byte{}) || v.Revision == 0 || v.Revision > q.revision || v.Adopted != nil && !v.Adopted.valid() || v.Networks > maxNetworks || v.MaxConsumers < 0 || v.MaxConsumers > maxConsumers || !validPacketLimit(v) || !validIngressLimit(v) {
 			return nil, ErrPolicy
 		}
 		used := totals[k]

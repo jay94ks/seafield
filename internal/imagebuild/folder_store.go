@@ -121,6 +121,9 @@ func (s *FolderStore) Receive(list FolderList, limit int64) (*FolderReceive, err
 // Needs is what the sender must send, in order.
 func (r *FolderReceive) Needs() []FolderNeed { return r.needs }
 
+// List is the folder being received; the caller does not change it.
+func (r *FolderReceive) List() FolderList { return r.list }
+
 // Complete reports whether every needed byte arrived.
 func (r *FolderReceive) Complete() bool { return len(r.left) == 0 }
 

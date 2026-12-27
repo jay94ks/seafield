@@ -26,7 +26,7 @@ func TestNoCommandRedefinesAnAncestorFlag(t *testing.T) {
 			}()
 			fs := flag.NewFlagSet("", flag.ContinueOnError)
 			for _, c := range chain {
-				if c.Flags != nil {
+				if c.Flags != nil && (c == cmd || !c.OwnFlags) {
 					c.Flags(fs)
 				}
 			}

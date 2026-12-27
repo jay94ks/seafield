@@ -3,6 +3,8 @@
 package registry
 
 import (
+	"errors"
+	"strings"
 	"testing"
 
 	"github.com/jay94ks/seafield/internal/workload"
@@ -48,5 +50,18 @@ func TestRegistrySpecificationSeparatesListenAuthorityCertificateAndVolumeOwner(
 	changed.Authority = "other.example.test:5443"
 	if changed.Digest() == s.Digest() {
 		t.Fatal("authority not bound to spec")
+	}
+}
+
+// A server id may start with a digit, and a refusal names the wrong field.
+func TestRegistrySpecificationServerIDAndRefusedField(t *testing.T) {
+	cluster := [32]byte{1}
+	s := Specification{Schema: 1, Tenant: "tenant", ID: "private", Node: "96625ba449bf6094", Address: "0.0.0.0:5443", Authority: "registry.example.test:5443", Volume: volumes.Scope{Cluster: cluster, Tenant: "tenant", Registry: "private", ID: "data", Generation: 1}, Metadata: MetadataLimits{ManifestBytes: 4096, Records: 64, TotalBytes: 1 << 20}, Blobs: BlobLimits{BlobBytes: 1 << 20, TotalBytes: 8 << 20, Records: 64}, Budget: workload.Resources{CPU: 1, Memory: 16 << 20}, MaxRequests: 4, MaxHeaderBytes: 8192, RequestTimeoutMS: 30000, TokenSeconds: 60}
+	if err := s.Validate(cluster); err != nil {
+		t.Fatal(err)
+	}
+	s.Node = "96625"
+	if err := s.Validate(cluster); !errors.Is(err, ErrStorage) || !strings.Contains(err.Error(), "invalid node") {
+		t.Fatal(err)
 	}
 }

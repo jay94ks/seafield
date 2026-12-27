@@ -1,0 +1,24 @@
+[
+ {
+  "kind": "image-build-contexts",
+  "oldId": "shop/site",
+  "oldRevision": 1,
+  "data": {
+   "Tenant": "shop",
+   "ID": "site",
+   "Kind": "upload",
+   "Root": {
+    "Node": "node-a",
+    "Root": "data"
+   },
+   "Dockerfile": "Dockerfile",
+   "Repository": "shop/web",
+   "Tags": [
+    "latest"
+   ],
+   "Platforms": [
+    "linux/amd64"
+   ]
+  }
+ }
+]

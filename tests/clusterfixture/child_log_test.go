@@ -21,7 +21,7 @@ func TestChildLogSurvivesRestart(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
-	c := NewIsolated(t, ctx, 2)
+	c := NewIsolatedIDs(t, ctx, ServerIDs(2))
 	before := len(c.Log(1).Text())
 	if err := c.Restart(1); err != nil {
 		t.Fatal(err)

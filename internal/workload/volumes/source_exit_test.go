@@ -42,8 +42,8 @@ func TestColdSourceExitBatchDurabilityAndLostRemove(t *testing.T) {
 	if err := s.RetireAll(ctx, refs); err == nil {
 		t.Fatal("lost Remove reply reported complete")
 	}
-	if f.http.removes != 1 {
-		t.Fatal("Remove was blocked before evidence", f.http.removes)
+	if _, _, removes, _, _ := f.http.seen(); removes != 1 {
+		t.Fatal("Remove was blocked before evidence", removes)
 	}
 	_ = s.Close()
 	s = f.open(t)

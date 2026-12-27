@@ -161,7 +161,7 @@ iptables-legacy 노드에서는 sfcd 관리가 거절된다. Ubuntu 24.04·26.04
 
 | 무엇 | 방법 | 어디에 두나 |
 | --- | --- | --- |
-| 클러스터 상태 + 마스터 키 | `sfcli cluster backup create` (암호화된 `.sfcbak` 하나) | 클러스터 밖 두 곳(관리 PC와 오프라인 사본) |
+| 클러스터 상태 + 비밀 항목 | `sfcli cluster backup create` (암호화된 `.sfcbak` 하나) | 클러스터 밖 두 곳(관리 PC와 오프라인 사본) |
 | 백업 키 | `sfcli cluster backup keygen --out backup.key` | 백업 파일과 다른 곳. 둘을 함께 가진 사람은 인증서 키와 저장된 자격 증명을 모두 열 수 있다 |
 | 내장 registry 이미지 | `sfcli registry export NAME --out FILE` (OCI tar) | 클러스터 밖 |
 | 볼륨 데이터 | `sfcli volume backup`은 같은 노드에 사본을 둔다. 노드를 없애기 전에 `volume move`나 `volume files get`으로 옮긴다 | 운영자가 정한다 |

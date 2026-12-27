@@ -4,6 +4,7 @@ package deployment
 
 import (
 	"errors"
+	"strings"
 	"testing"
 )
 
@@ -65,19 +66,13 @@ func TestNodeCapacityNamesCPU(t *testing.T) {
 	}
 }
 
-// A used-up swap budget is a swap shortage, not a bare capacity refusal.
+// A used-up swap budget refuses with the numbers.
 func TestNodeCapacityNamesSwap(t *testing.T) {
 	f := makeFixture(t)
-	ctx := contextFor(t, f)
-	nodes := map[string]PlanningNode{}
-	for id, n := range ctx.Nodes {
-		n.SwapBudget, n.SwapUsed = 100<<20, 100<<20
-		nodes[id] = n
-	}
-	ctx.Nodes = nodes
+	ctx := budgetFor(withFeature(contextFor(t, f)), 4<<30, 100<<20, 100<<20)
 	_, err := Compile(smallCompose(t), f.c, ctx)
 	var in *InputError
-	if !errors.As(err, &in) || in.Code != "NODE_CAPACITY" || in.Resource != CapacitySwap || in.Needed == 0 || in.Free != 0 {
-		t.Fatalf("not a swap shortage: %+v %v", in, err)
+	if !errors.As(err, &in) || in.Code != "NODE_CAPACITY" || !strings.Contains(in.Budget, "swap budget 100 MiB") {
+		t.Fatalf("not a swap refusal: %+v %v", in, err)
 	}
 }

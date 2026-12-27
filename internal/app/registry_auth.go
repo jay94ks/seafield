@@ -8,12 +8,15 @@ import (
 	"errors"
 	"fmt"
 	"github.com/jay94ks/seafield/internal/logsub"
+	"log/slog"
 	"slices"
 	"time"
 
 	"github.com/jay94ks/seafield/internal/access"
+	"github.com/jay94ks/seafield/internal/buildpermit"
 	"github.com/jay94ks/seafield/internal/cluster/control"
 	"github.com/jay94ks/seafield/internal/cluster/state"
+	"github.com/jay94ks/seafield/internal/imagebuild"
 	"github.com/jay94ks/seafield/internal/registry"
 	"github.com/jay94ks/seafield/internal/schema"
 )
@@ -163,6 +166,9 @@ func registryGrantCurrent(p control.Policy, s state.State, run control.RegistryR
 		}
 		return nil
 	}
+	if folder := g.Subject.Folder; folder != nil {
+		return folderRegistryPermission(p, s, *folder, run, permission, now)
+	}
 	if compat := g.Subject.Compat; compat != nil {
 		// The credential changed or ended: log in again (401).
 		if _, _, err := catalog.CompatCredential(compat.User, compat.Credential, compat.Revision, "registry", now); err != nil {
@@ -191,7 +197,7 @@ func (r *Runtime) registryAuthorization(run control.RegistryRunRef, store *regis
 			if err != nil {
 				return err
 			}
-			if (grant.Subject.Task != nil || grant.Subject.Build != nil || grant.Subject.Compat != nil) && grant.Issuer != run.Owner {
+			if (grant.Subject.Task != nil || grant.Subject.Build != nil || grant.Subject.Folder != nil || grant.Subject.Compat != nil) && grant.Issuer != run.Owner {
 				return registry.ErrUnauthorized
 			}
 			if err = registryGrantCurrent(p, current, run, grant, permission, time.Now().Unix()); err != nil {
@@ -238,6 +244,12 @@ func (r *Runtime) registryAuthorization(run control.RegistryRunRef, store *regis
 			}
 			if build := grant.Subject.Build; build != nil {
 				if q.Username != registry.BuildUsername || grant.Issuer != build.Node {
+					return registry.TokenResponse{}, registry.ErrUnauthorized
+				}
+			} else if folder := grant.Subject.Folder; folder != nil {
+				// Only the node the permit names may issue this login.
+				builder, ok := p.FolderBuilderKey(current, folder.Permit.Tenant, folder.Permit.Node)
+				if q.Username != registry.BuildUsername || !ok || grant.Issuer != builder {
 					return registry.TokenResponse{}, registry.ErrUnauthorized
 				}
 			} else if grant.Subject.Task != nil {
@@ -288,4 +300,49 @@ func recordRegistryPushLease(ctx context.Context, store *registry.Store, grant r
 		return registry.ErrUnavailable
 	}
 	return nil
+}
+
+// folderRegistryPermission judges a folder build's registry use on s: the
+// permit for the node that issued the login, the registry and repository of
+// the permit, and its tags.
+func folderRegistryPermission(p control.Policy, s state.State, folder buildpermit.Signed, run control.RegistryRunRef, permission registry.Permission, now int64) error {
+	refuse := func(why string, cause error) error {
+		slog.Warn("folder build registry use refused", "tenant", folder.Permit.Tenant, "build", folder.Permit.ID, "repository", permission.Repository, "action", permission.Action, "reason", why, "error", cause)
+		return registry.ErrForbidden
+	}
+	builder, ok := p.FolderBuilderKey(s, folder.Permit.Tenant, folder.Permit.Node)
+	if !ok {
+		return refuse("the permit's node is not a builder of the tenant", nil)
+	}
+	place, err := p.FolderPermit(s, builder, now, folder)
+	if err != nil {
+		return refuse("the permit", err)
+	}
+	if why := folderRegistryUse(place.Policy, folder.Permit, run, permission); why != "" {
+		return refuse(why, nil)
+	}
+	return nil
+}
+
+// folderRegistryUse says why a permitted build may not use a registry this
+// way; "" when it may. The permit's repository is the one in the policy's
+// registry: the same name in another registry is read only as a named image.
+func folderRegistryUse(policy imagebuild.Policy, permit buildpermit.Permit, run control.RegistryRunRef, permission registry.Permission) string {
+	own := run.Spec.ID == policy.Registry && permission.Repository == permit.Repository
+	switch {
+	case permission.Action == "login":
+	case permission.Action == "push" && !own:
+		return "not the permit's registry and repository"
+	case permission.Tag != "" && !slices.Contains(permit.Tags, permission.Tag):
+		return "the permit does not name the tag " + permission.Tag
+	case permission.Action == "pull" && !own:
+		images := append([]string{policy.BuilderImage}, permit.Images...)
+		if !slices.ContainsFunc(images, func(reference string) bool {
+			image, err := access.ParseImage(reference)
+			return err == nil && image.Registry == run.Spec.Authority && image.Repository == permission.Repository
+		}) {
+			return "the permit does not name an image of this repository"
+		}
+	}
+	return ""
 }

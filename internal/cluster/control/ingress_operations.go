@@ -273,7 +273,6 @@ func (p Policy) reduceIngressOperation(s state.State, book *IngressManagement, o
 	}
 	return h, state.Applied
 }
-func jsonString(v any) string { raw, _ := json.Marshal(v); return string(raw) }
 func validateIngressOperations(b IngressManagement) bool {
 	seen := map[string]bool{}
 	for _, r := range b.NodeGatewaysRecords {

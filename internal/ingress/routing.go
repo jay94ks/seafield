@@ -222,6 +222,22 @@ func (b *Balancer) entry(id string, generation uint64) (*backendState, bool) {
 	return s, ok
 }
 
+// older is the state of id's generation before generation, serving or
+// retiring; the newest one when several are held.
+func (b *Balancer) older(id string, generation uint64) (*backendState, bool) {
+	var found *backendState
+	consider := func(s *backendState) {
+		if s != nil && s.spec.ID == id && s.spec.Generation < generation && (found == nil || s.spec.Generation > found.spec.Generation) {
+			found = s
+		}
+	}
+	consider(b.backends[id])
+	for _, s := range b.retiring {
+		consider(s)
+	}
+	return found, found != nil
+}
+
 // ObserveHealth distinguishes an actual health response from an unobserved
 // timeout. The caller supplies the observation; no clock or I/O lives here.
 func (b *Balancer) ObserveHealth(s Backend, observed bool) error {
@@ -303,6 +319,19 @@ func (b *Balancer) Update(s Backend) error {
 	b.floors[s.ID] = s.Generation
 	return nil
 }
+
+// Resume lets the draining backend id/generation serve again: the service it
+// belongs to left the listener's list and came back while a request still ran
+// on it. A drained generation of a surge never resumes (Update refuses it).
+func (b *Balancer) Resume(id string, generation uint64) bool {
+	s, ok := b.backends[id]
+	if !ok || s.spec.Generation != generation || !s.spec.Draining {
+		return false
+	}
+	s.spec.Draining = false
+	s.leases.Resume()
+	return true
+}
 func (b *Balancer) Acquire(now uint64) (BackendLease, error) {
 	return b.AcquireWith(now, Balance{}, Selection{})
 }
@@ -312,6 +341,15 @@ func (b *Balancer) Release(l BackendLease) error {
 		return refuse("release: backend %q generation %d is not held", l.Backend, l.Lease.Generation)
 	}
 	return s.leases.Release(l.Lease)
+}
+
+// Detach keeps l pinned and frees its share of the backend's capacity.
+func (b *Balancer) Detach(l BackendLease) error {
+	s, ok := b.entry(l.Backend, l.Lease.Generation)
+	if !ok {
+		return refuse("detach: backend %q generation %d is not held", l.Backend, l.Lease.Generation)
+	}
+	return s.leases.Detach(l.Lease)
 }
 func (b *Balancer) Remove(id string, generation uint64) error {
 	s, ok := b.entry(id, generation)

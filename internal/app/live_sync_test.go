@@ -572,3 +572,13 @@ func TestRefusedReportsOfOneReasonAreOneLogLine(t *testing.T) {
 		}
 	}
 }
+
+// A parked gone report is delivered; any other failure is sent again.
+func TestAParkedGoneReportIsDelivered(t *testing.T) {
+	if err := goneDelivery(verdictError(syncResult{Verdict: ingress.Parked})); err != nil {
+		t.Fatal(err)
+	}
+	if goneDelivery(verdictError(syncResult{Verdict: ingress.Refused, Reason: "pool full"})) == nil {
+		t.Fatal("a refused gone report counted as delivered")
+	}
+}

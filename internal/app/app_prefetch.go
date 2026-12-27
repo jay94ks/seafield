@@ -4,9 +4,7 @@ package app
 
 import (
 	"context"
-	"encoding/json"
 
-	"github.com/jay94ks/seafield/internal/access"
 	"github.com/jay94ks/seafield/internal/cluster/control"
 	"github.com/jay94ks/seafield/internal/deployment"
 	"github.com/jay94ks/seafield/internal/logsub"
@@ -31,18 +29,9 @@ func (r *Runtime) prefetchPlannedImage(ctx context.Context, apps control.Apps, a
 		if step.Kind != "task" || step.Key != original.Step.Key || step.Owner != r.Identity.Public {
 			continue
 		}
-		var service deployment.ComposeService
-		if json.Unmarshal(step.Goal, &service) != nil {
+		var err error
+		if ref, err = r.taskImageRef(app.Tenant, e, step); err != nil {
 			return
-		}
-		if pinned, err := access.PinImage(service.Image); err == nil {
-			ref = pinned.Reference
-		} else if tag, ok := deployment.TagReference(service.Image); ok {
-			local, _ := r.imageTags.Get(app.Tenant, tag)
-			image, _, failure := e.TaskImageFor(service.Image, local)
-			if failure == "" && image.Source == "" {
-				ref = image.Digest
-			}
 		}
 	}
 	if ref == "" {
@@ -51,21 +40,16 @@ func (r *Runtime) prefetchPlannedImage(ctx context.Context, apps control.Apps, a
 	if _, tried := r.prefetched.LoadOrStore(original.Step.Key+"\x00"+ref, true); tried {
 		return
 	}
-	if _, err := r.docker.LocalImage(ctx, ref); err == nil {
-		return
-	}
 	source := deployment.ObjectRef{Key: original.Step.Key, Generation: original.Result.Generation, Revision: original.Result.Revision}
-	b, bound := apps.Binding(source)
-	if !bound {
+	if _, bound := apps.Binding(source); !bound {
 		return
 	}
-	auth, err := r.appRegistryImageAuth(ctx, source, b.Digest(), ref)
-	if err == nil {
-		_, err = r.docker.ImageWithAuth(ctx, ref, true, auth)
-	}
+	pulled, err := r.holdImage(ctx, apps, &source, ref)
 	if err != nil {
 		logsub.Infof(logsub.Engine, "app task %s: preparing image %s before stopping it: %v (it is pulled after the stop instead)", original.Step.Key, ref, err)
 		return
 	}
-	logsub.Infof(logsub.Engine, "app task %s: image %s is ready before stopping it", original.Step.Key, ref)
+	if pulled {
+		logsub.Infof(logsub.Engine, "app task %s: image %s is ready before stopping it", original.Step.Key, ref)
+	}
 }

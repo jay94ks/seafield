@@ -89,6 +89,9 @@ const engineCursorKey = "engine-events/cursor"
 // follows its event feed into engineEventHandlers each time it connects.
 // socket "" is sfcp.DefaultEngineSocket; tests pass their own.
 func (r *Runtime) ListenEngine(socket string) error {
+	if r.holdsOff("worker:engine-socket") {
+		return nil
+	}
 	table, err := r.newEngineOps()
 	if err != nil {
 		return err
@@ -215,6 +218,8 @@ func (r *Runtime) subscribeEngineEvents(ctx context.Context, e *sfcp.EngineSessi
 		return err
 	}
 	r.noteEngineFeed(e, r.engineEvents)
+	r.identityFeed(true)
+	defer r.identityFeed(false)
 	go r.watchEngineFeed(ctx, e, r.engineEvents.Received)
 	for {
 		f, err := st.ReadFrame(sfcp.MaxBody)

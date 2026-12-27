@@ -351,6 +351,9 @@ type gatewayRequest struct {
 	// Failure, when set, receives the instance's own failure kind before
 	// it answers (event.Failure), for the tree's error rules.
 	Failure *string
+	// Turned reports what the tree has since done to the slot and entry that
+	// chose this route.
+	Turned func() int
 }
 
 func (g *sharedGateway) startLocked() error {
@@ -535,6 +538,7 @@ func (l *gatewayListener) Accept() (net.Conn, error) {
 			c.Close()
 			continue
 		}
+		tuneClient(c)
 		gc := &gatewayConn{Conn: c, gateway: l.gateway}
 		if l.gateway.readsServerNames() {
 			// A passthrough seat sits on this port: the server name decides
@@ -603,6 +607,15 @@ func (c *gatewayConn) CloseWrite() error {
 	return nil
 }
 
+// leave stops counting the connection against owner's connection limit.
+func (c *gatewayConn) leave(owner *instance) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.closed && c.owners[owner] {
+		delete(c.owners, owner)
+		owner.connections.Add(-1)
+	}
+}
 func (c *gatewayConn) Close() error {
 	err := c.Conn.Close()
 	c.release()

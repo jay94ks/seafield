@@ -63,6 +63,9 @@ type nativeCacheBorrow struct {
 	Directory    NativeDirectory
 	RootHold     *NativeRootHold        `json:",omitempty"`
 	Retirement   *NativeCacheRetirement `json:",omitempty"`
+	// Removing is set before this node deletes a folder build's cache
+	// (RemoveFolderCache); no build borrows the cache while it is set.
+	Removing bool `json:",omitempty"`
 }
 
 func nativeCacheKey(cache [32]byte) []byte { return []byte("cache/" + hex.EncodeToString(cache[:])) }
@@ -71,12 +74,12 @@ func readNativeCache(tx *bolt.Tx, spec JobSpec, p NativePlan) (nativeCacheBorrow
 	if b == nil {
 		return nativeCacheBorrow{}, ErrStorage
 	}
-	c := nativeCacheBorrow{Schema: 1, Root: spec.Scope.Root, Cache: p.Cache}
+	c := nativeCacheBorrow{Schema: 1, Root: spec.Root(), Cache: p.Cache}
 	raw := b.Get(nativeCacheKey(p.Cache))
-	if raw != nil && (len(raw) > 16<<10 || json.Unmarshal(raw, &c) != nil || c.Schema != 1 || c.Root != spec.Scope.Root || c.Cache != p.Cache || c.Directory != (NativeDirectory{}) && !c.Directory.valid()) {
+	if raw != nil && (len(raw) > 16<<10 || json.Unmarshal(raw, &c) != nil || c.Schema != 1 || c.Root != spec.Root() || c.Cache != p.Cache || c.Directory != (NativeDirectory{}) && !c.Directory.valid()) {
 		return nativeCacheBorrow{}, ErrStorage
 	}
-	if c.RootHold != nil && c.RootHold.validate(spec.Scope.Root.Generation) != nil {
+	if c.RootHold != nil && c.RootHold.validate(spec.Root().Generation) != nil {
 		return nativeCacheBorrow{}, ErrStorage
 	}
 	if c.RootHold != nil && c.RootHold.Returning && (c.Owner != ([32]byte{}) || c.Directory.valid()) {
@@ -99,7 +102,7 @@ func (n *NativeJobs) cacheBorrow(spec JobSpec, p NativePlan, claim bool) (native
 		if c.Owner != ([32]byte{}) && c.Owner != p.Job {
 			return ErrUsed
 		}
-		if c.Retirement != nil {
+		if c.Retirement != nil || c.Removing {
 			return ErrUsed
 		}
 		if claim && (c.RootHold == nil || c.RootHold.Lease.Token == 0) {
@@ -245,7 +248,7 @@ func (n *NativeJobs) PrepareWorkspace(ctx context.Context, spec JobSpec, rootFD 
 	if r.Root == nil || r.Root.Lease.Token == 0 || r.Root.Returning || r.Root.Returned {
 		return ErrStorage
 	}
-	root, st, err := openNativeRoot(spec.Scope.Root.Path)
+	root, st, err := openNativeRoot(spec.Root().Path)
 	if err != nil {
 		return ErrStorage
 	}
@@ -254,12 +257,15 @@ func (n *NativeJobs) PrepareWorkspace(ctx context.Context, spec JobSpec, rootFD 
 	if rootFD < 0 || unix.Fstat(rootFD, &pinned) != nil || nativeDirectory(pinned) != nativeDirectory(st) {
 		return ErrStorage
 	}
-	spool, err := OpenExistingSpool(rootFD, spec.Scope.Root, n.db)
-	if err != nil {
-		return err
-	}
-	if err = spool.Close(); err != nil {
-		return err
+	// An upload's spool must still be there; a folder job has none.
+	if spec.Folder == nil {
+		spool, err := OpenExistingSpool(rootFD, spec.Scope.Root, n.db)
+		if err != nil {
+			return err
+		}
+		if err = spool.Close(); err != nil {
+			return err
+		}
 	}
 	if r.Workspace == nil {
 		r.Workspace = &NativeWorkspace{Root: nativeDirectory(st)}
@@ -380,7 +386,7 @@ func (n *NativeJobs) openWorkspace(r NativeRecord) (*nativeWorkspaceFiles, error
 	}
 	f := &nativeWorkspaceFiles{paths: nativeWorkspacePaths(r.Spec, p)}
 	var st unix.Stat_t
-	f.root, st, err = openNativeRoot(r.Spec.Scope.Root.Path)
+	f.root, st, err = openNativeRoot(r.Spec.Root().Path)
 	if err != nil || nativeDirectory(st) != r.Workspace.Root {
 		_ = f.Close()
 		return nil, ErrStorage

@@ -258,7 +258,7 @@ export function registerWebhooks(ctx: Ctx) {
       if (!w) return err(404, 'not-found', '없는 웹훅입니다.');
       if (w.role !== 'notify') return err(422, 'invalid', '운영 경보에는 알림 웹훅만 연결합니다.');
       const events = Array.isArray(b.events) ? b.events.map(String) : [];
-      const allowed = ['node-down', 'quorum-degraded', 'disk-low', 'memory-low', 'certificate-expiring', 'certificate-expired', 'alerts-blind'];
+      const allowed = ['node-down', 'quorum-degraded', 'disk-low', 'memory-low', 'certificate-expiring', 'certificate-expired', 'start-gave-up', 'alerts-blind'];
       if (!events.length || events.some((e) => !allowed.includes(e))) return err(422, 'invalid', '경보 이름을 하나 이상 고르세요.');
       if (links.some((x) => x.point === 'alerts' && x.webhook === w.name)) return err(409, 'exists', '이미 연결돼 있습니다.');
       const l: WebhookLink = { id: `l-${Math.random().toString(16).slice(2, 8)}`, point: 'alerts', scope: {}, events, webhook: w.name, role: 'notify', revision: 1, label: '운영 경보 · 클러스터' };

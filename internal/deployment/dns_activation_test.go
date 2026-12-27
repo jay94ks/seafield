@@ -37,7 +37,7 @@ func dnsActivationFixture(t *testing.T) *executionFixture {
 func TestDNSCommitAllowsExactTaskAddressBeforeNativeActivation(t *testing.T) {
 	x := dnsActivationFixture(t)
 	db := ResourceKey("task", "tenant", "php-mysql", "db")
-	dns := ResourceKey("dns", "tenant", "php-mysql", "app/node-b")
+	dns := ResourceKey("dns", "tenant", "php-mysql", "app/"+srvB)
 	commit := func(key string) {
 		t.Helper()
 		x.prepare(key)

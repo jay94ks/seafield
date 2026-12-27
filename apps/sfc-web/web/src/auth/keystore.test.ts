@@ -69,12 +69,23 @@ describe('keystore', () => {
     await expect(ks.importKey('admin', 'again', pem, 'passphrase-1', ITER)).rejects.toThrow('이미');
   });
 
-  it('Ed25519가 아니거나 암호화된 PEM은 받지 않는다', async () => {
+  it('Ed25519가 아니거나 깨진 PEM은 받지 않는다', async () => {
     const ks = await load('plain-http');
     const ecPair = (await real.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign'])) as CryptoKeyPair;
     const ec = toPem(await real.subtle.exportKey('pkcs8', ecPair.privateKey));
     await expect(ks.importKey('admin', 'x', ec, 'passphrase-1', ITER)).rejects.toThrow('Ed25519 개인키가 아닙니다');
-    await expect(ks.importKey('admin', 'x', '-----BEGIN ENCRYPTED PRIVATE KEY-----\nAAAA\n-----END ENCRYPTED PRIVATE KEY-----\n', 'passphrase-1', ITER)).rejects.toThrow('암호화된 PEM');
+    await expect(ks.importKey('admin', 'x', '-----BEGIN ENCRYPTED PRIVATE KEY-----\nAAAA\n-----END ENCRYPTED PRIVATE KEY-----\n', 'passphrase-1', ITER)).rejects.toThrow('이 방식으로 잠근 PEM');
     await expect(ks.importKey('admin', 'x', 'hello', 'passphrase-1', ITER)).rejects.toThrow('PKCS#8 PEM');
+  });
+
+  it('내보낸 잠근 PEM을 다시 가져온다', async () => {
+    const ks = await load('webcrypto');
+    const k = await ks.createKey('admin', 'a', 'passphrase-1', ITER);
+    await expect(ks.exportKeyPem(k, 'wrong-passphrase', 'file-pass-22', 2000)).rejects.toThrow('암호 문구가 맞지 않습니다.');
+    const pem = await ks.exportKeyPem(k, 'passphrase-1', 'file-pass-22', 2000);
+    expect(pem).toContain('-----BEGIN ENCRYPTED PRIVATE KEY-----');
+    ks.removeKey(k.id);
+    const again = await ks.importKey('admin', 'b', pem, 'passphrase-2', ITER, 'file-pass-22');
+    expect(again.publicKey).toBe(k.publicKey);
   });
 });

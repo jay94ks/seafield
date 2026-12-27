@@ -53,11 +53,11 @@ func addRouteSelectorFirewallMode(f *tunnelFirewall, s TunnelSpec, id tunnelIden
 	mark := routeMark(s)
 	for _, match := range routePacketRules(*s.RoutePolicy, true) {
 		// Existing local requests/replies preserve their exact original policy.
-		rule := append(selectorInterface(s.RoutePolicy.Bridge), match[:len(match)-1]...)
+		rule := append(selectorInterface(LocalDevice(s.RoutePolicy.Bridge)), match[:len(match)-1]...)
 		rule = append(rule, selectorCTMark(mark)...)
 		add(append(rule, selectorSetMark(mark, true)...))
 		if accepting && s.RoutePolicy.LocalSource {
-			rule = append(selectorInterface(s.RoutePolicy.Bridge), match[:len(match)-1]...)
+			rule = append(selectorInterface(LocalDevice(s.RoutePolicy.Bridge)), match[:len(match)-1]...)
 			rule = append(rule, selectorCTMark(0)...)
 			rule = append(rule, selectorNewConnection(s.RoutePolicy.Protocol)...)
 			add(append(rule, selectorSetMark(mark, true)...))

@@ -14,7 +14,7 @@ password. Private keys are never printed.
 Commands:
   list    List keys
   create  Make a new key
-  import  Add an existing private key (PKCS#8 Ed25519 PEM)
+  import  Add an existing private key (PKCS#8 Ed25519 PEM, locked or not)
   show    Show a key's public key
   passwd  Change the wallet password
 
@@ -51,7 +51,7 @@ Make a new key
 ```text
 Usage: sfcli key import NAME FILE [options]
 
-Add an existing private key (PKCS#8 Ed25519 PEM)
+Add an existing private key (PKCS#8 Ed25519 PEM, locked or not)
 ```
 
 ## sfcli key show

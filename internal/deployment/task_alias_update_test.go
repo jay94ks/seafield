@@ -13,7 +13,7 @@ import (
 
 func aliasClaim(t *testing.T, s ComposeService) (Claim, Step) {
 	t.Helper()
-	step := Step{Key: "workload/task/tenant/app/web", Kind: "task", Node: "node-a", Owner: [32]byte{1}, Goal: goal(s), Dependencies: []Dependency{{Key: "network/bridge/tenant/app/front/node-a", Condition: Applied}}}
+	step := Step{Key: "workload/task/tenant/app/web", Kind: "task", Node: srvA, Owner: [32]byte{1}, Goal: goal(s), Dependencies: []Dependency{{Key: "network/bridge/tenant/app/front/" + srvA, Condition: Applied}}}
 	original := GoalCommand{Schema: 1, Kind: "task", Tenant: "tenant", App: "app", Node: step.Node, Owner: step.Owner, Config: step.Goal}
 	return Claim{Step: step, Command: state.Command{Kind: state.Mutate, Key: step.Key, Value: string(goal(original))}, Result: state.Result{Code: state.Applied, Index: 10, Revision: 10, Generation: 8}, Native: "container/original"}, step
 }
@@ -67,10 +67,10 @@ func TestTaskAliasRuntimeUpdateAcceptsOnlyAliasChanges(t *testing.T) {
 		"retained":  func(c *Claim, _ *Step) { c.Retained = true },
 		"unapplied": func(c *Claim, _ *Step) { c.Result.Code = state.Forbidden },
 		"kind":      func(_ *Claim, s *Step) { s.Kind = "ingress" },
-		"node":      func(_ *Claim, s *Step) { s.Node = "node-b" },
+		"node":      func(_ *Claim, s *Step) { s.Node = srvB },
 		"owner":     func(_ *Claim, s *Step) { s.Owner = [32]byte{2} },
 		"dependency": func(_ *Claim, s *Step) {
-			s.Dependencies = []Dependency{{Key: "network/bridge/tenant/app/back/node-a", Condition: Applied}}
+			s.Dependencies = []Dependency{{Key: "network/bridge/tenant/app/back/" + srvA, Condition: Applied}}
 		},
 		"activation": func(_ *Claim, s *Step) { s.Activation = []Dependency{{Key: "dns/x", Condition: Applied}} },
 		"command":    func(c *Claim, _ *Step) { c.Command.Value = "{" },

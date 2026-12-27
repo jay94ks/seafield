@@ -253,6 +253,9 @@ func (r *Runtime) nodeFirewallRequest(ctx context.Context, read control.NodeFire
 }
 
 func (r *Runtime) nodeFirewallLocal(ctx context.Context, read control.NodeFirewallRead) (control.NodeFirewallResult, error) {
+	if err := r.refuseInStandby("node-firewall"); err != nil {
+		return control.NodeFirewallResult{}, err
+	}
 	f := r.nodeFirewall
 	if r.installation == nil || f == nil || read.Owner != r.Identity.Public || read.Op.Node != r.installation.record.Root.Self.ID {
 		return control.NodeFirewallResult{}, sfcp.ErrAdmission

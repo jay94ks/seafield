@@ -32,10 +32,10 @@ func (p Policy) publishBuildDraft(s state.State, c access.Catalog, b *ImageBuild
 func validGeneratedBuildUpload(r ImageBuildUploadRecord, context ImageBuildContextRecord, cluster [32]byte) bool {
 	if r.Automatic != nil {
 		report := r.Automatic
-		return validAutomaticGitOrigin(r.Begin, *report, cluster) && buildJSONEqual(r.Begin, r.Origin) && r.Scope == report.Saved.Scope && r.Revision == 1 && r.Closed && r.Received == 0 && r.Version == imagebuild.VersionID(report.Saved.Fact) && r.Expiry == nil && r.ExpiryReceived == 0 && context.Spec.Kind == "git" && context.Spec.Root == r.Scope.Root && r.Scope.ContextRevision <= context.Revision
+		return validAutomaticGitOrigin(r.Begin, *report, cluster) && buildJSONEqual(r.Begin, r.Origin) && r.Scope == report.Saved.Scope && r.Revision == 1 && r.Version == imagebuild.VersionID(report.Saved.Fact) && context.Spec.Kind == "git" && context.Spec.Root == r.Scope.Root && r.Scope.ContextRevision <= context.Revision
 	}
 	pub, ok := generatedBuildPublication(r.Begin)
-	if !ok || r.Begin.VerifyOriginal(cluster) != nil || r.Origin.VerifyOriginal(cluster) != nil || !buildJSONEqual(r.Begin, r.Origin) || r.Scope != pub.Scope || r.Scope.Cluster != cluster || r.Revision != 1 || !r.Closed || r.Received != 0 || r.Version != imagebuild.VersionID(pub.Fact) || r.Expiry != nil || r.ExpiryReceived != 0 || r.Scope.Creator != r.Begin.Session.User || r.Begin.Change.Expected != pub.Expected || r.Begin.At <= 0 || uint64(r.Begin.At) < pub.CreatedAt || uint64(r.Begin.At) >= pub.ExpiresAt {
+	if !ok || r.Begin.VerifyOriginal(cluster) != nil || r.Origin.VerifyOriginal(cluster) != nil || !buildJSONEqual(r.Begin, r.Origin) || r.Scope != pub.Scope || r.Scope.Cluster != cluster || r.Revision != 1 || r.Version != imagebuild.VersionID(pub.Fact) || r.Scope.Creator != r.Begin.Session.User || r.Begin.Change.Expected != pub.Expected || r.Begin.At <= 0 || uint64(r.Begin.At) < pub.CreatedAt || uint64(r.Begin.At) >= pub.ExpiresAt {
 		return false
 	}
 	return context.Spec.Kind == pub.Kind && context.Spec.Root == r.Scope.Root && r.Scope.ContextRevision <= context.Revision && (r.Scope.ContextRevision != context.Revision || context.Spec.Dockerfile == r.Scope.Dockerfile)
@@ -53,7 +53,5 @@ func validBuildVersionOrigin(v ImageBuildVersionRecord, u ImageBuildUploadRecord
 		pub, ok := generatedBuildPublication(v.Origin)
 		return ok && pub.Commit == v.Commit && pub.Scope.Tenant == v.Tenant && pub.Scope.Context == v.Context && pub.Scope == u.Scope && pub.Scope.Upload == v.Upload && buildJSONEqual(pub.Fact, v.Fact) && buildJSONEqual(v.Origin, u.Begin)
 	}
-
-	var q ImageBuildZIPConsume
-	return v.Commit == "" && u.Begin.Change.Action == "begin-build-zip-upload" && v.Origin.Change.Action == "upload-build-zip" && buildJSONEqual(v.Origin, u.Origin) && canonical(v.Origin.Change.Payload, &q) == nil && q.Tenant == v.Tenant && q.ID == v.Context && q.Upload == v.Upload && buildJSONEqual(q.Fact, v.Fact)
+	return false
 }

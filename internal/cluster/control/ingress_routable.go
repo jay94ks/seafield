@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 
 	"github.com/jay94ks/seafield/internal/buildinfo"
 	"github.com/jay94ks/seafield/internal/credentials"
@@ -197,6 +198,9 @@ func commandFeatures(op UserOperation) (buildinfo.Features, error) {
 	return out, nil
 }
 
+// IsAdoptAction says whether action is one of the import's adopt-* commands.
+func IsAdoptAction(action string) bool { return strings.HasPrefix(action, "adopt-") }
+
 // featureRule says which feature an action's operation names: the one place
 // that derives a change's feature from its payload (CommandFeatures,
 // LookupOperationResult and the register-path check all read it). uses nil
@@ -240,6 +244,14 @@ var featureRules = []featureRule{
 }
 
 func changeFeatures(op UserOperation) (buildinfo.Features, error) {
+	if IsAdoptAction(op.Change.Action) {
+		// Every adopt-* entry names state-refusal-codes. A new cluster in
+		// standby never planned an app, so no other entry has named it, and the
+		// codes of its refusals ("already has this content" is ADOPT_ALREADY,
+		// which an import counts as done) would not reach sfcli.
+		f, _ := buildinfo.NewFeatures(buildinfo.StateRefusalCodesV1)
+		return f, nil
+	}
 	for _, r := range featureRules {
 		if r.action != op.Change.Action {
 			continue

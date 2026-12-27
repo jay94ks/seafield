@@ -41,7 +41,12 @@ func TestSweepRemovesTheEmptyEngineNetworksOfAnEarlierIdentity(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer dc.API.Close()
-	r := &Runtime{ctx: ctx, docker: dc, owner: "cluster/current"}
+	manager, err := network.OpenManager(filepath.Join(root, "bridges.db"), dc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer manager.Close()
+	r := &Runtime{ctx: ctx, docker: dc, owner: "cluster/current", network: manager}
 	for name, owner := range map[string]string{"stale": "cluster/earlier", "mine": "cluster/current"} {
 		if _, err := dc.API.NetworkCreate(ctx, name, client.NetworkCreateOptions{Labels: map[string]string{"org.sfc.kind": "bridge", "org.sfc.owner": owner}}); err != nil {
 			t.Fatal(err)
@@ -60,7 +65,8 @@ func TestSweepRemovesTheEmptyEngineNetworksOfAnEarlierIdentity(t *testing.T) {
 	for _, n := range listed.Items {
 		names[n.Name] = true
 	}
-	if names["stale"] || !names["mine"] || !names["other"] {
+	// "mine" has this server's owner and no record, so it goes too.
+	if names["stale"] || names["mine"] || !names["other"] {
 		t.Fatalf("networks after the sweep: %v", names)
 	}
 }
@@ -111,6 +117,23 @@ func TestSweepRemovesTheEmptyEngineNetworksNoRecordNames(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	// An empty network taken over from the old cluster carries its owner and
+	// stays after the cutover is closed, as long as it is on record.
+	taken := map[string]string{"org.sfc.owner": "cluster/old", "org.sfc.kind": "bridge", "org.sfc.key": "bridge/taken"}
+	for _, name := range []string{"sfc-bridge-takenover", "sfc-bridge-leftover"} {
+		if _, err := dc.API.NetworkCreate(ctx, name, client.NetworkCreateOptions{Labels: taken}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	record := filepath.Join(root, "old-networks.json")
+	if err := os.WriteFile(record, []byte(`{"bridge/current-taken":{"Name":"sfc-bridge-takenover","Key":"bridge/taken","Owner":"cluster/old"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	old, err := network.OpenOldNetworks(record, nil, func() bool { return false })
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager.UseOldNetworks(old)
 	r := &Runtime{ctx: ctx, docker: dc, owner: dc.Owner, network: manager}
 	r.sweepStaleEngineNetworks()
 	names := map[string]bool{}
@@ -120,6 +143,9 @@ func TestSweepRemovesTheEmptyEngineNetworksNoRecordNames(t *testing.T) {
 	}
 	for _, n := range listed.Items {
 		names[n.Name] = true
+	}
+	if !names["sfc-bridge-takenover"] || names["sfc-bridge-leftover"] {
+		t.Fatalf("taken-over network after the sweep: %v", names)
 	}
 	if names[lost.Name] || !names[current.Name] {
 		t.Fatalf("networks after the sweep: %v", names)
@@ -138,8 +164,14 @@ func TestSweepRemovesTheEmptyEngineNetworksNoRecordNames(t *testing.T) {
 	if err := manager.Desired("bridge/unnamed", 1, 1, &other, 4); err != nil {
 		t.Fatal(err)
 	}
+	foreign := map[string]string{"org.sfc.owner": "cluster/old", "org.sfc.kind": "bridge", "org.sfc.key": "bridge/x"}
+	if _, err := dc.API.NetworkCreate(ctx, "sfc-bridge-foreign", client.NetworkCreateOptions{Labels: foreign}); err != nil {
+		t.Fatal(err)
+	}
 	r.sweepStaleEngineNetworks()
-	if _, err := dc.API.NetworkInspect(ctx, lost.Name, client.NetworkInspectOptions{}); err != nil {
-		t.Fatal("removed while a record could not be named:", err)
+	for _, name := range []string{lost.Name, "sfc-bridge-foreign"} {
+		if _, err := dc.API.NetworkInspect(ctx, name, client.NetworkInspectOptions{}); err != nil {
+			t.Fatal("removed while a record could not be named:", err)
+		}
 	}
 }

@@ -25,8 +25,8 @@ func TestRealServerVolumeNodeBudget(t *testing.T) {
 		t.Fatalf("admin login: %d %v", code, out)
 	}
 	realShop(t, c)
-	c.Change(0, "budget-node", "set-volume-backup-limit", 0, control.VolumeBackupLimit{Tenant: "", Node: "node-0", Bytes: 1 << 20, Count: 1, StagingBytes: 1 << 20, StagingCount: 1, Original: &control.OriginalVolumeLimit{Bytes: 4 << 20, Count: 3}})
-	body := map[string]any{"opId": op(), "kind": "managed", "name": "media", "app": "web", "node": "node-0", "uid": 1000, "gid": 1000}
+	c.Change(0, "budget-node", "set-volume-backup-limit", 0, control.VolumeBackupLimit{Tenant: "", Node: srv0, Bytes: 1 << 20, Count: 1, StagingBytes: 1 << 20, StagingCount: 1, Original: &control.OriginalVolumeLimit{Bytes: 4 << 20, Count: 3}})
+	body := map[string]any{"opId": op(), "kind": "managed", "name": "media", "app": "web", "node": srv0, "uid": 1000, "gid": 1000}
 	c.Wait("node budget seen", func() bool {
 		code, out := f.do("POST", "/api/v1/t/shop/volumes", body)
 		return code == 422 && errCode(out) == "VOLUME_SIZE_REQUIRED"

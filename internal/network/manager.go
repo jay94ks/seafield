@@ -63,6 +63,12 @@ func openManager(path string, c *engine.Client, admit ConsumerAdmission) (*Manag
 	return &Manager{journal: j, driver: &BridgeDriver{Engine: c}, admit: admit, journals: map[string]*reconcile.Journal{"bridge": j}}, nil
 }
 
+// UseOldNetworks makes the Bridge driver take over the old cluster's networks.
+func (m *Manager) UseOldNetworks(o *OldNetworks) { m.driver.Old = o }
+
+// TakenOverKeys are the old cluster's keys of the networks taken over.
+func (m *Manager) TakenOverKeys() []string { return m.driver.Old.Keys() }
+
 // UseEngineHooks makes the Bridge driver register each create with h, which
 // the engine's sfc network driver asks at every step. Without it the Bridge
 // driver sends no create.

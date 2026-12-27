@@ -26,7 +26,12 @@ func realCall[T any](ctx context.Context, c *realConn, m string, f func(userauth
 		return zero, err
 	}
 	defer done()
-	v, err := f(c.c, s)
+	u, free, err := c.lane(ctx, m)
+	if err != nil {
+		return zero, err
+	}
+	defer free()
+	v, err := f(u, s)
 	if err != nil {
 		return zero, realError(m, err)
 	}
@@ -201,7 +206,12 @@ func (c *realConn) ServerVersion(ctx context.Context) (ServerVersion, error) {
 		return ServerVersion{}, err
 	}
 	defer done()
-	v, err := c.c.ServerVersion(ctx, c.peer)
+	u, free, err := c.lane(ctx, m)
+	if err != nil {
+		return ServerVersion{}, err
+	}
+	defer free()
+	v, err := u.ServerVersion(ctx, c.peer)
 	return v, realError(m, err)
 }
 

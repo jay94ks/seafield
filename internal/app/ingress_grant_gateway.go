@@ -228,13 +228,16 @@ func (d ingressDependencies) dialGrant(ctx context.Context, b ingress.BackendSpe
 		return nil, &ingress.GrantError{Code: "unreachable", Err: err}
 	}
 	var answer grantReply
-	if json.Unmarshal(reply, &answer) != nil {
-		stream.CancelRead(1)
-		stream.CancelWrite(1)
+	if json.Unmarshal(reply, &answer) != nil || (answer.Code == "" && stream == nil) {
+		if stream != nil {
+			_ = stream.Close()
+		}
 		return nil, &ingress.GrantError{Code: "unreachable", Err: errors.New("bad reply")}
 	}
 	if answer.Code != "" {
-		_ = stream.Close()
+		if stream != nil {
+			_ = stream.Close()
+		}
 		return nil, &ingress.GrantError{Code: answer.Code}
 	}
 	return &grantConn{Stream: stream, local: grantAddr("local"), remote: grantAddr(b.Grant.Owner[:8])}, nil
@@ -250,6 +253,20 @@ type grantAddr string
 
 func (a grantAddr) Network() string { return "sfcp-grant" }
 func (a grantAddr) String() string  { return string(a) }
+
+// SetRealtime and SetOrdinary tell the forwarding path what the connection
+// carries now.
+func (c *grantConn) SetRealtime() {
+	if s, ok := c.Stream.(interface{ SetRealtime() }); ok {
+		s.SetRealtime()
+	}
+}
+
+func (c *grantConn) SetOrdinary() {
+	if s, ok := c.Stream.(interface{ SetOrdinary() }); ok {
+		s.SetOrdinary()
+	}
+}
 
 func (c *grantConn) LocalAddr() net.Addr  { return c.local }
 func (c *grantConn) RemoteAddr() net.Addr { return c.remote }

@@ -68,7 +68,7 @@ func (r NativeRecord) Validate() error {
 	if r.Solve != nil && !r.Solve.valid(r) {
 		return ErrStorage
 	}
-	if r.Root != nil && r.Root.validate(r.Spec.Scope.Root.Generation) != nil {
+	if r.Root != nil && r.Root.validate(r.Spec.Root().Generation) != nil {
 		return ErrStorage
 	}
 	if r.Root != nil && r.Root.Returning && (r.Workspace != nil && !r.Workspace.Closed || r.CreateSent && !r.CreateNotSent && !r.Removed) {
@@ -210,7 +210,7 @@ func (n *NativeJobs) accept(grant NativeGrant, cleanup bool) error {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	spec := grant.Run.Spec
-	if grant.Run.Shape() != nil || spec.Validate() != nil || n.docker.Owner != engine.Owner(spec.Cluster, spec.Scope.Root.Key) || grant.Index == 0 || grant.Run.Revision == 0 || grant.Epoch == 0 {
+	if grant.Run.Shape() != nil || spec.Validate() != nil || n.docker.Owner != engine.Owner(spec.Cluster, spec.Root().Key) || grant.Index == 0 || grant.Run.Revision == 0 || grant.Epoch == 0 {
 		return ErrInvalid
 	}
 	r, err := n.load(spec)

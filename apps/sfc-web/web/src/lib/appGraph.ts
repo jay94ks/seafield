@@ -5,6 +5,7 @@
  * graphToYaml은 원문 문서를 고쳐 쓴다: 그래프가 모르는 필드·주석·바인드 마운트는 그대로 둔다.
  * 망·데이터 저장소·비밀값은 테넌트에 있는 것을 이름으로만 참조한다(external: true).
  */
+import { editableFields, fieldValues, fileOnly, valueAt } from './appFields';
 import { portText } from './ports';
 import YAML, { isMap, type Document, type YAMLMap } from 'yaml';
 import { tr } from '../i18n';
@@ -14,9 +15,15 @@ export type EdgeKind = 'network' | 'volume' | 'secret' | 'depends' | 'route';
 
 export interface ServiceProps {
   image: string;
+  /** x-sfc.nodes × per_node (보여 주기만 한다) */
   replicas: number;
   ports: string[];
   node: string;
+  /** appFields의 칸 값(원문 모양). 없으면(새 블록) 쓰지 않는다 */
+  fields?: Record<string, unknown>;
+  /** 환경 변수. 비밀값 파일 경로 변수는 선이 갖는다 */
+  env?: [string, string][];
+  fileOnly?: { key: string; label: string; value: unknown }[];
 }
 export interface GNode {
   /** `${kind}:${name}` — 배치 좌표 키 */
@@ -93,6 +100,9 @@ export function parseVolume(item: unknown): { name: string; target: string; read
   return { name: str(o.source), target: str(o.target), readOnly: o.read_only === true };
 }
 const secretPath = (name: string, target?: string) => (target ? (target.startsWith('/') ? target : `/run/secrets/${target}`) : `/run/secrets/${name}`);
+const envOf = (v: unknown): Record<string, unknown> => (Array.isArray(v) ? Object.fromEntries(v.map((e) => str(e).split(/=(.*)/s).slice(0, 2))) : { ...asObj(v) });
+const secretPaths = (items: unknown) =>
+  new Set((Array.isArray(items) ? items : []).map((it) => (typeof it === 'string' ? secretPath(it) : secretPath(str(asObj(it).source), str(asObj(it).target) || undefined))));
 
 export function yamlToGraph(text: string): AppGraph {
   const doc = asObj(YAML.parse(text) ?? {});
@@ -114,9 +124,14 @@ export function yamlToGraph(text: string): AppGraph {
       key: name,
       service: {
         image: str(s.image),
-        replicas: Number(asObj(s.deploy).replicas ?? 1) || 1,
+        replicas: (Number(asObj(s['x-sfc']).per_node) || 1) * Math.max(1, keysOf(asObj(s['x-sfc']).nodes).length),
         ports: Array.isArray(s.ports) ? s.ports.map(portText).filter(Boolean) : [],
         node: str(asObj(s['x-sfc']).node),
+        fields: fieldValues(s),
+        env: Object.entries(envOf(s.environment))
+          .filter(([, v]) => !secretPaths(s.secrets).has(str(v)))
+          .map(([k, v]) => [k, String(v ?? '')]),
+        fileOnly: fileOnly(s),
       },
     });
   }
@@ -214,6 +229,50 @@ function setOrDelete(doc: Document, path: (string | number)[], value: unknown) {
   doc.setIn(path, doc.createNode(value));
 }
 
+/** 괄호 안 띄어쓰기만 달라진 줄([a] → [ a ])은 원문의 줄을 둔다 */
+function keepLines(text: string, original: string): string {
+  const norm = (l: string) => l.replace(/([[{]) +| +([\]}])/g, '$1$2');
+  const was = new Map(original.split('\n').map((l) => [norm(l), l]));
+  return text
+    .split('\n')
+    .map((l) => was.get(norm(l)) ?? l)
+    .join('\n');
+}
+
+/** 칸 하나를 쓴다. 지워서 빈 묶음(logging.options 등)은 함께 지운다. */
+function setField(doc: Document, base: string[], key: string[], value: unknown) {
+  setOrDelete(doc, [...base, ...key], value);
+  for (let n = key.length - 1; n > 0; n--) {
+    const at = [...base, ...key.slice(0, n)];
+    const node = doc.getIn(at, true);
+    if (isMap(node) && node.items.length === 0) doc.deleteIn(at);
+  }
+}
+
+/** 환경 변수를 바뀐 키만 고친다. vars가 없으면 원문의 값을 둔다. refs는 비밀값 선이 넣는 [이름, 경로] */
+function applyEnv(doc: Document, p: (string | number)[], orig: Record<string, unknown>, vars: [string, string][] | undefined, refs: (string[] | undefined)[]) {
+  const before = envOf(orig.environment);
+  const old = secretPaths(orig.secrets);
+  const want = vars ? Object.fromEntries(vars.filter(([k]) => k)) : Object.fromEntries(Object.entries(before).filter(([, v]) => !old.has(str(v))));
+  for (const r of refs) if (r) want[r[0]] = r[1];
+  const changed = [...new Set([...Object.keys(before), ...Object.keys(want)])].filter((k) => !(k in want) || !(k in before) || String(before[k] ?? '') !== String(want[k] ?? ''));
+  if (!changed.length) return;
+  const at = [...p, 'environment'];
+  if (!Object.keys(want).length) {
+    doc.deleteIn(at);
+    return;
+  }
+  if (Array.isArray(orig.environment)) {
+    const keys = [...Object.keys(before).filter((k) => k in want), ...Object.keys(want).filter((k) => !(k in before))];
+    doc.setIn(at, doc.createNode(keys.map((k) => `${k}=${String(want[k] ?? '')}`)));
+    return;
+  }
+  if (!isMap(doc.getIn(at, true))) doc.setIn(at, doc.createNode({}));
+  for (const k of changed)
+    if (k in want) doc.setIn([...at, k], want[k]);
+    else doc.deleteIn([...at, k]);
+}
+
 /** 그래프를 원문에 반영한다. 원문을 읽지 못하면 빈 문서에서 시작한다. */
 export function graphToYaml(g: AppGraph, original: string): string {
   let doc: Document;
@@ -243,9 +302,7 @@ export function graphToYaml(g: AppGraph, original: string): string {
     const orig = asObj(oldServices[n.key ?? n.name]);
     const sp = n.service ?? { image: '', replicas: 1, ports: [], node: '' };
     setOrDelete(doc, [...p, 'image'], sp.image || undefined);
-    if (sp.replicas > 1 || doc.hasIn([...p, 'deploy', 'replicas'])) {
-      if (sp.replicas > 1 || asObj(orig.deploy).replicas !== undefined) doc.setIn([...p, 'deploy', 'replicas'], sp.replicas);
-    }
+    if (sp.fields) for (const f of editableFields) if (!sameJSON(valueAt(orig, f.key), sp.fields[f.key])) setField(doc, p, f.key.split('.'), sp.fields[f.key]);
     const origPorts = Array.isArray(orig.ports) ? orig.ports : [];
     const portsNow = yamlToGraph(YAML.stringify({ services: { x: { ports: origPorts } } })).nodes[0]?.service?.ports ?? [];
     if (!sameJSON(portsNow, sp.ports)) setOrDelete(doc, [...p, 'ports'], sp.ports.length ? sp.ports : undefined);
@@ -293,16 +350,7 @@ export function graphToYaml(g: AppGraph, original: string): string {
       return e.props.target ? { source: name, target: e.props.target } : name;
     });
     setOrDelete(doc, [...p, 'secrets'], secretItems);
-    const envPath = [...p, 'environment'];
-    const envIsList = Array.isArray(orig.environment);
-    const env: Record<string, unknown> = envIsList ? Object.fromEntries((orig.environment as unknown[]).map((x) => str(x).split(/=(.*)/s).slice(0, 2))) : { ...asObj(orig.environment) };
-    // 이 서비스가 원래 가리키던 비밀값 경로 변수는 지우고, 지금 선 기준으로 다시 넣는다.
-    const origSecrets = Array.isArray(orig.secrets) ? orig.secrets : [];
-    const oldPaths = new Set(origSecrets.map((it) => (typeof it === 'string' ? secretPath(it) : secretPath(str(asObj(it).source), str(asObj(it).target) || undefined))));
-    for (const [k, v] of Object.entries(env)) if (oldPaths.has(str(v))) delete env[k];
-    for (const e of secs) if (e.props.mode === 'file+env' && e.props.envName) env[e.props.envName] = secretPath(byId.get(e.to)!.name, e.props.target);
-    const envBefore = envIsList ? Object.fromEntries((orig.environment as unknown[]).map((x) => str(x).split(/=(.*)/s).slice(0, 2))) : asObj(orig.environment);
-    if (!sameJSON(env, envBefore)) setOrDelete(doc, envPath, envIsList ? Object.entries(env).map(([k, v]) => `${k}=${str(v)}`) : env);
+    applyEnv(doc, p, orig, sp.env, secs.map((e) => (e.props.mode === 'file+env' && e.props.envName ? [e.props.envName, secretPath(byId.get(e.to)!.name, e.props.target)] : undefined)));
 
     // 시작 순서
     const deps = out(n.id, 'depends').map((e) => byId.get(e.to)!.name);
@@ -339,7 +387,10 @@ export function graphToYaml(g: AppGraph, original: string): string {
   if (routes.length || Array.isArray(oldRoutes)) {
     if (!sameJSON(routes, oldRoutes)) setOrDelete(doc, ['x-sfc', 'ingress'], routes.length ? routes : undefined);
   }
-  return doc.toString({ lineWidth: 0 });
+  const text = doc.toString({ lineWidth: 0 });
+  const restored = keepLines(text, original);
+  // 괄호 안 띄어쓰기가 값의 일부면(따옴표 없는 "[ a ]" 같은 문자열) 원문 줄을 되살리지 않는다
+  return sameJSON(YAML.parse(restored), YAML.parse(text)) ? restored : text;
 }
 
 // ── 검사 ──
@@ -360,6 +411,7 @@ export function checkGraph(g: AppGraph, choices?: { networks: string[]; volumes:
       if (!/^[a-z0-9][a-z0-9_.-]*$/.test(n.name)) out.push({ node: n.id, level: 'error', text: tr('서비스 이름 \'{name}\'은 소문자·숫자·-_.만 씁니다.', { name: n.name }) });
       if (names.has(n.name)) out.push({ node: n.id, level: 'error', text: tr('서비스 이름 \'{name}\'이 겹칩니다.', { name: n.name }) });
       names.add(n.name);
+      if (n.service?.fileOnly?.some((x) => x.key === 'deploy')) out.push({ node: n.id, level: 'error', text: tr('{name}: app.yaml의 deploy는 서버가 받지 않습니다. 그 줄을 지우세요.', { name: n.name }) });
       if (!n.service?.image) out.push({ node: n.id, level: 'error', text: tr('{name}: 이미지가 없습니다.', { name: n.name }) });
     }
     const pool = choices && (n.kind === 'network' ? choices.networks : n.kind === 'volume' ? choices.volumes : n.kind === 'secret' ? choices.secrets : undefined);

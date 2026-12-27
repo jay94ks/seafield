@@ -75,11 +75,24 @@ func (r *Runtime) imageBuildLoop() {
 	var automaticActive [32]byte
 	var automaticGC time.Time
 	finished := make(chan imageBuildFinished)
+	workers.Add(1)
+	go func() {
+		defer workers.Done()
+		r.folderCleanupLoop()
+	}()
 	records, scanErr := r.imageBuild.native.Records()
 	if scanErr != nil {
 		r.setImageBuildError(scanErr)
 	}
+	workers.Add(1)
+	go func(records []imagebuild.NativeRecord) {
+		defer workers.Done()
+		r.closeFolderLeftovers(records)
+	}(records)
 	for _, record := range records {
+		if record.Spec.Folder != nil {
+			continue
+		}
 		known[record.Spec.Digest()] = imageBuildOriginal{record.Spec, record.Completion != nil}
 	}
 	records = nil
@@ -415,5 +428,4 @@ func (r *Runtime) setImageBuildError(err error) {
 	}
 	r.imageBuild.err = err
 	r.mu.Unlock()
-	r.wakeReport()
 }

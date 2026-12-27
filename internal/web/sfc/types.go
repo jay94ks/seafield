@@ -428,6 +428,13 @@ type NodeLimit struct {
 // OperationSummary is the app row's last operation.
 type OperationSummary = deployment.OperationSummary
 
+// StartTry is one row of AppView.StartTries; Task is the instance.
+type StartTry struct {
+	Tenant, App, Task, Node string
+	Tries                   uint8
+	HandedOver              bool `json:",omitempty"`
+}
+
 // AppView: `apps` (control.AppView subset).
 type AppView struct {
 	Tenant, App, Deployment string
@@ -441,6 +448,9 @@ type AppView struct {
 	ObservedAt   uint64                   `json:",omitempty"`
 	Retiring     bool                     `json:",omitempty"`
 	CD           *AppCD                   `json:",omitempty"`
+	// StartTries: its containers the engine stopped that sfcd started
+	// again since; HandedOver: it no longer tries.
+	StartTries []StartTry `json:",omitempty"`
 	// BeginTarget is sfcd's CAS target for a begin-app over this app
 	// (AppBegin.Target, as sfcli sends it); nil when there is none.
 	BeginTarget *[32]byte `json:"-"`
@@ -498,6 +508,9 @@ type AppOperation struct {
 	StartedAt       int64
 	CompletedAt     int64
 	Steps           []string
+	// Failures: why a current deploy's app cannot run, in sfcd's words:
+	// Tasks their server will never start, and steps a server fails on.
+	Failures []string `json:",omitempty"`
 	// TagMoved: services of the current begin-app whose tag now names a
 	// different digest than the running container (image-tags stage 5).
 	TagMoved []TagMove `json:",omitempty"`
@@ -551,6 +564,8 @@ type AppPlanRequest struct {
 	// ReplaceAll asks for the whole-replacement plan when the change cannot
 	// be rolled node by node (`sfcli app deploy --replace-all`).
 	ReplaceAll bool `json:",omitempty"`
+	// Prune asks the diff to remove the services that left the file.
+	Prune bool `json:",omitempty"`
 	// Force lets a route share a host+prefix another app of the tenant
 	// serves (`sfcli app deploy --force`); the web asks the person first.
 	Force bool `json:",omitempty"`
@@ -581,6 +596,9 @@ type AppPlan struct {
 	// them.
 	WaitingHosts []string                       `json:",omitempty"`
 	IngressSlots []control.AppIngressSlotChange `json:",omitempty"`
+	// FollowsGit (AppPlanRequest.Diff): the file's x-sfc.cd decides what
+	// happens to the services that left it.
+	FollowsGit bool `json:",omitempty"`
 	// Replacement (AppPlanRequest.Diff): sfcd's replacement plan of the
 	// deploy; a BlockedCode means the deploy is refused (a change whose
 	// stop set spans nodes is not a rolling update).
@@ -749,7 +767,10 @@ type FixtureEvent struct {
 	Kind   string // task-restarted / task-exited / probe-failed / node-unreachable / ...
 	Target string
 	Detail string
-	CD     *CDEvent `json:",omitempty"` // REQ-25 cd-* kinds
+	// ExitCode and Code: eventlog Detail's, for task events.
+	ExitCode *int     `json:",omitempty"`
+	Code     string   `json:",omitempty"`
+	CD       *CDEvent `json:",omitempty"` // REQ-25 cd-* kinds
 	// Ingress: REQ-22 G ingress-* fault kinds (mock).
 	Ingress *IngressEvent `json:",omitempty"`
 	// ShellClosedBy: REQ-68 (mock) node-shell-closed by close-node-shell

@@ -23,8 +23,7 @@ import (
 )
 
 // sealProviderCredential seals a provider key for put-provider-account
-// (devel/design/provider-accounts.md §2). Only a current voter holding the
-// cluster master key can do it; the plain key is cleared by the caller and
+// (devel/design/provider-accounts.md §2). Only a current voter can do it; the plain key is cleared by the caller and
 // never written anywhere here.
 func (r *Runtime) sealProviderCredential(ctx context.Context, session access.Session, q userauth.ProviderCredentialInput) (vps.SealedCredential, error) {
 	r.life.RLock()
@@ -80,7 +79,7 @@ func (r *Runtime) sealProviderCredential(ctx context.Context, session access.Ses
 	}
 	// The data key goes to the voters before the account that names it is
 	// written, so no voter is left unable to open it.
-	if err = r.handOverDataKey(ctx, providerKeyItem(sealed.KeyID), key, sealed.Box); err != nil {
+	if err = r.handOverDataKey(ctx, providerKeyItem(sealed.KeyID), key, sealed.Box, &dataFence{Actor: "user/" + hex.EncodeToString(session.Key[:]), Request: q.Request, At: q.Revision, AtKnown: q.RevisionKnown}); err != nil {
 		return vps.SealedCredential{}, sfcp.ErrAdmission
 	}
 	return sealed, nil

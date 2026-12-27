@@ -15,7 +15,7 @@ import (
 
 // BuiltinProfile is the write profile every tree has: values and group
 // verifiers kept sealed in the local stores of the current voters. It names
-// no node; any voter that holds the cluster master key writes and serves it.
+// no node; any voter that holds its data key writes and serves it.
 // An installed profile cannot use this name.
 const BuiltinProfile = "builtin"
 

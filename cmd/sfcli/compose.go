@@ -39,6 +39,7 @@ type composeOptions struct {
 	noInput                                         bool
 	disableCD                                       bool
 	replaceAll                                      bool
+	prune                                           bool
 }
 
 func parseComposeOptions(args []string, diagnostic io.Writer) (composeOptions, error) {
@@ -68,6 +69,7 @@ func parseComposeDefaults(args []string, diagnostic io.Writer, defaults cliprofi
 	f.Var(&o.retrySource, "retry-source", "explicitly resend original source only after confirmed missing (resume)")
 	f.Var(&o.passwordFDs, "group-password-fd", "explicit REALM/GROUP=FD (cluster: /GROUP), repeat per required group")
 	f.BoolVar(&o.noInput, "no-input", false, "use existing approvals/explicit FDs without a terminal prompt")
+	f.BoolVar(&o.prune, "prune", false, pruneUsage)
 	f.BoolVar(&o.replaceAll, "replace-all", false, "when the change cannot be rolled node by node, stop every affected task at once and start the new ones (the app is down meanwhile)")
 	f.BoolVar(&o.disableCD, "disable-cd", false, "confirm that deploying a file without x-sfc.cd turns the app's CD off")
 	if err := f.Parse(args); err != nil {
@@ -180,6 +182,9 @@ func parseComposeDefaults(args []string, diagnostic io.Writer, defaults cliprofi
 	}
 	if o.disableCD && o.method != "up" {
 		return o, errors.New("--disable-cd requires up")
+	}
+	if o.prune && o.method != "up" && o.method != "diff" {
+		return o, errors.New("--prune requires up or diff")
 	}
 	if o.replaceAll && o.method != "up" && o.method != "plan" && o.method != "diff" {
 		return o, errors.New("--replace-all requires up, plan or diff")

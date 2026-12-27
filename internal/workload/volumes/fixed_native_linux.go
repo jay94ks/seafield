@@ -9,7 +9,9 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"path/filepath"
+	"strings"
 	"sync"
 
 	cerrdefs "github.com/containerd/errdefs"
@@ -52,6 +54,7 @@ type FixedManager struct {
 	private       ed25519.PrivateKey
 	authority     FixedRootAuthority
 	closed        bool
+	looks         diskLooks
 }
 
 func OpenFixed(path string, c *engine.Client, roots *nodestorage.RootManager, cluster [32]byte, nodeID string, private ed25519.PrivateKey, authority FixedRootAuthority) (*FixedManager, error) {
@@ -234,9 +237,11 @@ func (m *FixedManager) openSource(ctx context.Context, key string, d fixedDeclar
 	if err != nil {
 		return nil, pin, err
 	}
-	if original != nil && !leaf.Identity().MatchesOriginal(original.Ready.Fixed.Directory) {
-		_ = leaf.Close()
-		return nil, pin, ErrNativeVolume
+	if original != nil {
+		if err := nodestorage.SameDisk(leaf.Identity(), original.Ready.Fixed.Directory); err != nil {
+			_ = leaf.Close()
+			return nil, pin, errors.Join(ErrNativeVolume, err)
+		}
 	}
 	return leaf, pin, nil
 }
@@ -283,6 +288,63 @@ func (m *FixedManager) checkIdle(ctx context.Context, spec NativeSpec) error {
 		}
 	}
 	return nil
+}
+
+// releaseStale takes down this volume's projection when it still shows the
+// disk as it was mounted before: the disk was taken out and mounted again.
+// Running containers keep the old mount, so it waits until they stopped; the
+// next activation mounts the projection from source. Only our own projection
+// is unmounted, never the mount of the disk.
+func (m *FixedManager) releaseStale(ctx context.Context, spec NativeSpec, source *nodestorage.DirectoryHandle) error {
+	target := m.projector.sourcePath(spec)
+	if !staleProjection(target, source.Identity()) {
+		return nil
+	}
+	listed, err := m.engine.ContainerList(ctx, client.ContainerListOptions{All: true})
+	if err != nil {
+		return err
+	}
+	var running []string
+	for _, summary := range listed.Items {
+		got, err := m.engine.ContainerInspect(ctx, summary.ID)
+		if cerrdefs.IsNotFound(err) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		c := got.Container
+		if c.State == nil || !c.State.Running && !c.State.Paused && !c.State.Restarting {
+			continue
+		}
+		for _, binding := range c.Mounts {
+			if binding.Type == mount.TypeVolume && binding.Name == FixedNativeName(spec.Scope) || binding.Type == mount.TypeBind && filepath.Clean(binding.Source) == target {
+				running = append(running, strings.TrimPrefix(c.Name, "/"))
+				break
+			}
+		}
+	}
+	if len(running) > 0 {
+		return fmt.Errorf("%w: volume %s still shows the disk as it was before it was mounted again; stop the containers that use it: %s", ErrNativeVolume, spec.Scope.ID, strings.Join(running, ", "))
+	}
+	logsub.Infof(logsub.Volume, "volume %s: its disk was mounted again; setting up its mount again", spec.Scope.ID)
+	return unix.Unmount(target, unix.MNT_DETACH|unix.UMOUNT_NOFOLLOW)
+}
+
+// staleProjection reports a projection at target that is mounted from another
+// device than current. A dead file system that cannot be opened counts too.
+func staleProjection(target string, current nodestorage.Directory) bool {
+	var at, parent unix.Stat_t
+	if unix.Lstat(filepath.Dir(target), &parent) != nil {
+		return false
+	}
+	if err := unix.Lstat(target, &at); err != nil {
+		return errors.Is(err, unix.EIO)
+	}
+	if at.Dev == parent.Dev {
+		return false // nothing mounted there
+	}
+	return unix.Major(at.Dev) != current.DeviceMajor || unix.Minor(at.Dev) != current.DeviceMinor
 }
 
 func (m *FixedManager) cleanup(ctx context.Context, d fixedDeclaration, c *fixedCheckpoint) error {
@@ -381,6 +443,9 @@ func (d fixedDriver) Recover(ctx context.Context, key string, op reconcile.Opera
 		return reconcile.EffectUnknown, err
 	}
 	defer leaf.Close()
+	if err = d.m.releaseStale(ctx, decl.Spec, leaf); err != nil {
+		return reconcile.EffectUnknown, err
+	}
 	if err = d.m.projector.ensure(decl.Spec, d.original.Projection, leaf, d.original.Ready.Fixed.Directory); err != nil {
 		return reconcile.EffectUnknown, err
 	}
@@ -461,6 +526,9 @@ func (m *FixedManager) ready(ctx context.Context, key string) (NativeReady, erro
 		return NativeReady{}, err
 	}
 	defer leaf.Close()
+	if err = m.releaseStale(ctx, d.Spec, leaf); err != nil {
+		return NativeReady{}, err
+	}
 	if err = m.projector.ensure(d.Spec, c.Projection, leaf, c.Ready.Fixed.Directory); err != nil {
 		return NativeReady{}, err
 	}

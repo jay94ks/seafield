@@ -36,7 +36,7 @@ func TestAdoptedAppIsSentAndBroughtUp(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
-	c := NewIsolated(t, ctx, 2, Gateway("node-1"))
+	c := NewIsolatedIDs(t, ctx, ServerIDs(2), Gateway(ServerID(1)))
 
 	image := "docker.io/library/nginx@sha256:" + strings.Repeat("a", 64)
 	var cfg dockerspec.DockerOCIImage
@@ -49,15 +49,15 @@ func TestAdoptedAppIsSentAndBroughtUp(t *testing.T) {
 		t.Fatal(err)
 	}
 	tenant, _ := catalog.Tenant("shop")
-	c.Change(0, "shop-nodes", "set-nodes", tenant.Revision, control.NodeChangeTo("shop", tenant.AllowedNodes, []string{"node-0"}))
+	c.Change(0, "shop-nodes", "set-nodes", tenant.Revision, control.NodeChangeTo("shop", tenant.AllowedNodes, []string{ServerID(0)}))
 	for _, scope := range []string{"", "shop"} {
-		c.Change(0, "quota-"+scope, "set-node-quota", 0, tenancy.NodeLimit{Tenant: scope, Node: "node-0", Capacity: workload.Resources{CPU: 2e9, Memory: 1 << 30}, Networks: 2, MaxConsumers: 8, PacketQueuePackets: 64, PacketQueueBytes: 1 << 20})
+		c.Change(0, "quota-"+scope, "set-node-quota", 0, tenancy.NodeLimit{Tenant: scope, Node: ServerID(0), Capacity: workload.Resources{CPU: 2e9, Memory: 1 << 30}, Networks: 2, MaxConsumers: 8, PacketQueuePackets: 64, PacketQueueBytes: 1 << 20})
 	}
 	resources, err := c.Policy.Resources(c.State())
 	if err != nil {
 		t.Fatal(err)
 	}
-	lan := tenancy.TUNNode{Node: "node-0", Pools: []tenancy.Subnet{{ID: "pool", Prefix: netip.MustParsePrefix("10.199.1.0/24"), Gateway: netip.MustParseAddr("10.199.1.1"), MTU: 1280}}}
+	lan := tenancy.TUNNode{Node: ServerID(0), Pools: []tenancy.Subnet{{ID: "pool", Prefix: netip.MustParsePrefix("10.199.1.0/24"), Gateway: netip.MustParseAddr("10.199.1.1"), MTU: 1280}}}
 	c.Change(0, "shop-lan", "create-tun-network", resources.Networks.Revision(), tenancy.TUNDefinition{Tenant: "shop", Name: "lan", Members: []tenancy.TUNNode{lan}})
 
 	host := gatewayOn(t, c)
@@ -65,11 +65,11 @@ func TestAdoptedAppIsSentAndBroughtUp(t *testing.T) {
 	service := func(name, address, more string) string {
 		return fmt.Sprintf("  %s:\n    image: %s\n    command: [/web]\n    cpus: 0.1\n    mem_limit: 16m\n    networks: {app: {ipv4_address: %s}}\n%s", name, image, address, more)
 	}
-	const placed = "    x-sfc: {node: node-0}\n"
+	placed := "    x-sfc: {node: " + ServerID(0) + "}\n"
 	const networks = "networks:\n  app: {external: true, name: lan}\n"
 	d := control.AppAdoptionData{Tenant: "shop", App: "kept",
-		Document: "name: kept\nx-sfc:\n  ingress:\n  - node: node-1\n    host: web.example\n    service: web\n    port: 8080\n    health: /readyz\nservices:\n" +
-			service("web", "10.199.1.10", "    depends_on: [db]\n    x-sfc: {node: node-0, ready: {http: /readyz, port: 8080}}\n") +
+		Document: "name: kept\nx-sfc:\n  ingress:\n  - node: " + ServerID(1) + "\n    host: web.example\n    service: web\n    port: 8080\n    health: /readyz\nservices:\n" +
+			service("web", "10.199.1.10", "    depends_on: [db]\n    x-sfc: {node: "+ServerID(0)+", ready: {http: /readyz, port: 8080}}\n") +
 			service("db", "10.199.1.12", placed) + networks,
 		LocalDocument: "services:\n" + service("extra", "10.199.1.11", placed) + networks,
 		Overlays:      []deployment.AppFieldOverlay{{Path: []string{"services", "web", "environment", "A"}, Value: json.RawMessage(`"b"`), Revision: 1, Actor: "u-admin"}},
@@ -87,7 +87,7 @@ func TestAdoptedAppIsSentAndBroughtUp(t *testing.T) {
 	item.Data = nil
 	c.Change(1, "adopt", control.AdoptAppAction, 0, control.AppAdopt{Tenant: "shop", App: "kept", Operation: "adopt-item", Upload: "item", Adoption: item})
 
-	artifact := c.PlanApp(1, "shop", control.AppPlanRequest{Document: []byte(d.Document), Project: "kept", Deployment: "kept", Node: "node-0"})
+	artifact := c.PlanApp(1, "shop", control.AppPlanRequest{Document: []byte(d.Document), Project: "kept", Deployment: "kept", Node: ServerID(0)})
 	plan, err := deployment.DecodeBlueprint(artifact)
 	if err != nil {
 		t.Fatal(err)

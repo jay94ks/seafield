@@ -8,6 +8,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"os"
 	"path/filepath"
@@ -29,6 +30,8 @@ type zipSinkFixture struct {
 	root  nodestorage.Root
 	ref   nodestorage.Reference
 	place control.FolderBuildPlace
+	// restart reopens the node's databases in a new Runtime.
+	restart func()
 }
 
 // Real RootManager, native DB and storage root; the cluster catalog is fixed.
@@ -49,7 +52,8 @@ func newZIPSinkFixture(t *testing.T) *zipSinkFixture {
 	if err := handle.Close(); err != nil {
 		t.Fatal(err)
 	}
-	roots, err := nodestorage.OpenRoots(filepath.Join(t.TempDir(), "roots.db"), cluster, "node-a", private)
+	rootsPath, reportsPath := filepath.Join(t.TempDir(), "roots.db"), filepath.Join(t.TempDir(), "observations.db")
+	roots, err := nodestorage.OpenRoots(rootsPath, cluster, "node-a", private)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -60,7 +64,7 @@ func newZIPSinkFixture(t *testing.T) *zipSinkFixture {
 	if err := roots.Step(ctx, nodestorage.RootNativeKey(root.Reference(cluster))); err != nil {
 		t.Fatal(err)
 	}
-	db, err := storage.Open(filepath.Join(t.TempDir(), "observations.db"))
+	db, err := storage.Open(reportsPath)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -74,6 +78,26 @@ func newZIPSinkFixture(t *testing.T) *zipSinkFixture {
 	}
 	f.r = &Runtime{ctx: ctx, reports: db, nodeRoots: roots, Identity: &identity.Identity{Public: public, Private: private}, controlPolicy: control.Policy{Cluster: cluster}}
 	f.r.imageBuild.folders = imagebuild.NewFolderStores()
+	f.restart = func() {
+		t.Helper()
+		if err := errors.Join(f.r.reports.Close(), f.r.nodeRoots.Close()); err != nil {
+			t.Fatal(err)
+		}
+		roots, err := nodestorage.OpenRoots(rootsPath, cluster, "node-a", private)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = roots.Close() })
+		db, err := storage.Open(reportsPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = db.Close() })
+		old := f.r
+		f.r = &Runtime{ctx: ctx, reports: db, nodeRoots: roots, Identity: old.Identity, controlPolicy: old.controlPolicy}
+		f.r.imageBuild.folders = imagebuild.NewFolderStores()
+		f.r.imageBuild.zipJudge = old.imageBuild.zipJudge
+	}
 	f.r.imageBuild.zipJudge = func(context.Context) (control.ImageBuildCatalog, rootLookup, error) {
 		return f.book, func(string, string) (nodestorage.Root, bool) { return f.root, true }, nil
 	}
@@ -298,10 +322,82 @@ func TestZIPSinkCollectsAnExpiredIncompleteSave(t *testing.T) {
 	if _, _, store := f.left(plan); !store {
 		t.Fatal("no pieces to collect")
 	}
+	f.restart()
 	if err := f.r.collectImageBuildZIPPartials(ctx, f.book.Contexts[0]); err != nil {
 		t.Fatal(err)
 	}
 	if record, pinned, store := f.left(plan); record || pinned || store {
 		t.Fatal("left behind", record, pinned, store)
+	}
+}
+
+// A ZIP kept but never published, with the transfer store a stop between the
+// save and its removal leaves, is removed after a restart.
+func TestUnpublishedKeptZIPIsCollectedAfterRestart(t *testing.T) {
+	f := newZIPSinkFixture(t)
+	ctx := context.Background()
+	body := contextZIPBytes(t, "FROM scratch\n")
+	plan := imagebuild.ZIPSavePlan{Schema: 1, Tenant: "tenant-a", Context: "source", ID: "unpublished", Creator: "alice", Root: f.ref, ContextRevision: 1, PolicyRevision: 1, Dockerfile: "Dockerfile", ExpandedLimit: 1 << 20, Length: int64(len(body)), Digest: sha256.Sum256(body), CreatedAt: 100, ExpiresAt: 1000}
+	pin, err := f.r.retainBuildRoot(ctx, f.ref, f.root, zipSaveConsumer(plan))
+	if err != nil {
+		t.Fatal(err)
+	}
+	spool, err := imagebuild.OpenSpool(pin.Directory.FD(), f.ref, f.r.reports)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = spool.SaveZIP(ctx, plan, bytes.NewReader(body), f.r.Identity.Private)
+	if err := errors.Join(err, spool.Close(), pin.Directory.Close()); err != nil {
+		t.Fatal(err)
+	}
+	dir, err := imagebuild.FolderStoreDir(filepath.Join(f.root.Definition.Path, "folders"), plan.Tenant, zipStoreKey(plan.Context, plan.ID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	f.restart()
+	if err := f.r.collectImageBuildGenerated(ctx, f.book, f.book.Contexts[0], 1, 1); err != nil {
+		t.Fatal(err)
+	}
+	_, pinned, store := f.left(plan)
+	if pinned || store {
+		t.Fatal("left behind", pinned, store)
+	}
+	archive := plan.ArchiveScope().Hash()
+	matches, err := filepath.Glob(filepath.Join(f.root.Definition.Path, ".sfc-imagebuild", "*"+hex.EncodeToString(archive[:])+"*"))
+	if err != nil || len(matches) != 0 {
+		t.Fatal("archive left behind", matches, err)
+	}
+}
+
+// The same pass that looks at partial sends removes the store beside a kept
+// ZIP that has not expired, and keeps the archive's pin.
+func TestKeptZIPTransferStoreIsRemoved(t *testing.T) {
+	f := newZIPSinkFixture(t)
+	folder := f.folder(contextZIPBytes(t, "FROM scratch\n"))
+	sink, err := f.open("kept", folder)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.send(sink, folder)
+	if _, err := sink.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	sink.Close()
+	dir, err := imagebuild.FolderStoreDir(filepath.Join(f.root.Definition.Path, "folders"), "tenant-a", zipStoreKey("source", "kept"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	f.restart()
+	if err := f.r.collectImageBuildZIPPartials(context.Background(), f.book.Contexts[0]); err != nil {
+		t.Fatal(err)
+	}
+	if record, pinned, store := f.left(sink.plan); !record || !pinned || store {
+		t.Fatal("state after collection", record, pinned, store)
 	}
 }

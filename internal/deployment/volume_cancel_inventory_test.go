@@ -28,7 +28,7 @@ func TestInventoryFencedCancelRedeployPreservesVolumeAndUsesNewTaskConsumer(t *t
 	if err != nil {
 		t.Fatal(err)
 	}
-	target := volumes.Owner{Node: "node-a", Key: public(x.f.na), Native: "sfc-cancelled-stage"}
+	target := volumes.Owner{Node: srvA, Key: public(x.f.na), Native: "sfc-cancelled-stage"}
 	core, err = core.Prepare(x.f.c, "alice", core.Revision(), ownerRevision, "move", target, [32]byte{51}, 1<<20)
 	if err != nil {
 		t.Fatal(err)

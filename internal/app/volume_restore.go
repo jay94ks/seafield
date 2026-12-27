@@ -252,7 +252,7 @@ func (r *Runtime) cancelOriginalRestore(ctx context.Context, b control.VolumeRes
 func (r *Runtime) reconcileVolumeRestores(ctx context.Context, registry control.Volumes) error {
 	var failed error
 	for _, job := range registry.Restores() {
-		if job.Binding.Target.NodeKey != r.Identity.Public || job.Phase != "Reserved" && job.Phase != "Cancelling" {
+		if !restoreIsOpenHere(job, r.Identity.Public) {
 			continue
 		}
 		noteVolumeWork(ctx)

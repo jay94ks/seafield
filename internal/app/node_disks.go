@@ -188,6 +188,11 @@ func (r *Runtime) nodeDiskLocal(ctx context.Context, read control.NodeDiskRead) 
 	}
 	d := r.nodeDisks
 	op := current.Op
+	if op.Action != "status" {
+		if err := r.refuseInStandby("node-disk"); err != nil {
+			return control.NodeDiskResult{}, err
+		}
+	}
 	if op.Action == "status" {
 		j, found, err := d.journal(op.Operation)
 		if err != nil {

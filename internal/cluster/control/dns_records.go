@@ -14,6 +14,7 @@ import (
 	"github.com/jay94ks/seafield/internal/cluster/state"
 	"github.com/jay94ks/seafield/internal/dnsrecords"
 	"github.com/jay94ks/seafield/internal/eventlog"
+	"github.com/jay94ks/seafield/internal/exportbundle"
 	"github.com/jay94ks/seafield/internal/ingress/tree"
 )
 
@@ -86,13 +87,17 @@ type dnsRecordsCheckpoint struct {
 	Cluster  [32]byte
 	Revision uint64
 	Docs     map[string]DomainRecords
-	Last     DNSRecordsLast
+	// Adopted is what an export's item made of a domain's records, by domain;
+	// it outlives a cleared or taken-back document.
+	Adopted map[string]PolicyAdopted `json:",omitempty"`
+	Last    DNSRecordsLast
 }
 
 // DNSRecords is the committed book.
 type DNSRecords struct {
 	Revision uint64
 	Docs     map[string]DomainRecords
+	Adopted  map[string]PolicyAdopted
 }
 
 // DNSRecords reads the committed book; empty before its first change.
@@ -102,6 +107,10 @@ func (p Policy) DNSRecords(s state.State) (DNSRecords, error) {
 }
 
 func (p Policy) dnsRecords(s state.State) (DNSRecords, DNSRecordsLast, error) {
+	return p.dnsRecordsFull(s)
+}
+
+func (p Policy) dnsRecordsFull(s state.State) (DNSRecords, DNSRecordsLast, error) {
 	raw, revision, err := readCheckpoint(s, DNSRecordsKey, p.Cluster, p.TrustRoot)
 	if err != nil {
 		return DNSRecords{}, DNSRecordsLast{}, err
@@ -110,8 +119,21 @@ func (p Policy) dnsRecords(s state.State) (DNSRecords, DNSRecordsLast, error) {
 		return DNSRecords{Docs: map[string]DomainRecords{}}, DNSRecordsLast{}, nil
 	}
 	var disk dnsRecordsCheckpoint
-	if canonical(raw, &disk) != nil || disk.Schema != 1 || disk.Cluster != p.Cluster || disk.Revision != revision || disk.Last.To != revision || disk.Last.From+1 != revision || len(disk.Docs) > MaxDNSRecordDomains || disk.Last.Origin.VerifyOriginal(p.Cluster) != nil || !slices.Contains(dnsRecordsActions, disk.Last.Origin.Change.Action) {
+	if canonical(raw, &disk) != nil || disk.Schema != 1 || disk.Cluster != p.Cluster || disk.Revision != revision || disk.Last.To != revision || disk.Last.From+1 != revision || len(disk.Docs) > MaxDNSRecordDomains || disk.Last.Origin.VerifyOriginal(p.Cluster) != nil {
 		return DNSRecords{}, DNSRecordsLast{}, ErrCatalog
+	}
+	switch action := disk.Last.Origin.Change.Action; {
+	case action == AdoptDNSRecordsAction:
+		if !policyAdoptOrigin(disk.Last.Origin, disk.Last.Domain, disk.Adopted) {
+			return DNSRecords{}, DNSRecordsLast{}, ErrCatalog
+		}
+	case !slices.Contains(dnsRecordsActions, action):
+		return DNSRecords{}, DNSRecordsLast{}, ErrCatalog
+	}
+	for name := range disk.Adopted {
+		if !validDNSDomain(name) {
+			return DNSRecords{}, DNSRecordsLast{}, ErrCatalog
+		}
 	}
 	for name, d := range disk.Docs {
 		if d.Domain != name || !validDNSDomain(name) || d.Revision == 0 || d.Revision > revision || dnsrecords.Stored(d.Records) != nil || len(d.Records) == 0 {
@@ -121,7 +143,7 @@ func (p Policy) dnsRecords(s state.State) (DNSRecords, DNSRecordsLast, error) {
 	if disk.Docs == nil {
 		disk.Docs = map[string]DomainRecords{}
 	}
-	return DNSRecords{Revision: revision, Docs: disk.Docs}, disk.Last, nil
+	return DNSRecords{Revision: revision, Docs: disk.Docs, Adopted: disk.Adopted}, disk.Last, nil
 }
 
 // validDNSDomain is a domain name as the tree keeps it: lower case, no
@@ -188,7 +210,7 @@ func (p Policy) planDNSRecords(s state.State, book DNSRecords, action string, q 
 	if doc.Revision != expected {
 		return book, &dnsrecords.Error{Code: dnsrecords.CodeStale, At: q.Domain, Why: "the domain's records changed since read"}
 	}
-	next := DNSRecords{Revision: book.Revision + 1, Docs: make(map[string]DomainRecords, len(book.Docs)+1)}
+	next := DNSRecords{Revision: book.Revision + 1, Docs: make(map[string]DomainRecords, len(book.Docs)+1), Adopted: book.Adopted}
 	for k, v := range book.Docs {
 		next.Docs[k] = v
 	}
@@ -307,8 +329,11 @@ func (p Policy) reduceDNSRecords(s state.State, cmd state.Command) (map[string][
 		return nil, state.Invalid
 	}
 	op, err := p.Operation(users, cmd, false)
-	if err != nil || !slices.Contains(dnsRecordsActions, op.Change.Action) || p.authorizeChange(s, users, op) != nil {
+	if err != nil || !slices.Contains(dnsRecordsActions, op.Change.Action) && op.Change.Action != AdoptDNSRecordsAction || p.authorizeChange(s, users, op) != nil {
 		return nil, state.Forbidden
+	}
+	if op.Change.Action == AdoptDNSRecordsAction {
+		return p.adoptDNSRecords(s, users, op)
 	}
 	var q DNSRecordsChange
 	if canonical(op.Change.Payload, &q) != nil {
@@ -326,7 +351,11 @@ func (p Policy) reduceDNSRecords(s state.State, cmd state.Command) (map[string][
 		}
 		return nil, state.ConditionFailed
 	}
-	raw, err := json.Marshal(dnsRecordsCheckpoint{Schema: 1, Cluster: p.Cluster, Revision: next.Revision, Docs: next.Docs, Last: DNSRecordsLast{Origin: op, Domain: q.Domain, From: book.Revision, To: next.Revision}})
+	return p.writeDNSRecords(s, next, DNSRecordsLast{Origin: op, Domain: q.Domain, From: book.Revision, To: next.Revision})
+}
+
+func (p Policy) writeDNSRecords(s state.State, next DNSRecords, last DNSRecordsLast) (map[string][]byte, state.Code) {
+	raw, err := json.Marshal(dnsRecordsCheckpoint{Schema: 1, Cluster: p.Cluster, Revision: next.Revision, Docs: next.Docs, Adopted: next.Adopted, Last: last})
 	if err != nil || len(raw) > 32<<20 {
 		return nil, state.ConditionFailed
 	}
@@ -339,7 +368,13 @@ func (p Policy) reduceDNSRecords(s state.State, cmd state.Command) (map[string][
 // records left by an earlier one.
 func authorizeDNSRecords(p Policy, s state.State, c access.Catalog, op UserOperation) error {
 	var q DNSRecordsChange
-	if canonical(op.Change.Payload, &q) != nil {
+	if op.Change.Action == AdoptDNSRecordsAction {
+		var a exportbundle.Adoption
+		if canonical(op.Change.Payload, &a) != nil || !validDNSDomain(a.OldID) {
+			return access.ErrInvalid
+		}
+		q.Domain = a.OldID
+	} else if canonical(op.Change.Payload, &q) != nil {
 		return access.ErrInvalid
 	}
 	return p.authorizeDNSRecordsChange(s, c, op.Session, op.At, q)
@@ -366,7 +401,7 @@ func (p Policy) authorizeDNSRecordsChange(s state.State, c access.Catalog, sessi
 // their domain, so the book needs no TenantGone.
 var dnsRecordsBook = Book{
 	Key:       DNSRecordsKey,
-	Actions:   dnsRecordsActions,
+	Actions:   append(slices.Clone(dnsRecordsActions), AdoptDNSRecordsAction),
 	Reduce:    Policy.reduceDNSRecords,
 	Authorize: authorizeDNSRecords,
 	Events:    rootEvents(dnsRecordsEvents),

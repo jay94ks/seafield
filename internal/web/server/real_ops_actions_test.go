@@ -99,7 +99,7 @@ func TestRealServerOpActions(t *testing.T) {
 	}
 
 	// a network: the Networks collection revision, the row as current
-	if code, out := f.do("POST", "/api/v1/t/shop/networks", map[string]any{"opId": op(), "kind": "tun", "name": "mesh", "members": []map[string]any{{"node": "node-0", "cidr": "10.50.3.0/24"}}}); opState(t, code, out) != "applied" {
+	if code, out := f.do("POST", "/api/v1/t/shop/networks", map[string]any{"opId": op(), "kind": "tun", "name": "mesh", "members": []map[string]any{{"node": srv0, "cidr": "10.50.3.0/24"}}}); opState(t, code, out) != "applied" {
 		t.Fatalf("create mesh: %d %v", code, out)
 	}
 	c.Wait("mesh base", func() bool {

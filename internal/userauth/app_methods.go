@@ -21,7 +21,7 @@ import (
 
 var (
 	// AppsMethod needs Read in the tenant.
-	_ = define(api.AppsMethod, true, func(_ context.Context, s Service, view cluster.View, session access.Session, q api.TenantPageQuery) (api.AppsPage, string) {
+	_ = define(api.AppsMethod, true, func(ctx context.Context, s Service, view cluster.View, session access.Session, q api.TenantPageQuery) (api.AppsPage, string) {
 		apps, err := s.Policy.Apps(view.State)
 		if err != nil {
 			return api.AppsPage{}, "unavailable"
@@ -40,6 +40,7 @@ var (
 		if err != nil {
 			return api.AppsPage{}, "denied"
 		}
+		s.fillVolumeWaits(ctx, view, q.Tenant, items)
 		return api.AppsPage{Items: items, Next: next, Revision: apps.Revision, RootRevision: view.State.Object(control.AppsKey).Revision, CatalogRevision: view.State.Object(control.CatalogKey).Revision}, "ok"
 	})
 
@@ -57,8 +58,15 @@ var (
 		if err != nil {
 			return api.AppOperationReply{}, "denied"
 		}
+		if op.Current && op.App != "" {
+			op.Failures = append(op.Failures, s.appStepFailures(ctx, view, q.Tenant, op.App)...)
+		}
 		if len(op.Waiting) > 0 {
+			op.Waiting = s.appWaitReasons(ctx, view, q.Tenant, op.App, op.Waiting)
 			op.Waiting = append(op.Waiting, s.tunnelWaits(ctx, view, q.Tenant)...)
+		}
+		if s.ListenerWaits != nil && op.Current && op.App != "" && op.Operation != nil && op.Operation.Status != "Succeeded" {
+			op.Waiting = append(op.Waiting, s.ListenerWaits(ctx, view, q.Tenant, op.App)...)
 		}
 		return api.AppOperationReply{Operation: op, RootRevision: view.State.Object(control.AppsKey).Revision}, "ok"
 	})
@@ -112,7 +120,7 @@ var (
 
 // appPlanOptions is this node's view of the cluster for a plan.
 func (s Service) appPlanOptions() control.AppPlanOptions {
-	return control.AppPlanOptions{IngressSharedRuntime: s.Engine.ClusterFeatures().Has(buildinfo.AppIngressSharedRuntimeV1), IngressDomainPermit: s.Engine.ClusterFeatures().Has(buildinfo.AppIngressDomainPermitV1), MemoryBudget: s.Engine.ClusterFeatures().Has(buildinfo.AppWorkloadMemoryBudgetV1), IngressGatewayGrant: s.Engine.ClusterFeatures().Has(buildinfo.AppIngressGatewayGrantV1), NetworkRefOwnShare: s.Engine.ClusterFeatures().Has(buildinfo.AppNetworkRefOwnShareV1), GatewayStepNode: s.Engine.ClusterFeatures().Has(buildinfo.AppGatewayStepNodeV1), GatewayApproval: s.Engine.ClusterFeatures().Has(buildinfo.AppGatewayApprovalV1), GatewayBackendGrant: s.Engine.ClusterFeatures().Has(buildinfo.AppGatewayBackendGrantV1), ReplaceAll: s.Engine.ClusterFeatures().Has(buildinfo.AppReplaceAllV1), BindingNeeds: s.Engine.ClusterFeatures().Has(buildinfo.AppBindingNeedsV1), IngressDefaults: s.Engine.ClusterFeatures().Has(buildinfo.AppIngressDefaultsV1), SurgeInputs: s.Engine.ClusterFeatures().Has(buildinfo.AppSurgeInputsV1)}
+	return control.AppPlanOptions{Takeover: s.Engine.ClusterFeatures().Has(buildinfo.AppDeploymentTakeoverV1), IngressSharedRuntime: s.Engine.ClusterFeatures().Has(buildinfo.AppIngressSharedRuntimeV1), IngressRouteSet: s.Engine.ClusterFeatures().Has(buildinfo.AppIngressRouteSetV1), IngressLineClose: s.Engine.ClusterFeatures().Has(buildinfo.AppIngressLineCloseV1), IngressDomainPermit: s.Engine.ClusterFeatures().Has(buildinfo.AppIngressDomainPermitV1), MemoryBudget: s.Engine.ClusterFeatures().Has(buildinfo.AppWorkloadMemoryBudgetV1), IngressGatewayGrant: s.Engine.ClusterFeatures().Has(buildinfo.AppIngressGatewayGrantV1), NetworkRefOwnShare: s.Engine.ClusterFeatures().Has(buildinfo.AppNetworkRefOwnShareV1), GatewayStepNode: s.Engine.ClusterFeatures().Has(buildinfo.AppGatewayStepNodeV1), GatewayApproval: s.Engine.ClusterFeatures().Has(buildinfo.AppGatewayApprovalV1), GatewayBackendGrant: s.Engine.ClusterFeatures().Has(buildinfo.AppGatewayBackendGrantV1), ReplaceAll: s.Engine.ClusterFeatures().Has(buildinfo.AppReplaceAllV1), BindingNeeds: s.Engine.ClusterFeatures().Has(buildinfo.AppBindingNeedsV1), IngressDefaults: s.Engine.ClusterFeatures().Has(buildinfo.AppIngressDefaultsV1), SurgeInputs: s.Engine.ClusterFeatures().Has(buildinfo.AppSurgeInputsV1)}
 }
 
 // planRefusal is a plan error as a refusal: denied, conflict, or invalid

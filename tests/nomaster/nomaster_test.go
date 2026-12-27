@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
-// Package nomaster holds the release gate that no cluster-wide key is left in
-// the code (Jay 2026-12-22: "원칙대로라면 마스터 키라는 개념 자체가 없어야 한다"). Every
-// secret is sealed to the node keys of the nodes that hold it
-// (devel/next-version/per-node-sealing.md).
+// Package nomaster is the release gate that no cluster-wide key exists in the
+// code or is described in the docs. Every secret is sealed to the keys of the
+// nodes that hold it and sealed again to the receiving node when it moves.
 package nomaster
 
 import (
@@ -15,39 +14,55 @@ import (
 	"testing"
 )
 
-// skipUntil names why the gate does not fail yet: per-node sealing is in steps
-// and the cluster master still serves the kinds that have not moved. Step 5
-// deletes the last use and deletes this constant with it, so the test then
-// fails on any master that comes back.
-const skipUntil = "per-node sealing step 5 (volume archives, import key, backup) has not removed the cluster master yet"
+var master = regexp.MustCompile(`certificateMaster\(|GenerateMaster\(|EraseMaster\(|HasMaster\(|\.Master\(\)|"certificate-master"|ClusterBackupMaster|exportseal\.DeriveKey\(|InstallMaster\(|MasterCheck|SealBackupKey|OpenBackupKey|SealMaster\(|certstore\.BackupKey`)
 
-var master = regexp.MustCompile(`certificateMaster\(|GenerateMaster\(|EraseMaster\(|HasMaster\(|\.Master\(\)|"certificate-master"|ClusterBackupMaster|exportseal\.DeriveKey\(`)
+// words are the phrases that name such a key in code comments and docs.
+var words = regexp.MustCompile(`(?i)master key|cluster master|마스터 ?키`)
 
-// A non-test Go file of the product that names the cluster master is a use.
+// wordsAllowed are the files that may use the words, with what they mean:
+// the refusal of an old backup format, and the export and import texts that
+// speak of the key of the old 0.1 cluster.
+var wordsAllowed = map[string]bool{
+	"internal/clusterbackup/file.go":    true,
+	"internal/exportseal/exportseal.go": true,
+	"internal/exportbundle/bundle.go":   true,
+	"internal/exportbundle/export.go":   true,
+	"docs/reference/cluster-backup.md":  true,
+}
+
+// A non-test Go file of the product that names the cluster master is a use,
+// and so is a Go comment or a doc that describes one.
 func TestNoClusterMasterRemains(t *testing.T) {
 	root := filepath.Join("..", "..")
-	var uses []string
-	for _, dir := range []string{"internal", "cmd"} {
+	var uses, described []string
+	for _, dir := range []string{"internal", "cmd", "docs"} {
 		_ = filepath.WalkDir(filepath.Join(root, dir), func(path string, d fs.DirEntry, err error) error {
-			if err != nil || d.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
+			if err != nil || d.IsDir() {
+				return nil
+			}
+			code := strings.HasSuffix(path, ".go") && !strings.HasSuffix(path, "_test.go")
+			if !code && !strings.HasSuffix(path, ".md") {
 				return nil
 			}
 			raw, err := os.ReadFile(path)
 			if err != nil {
 				return nil
 			}
-			if n := len(master.FindAll(raw, -1)); n > 0 {
-				rel, _ := filepath.Rel(root, path)
+			rel, _ := filepath.Rel(root, path)
+			rel = filepath.ToSlash(rel)
+			if code && master.Match(raw) {
 				uses = append(uses, rel)
+			}
+			if words.Match(raw) && !wordsAllowed[rel] {
+				described = append(described, rel)
 			}
 			return nil
 		})
 	}
-	if len(uses) == 0 {
-		return
+	if len(uses) != 0 {
+		t.Fatalf("the cluster master is back in: %s", strings.Join(uses, ", "))
 	}
-	if skipUntil != "" {
-		t.Skipf("%s; %d files still name it", skipUntil, len(uses))
+	if len(described) != 0 {
+		t.Fatalf("these files still speak of a cluster-wide key: %s", strings.Join(described, ", "))
 	}
-	t.Fatalf("the cluster master is back in: %s", strings.Join(uses, ", "))
 }

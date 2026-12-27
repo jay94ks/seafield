@@ -48,15 +48,12 @@ func Initialize(ctx context.Context, c config.Node, admin [32]byte, operation st
 		return Initialized{}, err
 	}
 	record, installErr := r.InstallConfiguration(ctx)
-	if installErr == nil {
-		// The first voter makes the cluster's certificate master key; every
-		// later voter receives it from a current voter. A repeated init of
-		// the same request keeps the key the first attempt stored.
-		if n := r.certificateNative(); !n.HasMaster() {
-			installErr = n.GenerateMaster()
-		}
-	}
 	var result Initialized
+	if installErr == nil && c.Standby {
+		// A cluster that waits beside another one says so, once, before
+		// anything else can be adopted into it (control.StandbyKey).
+		installErr = r.recordStandby(ctx, control.StandbyWaiting)
+	}
 	if installErr == nil {
 		view, err := r.Engine().Read(ctx, true)
 		installErr = err

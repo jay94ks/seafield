@@ -71,7 +71,13 @@ var (
 		return out, "ok"
 	})
 	_ = define(api.OwnSessionsMethod, true, func(ctx context.Context, s Service, view cluster.View, session access.Session, _ api.NoParams) (loginlog.Page, string) {
-		return s.ownSessions(ctx, view, session)
+		return s.openSessions(ctx, view, session, session.User)
+	})
+	_ = define(api.UserSessionsMethod, true, func(ctx context.Context, s Service, view cluster.View, session access.Session, q api.UserSessionsQuery) (loginlog.Page, string) {
+		if _, ok := s.systemAdmin(view, session); !ok {
+			return loginlog.Page{}, "denied"
+		}
+		return s.openSessions(ctx, view, session, q.User)
 	})
 )
 
@@ -111,11 +117,11 @@ func LoginClientFrom(ctx context.Context) *loginlog.Client {
 	return &c
 }
 
-// ownSessions lists the caller's sessions that may still be open: their
+// openSessions lists an account's sessions that may still be open: its
 // successful logins of the last session lifetime that are not expired,
 // revoked, or outdated by an account or credential change. A server that
 // did not answer is in Missing, and its sessions may be absent.
-func (s Service) ownSessions(ctx context.Context, view cluster.View, session access.Session) (loginlog.Page, string) {
+func (s Service) openSessions(ctx context.Context, view cluster.View, session access.Session, user string) (loginlog.Page, string) {
 	if s.LoginRecords == nil {
 		return loginlog.Page{}, "unavailable"
 	}
@@ -126,7 +132,7 @@ func (s Service) ownSessions(ctx context.Context, view cluster.View, session acc
 	now := time.Now()
 	oldest := now.Add(-time.Duration(access.MaxSessionSeconds)*time.Second - time.Minute).UnixMilli()
 	out := loginlog.Page{Items: []loginlog.Record{}}
-	q := loginlog.Query{User: session.User, Limit: loginlog.MaxPage}
+	q := loginlog.Query{User: user, Limit: loginlog.MaxPage}
 	for range 8 {
 		page, err := s.LoginRecords(ctx, view, session, q)
 		if err != nil {
@@ -154,7 +160,7 @@ func (s Service) ownSessions(ctx context.Context, view cluster.View, session acc
 }
 
 // OwnSessions reads the caller's sessions that may still be open, newest
-// first (from login records; see Service.ownSessions).
+// first (from login records; see Service.openSessions).
 func (c Client) OwnSessions(ctx context.Context, peer sfcp.Peer, session access.Session) (loginlog.Page, error) {
 	p, err := call(ctx, c, peer, session, api.OwnSessionsMethod, api.NoParams{})
 	if err != nil {
@@ -165,6 +171,24 @@ func (c Client) OwnSessions(ctx context.Context, peer sfcp.Peer, session access.
 	}
 	for _, r := range p.Items {
 		if !r.Valid() || !r.OK || r.User != session.User {
+			return loginlog.Page{}, sfcp.ErrFrame
+		}
+	}
+	return p, nil
+}
+
+// UserSessions reads the open sessions of another account (system
+// administrator).
+func (c Client) UserSessions(ctx context.Context, peer sfcp.Peer, session access.Session, user string) (loginlog.Page, error) {
+	p, err := call(ctx, c, peer, session, api.UserSessionsMethod, api.UserSessionsQuery{User: user})
+	if err != nil {
+		return loginlog.Page{}, err
+	}
+	if len(p.Items) > 8*loginlog.MaxPage {
+		return loginlog.Page{}, sfcp.ErrFrame
+	}
+	for _, r := range p.Items {
+		if !r.Valid() || !r.OK || r.User != user {
 			return loginlog.Page{}, sfcp.ErrFrame
 		}
 	}

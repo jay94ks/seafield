@@ -11,7 +11,7 @@ import (
 )
 
 func TestValidAdoptCertificate(t *testing.T) {
-	ok := api.AdoptCertificateQuery{Request: "req-1", Adoption: exportbundle.Adoption{Kind: "certs", OldID: "ab12", BundleID: "bundle-1", Data: []byte(`{}`), Sealed: []byte{1}}}
+	ok := api.AdoptCertificateQuery{Request: "req-1", Adoption: exportbundle.Adoption{Kind: "certs", OldID: "ab12", BundleID: "bundle-1", ImportCluster: [32]byte{9}, ImportEpoch: 2, Data: []byte(`{}`), Boxes: []exportbundle.Box{{Voter: [32]byte{4}, Sealed: []byte{1}}}}}
 	if !validAdoptCertificate(ok) {
 		t.Fatal("a good question was refused")
 	}
@@ -23,8 +23,11 @@ func TestValidAdoptCertificate(t *testing.T) {
 		"no bundle":    func(q *api.AdoptCertificateQuery) { q.Adoption.BundleID = "" },
 		"no data":      func(q *api.AdoptCertificateQuery) { q.Adoption.Data = nil },
 		"big data":     func(q *api.AdoptCertificateQuery) { q.Adoption.Data = make([]byte, 256<<10+1) },
-		"no box":       func(q *api.AdoptCertificateQuery) { q.Adoption.Sealed = nil },
-		"big box":      func(q *api.AdoptCertificateQuery) { q.Adoption.Sealed = make([]byte, 32<<10+1) },
+		"no box":       func(q *api.AdoptCertificateQuery) { q.Adoption.Boxes = nil },
+		"big box": func(q *api.AdoptCertificateQuery) {
+			q.Adoption.Boxes = []exportbundle.Box{{Voter: [32]byte{4}, Sealed: make([]byte, 32<<10+1)}}
+		},
+		"no window": func(q *api.AdoptCertificateQuery) { q.Adoption.ImportEpoch = 0 },
 	} {
 		q := ok
 		mut(&q)

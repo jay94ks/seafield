@@ -155,8 +155,8 @@ func testRealVaultManagedRuntime(t *testing.T, replacementWriter bool) {
 		t.Fatal("implicit Vault realm in blank cluster")
 	}
 	apply("init", "vault-init", 0, control.VaultRealm{Realm: "tenant", Root: "root"}, state.Applied)
-	apply("group", "vault-create", current().Trees["tenant"].Revision(), control.VaultObject{Realm: "tenant", Object: secrets.Object{ID: "group", Parent: "root", Kind: secrets.Group}}, state.Applied)
-	apply("secret", "vault-create", current().Trees["tenant"].Revision(), control.VaultObject{Realm: "tenant", Object: secrets.Object{ID: "runtime", Parent: "group", Kind: secrets.Secret, Reference: secrets.Reference{Profile: "values", Object: "tenant/runtime", Keys: []string{"key"}}}}, state.Applied)
+	apply("group", "vault-create", current().Trees["tenant"].Revision(), control.VaultObject{Realm: "tenant", Object: secrets.Object{ID: "shared", Parent: "root", Kind: secrets.Group}}, state.Applied)
+	apply("secret", "vault-create", current().Trees["tenant"].Revision(), control.VaultObject{Realm: "tenant", Object: secrets.Object{ID: "runtime", Parent: "shared", Kind: secrets.Secret, Reference: secrets.Reference{Profile: "values", Object: "tenant/runtime", Keys: []string{"key"}}}}, state.Applied)
 	apply("writer", "vault-set-profile", current().Trees["tenant"].Revision(), control.VaultProfile{Realm: "tenant", Profile: secrets.WriteProfile{ID: "values", Node: "node-a", Key: runtime.Identity.Public, Enabled: true, Values: true}}, state.Applied)
 	request := secrets.WriteRequest{ID: "first-write", Object: "runtime", Profile: "values", ProviderObject: "tenant/runtime", Epoch: 1, Kind: secrets.ValueWrite, Keys: []string{"key"}}
 	apply("prepare", "vault-prepare-write", current().Trees["tenant"].Revision(), control.VaultWrite{Realm: "tenant", Request: request}, state.Applied)
@@ -319,7 +319,7 @@ func testRealVaultManagedRuntime(t *testing.T, replacementWriter bool) {
 	missing := request
 	missing.ID = "missing"
 	missing.ProviderObject = "tenant/missing"
-	apply("missing-secret", "vault-create", current().Trees["tenant"].Revision(), control.VaultObject{Realm: "tenant", Object: secrets.Object{ID: "missing", Parent: "group", Kind: secrets.Secret, Reference: secrets.Reference{Profile: "values", Object: missing.ProviderObject, Keys: []string{"key"}}}}, state.Applied)
+	apply("missing-secret", "vault-create", current().Trees["tenant"].Revision(), control.VaultObject{Realm: "tenant", Object: secrets.Object{ID: "missing", Parent: "shared", Kind: secrets.Secret, Reference: secrets.Reference{Profile: "values", Object: missing.ProviderObject, Keys: []string{"key"}}}}, state.Applied)
 	missing.Object = "missing"
 	apply("missing-prepare", "vault-prepare-write", current().Trees["tenant"].Revision(), control.VaultWrite{Realm: "tenant", Request: missing}, state.Applied)
 	apply("missing-dispatch", "vault-dispatch-write", current().Trees["tenant"].Revision(), control.VaultWriteAction{Realm: "tenant", ID: missing.ID, Epoch: 1}, state.Applied)
@@ -330,8 +330,8 @@ func testRealVaultManagedRuntime(t *testing.T, replacementWriter bool) {
 	// Real protected verifier bytes use a separate installed profile/prefix; its
 	// public WriteRequest has no Secret keys and publishes only an opaque ref.
 	apply("auth-profile", "vault-set-profile", current().Trees["tenant"].Revision(), control.VaultProfile{Realm: "tenant", Profile: secrets.WriteProfile{ID: "auth", Node: "node-a", Key: runtime.Identity.Public, Enabled: true, Verifiers: true}}, state.Applied)
-	group, _ := current().Trees["tenant"].Object("group")
-	verifierRequest := secrets.WriteRequest{ID: "group-password", Object: "group", Profile: "auth", ProviderObject: fmt.Sprintf("groups/tenant/group/%d", group.Generation), Epoch: 1, Kind: secrets.VerifierWrite, Protected: true}
+	group, _ := current().Trees["tenant"].Object("shared")
+	verifierRequest := secrets.WriteRequest{ID: "group-password", Object: "shared", Profile: "auth", ProviderObject: fmt.Sprintf("groups/tenant/shared/%d", group.Generation), Epoch: 1, Kind: secrets.VerifierWrite, Protected: true}
 	apply("auth-prepare", "vault-prepare-write", current().Trees["tenant"].Revision(), control.VaultWrite{Realm: "tenant", Request: verifierRequest}, state.Applied)
 	apply("auth-dispatch", "vault-dispatch-write", current().Trees["tenant"].Revision(), control.VaultWriteAction{Realm: "tenant", ID: verifierRequest.ID, Epoch: 1}, state.Applied)
 	verifierRecord, _ := current().Trees["tenant"].Write(verifierRequest.ID)
@@ -364,11 +364,11 @@ func testRealVaultManagedRuntime(t *testing.T, replacementWriter bool) {
 	}
 	observe(verifierRecord, reconcile.EffectApplied, verifierReceipt.Revision, "group-password-record")
 	apply("auth-publish", "vault-publish-write", current().Trees["tenant"].Revision(), control.VaultWriteAction{Realm: "tenant", ID: verifierRequest.ID, Epoch: 1, ObjectRevision: verifierRecord.ExpectedObjectRevision}, state.Applied)
-	group, _ = current().Trees["tenant"].Object("group")
+	group, _ = current().Trees["tenant"].Object("shared")
 	if !group.Protected || group.VerifierRef != "group-password-record" {
 		t.Fatal("verifier policy not published")
 	}
-	fetched, err := auth.Fetch(ctx, "group", secrets.Reference{Profile: "auth", Object: verifierRequest.ProviderObject, Revision: 1, Keys: []string{"verifier"}})
+	fetched, err := auth.Fetch(ctx, "shared", secrets.Reference{Profile: "auth", Object: verifierRequest.ProviderObject, Revision: 1, Keys: []string{"verifier"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -381,7 +381,7 @@ func testRealVaultManagedRuntime(t *testing.T, replacementWriter bool) {
 	if err != nil || !restored.Verify(password) || restored.Verify([]byte("wrong")) {
 		t.Fatal("real stored Argon2 verifier", err)
 	}
-	if _, err = provider.Fetch(ctx, "group", secrets.Reference{Profile: "auth", Object: verifierRequest.ProviderObject, Revision: 1, Keys: []string{"verifier"}}); err == nil {
+	if _, err = provider.Fetch(ctx, "shared", secrets.Reference{Profile: "auth", Object: verifierRequest.ProviderObject, Revision: 1, Keys: []string{"verifier"}}); err == nil {
 		t.Fatal("value profile read protected verifier")
 	}
 	page, err := user.QueryVault(ctx, peer, session, "tenant", "")
@@ -405,7 +405,7 @@ func testRealVaultManagedRuntime(t *testing.T, replacementWriter bool) {
 	// request is forwarded to a leader or entered in a shared command.
 	rpcValue := []byte("private-runtime-stream-value")
 	defer clear(rpcValue)
-	apply("rpc-secret", "vault-create", current().Trees["tenant"].Revision(), control.VaultObject{Realm: "tenant", Object: secrets.Object{ID: "rpc", Parent: "group", Kind: secrets.Secret, Reference: secrets.Reference{Profile: "values", Object: "tenant/rpc", Keys: []string{"key"}}}}, state.Applied)
+	apply("rpc-secret", "vault-create", current().Trees["tenant"].Revision(), control.VaultObject{Realm: "tenant", Object: secrets.Object{ID: "rpc", Parent: "shared", Kind: secrets.Secret, Reference: secrets.Reference{Profile: "values", Object: "tenant/rpc", Keys: []string{"key"}}}}, state.Applied)
 	rpcRequest := secrets.WriteRequest{ID: "rpc-write", Object: "rpc", Profile: "values", ProviderObject: "tenant/rpc", Epoch: 1, Kind: secrets.ValueWrite, Keys: []string{"key"}}
 	apply("rpc-prepare", "vault-prepare-write", current().Trees["tenant"].Revision(), control.VaultWrite{Realm: "tenant", Request: rpcRequest}, state.Applied)
 	apply("rpc-dispatch", "vault-dispatch-write", current().Trees["tenant"].Revision(), control.VaultWriteAction{Realm: "tenant", ID: rpcRequest.ID, Epoch: 1}, state.Applied)
@@ -826,14 +826,14 @@ func testRealVaultManagedRuntime(t *testing.T, replacementWriter bool) {
 	volumeKey := deployment.ResourceKey("volume", "other", "app", "data")
 	taskKey := deployment.ResourceKey("task", "other", "app", "web")
 	inputKey := deployment.ResourceKey("inputs", "other", "app", "web")
-	progress("bind-inputs", taskKey, nil, nil, state.ConditionFailed)
+	progress("bind-inputs", taskKey, nil, nil, state.NotMet)
 	for _, pair := range [][2]string{{bridgeKey, "fixture-bridge"}, {volumeKey, ready.Owner.Native}} {
 		commitStage(pair[0])
 		o := fact(pair[0], pair[1], true)
 		progress("observe", pair[0], &o, nil, state.Applied)
 	}
 	commitStage(taskKey)
-	progress("bind-inputs", taskKey, nil, nil, state.ConditionFailed)
+	progress("bind-inputs", taskKey, nil, nil, state.NotMet)
 	commitStage(inputKey)
 	registry, e := policy.Volumes(read())
 	if e != nil {
@@ -844,7 +844,7 @@ func testRealVaultManagedRuntime(t *testing.T, replacementWriter bool) {
 	registry, _ = policy.Volumes(read())
 	core, _ = registry.Volume(volumeScope)
 	beforeBinding := read()
-	progress("bind-inputs", taskKey, nil, nil, state.ConditionFailed)
+	progress("bind-inputs", taskKey, nil, nil, state.NotMet)
 	for _, key := range []string{control.AppsKey, control.VaultKey, control.VolumesKey} {
 		if read().Object(key) != beforeBinding.Object(key) {
 			t.Fatal("failed binding leaked candidate", key)
@@ -1055,7 +1055,7 @@ func testRealVaultManagedRuntime(t *testing.T, replacementWriter bool) {
 	}
 	partial := closure
 	partial.Volumes = nil
-	progress("release-inputs", taskKey, &closed, &control.AppBindingRelease{Digest: bound.Digest(), Proof: partial}, state.ConditionFailed)
+	progress("release-inputs", taskKey, &closed, &control.AppBindingRelease{Digest: bound.Digest(), Proof: partial}, state.NotMet)
 	if _, ok = current().Approvals.Usage(grant); !ok {
 		t.Fatal("partial closure returned Secret usage")
 	}
@@ -1080,7 +1080,7 @@ func testRealVaultManagedRuntime(t *testing.T, replacementWriter bool) {
 	apply("binding-restore-capacity", "set-node-quota", limitRevision, limit, state.Applied)
 	groupNow, _ = current().Trees["other"].Object("nested")
 	apply("binding-restore-acl", "vault-acl", groupNow.Revision, control.VaultACL{Realm: "other", ID: "nested", Remove: secrets.ACL{DenyServices: []string{"web"}}}, state.Applied)
-	progress("bind-inputs", taskKey, nil, nil, state.ConditionFailed)
+	progress("bind-inputs", taskKey, nil, nil, state.NotMet)
 	if puts.Load() != 6 {
 		t.Fatal("binding/settlement caused provider writes", puts.Load())
 	}

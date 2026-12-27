@@ -22,7 +22,7 @@ func roomCatalog(n int) ImageBuildCatalog {
 	for i := 1; i <= n; i++ {
 		upload := fmt.Sprintf("u-%04d", i)
 		id := [32]byte{byte(i >> 8), byte(i)}
-		u := ImageBuildUploadRecord{Closed: true, Version: id}
+		u := ImageBuildUploadRecord{Version: id}
 		u.Scope.Tenant, u.Scope.Context, u.Scope.Upload = "tenant", "web", upload
 		v := ImageBuildVersionRecord{Tenant: "tenant", Context: "web", Upload: upload, Number: uint64(i), ID: id}
 		v.Origin.At = int64(i)
@@ -134,6 +134,21 @@ func TestImageBuildCatalogKeepsFencesAndNamedJobs(t *testing.T) {
 // The same through the real reducer, signatures and state checks: a
 // retired build is a valid stored catalog, and once its archive is
 // reclaimed the next catalog write collects it.
+// touchImageBuildCatalog writes the build records once without adding a build.
+func touchImageBuildCatalog(t *testing.T, f *nodeStorageFixture, id string) {
+	t.Helper()
+	b, err := f.p.ImageBuilds(f.s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	source, ok := b.Context("tenant", "source")
+	if !ok {
+		t.Fatal("missing build context")
+	}
+	spec := source.Spec.Own()
+	spec.ID = id
+	f.apply("manager", "put-build-context", 0, ImageBuildContextPut{Spec: spec}, state.Applied)
+}
 func TestImageBuildRetirementThroughReducer(t *testing.T) {
 	old := imageBuildRetireAt
 	imageBuildRetireAt = 0
@@ -145,13 +160,10 @@ func TestImageBuildRetirementThroughReducer(t *testing.T) {
 	buildJobReportFixture(t, f, ImageBuildJobReport{Job: plan.Spec.ID, Action: "complete", Closure: &closure}, state.Applied)
 
 	data := []byte("a second native artifact")
-	f.apply("manager", "begin-build-zip-upload", 0, ImageBuildUploadBegin{Tenant: "tenant", Context: "source", Upload: "second", Length: int64(len(data)), Digest: sha256.Sum256(data), ExpiresAt: 1000}, state.Applied)
-	f.apply("manager", "put-build-zip-part", 1, buildTestPart(t, f, "second", 0, data), state.Applied)
-	seal := buildTestSeal(t, f, "second")
-	f.apply("manager", "upload-build-zip", 2, ImageBuildZIPConsume{Tenant: "tenant", ID: "source", Upload: "second", Fact: seal}, state.Applied)
+	seal := publishTestVersion(t, f, "source", "second", data, nil)
 
 	// Version 2 now replaces version 1: the next catalog write retires it.
-	f.apply("manager", "begin-build-zip-upload", 0, ImageBuildUploadBegin{Tenant: "tenant", Context: "source", Upload: "third", Length: int64(len(data)), Digest: sha256.Sum256(data), ExpiresAt: 1000}, state.Applied)
+	touchImageBuildCatalog(t, f, "third")
 	book, err := f.p.ImageBuilds(f.s)
 	if err != nil {
 		t.Fatal(err)
@@ -169,7 +181,7 @@ func TestImageBuildRetirementThroughReducer(t *testing.T) {
 	reclaimed := imagebuild.ReclaimReceipt{Schema: 1, Scope: upload.Scope.Hash(), Version: upload.Version, Native: sha256.Sum256([]byte("injected original artifact closure")), At: 5}
 	reclaimed.Signature = ed25519.Sign(f.node, imagebuild.ReclaimReceiptBytes(reclaimed))
 	imageBuildOwnerTestReport(t, f, ImageBuildOwnerReport{Tenant: "tenant", Upload: "retained", Action: "reclaimed", Reclaimed: &reclaimed}, state.Applied)
-	f.apply("manager", "begin-build-zip-upload", 0, ImageBuildUploadBegin{Tenant: "tenant", Context: "source", Upload: "fourth", Length: int64(len(data)), Digest: sha256.Sum256(data), ExpiresAt: 1000}, state.Applied)
+	touchImageBuildCatalog(t, f, "fourth")
 	book, err = f.p.ImageBuilds(f.s)
 	if err != nil {
 		t.Fatal(err)

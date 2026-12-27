@@ -17,6 +17,7 @@ import (
 
 	"github.com/jay94ks/seafield/internal/engine"
 	"github.com/jay94ks/seafield/internal/logstore"
+	"github.com/jay94ks/seafield/internal/logsub"
 	"github.com/jay94ks/seafield/internal/sfcp"
 	"github.com/moby/moby/api/types/events"
 	"github.com/moby/moby/client"
@@ -197,6 +198,31 @@ func logMeta(id string, attrs map[string]string) logstore.Meta {
 		m.Tenant, m.App, m.Service = parts[2], parts[3], parts[4]
 	}
 	return m
+}
+
+// catchLogsTimeout bounds what a finite log read waits for the engine; after
+// it the read answers with what is stored.
+const catchLogsTimeout = 2 * time.Second
+
+// catchLogs takes the lines the engine still holds for a container before a
+// finite log read answers. A failure leaves the read with what is stored.
+func (r *Runtime) catchLogs(ctx context.Context, id string) {
+	if r.logs == nil || r.docker == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, catchLogsTimeout)
+	defer cancel()
+	got, err := r.docker.ContainerInspect(ctx, id)
+	if err != nil || got.Container.Config == nil {
+		return // the read itself reports the container
+	}
+	meta := logMeta(id, map[string]string{"org.sfc.key": got.Container.Config.Labels["org.sfc.key"], "name": got.Container.Name})
+	key := "log-read/" + id
+	if err := r.logs.Catch(ctx, engineLogs{r: r}, id, meta); err != nil {
+		logsub.Changed(logsub.Engine, key, "container log read before the engine's lines were taken: %v", err)
+		return
+	}
+	logsub.ClearChanged(logsub.Engine, key)
 }
 
 // engineLogHandler moves each container's log from the engine queue into

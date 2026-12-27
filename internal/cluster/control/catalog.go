@@ -320,6 +320,12 @@ func (p Policy) applyChange(s state.State, c access.Catalog, change Change, self
 			return nil, state.Forbidden
 		}
 		c, err = c.SetClockSkew(change.Principal, change.Expected, v.Seconds)
+	case VPSCreateTimeoutAction:
+		var v access.VPSPolicyChange
+		if key != ([32]byte{}) || canonical(change.Payload, &v) != nil {
+			return nil, state.Forbidden
+		}
+		c, err = c.SetVPSCreateMinutes(change.Principal, change.Expected, v.CreateMinutes)
 	case AccessPolicyAction:
 		var v access.AccessPolicyChange
 		if key != ([32]byte{}) || canonical(change.Payload, &v) != nil {
@@ -498,6 +504,11 @@ func (p Policy) applyChange(s state.State, c access.Catalog, change Change, self
 			return nil, state.Forbidden
 		}
 		return p.adoptUser(s, c, change)
+	case AdoptAccessSettingAction:
+		if key != ([32]byte{}) {
+			return nil, state.Forbidden
+		}
+		return p.adoptAccessSetting(s, c, change)
 	case "set-nodes":
 		var v NodeChange
 		if canonical(change.Payload, &v) != nil {
@@ -591,6 +602,14 @@ func (p Policy) applyChange(s state.State, c access.Catalog, change Change, self
 			writes[key] = value
 		}
 	}
+	rows, rowsCode := p.vpnCleanup(s, change, origin)
+	if rowsCode != state.Applied {
+		// The writes of a refusal carry its reason.
+		return rows, rowsCode
+	}
+	for key, value := range rows {
+		writes[key] = value
+	}
 	return writes, code
 }
 
@@ -600,8 +619,8 @@ var catalogBook = Book{
 	// Actions are the ones applyChange reduces; an unbooked action still
 	// defaults to this root (CommandKey) and applyChange refuses it.
 	Actions: []string{
-		"set-node-cli-policy", ClockSkewAction, AccessPolicyAction, "enroll", "add-credential", "disable-credential", "volume-file-grant",
-		"volume-file-revoke", "put-user", "set-account-scope", "issue-initial-credential", "create-tenant", AdoptTenantAction, AdoptUserAction,
+		"set-node-cli-policy", ClockSkewAction, AccessPolicyAction, VPSCreateTimeoutAction, "enroll", "add-credential", "disable-credential", "volume-file-grant",
+		"volume-file-revoke", "put-user", "set-account-scope", "issue-initial-credential", "create-tenant", AdoptTenantAction, AdoptUserAction, AdoptAccessSettingAction,
 		"begin-tenant-retirement", "finish-tenant-retirement", "set-nodes", "set-membership", "set-trust",
 		"revoke-session", SetCompatPasswordAction, DeleteCompatCredentialAction, AddCompatTokenAction, AddCompatFederationAction, ChangeCompatFederationKeysAction, DeleteUserAction,
 		AddVPNKeyAction, DeleteVPNKeyAction,

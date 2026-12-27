@@ -779,6 +779,12 @@ func (e *Engine) imagePull(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "pull needs name@sha256")
 		return
 	}
+	e.mu.Lock()
+	wait := e.pullWait
+	e.mu.Unlock()
+	if wait != nil {
+		wait(ref)
+	}
 	cfg, err := e.fetchImage(r.Context(), ref)
 	if err != nil {
 		writeError(w, http.StatusNotFound, "manifest for "+ref+" not found: "+err.Error())
@@ -807,6 +813,13 @@ func (e *Engine) Publish(cfg dockerspec.DockerOCIImage, ref string) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.remote[normalRef(ref)] = cfg
+}
+
+// SetPullWait makes wait run before every pull, as a slow registry would.
+func (e *Engine) SetPullWait(wait func(ref string)) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.pullWait = wait
 }
 
 // Pulls lists the references pulled, in order.

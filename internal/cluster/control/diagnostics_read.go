@@ -43,6 +43,9 @@ type DiagnosticsReadGrant struct {
 type DiagnosticsReadBook struct {
 	Revision uint64
 	Grants   []DiagnosticsReadGrant
+	// Adopted are the grants that came from an export (OldID is the
+	// account).
+	Adopted []settingProvenance `json:",omitempty"`
 }
 
 // DiagnosticsReadDelta adds and removes (user, server) pairs. A pair
@@ -149,6 +152,12 @@ func (b DiagnosticsReadBook) Apply(expected uint64, d DiagnosticsReadDelta) (Dia
 		}
 	}
 	next := DiagnosticsReadBook{Revision: b.Revision + 1, Grants: []DiagnosticsReadGrant{}}
+	for _, r := range b.Adopted {
+		// A grant that is revoked entirely is no longer the adopted one.
+		if len(pairs[r.Target]) != 0 {
+			next.Adopted = append(next.Adopted, r)
+		}
+	}
 	for user, nodes := range pairs {
 		if len(nodes) == 0 {
 			continue
@@ -178,7 +187,7 @@ func (p Policy) diagnosticsReads(s state.State) (DiagnosticsReadBook, Diagnostic
 		return DiagnosticsReadBook{Grants: []DiagnosticsReadGrant{}}, DiagnosticsReadChange{}, nil
 	}
 	var disk diagnosticsReadCheckpoint
-	if canonical(raw, &disk) != nil || disk.Schema != 1 || disk.Cluster != p.Cluster || !disk.Book.Valid() || disk.Book.Revision != revision || disk.Last.To != revision || disk.Last.From+1 != revision || disk.Last.Origin.VerifyOriginal(p.Cluster) != nil || disk.Last.Origin.Change.Action != DiagnosticsReadAction || disk.Last.Origin.Change.Expected != disk.Last.From {
+	if canonical(raw, &disk) != nil || disk.Schema != 1 || disk.Cluster != p.Cluster || !disk.Book.Valid() || disk.Book.Revision != revision || disk.Last.To != revision || disk.Last.From+1 != revision || disk.Last.Origin.VerifyOriginal(p.Cluster) != nil || disk.Last.Origin.Change.Action != DiagnosticsReadAction && disk.Last.Origin.Change.Action != AdoptDiagnosticsReadAction || disk.Last.Origin.Change.Action == DiagnosticsReadAction && disk.Last.Origin.Change.Expected != disk.Last.From {
 		return DiagnosticsReadBook{}, DiagnosticsReadChange{}, ErrCatalog
 	}
 	if disk.Book.Grants == nil {
@@ -200,8 +209,19 @@ func (p Policy) reduceDiagnosticsRead(s state.State, cmd state.Command) (map[str
 		return nil, state.Invalid
 	}
 	op, err := p.Operation(users, cmd, false)
-	if err != nil || op.Change.Action != DiagnosticsReadAction || p.authorizeChange(s, users, op) != nil {
+	if err != nil || op.Change.Action != DiagnosticsReadAction && op.Change.Action != AdoptDiagnosticsReadAction || p.authorizeChange(s, users, op) != nil {
 		return nil, state.Forbidden
+	}
+	if op.Change.Action == AdoptDiagnosticsReadAction {
+		current, _, err := p.diagnosticsReads(s)
+		if err != nil {
+			return nil, state.Invalid
+		}
+		next, w, code := p.adoptDiagnosticsRead(s, users, current, op.Change)
+		if code != state.Applied {
+			return w, code
+		}
+		return p.writeDiagnosticsReads(s, current, next, op)
 	}
 	var d DiagnosticsReadDelta
 	if canonical(op.Change.Payload, &d) != nil {
@@ -223,6 +243,10 @@ func (p Policy) reduceDiagnosticsRead(s state.State, cmd state.Command) (map[str
 	if err != nil {
 		return refuseErr("the diagnostics grants cannot change", err)
 	}
+	return p.writeDiagnosticsReads(s, current, next, op)
+}
+
+func (p Policy) writeDiagnosticsReads(s state.State, current, next DiagnosticsReadBook, op UserOperation) (map[string][]byte, state.Code) {
 	raw, err := json.Marshal(diagnosticsReadCheckpoint{Schema: 1, Cluster: p.Cluster, Book: next, Last: DiagnosticsReadChange{Origin: op, From: current.Revision, To: next.Revision}})
 	if err != nil || len(raw) > 1<<20 {
 		return state.Refuse("the diagnostics grants are too large")
@@ -234,7 +258,7 @@ func (p Policy) reduceDiagnosticsRead(s state.State, cmd state.Command) (map[str
 // Granting is for a system administrator who manages the cluster.
 var diagnosticsReadBook = Book{
 	Key:       DiagnosticsReadKey,
-	Actions:   []string{DiagnosticsReadAction},
+	Actions:   []string{DiagnosticsReadAction, AdoptDiagnosticsReadAction},
 	Reduce:    Policy.reduceDiagnosticsRead,
 	Authorize: authorizeSystemCluster,
 	Events:    rootEvents(diagnosticsReadEvents),

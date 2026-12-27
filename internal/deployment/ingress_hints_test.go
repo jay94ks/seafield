@@ -17,15 +17,15 @@ func TestAdmissionAndGatewayReasonsAreUnchanged(t *testing.T) {
 		t.Fatal(e)
 	}
 	tenant, _ := f.c.Tenant("tenant")
-	cat, err := f.c.SetNodes("admin", "tenant", tenant.Revision, []string{"node-a"})
+	cat, err := f.c.SetNodes("admin", "tenant", tenant.Revision, []string{srvA})
 	if err != nil {
 		t.Fatal(err)
 	}
-	const want = "NODE_ADMISSION_REQUIRED: node-b (the node does not take work now; if its name was removed, deploy again after a node of that name joined again)"
+	const want = "NODE_ADMISSION_REQUIRED: " + srvB + " (the node does not take work now; if its name was removed, deploy again after a node of that name joined again)"
 	if _, e := Compile(c, cat, contextFor(t, f)); e == nil || e.Error() != want {
 		t.Fatal("committed reason changed:", e)
 	}
-	if got := inputError("INGRESS_GATEWAY_REQUIRED", "node-b").Error(); got != "INGRESS_GATEWAY_REQUIRED: node-b" {
+	if got := inputError("INGRESS_GATEWAY_REQUIRED", srvB).Error(); got != "INGRESS_GATEWAY_REQUIRED: "+srvB {
 		t.Fatal("committed reason changed:", got)
 	}
 }

@@ -272,6 +272,7 @@ func (m *Manager) ControlContainerAction(ctx context.Context, control checker.Co
 			if err != nil {
 				return err
 			}
+			m.driver.startedRoutes(ctx, control.Target.TaskKey, op)
 		} else {
 			next, err := control.Dispatch(checker.StartContainer)
 			if err != nil {
@@ -292,6 +293,7 @@ func (m *Manager) ControlContainerAction(ctx context.Context, control checker.Co
 				canceled.Phase = checker.ControlCanceled
 				return errors.Join(err, persist(canceled))
 			}
+			m.driver.startedRoutes(ctx, control.Target.TaskKey, op)
 		}
 	}
 	return reconcile.ErrPending

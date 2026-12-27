@@ -56,6 +56,12 @@ func (t *Transport) EnableDiscovery(node string) error {
 	return nil
 }
 
+// discoveryConfig is the connection that asks an unknown node for its
+// identity: it accepts no streams and holds little.
+func discoveryConfig() *quic.Config {
+	return &quic.Config{HandshakeIdleTimeout: 5 * time.Second, MaxIdleTimeout: idleTimeout, MaxIncomingStreams: -1, MaxIncomingUniStreams: -1, MaxStreamReceiveWindow: 64 << 10, MaxConnectionReceiveWindow: 64 << 10}
+}
+
 func (t *Transport) serverTLS() *tls.Config {
 	c := t.self.TLS(true, func(key [32]byte) bool { _, ok := t.lookupFor(Identity(key), Handshake); return ok })
 	if t.publicNode == "" {
@@ -209,7 +215,7 @@ func Discover(ctx context.Context, network, address string) (PublicIdentity, err
 		if err != nil {
 			return PublicIdentity{}, err
 		}
-		c, err := quic.DialAddr(ctx, remote.String(), config, quicConfig())
+		c, err := quic.DialAddr(ctx, remote.String(), config, discoveryConfig())
 		if err != nil {
 			return PublicIdentity{}, err
 		}
@@ -241,6 +247,14 @@ func (t *Transport) serveQUICDiscovery(conn *quic.Conn) {
 		return
 	}
 	defer stream.CancelRead(0)
+	// A public client is not a member, and the listener gives every
+	// connection a member's windows: it gets one stream. Data on a further
+	// one would be held unread, so opening it ends the connection.
+	go func() {
+		if _, err := conn.AcceptStream(ctx); err == nil {
+			_ = conn.CloseWithError(2, "one discovery stream")
+		}
+	}()
 	deadline, _ := ctx.Deadline()
 	if err := stream.SetDeadline(deadline); err != nil {
 		t.serverFailure("quic", "discovery-deadline", Identity{}, Frame{}, err)

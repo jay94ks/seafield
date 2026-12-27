@@ -509,6 +509,31 @@ func (l *limitedBuffer) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
+// vpsSSHSetUp puts the engine and sfcd on the server, or sfcd alone when the
+// leader cannot send a checked engine, and returns the server's public key.
+func (r *Runtime) vpsSSHSetUp(ctx context.Context, sh vpsShell, name string, build control.VPSBuild) (string, error) {
+	source, err := leaderEngineSource(r.stateDir)
+	if err != nil {
+		err = noEngine(err.Error())
+	} else {
+		err = vpsSSHEngine(ctx, sh, source)
+	}
+	switch {
+	case err == nil:
+		r.noteEngine(name, "")
+		return vpsSSHIdentity(ctx, sh)
+	case !errors.Is(err, errVPSNoEngine):
+		return "", err
+	}
+	r.noteEngine(name, strings.TrimPrefix(err.Error(), errVPSNoEngine.Error()+": "))
+	f, err := openOwnBinary()
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	return vpsSSHInstall(ctx, sh, f, build)
+}
+
 // vpsSSHInstall puts the leader's sfcd on the server and returns the
 // public key of the identity there (made once, read again on a retry).
 func vpsSSHInstall(ctx context.Context, sh vpsShell, binary io.Reader, build control.VPSBuild) (string, error) {
@@ -518,6 +543,11 @@ func vpsSSHInstall(ctx context.Context, sh vpsShell, binary io.Reader, build con
 	if _, err := sh.Run(ctx, install, binary); err != nil {
 		return "", fmt.Errorf("install sfcd: %w", err)
 	}
+	return vpsSSHIdentity(ctx, sh)
+}
+
+// vpsSSHIdentity makes the server's identity once and reads its public key.
+func vpsSSHIdentity(ctx context.Context, sh vpsShell) (string, error) {
 	out, err := sh.Run(ctx, "set -e; umask 077; if [ -d /var/lib/sfc/identity ]; then sfcd identity show /var/lib/sfc/identity; else sfcd identity create /var/lib/sfc/identity; fi", nil)
 	if err != nil {
 		return "", fmt.Errorf("identity: %w", err)
@@ -560,6 +590,12 @@ WantedBy=multi-user.target
 // vpsJoinLog is where the server keeps the output of each SSH join.
 const vpsJoinLog = "/var/log/sfc-join.log"
 
+// vpsEngineUnit is there once the engine was set up.
+const vpsEngineUnit = "/usr/lib/systemd/system/sfed.service"
+
+// vpsEnable starts the daemons the server has.
+const vpsEnable = "systemctl daemon-reload; u=sfcd; [ -f " + vpsEngineUnit + " ] && u='sfed sfcd'; systemctl enable --now $u"
+
 // vpsSSHJoin writes the invitation and node.yaml, records the join with
 // 'sfcd join' and always ends with the sfcd service enabled and running,
 // whatever the join command said. A join that did not finish within
@@ -577,7 +613,12 @@ func vpsSSHJoin(ctx context.Context, sh vpsShell, name string, inv *membership.I
 		return err
 	}
 	for path, body := range map[string]string{"/etc/sfc/invitation.json": string(raw), "/etc/sfc/node.yaml": vpsNodeYAML(name, inv.Target.Endpoint), "/etc/systemd/system/sfcd.service": vpsServiceUnit} {
-		if _, err := sh.Run(ctx, "set -e; umask 022; cat > "+path, strings.NewReader(body)); err != nil {
+		write := "cat > " + path
+		if strings.HasSuffix(path, ".service") {
+			// With the engine, the package layout's unit is already there.
+			write = "if [ -f " + vpsEngineUnit + " ]; then cat >/dev/null; else " + write + "; fi"
+		}
+		if _, err := sh.Run(ctx, "set -e; umask 022; "+write, strings.NewReader(body)); err != nil {
 			return fmt.Errorf("write %s: %w", path, err)
 		}
 	}
@@ -587,7 +628,7 @@ func vpsSSHJoin(ctx context.Context, sh vpsShell, name string, inv *membership.I
 	// output (iwtest1 2026-12-05). Its exit code goes to the log and to the
 	// step's output; the service is enabled and started either way.
 	join := "set -e; touch " + vpsJoinLog + "; chmod 600 " + vpsJoinLog + "; echo \"== $(date -u +%Y-%m-%dT%H:%M:%SZ) sfcd join\" >> " + vpsJoinLog + "; rc=0; sfcd --config /etc/sfc/node.yaml join --cluster " + hex.EncodeToString(inv.Cluster[:]) + " --source-public-key " + hex.EncodeToString(source[:]) +
-		" --invitation /etc/sfc/invitation.json --timeout " + vpsJoinTimeout + " >> " + vpsJoinLog + " 2>&1 || rc=$?; echo \"== join exit $rc; sfcd service continues the join\" >> " + vpsJoinLog + "; systemctl daemon-reload; systemctl enable --now sfcd; " + vpsJoinExit + "$rc; tail -n 3 " + vpsJoinLog
+		" --invitation /etc/sfc/invitation.json --timeout " + vpsJoinTimeout + " >> " + vpsJoinLog + " 2>&1 || rc=$?; echo \"== join exit $rc; sfcd service continues the join\" >> " + vpsJoinLog + "; " + vpsEnable + "; " + vpsJoinExit + "$rc; tail -n 3 " + vpsJoinLog
 	logsub.Infof(logsub.Members, "vps: %s: joining over SSH (join id %s; the sfcd service goes on with it after %s)", name, inv.JoinID, vpsJoinTimeout)
 	out, err := sh.Run(ctx, join, nil)
 	if err != nil {
@@ -784,12 +825,7 @@ func (r *Runtime) vpsSSHStep(ctx context.Context, v cluster.View, account contro
 	if err != nil || own != *server.Build {
 		return fmt.Errorf("this leader does not run the recorded build")
 	}
-	f, err := openOwnBinary()
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-	public, err := vpsSSHInstall(ctx, sh, f, *server.Build)
+	public, err := r.vpsSSHSetUp(ctx, sh, server.Name, *server.Build)
 	if err != nil {
 		return err
 	}

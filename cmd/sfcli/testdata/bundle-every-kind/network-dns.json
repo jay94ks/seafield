@@ -1,0 +1,29 @@
+[
+ {
+  "kind": "network-dns",
+  "oldId": "shop/lan",
+  "oldRevision": 46,
+  "data": {
+   "Tenant": "shop",
+   "Network": "lan",
+   "Policy": {
+    "Enabled": true,
+    "Reverse": false,
+    "Zone": "shop.sfc.test.",
+    "ClientZone": "",
+    "TTL": 10,
+    "NegativeTTL": 5,
+    "Transports": [
+     "udp",
+     "tcp"
+    ],
+    "Upstreams": [],
+    "MaxQueries": 64,
+    "MaxCacheEntries": 512,
+    "MaxResponseBytes": 4096,
+    "MaxConnections": 64,
+    "RequestTimeoutMS": 5000
+   }
+  }
+ }
+]

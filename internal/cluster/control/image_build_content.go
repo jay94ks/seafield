@@ -118,7 +118,7 @@ func (p Policy) ImageBuildContentRead(s state.State, session access.Session, at 
 		return ImageBuildContentRead{}, access.ErrConflict
 	}
 	u, ok := b.Upload(tenant, v.Upload)
-	if !ok || !u.Closed || u.Version != v.ID || u.Reclaimed != nil || !v.Fact.Valid(u.Scope) {
+	if !ok || u.Version != v.ID || u.Reclaimed != nil || !v.Fact.Valid(u.Scope) {
 		return ImageBuildContentRead{}, access.ErrConflict
 	}
 	if c.AuthorizeSession(session, p.Cluster, p.Issuer(session.Issuer), at, tenant, access.Read, u.Scope.Root.Node) != nil && c.AuthorizeSession(session, p.Cluster, p.Issuer(session.Issuer), at, tenant, access.ManageRegistry, u.Scope.Root.Node) != nil {

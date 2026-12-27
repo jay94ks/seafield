@@ -29,7 +29,8 @@ func userAdoption(t *testing.T, d access.UserAdoption, rev uint64) exportbundle.
 // user name another account uses, another account with the ID.
 func TestAdoptUser(t *testing.T) {
 	f := newNodeStorageFixture(t)
-	f.apply("admin", AdoptTenantAction, 0, tenantAdoption(t, "shop", []string{"node-a"}, 1), state.Applied)
+	adoptNodeA(t, f)
+	f.apply("admin", AdoptTenantAction, 0, tenantAdoption(t, "shop", []string{oldNodeA}, 1), state.Applied)
 	key := [32]byte{7}
 	d := access.UserAdoption{
 		ID: "alice", Username: "alice", Enabled: true,
@@ -79,7 +80,7 @@ func TestAdoptUser(t *testing.T) {
 	// Another account with that user name, and another content under the ID.
 	clash := d
 	clash.ID = "alice2"
-	if _, r := f.try("admin", AdoptUserAction, 0, userAdoption(t, clash, 1)); r.Code != state.NotMet || !strings.Contains(r.Reason, "user name alice") {
+	if _, r := f.try("admin", AdoptUserAction, 0, userAdoption(t, clash, 1)); r.Code != state.NotMet || !strings.Contains(r.Reason, "user name alice") || !strings.Contains(r.Reason, "another user name") {
 		t.Fatalf("name clash: %v %q", r.Code, r.Reason)
 	}
 	other := d
@@ -89,5 +90,89 @@ func TestAdoptUser(t *testing.T) {
 	}
 	if _, r := f.try("manager", AdoptUserAction, 0, userAdoption(t, bad, 1)); r.Code == state.Applied {
 		t.Fatal("a non-admin adopted an account")
+	}
+}
+
+// A later export replaces an adopted account under the digest the catalog
+// recorded, refuses one that names another digest, an older export, or an
+// account changed here, and takes back an account that is gone; the sender's own
+// account is never removed. The same replacement again changes nothing.
+func TestAdoptUserReplaceAndRemove(t *testing.T) {
+	f := newNodeStorageFixture(t)
+	adoptNodeA(t, f)
+	f.apply("admin", AdoptTenantAction, 0, tenantAdoption(t, "shop", []string{oldNodeA}, 1), state.Applied)
+	d := access.UserAdoption{ID: "alice", Username: "alice", Enabled: true,
+		Credentials: []access.Credential{{ID: "pw", Method: access.Password, VerifierRef: "vault/builtin/system/credentials/p1@1", Enabled: true}}}
+	a := userAdoption(t, d, 5)
+	f.apply("admin", AdoptUserAction, 0, a, state.Applied)
+
+	changed := d
+	changed.Credentials = []access.Credential{{ID: "pw", Method: access.Password, VerifierRef: "vault/builtin/system/credentials/p2@1", Enabled: true}}
+	r := userAdoption(t, changed, 6)
+	// Without the digest it replaces, an adopted account stays refused.
+	if _, res := f.try("admin", AdoptUserAction, 0, r); res.Code != state.NotMet || !strings.Contains(res.Reason, "already exists") {
+		t.Fatalf("no Replaces: %v %q", res.Code, res.Reason)
+	}
+	wrong := r
+	wrong.Replaces = "not-the-digest"
+	if _, res := f.try("admin", AdoptUserAction, 0, wrong); res.Code != state.NotMet || !strings.Contains(res.Reason, "does not replace the adoption recorded") {
+		t.Fatalf("wrong digest: %v %q", res.Code, res.Reason)
+	}
+	older := userAdoption(t, changed, 4)
+	older.Replaces = a.Digest
+	if _, res := f.try("admin", AdoptUserAction, 0, older); res.Code != state.NotMet || !strings.Contains(res.Reason, "older") {
+		t.Fatalf("older export: %v %q", res.Code, res.Reason)
+	}
+	r.Replaces = a.Digest
+	f.apply("admin", AdoptUserAction, 0, r, state.Applied)
+	c, _ := f.p.Catalog(f.s)
+	u, _ := c.User("alice")
+	if u.Credentials[0].VerifierRef != "vault/builtin/system/credentials/p2@1" || u.Adopted.ExportDigest != r.Digest || u.Adopted.OldRevision != 6 {
+		t.Fatalf("replaced account: %+v", u)
+	}
+	revision := f.s.Object(CatalogKey).Revision
+	if _, res := f.try("admin", AdoptUserAction, 0, r); res.Code != state.NotMet || !strings.Contains(res.Reason, "already adopted") || f.s.Object(CatalogKey).Revision != revision {
+		t.Fatalf("the same replacement again: %v %q", res.Code, res.Reason)
+	}
+	got, _ := f.p.Adopted(f.s, "users")
+	if got["alice"].Digest != r.Digest {
+		t.Fatalf("adopted: %v", got)
+	}
+
+	// An account changed in this cluster is neither replaced nor removed.
+	cur, _ := c.User("alice")
+	f.apply("admin", "put-user", cur.Revision, access.User{ID: "alice", Username: "alice2", Enabled: true}, state.Applied)
+	again := userAdoption(t, d, 7)
+	again.Replaces = r.Digest
+	if _, res := f.try("admin", AdoptUserAction, 0, again); res.Code != state.NotMet || !strings.Contains(res.Reason, "changed in this cluster") {
+		t.Fatalf("changed here: %v %q", res.Code, res.Reason)
+	}
+	gone := exportbundle.Adoption{Kind: "users", OldID: "alice", BundleID: "bundle-2", Replaces: r.Digest}
+	gone.Digest = exportbundle.AdoptionDigest(gone)
+	if _, res := f.try("admin", AdoptUserAction, 0, gone); res.Code != state.NotMet || !strings.Contains(res.Reason, "changed in this cluster") {
+		t.Fatalf("removal of a changed account: %v %q", res.Code, res.Reason)
+	}
+}
+
+// A removal takes the account, its memberships and leaves its ID retired; the
+// account that sends the request is not removed by it.
+func TestAdoptUserRemoval(t *testing.T) {
+	f := newNodeStorageFixture(t)
+	d := access.UserAdoption{ID: "carol", Username: "carol", Enabled: true,
+		Credentials: []access.Credential{{ID: "pw", Method: access.Password, VerifierRef: "vault/builtin/system/credentials/c1@1", Enabled: true}}}
+	a := userAdoption(t, d, 5)
+	f.apply("admin", AdoptUserAction, 0, a, state.Applied)
+	gone := exportbundle.Adoption{Kind: "users", OldID: "carol", BundleID: "bundle-2", Replaces: a.Digest}
+	gone.Digest = exportbundle.AdoptionDigest(gone)
+	f.apply("admin", AdoptUserAction, 0, gone, state.Applied)
+	c, _ := f.p.Catalog(f.s)
+	if _, ok := c.User("carol"); ok || !c.UserIDRetired("carol") {
+		t.Fatal("the account is still there, or its ID is free")
+	}
+	// The sender's own account is not removed by an import it runs.
+	own := exportbundle.Adoption{Kind: "users", OldID: "admin", BundleID: "bundle-2", Replaces: "d"}
+	own.Digest = exportbundle.AdoptionDigest(own)
+	if _, res := f.try("admin", AdoptUserAction, 0, own); res.Code != state.NotMet || !strings.Contains(res.Reason, "runs this import") {
+		t.Fatalf("own account: %v %q", res.Code, res.Reason)
 	}
 }

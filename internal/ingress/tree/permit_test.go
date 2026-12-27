@@ -126,3 +126,34 @@ func TestDomainRemovalAndRejectionNeverStrandASlot(t *testing.T) {
 		t.Fatal("a rejected request left a slot")
 	}
 }
+
+// A slot that lost its permit answers like an unknown path of a known host:
+// the port stays, so the host's certificate and its other slots are not cut
+// off with it.
+func TestAnUnpermittedSlotLeavesTheRestOfTheHostServing(t *testing.T) {
+	tr := base(t)
+	tr = must(t, tr, team,
+		Op{Op: OpSlotAdd, Address: "shop.example.com/", Value: val(t, lb("root"))},
+		Op{Op: OpSlotAdd, Address: "shop.example.com/api", Value: val(t, lb("api"))})
+	tr = must(t, tr, admin,
+		Op{Op: OpDelegate, Address: "shop.example.com", Value: val(t, DelegateValue{Kind: PointHost, Owner: Owner{Kind: OwnerCluster}})})
+	// The cluster itself keeps /api: its slot needs only a place.
+	for id, s := range tr.Slots {
+		if s.Address.Path == "/api" {
+			s.Owner = Owner{Kind: OwnerCluster}
+			tr.Slots[id] = s
+		}
+	}
+	v := Build(tr)
+	root := v.Match("shop.example.com", 443, "/")
+	if root.Slot != "" {
+		t.Fatalf("the unpermitted / is served by %s", root.Slot)
+	}
+	known := v.Match("shop.example.com", 443, "/nothing-here")
+	if root.Port != known.Port || root.Port == "" {
+		t.Fatalf("the unpermitted slot answers port %q, an unknown path of the host %q", root.Port, known.Port)
+	}
+	if v.Match("shop.example.com", 443, "/api/x").Slot == "" {
+		t.Fatal("the permitted /api is cut off with the host")
+	}
+}

@@ -3,6 +3,7 @@
 package deployment
 
 import (
+	"maps"
 	"slices"
 
 	"github.com/jay94ks/seafield/internal/access"
@@ -16,15 +17,44 @@ import (
 // the resolution arrives (ResolveDeployImages), each kept Task whose tag now
 // resolves to another digest is replaced, and the plan is made again as if
 // Begin had known the resolution: nothing has run in between. Without such a
-// Task the plan made at Begin stays.
+// Task the plan made at Begin stays, with the replacement waves Begin gave it
+// (FeatureTagHoldPlan).
 
 // FeatureTagReplan is the PlanningContext feature of a begin-app entry that
 // replans on moved tags (0.1.0 baseline: every begin-app entry).
 const FeatureTagReplan = "tag-replan"
 
+// FeatureTagHoldPlan is the PlanningContext feature of a resolve-images entry
+// that uses buildinfo.AppTagHoldPlanV1: a held deploy without a moved Task
+// goes on with Begin's plan including its replacement waves. A held deploy
+// without them writes a changed Task over its running generation, which
+// validation refuses.
+const FeatureTagHoldPlan = "app-tag-hold-plan"
+
+// FeatureFailedBase is the PlanningContext feature of a begin-app or
+// resolve-images entry that uses buildinfo.AppFailedBaseV1: a deploy after a
+// failed one replaces a Task the failed one never applied, by its claim.
+// Without it the rollout's record is refused.
+const FeatureFailedBase = "app-failed-base"
+
 // FeatureIngressSharedRuntime is the PlanningContext feature of an entry that
 // uses buildinfo.AppIngressSharedRuntimeV1.
 const FeatureIngressSharedRuntime = "ingress-shared-runtime"
+
+// FeatureIngressRouteSet is the PlanningContext feature of an entry that uses
+// buildinfo.AppIngressRouteSetV1: routes added, removed or reordered, the
+// backends the same, update the ingress in place.
+const FeatureIngressRouteSet = "app-ingress-route-set"
+
+// FeatureIngressServiceSet is the PlanningContext feature of an entry that
+// uses buildinfo.AppIngressServiceSetV1: an ingress may reach other services
+// than before while its native stays the same. It needs FeatureIngressRouteSet.
+const FeatureIngressServiceSet = "app-ingress-service-set"
+
+// FeatureIngressLineClose is the PlanningContext feature of an entry that uses
+// buildinfo.AppIngressLineCloseV1: an ingress that left the file is removed
+// without prune.
+const FeatureIngressLineClose = "app-ingress-line-close"
 
 // FeatureIngressDomainPermit is the PlanningContext feature of an entry that
 // uses buildinfo.AppIngressDomainPermitV1.
@@ -83,6 +113,8 @@ type tagHold struct {
 	// again from it.
 	Previous *executionRecord
 	Prune    bool
+	// ImageFirst keeps the begin entry's feature for the plan made again.
+	ImageFirst bool `json:",omitempty"`
 }
 
 // TagMove is one Task the deploy replaced because its tag moved: From is
@@ -134,7 +166,8 @@ func (a Inventory) holdForTags(begun Inventory, c access.Catalog, ctx PlanningCo
 	if err != nil {
 		return a, err
 	}
-	e.d.TagHold = &tagHold{Previous: &previous.d, Prune: prune}
+	e.d.ServiceSets = a.serviceSetKeys(b)
+	e.d.TagHold = &tagHold{Previous: &previous.d, Prune: prune, ImageFirst: ctx.Features[FeatureImageFirst]}
 	n, err := a.clone()
 	if err != nil {
 		return a, err
@@ -158,6 +191,12 @@ func (a Inventory) ResolveDeployImages(c access.Catalog, ctx PlanningContext, im
 	if err != nil || e.d.TagHold == nil {
 		return a, &resolved, err
 	}
+	// The plan made again keeps the rollout record's own rule.
+	ctx.Features = maps.Clone(ctx.Features)
+	if ctx.Features == nil {
+		ctx.Features = map[string]bool{}
+	}
+	ctx.Features[FeatureImageFirst] = e.d.TagHold.ImageFirst
 	b := Blueprint{e.d.Plan}
 	tags := map[string]string{}
 	var moves []TagMove
@@ -171,7 +210,8 @@ func (a Inventory) ResolveDeployImages(c access.Catalog, ctx PlanningContext, im
 		tags[s.Key] = TagMoveReason + ": " + from + " -> " + r.Digest
 		moves = append(moves, TagMove{Key: s.Key, From: from, To: r.Digest})
 	}
-	if len(tags) == 0 {
+	waves := ctx.Features[FeatureTagHoldPlan]
+	if len(tags) == 0 && !waves {
 		return a, &resolved, nil
 	}
 	base, err := a.clone()
@@ -187,8 +227,21 @@ func (a Inventory) ResolveDeployImages(c access.Catalog, ctx PlanningContext, im
 	// The re-plan gives the verdict of the report that asks for it, which
 	// carries the begin entry's feature (AppIngressSharedRuntimeV1).
 	base.sharedIngress = ctx.Features[FeatureIngressSharedRuntime]
+	base.routeSetIngress = ctx.Features[FeatureIngressRouteSet]
+	base.serviceSetIngress = ctx.Features[FeatureIngressServiceSet]
+	base.closeLines = ctx.Features[FeatureIngressLineClose]
 	base.d.Revision = a.d.Revision
-	n, err := base.beginWith(base.d.Revision, c, ctx, b, e.d.Operation, e.d.Submitter, e.d.Epoch, e.d.TagHold.Prune, nil, true, tags)
+	begin := func(tags map[string]string) (Inventory, error) {
+		return base.beginWith(base.d.Revision, c, ctx, b, e.d.Operation, e.d.Submitter, e.d.Epoch, e.d.TagHold.Prune, nil, true, tags)
+	}
+	if len(tags) == 0 {
+		n, err := begin(nil)
+		if err != nil {
+			return a, nil, err
+		}
+		return a.replanned(n, images, nil)
+	}
+	n, err := begin(tags)
 	if err != nil {
 		// The new plan is refused (a typed code): the deploy goes on with
 		// the plan made at Begin and the moved Tasks keep running.
@@ -199,11 +252,22 @@ func (a Inventory) ResolveDeployImages(c access.Catalog, ctx PlanningContext, im
 		for i := range moves {
 			moves[i].Refused = code
 		}
+		if waves {
+			if n, err = begin(nil); err != nil {
+				return a, nil, err
+			}
+			return a.replanned(n, images, moves)
+		}
 		resolved.d.TagMoved = moves
 		return a, &resolved, nil
 	}
+	return a.replanned(n, images, moves)
+}
+
+// replanned is n, the held deploy of a begun again, with its resolution.
+func (a Inventory) replanned(n Inventory, images []ImageResolution, moves []TagMove) (Inventory, *Execution, error) {
 	again, _ := n.Execution()
-	again, err = again.cloneAt(again.d.Revision)
+	again, err := again.cloneAt(again.d.Revision)
 	if err != nil {
 		return a, nil, err
 	}

@@ -10,7 +10,9 @@ import (
 	"fmt"
 	"github.com/jay94ks/seafield/internal/adopt"
 	"github.com/jay94ks/seafield/internal/certstore"
+	"github.com/jay94ks/seafield/internal/cli"
 	"github.com/jay94ks/seafield/internal/cluster/lifecycle"
+	"maps"
 	"os"
 	"slices"
 	"strings"
@@ -26,13 +28,20 @@ import (
 // fakeNew is a new cluster that applies adopt-* changes the way the reducers
 // do: the same digest again is ADOPT_ALREADY, another digest ADOPT_EXISTS.
 type fakeNew struct {
+	// phase and noted are the standby record; notes counts what was sent.
+	phase              string
+	noted              control.StandbyImports
+	notes              []string
 	have               map[string]map[string]exportbundle.Adopted
 	calls              []string
+	boxesInCommands    int
+	boxesInValues      int
 	creds              []string
 	starts             []string
 	certReqs, certPuts []string
 	checks             []api.AdoptCheckQuery
 	checkErr           error
+	standby            bool            // the node is in standby
 	oldRunning         bool            // the node answers the stop question with running
 	missingRoot        map[string]bool // roots that do not exist on the node
 	values             []string
@@ -41,6 +50,12 @@ type fakeNew struct {
 	certCode           string
 	certErr            error
 	exist              map[string]bool // old IDs that exist under no adoption (the default root)
+	certDestroys       []string
+	self               string
+	unpublished        map[string]bool // adopted secrets whose value is not written yet
+	pending            map[string]exportbundle.Adoption
+	revisions          []uint64 // the OldRevision each value write carried
+	order              []string // commands and value writes, in the order they were sent
 }
 
 func newFake() *fakeNew {
@@ -48,7 +63,17 @@ func newFake() *fakeNew {
 }
 
 func (f *fakeNew) Adopted(_ context.Context, kind string) (map[string]exportbundle.Adopted, error) {
-	return f.have[kind], nil
+	if kind != "secrets" {
+		return f.have[kind], nil
+	}
+	// The vault lists a secret only once its value is published.
+	out := map[string]exportbundle.Adopted{}
+	for id, a := range f.have[kind] {
+		if !f.unpublished[id] {
+			out[id] = a
+		}
+	}
+	return out, nil
 }
 
 func (f *fakeNew) AdoptApp(a exportbundle.Adoption) (string, string, error) {
@@ -57,12 +82,22 @@ func (f *fakeNew) AdoptApp(a exportbundle.Adoption) (string, string, error) {
 
 func (f *fakeNew) Change(action string, a exportbundle.Adoption) (string, string, error) {
 	f.calls = append(f.calls, action+" "+a.OldID)
+	f.order = append(f.order, "command "+a.Kind+"/"+a.OldID)
+	f.boxesInCommands += len(a.Boxes)
 	if f.exist[a.OldID] {
 		return control.AdoptExists, "exists", nil
 	}
 	if cur, ok := f.have[a.Kind][a.OldID]; ok {
+		if a.Replaces == cur.Digest && len(a.Data) == 0 {
+			delete(f.have[a.Kind], a.OldID)
+			return "", "", nil
+		}
 		if cur.Digest == a.Digest {
 			return control.AdoptAlready, "", nil
+		}
+		if a.Replaces == cur.Digest && len(a.Data) > 0 {
+			f.have[a.Kind][a.OldID] = exportbundle.Adopted{Digest: a.Digest, NewID: cur.NewID}
+			return "", "", nil
 		}
 		return control.AdoptExists, "exists", nil
 	}
@@ -70,12 +105,19 @@ func (f *fakeNew) Change(action string, a exportbundle.Adoption) (string, string
 		f.have[a.Kind] = map[string]exportbundle.Adopted{}
 	}
 	f.have[a.Kind][a.OldID] = exportbundle.Adopted{Digest: a.Digest, NewID: "new-" + a.OldID}
+	if a.Kind == "secrets" {
+		if f.unpublished == nil {
+			f.unpublished = map[string]bool{}
+		}
+		f.unpublished[a.OldID] = true
+	}
 	return "", "", nil
 }
 
 func (f *fakeNew) Credential(_ context.Context, q api.AdoptCredentialQuery) (bool, error) {
+	already := slices.Contains(f.creds, q.OldID) // a stored reference is never written again
 	f.creds = append(f.creds, q.OldID)
-	return false, nil
+	return already, nil
 }
 
 func (f *fakeNew) Certificate(_ context.Context, q api.AdoptCertificateQuery) (certstore.CertRecord, error) {
@@ -83,18 +125,70 @@ func (f *fakeNew) Certificate(_ context.Context, q api.AdoptCertificateQuery) (c
 	if f.certErr != nil {
 		return certstore.CertRecord{}, f.certErr
 	}
-	return certstore.CertRecord{ID: 77, CreatedRevision: f.certCreated}, nil
+	if f.pending == nil {
+		f.pending = map[string]exportbundle.Adoption{}
+	}
+	f.pending[q.Request] = q.Adoption
+	return certstore.CertRecord{ID: certstore.CertID(76 + len(f.certReqs)), CreatedRevision: f.certCreated}, nil
 }
 
 func (f *fakeNew) PutCertificate(request string, rec certstore.CertRecord) (string, string, error) {
 	f.certPuts = append(f.certPuts, request)
+	// The real sender records the change under this id before it sends it.
+	if !cli.ValidID(request) {
+		return "", "", errors.New("not an operation id: " + request)
+	}
+	if a, ok := f.pending[request]; ok && f.certCode == "" {
+		if f.have["certs"] == nil {
+			f.have["certs"] = map[string]exportbundle.Adopted{}
+		}
+		f.have["certs"][a.OldID] = exportbundle.Adopted{Digest: a.Digest, NewID: rec.ID.String()}
+	}
 	return f.certCode, "why", nil
+}
+
+func (f *fakeNew) Self() string { return f.self }
+
+func (f *fakeNew) Standby(context.Context) (string, control.StandbyImports, error) {
+	return f.phase, f.noted, nil
+}
+
+// NoteImport is the record's rules (control.reduceStandbyNote) in short: only
+// while waiting, the same bundle again is ADOPT_ALREADY, an older one refused.
+func (f *fakeNew) NoteImport(id string, index uint64) (string, string, error) {
+	f.notes = append(f.notes, id)
+	switch {
+	case f.phase != control.StandbyWaiting:
+		return "refused", "not waiting", nil
+	case f.noted.Last == id:
+		return control.AdoptAlready, "", nil
+	case f.noted.Last != "" && index < f.noted.LastIndex:
+		return "refused", "older than the bundle imported last", nil
+	}
+	if f.noted.First == "" {
+		f.noted.First = id
+	}
+	f.noted.Last, f.noted.LastIndex = id, index
+	return "", "", nil
+}
+
+func (f *fakeNew) DestroyCertificate(request, id string) (string, string, error) {
+	f.certDestroys = append(f.certDestroys, id)
+	for old, a := range f.have["certs"] {
+		if a.NewID == id {
+			delete(f.have["certs"], old)
+		}
+	}
+	return "", "", nil
 }
 
 func (f *fakeNew) Check(_ context.Context, q api.AdoptCheckQuery) (adopt.Check, error) {
 	f.checks = append(f.checks, q)
 	if f.checkErr != nil {
 		return adopt.Check{}, f.checkErr
+	}
+	if f.standby {
+		return adopt.Check{Verdict: adopt.VerdictRefused, Reason: adopt.ReasonStandby + ": until the switch"}, nil
 	}
 	if q.Stop() {
 		if f.missingRoot[q.OldRoot] {
@@ -108,6 +202,10 @@ func (f *fakeNew) Check(_ context.Context, q api.AdoptCheckQuery) (adopt.Check, 
 	return adopt.Check{Node: [32]byte{1}, Subject: q.Native + q.FixedPath}, nil
 }
 
+func (f *fakeNew) Build(_ context.Context, a exportbundle.Adoption) (string, string, error) {
+	return f.Change(a.Kind, a)
+}
+
 func (f *fakeNew) Volume(a exportbundle.Adoption, ck adopt.Check, stopped *adopt.Check) (string, string, error) {
 	f.calls = append(f.calls, "adopt-volume "+a.OldID+" check="+ck.Subject)
 	if stopped != nil {
@@ -117,7 +215,13 @@ func (f *fakeNew) Volume(a exportbundle.Adoption, ck adopt.Check, stopped *adopt
 }
 
 func (f *fakeNew) SecretValue(a exportbundle.Adoption, realm, object string, keys []string) error {
+	f.boxesInValues += len(a.Boxes)
+	f.order = append(f.order, "value "+a.OldID)
+	f.revisions = append(f.revisions, a.OldRevision)
 	f.values = append(f.values, realm+"/"+object+" "+strings.Join(keys, ","))
+	if f.valueErr == nil {
+		delete(f.unpublished, a.OldID)
+	}
 	return f.valueErr
 }
 
@@ -129,7 +233,7 @@ func (f *fakeNew) Start(tenant, id string) (bool, error) {
 func importBundle(t *testing.T, items ...exportbundle.Item) exportbundle.Bundle {
 	t.Helper()
 	dir := t.TempDir() + "/b"
-	if err := exportbundle.Write(dir, exportbundle.Bundle{ID: "b1", Items: items}); err != nil {
+	if err := exportbundle.Write(dir, exportbundle.Bundle{ID: "b1", ImportCluster: [32]byte{9}, ImportEpoch: 2, Items: items}); err != nil {
 		t.Fatal(err)
 	}
 	b, _, err := exportbundle.Read(dir)
@@ -148,7 +252,7 @@ func hostedItem(id string, enabled bool) exportbundle.Item {
 func item(kind, id string, sealed bool) exportbundle.Item {
 	it := exportbundle.Item{Kind: kind, OldID: id, OldRevision: 1, Data: []byte(`{"a":1}`)}
 	if sealed {
-		it.Sealed = []byte("box")
+		it.Boxes = []exportbundle.Box{{Voter: [32]byte{4}, Sealed: []byte("box")}}
 	}
 	return it
 }
@@ -379,7 +483,7 @@ func TestACertificateRefusalStopsTheImportAndNamesIt(t *testing.T) {
 
 func TestACertificateIsNamedByTheIDTheCertificateCommandsShow(t *testing.T) {
 	f := newFake()
-	got, err := importTarget{send: f}.Adopt(context.Background(), exportbundle.Adoption{Kind: "certs", OldID: "fp1", Data: []byte(`{}`), Sealed: []byte("box")})
+	got, err := importTarget{send: f}.Adopt(context.Background(), exportbundle.Adoption{Kind: "certs", OldID: "fp1", Data: []byte(`{}`), Boxes: []exportbundle.Box{{Voter: [32]byte{4}, Sealed: []byte("box")}}})
 	if err != nil || got != certstore.CertID(77).String() || len(got) != 16 {
 		t.Fatalf("got=%q err=%v", got, err)
 	}
@@ -453,7 +557,7 @@ func secretItem(sealed bool, ref bool) exportbundle.Item {
 	}
 	it := exportbundle.Item{Kind: "secrets", OldID: "shop/db", OldRevision: 1, Data: []byte(data)}
 	if sealed {
-		it.Sealed = []byte("box")
+		it.Boxes = []exportbundle.Box{{Voter: [32]byte{4}, Sealed: []byte("box")}}
 	}
 	return it
 }
@@ -465,6 +569,11 @@ func TestABuiltinSecretGetsItsValueWrittenAndAReferencedOneDoesNot(t *testing.T)
 	}
 	if len(f.calls) != 1 || f.calls[0] != "adopt-secret shop/db" || len(f.values) != 1 || f.values[0] != "shop/db password,user" {
 		t.Fatalf("calls=%v values=%v", f.calls, f.values)
+	}
+	// The sealed boxes go to the voters with the value write and are not in
+	// the Raft command.
+	if f.boxesInCommands != 0 || f.boxesInValues != 1 {
+		t.Fatalf("boxes in the command: %d, in the value write: %d", f.boxesInCommands, f.boxesInValues)
 	}
 	g := newFake()
 	if _, err := exportbundle.Import(context.Background(), importTarget{send: g}, importBundle(t, secretItem(false, true))); err != nil || len(g.values) != 0 {
@@ -618,5 +727,526 @@ func TestUpStarts(t *testing.T) {
 		if start != want.start || (err != nil) != want.refused {
 			t.Fatal(status, start, err)
 		}
+	}
+}
+
+// sealedItems is a certificate, a secret and a credential as one export gives
+// them: every export seals anew (other box bytes), the tag follows the value.
+func sealedItems(box string, secretTag string) []exportbundle.Item {
+	mk := func(kind, id, data, tag string) exportbundle.Item {
+		return exportbundle.Item{Kind: kind, OldID: id, OldRevision: 1, Data: []byte(data), Tag: tag,
+			Boxes: []exportbundle.Box{{Voter: [32]byte{4}, Sealed: []byte(box + kind)}}}
+	}
+	return []exportbundle.Item{
+		mk("certs", "c1", `{"domain":"example.org"}`, strings.Repeat("a", exportbundle.TagSize)),
+		mk("secrets", "shop/db", `{"realm":"shop","id":"db","kind":"secret"}`, secretTag),
+		mk("user-credentials", "vault/builtin/system/credentials/x@1", `{"UserID":"u1","CredentialID":"p","Method":"password"}`, strings.Repeat("c", exportbundle.TagSize)),
+	}
+}
+
+// The real client over a fake sender: a second import of an unchanged bundle,
+// exported anew, sends no command, writes no value and no certificate.
+func TestASecondImportOfAnUnchangedSealedBundleSendsNothing(t *testing.T) {
+	tag := strings.Repeat("b", exportbundle.TagSize)
+	f := newFake()
+	tgt := importTarget{send: f}
+	if _, err := exportbundle.Import(context.Background(), tgt, importBundle(t, sealedItems("one-", tag)...)); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.values) != 1 || len(f.certPuts) != 1 {
+		t.Fatalf("first import: values=%v certs=%v", f.values, f.certPuts)
+	}
+	calls, values, puts, reqs := len(f.calls), len(f.values), len(f.certPuts), len(f.certReqs)
+	steps, err := exportbundle.Import(context.Background(), tgt, importBundle(t, sealedItems("two-", tag)...))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(f.calls) != calls || len(f.values) != values || len(f.certPuts) != puts || len(f.certReqs) != reqs {
+		t.Fatalf("second import sent: calls %v, values %v, cert requests %d", f.calls[calls:], f.values[values:], len(f.certReqs)-reqs)
+	}
+	for _, s := range steps {
+		if s.Kind != "user-credentials" && s.Action != "skip" {
+			t.Fatalf("step %+v must skip", s)
+		}
+	}
+}
+
+// A secret whose value changed is replaced by the second import: its value is
+// written first (under the write the new digest names), the record moves last,
+// and a run again of the same bundle sends nothing.
+func TestAChangedSecretIsReplacedValueFirst(t *testing.T) {
+	f := newFake()
+	tgt := importTarget{send: f}
+	if _, err := exportbundle.Import(context.Background(), tgt, importBundle(t, sealedItems("one-", strings.Repeat("b", exportbundle.TagSize))...)); err != nil {
+		t.Fatal(err)
+	}
+	f.order = nil
+	later := importBundle(t, sealedItems("two-", strings.Repeat("d", exportbundle.TagSize))...)
+	if _, err := exportbundle.Import(context.Background(), tgt, later); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(f.order, []string{"value shop/db", "command secrets/shop/db"}) {
+		t.Fatalf("the value has to be written before the record moves: %v", f.order)
+	}
+	if f.revisions[len(f.revisions)-1] != 1 {
+		t.Fatalf("the replacing value did not carry its export revision: %v", f.revisions)
+	}
+	if f.boxesInCommands != 0 {
+		t.Fatal("a sealed box went into a command")
+	}
+	f.order = nil
+	if _, err := exportbundle.Import(context.Background(), tgt, later); err != nil || len(f.order) != 0 {
+		t.Fatalf("the same bundle again sent %v (%v)", f.order, err)
+	}
+}
+
+// A secret the later export no longer carries is taken away by its record, with
+// no value write.
+func TestAGoneSecretIsRemovedWithoutAValueWrite(t *testing.T) {
+	f := newFake()
+	tgt := importTarget{send: f}
+	tag := strings.Repeat("b", exportbundle.TagSize)
+	if _, err := exportbundle.Import(context.Background(), tgt, importBundle(t, sealedItems("one-", tag)...)); err != nil {
+		t.Fatal(err)
+	}
+	f.order = nil
+	items := sealedItems("two-", tag)
+	if _, err := exportbundle.Import(context.Background(), tgt, importBundle(t, items[:1]...)); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(f.order, "command secrets/shop/db") || slices.Contains(f.order, "value shop/db") {
+		t.Fatalf("the removal: %v", f.order)
+	}
+	if _, ok := f.have["secrets"]["shop/db"]; ok {
+		t.Fatal("the secret stayed adopted")
+	}
+}
+
+// A refusal of the value write (a value somebody changed here) stops the import
+// and names the secret; the record is not moved.
+func TestAChangedSecretTheVaultRefusesStopsTheImportByName(t *testing.T) {
+	f := newFake()
+	tgt := importTarget{send: f}
+	if _, err := exportbundle.Import(context.Background(), tgt, importBundle(t, sealedItems("one-", strings.Repeat("b", exportbundle.TagSize))...)); err != nil {
+		t.Fatal(err)
+	}
+	f.order = nil
+	f.valueErr = errors.New("the secret was changed in this cluster since it was adopted")
+	_, err := exportbundle.Import(context.Background(), tgt, importBundle(t, sealedItems("two-", strings.Repeat("d", exportbundle.TagSize))...))
+	if err == nil || !strings.Contains(err.Error(), "shop/db") || slices.Contains(f.order, "command secrets/shop/db") {
+		t.Fatalf("err = %v, sent %v", err, f.order)
+	}
+}
+
+// A secret adopted by an import that broke off before its value was written is
+// not listed: the same run adopts it again (already) and writes the value.
+func TestABrokenOffSecretIsContinuedByTheSameBundle(t *testing.T) {
+	tag := strings.Repeat("b", exportbundle.TagSize)
+	f := newFake()
+	f.valueErr = errors.New("no voter answered")
+	tgt := importTarget{send: f}
+	b := importBundle(t, sealedItems("one-", tag)...)
+	if _, err := exportbundle.Import(context.Background(), tgt, b); err == nil {
+		t.Fatal("the failed value write did not stop the import")
+	}
+	f.valueErr = nil
+	if _, err := exportbundle.Import(context.Background(), tgt, b); err != nil {
+		t.Fatalf("the same bundle could not be continued: %v", err)
+	}
+	if len(f.values) != 2 || f.unpublished["shop/db"] {
+		t.Fatalf("values = %v, unpublished = %v", f.values, f.unpublished)
+	}
+	calls := len(f.calls)
+	if _, err := exportbundle.Import(context.Background(), tgt, b); err != nil || len(f.calls) != calls || len(f.values) != 2 {
+		t.Fatalf("a finished import was not skipped: %v %v", err, f.calls[calls:])
+	}
+}
+
+// An untagged secret adopted from another export is refused by name.
+func TestAnUntaggedSecretAdoptedFromAnotherExportIsRefusedByName(t *testing.T) {
+	f := newFake()
+	tgt := importTarget{send: f}
+	first := sealedItems("one-", "")
+	for i := range first {
+		first[i].Tag = ""
+	}
+	if _, err := exportbundle.Import(context.Background(), tgt, importBundle(t, first...)); err != nil {
+		t.Fatal(err)
+	}
+	second := sealedItems("two-", "")
+	for i := range second {
+		second[i].Tag = ""
+	}
+	_, err := exportbundle.Import(context.Background(), tgt, importBundle(t, second...))
+	if err == nil || !strings.Contains(err.Error(), "without content tags") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func (f *fakeNew) SystemRange(context.Context, api.AdoptCheckQuery) ([]string, error) {
+	return nil, nil
+}
+
+func (f *fakeNew) Images(_ context.Context, q api.AdoptCheckQuery) ([]api.ImageHeld, error) {
+	var out []api.ImageHeld
+	for range q.Images {
+		out = append(out, api.ImageHeld{Present: true})
+	}
+	return out, nil
+}
+
+// A later export without an adopted app takes its record back and asks no
+// node about it.
+func TestImportTakesBackAnAppALaterExportDoesNotHave(t *testing.T) {
+	f := newFake()
+	f.have["apps"] = map[string]exportbundle.Adopted{"shop/web": {Digest: "was", NewID: "shop/web"}}
+	if _, err := exportbundle.Import(context.Background(), importTarget{send: f}, importBundle(t)); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{control.AdoptAppAction + " shop/web"}
+	if !slices.Equal(f.calls, want) || len(f.checks) != 0 {
+		t.Fatalf("calls=%q checks=%v", f.calls, f.checks)
+	}
+}
+
+// A node in standby leaves its volume for after the switch: nothing is sent
+// for it, and any other verdict goes on to the stop question as before.
+func TestAStandbyNodesVolumeWaitsForTheSwitch(t *testing.T) {
+	f := newFake()
+	f.standby = true
+	steps, err := exportbundle.Import(context.Background(), importTarget{send: f}, importBundle(t, volumeItem("jay1")))
+	if err != nil || len(steps) != 1 || steps[0].Action != "later" || len(f.calls) != 0 || len(f.checks) != 1 {
+		t.Fatalf("%v steps=%+v calls=%q checks=%v", err, steps, f.calls, f.checks)
+	}
+}
+
+func certItem(id, tag string) exportbundle.Item {
+	return exportbundle.Item{Kind: "certs", OldID: id, OldRevision: 1, Data: []byte(`{"domain":"example.org"}`), Tag: tag,
+		Boxes: []exportbundle.Box{{Voter: [32]byte{4}, Sealed: []byte("box-" + id)}}}
+}
+
+// A renewed certificate is a new item under a new fingerprint: the new one is
+// adopted and the old record is destroyed, last; a retry does nothing.
+func TestARenewedCertificateAdoptsTheNewOneAndDestroysTheOldRecord(t *testing.T) {
+	f := newFake()
+	tgt := importTarget{send: f}
+	tag := strings.Repeat("a", exportbundle.TagSize)
+	if _, err := exportbundle.Import(context.Background(), tgt, importBundle(t, certItem("old-fp", tag))); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.certPuts) != 1 || len(f.have["certs"]) != 1 {
+		t.Fatalf("first import: puts %v have %v", f.certPuts, f.have["certs"])
+	}
+	steps, err := exportbundle.Import(context.Background(), tgt, importBundle(t, certItem("new-fp", strings.Repeat("b", exportbundle.TagSize))))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(f.certPuts) != 2 || len(f.certDestroys) != 1 || f.certDestroys[0] != f.have["certs"]["new-fp"].NewID && f.certDestroys[0] == "" {
+		t.Fatalf("puts %v destroys %v", f.certPuts, f.certDestroys)
+	}
+	if _, ok := f.have["certs"]["old-fp"]; ok || len(f.have["certs"]) != 1 {
+		t.Fatalf("old record still there: %v", f.have["certs"])
+	}
+	if steps[len(steps)-1].Action != "remove" {
+		t.Fatalf("the removal is not last: %+v", steps)
+	}
+	// The same second bundle again: nothing left to do.
+	before := len(f.certDestroys) + len(f.certPuts)
+	if _, err = exportbundle.Import(context.Background(), tgt, importBundle(t, certItem("new-fp", strings.Repeat("b", exportbundle.TagSize)))); err != nil || len(f.certDestroys)+len(f.certPuts) != before {
+		t.Fatalf("a retry wrote: %v %v", err, f.certDestroys)
+	}
+}
+
+// A certificate that changed under the same fingerprint stops the plan by name
+// and sends nothing: only a removal and a new item are possible.
+func TestAChangedCertificateUnderTheSameFingerprintStopsByName(t *testing.T) {
+	f := newFake()
+	tgt := importTarget{send: f}
+	if _, err := exportbundle.Import(context.Background(), tgt, importBundle(t, certItem("fp", strings.Repeat("a", exportbundle.TagSize)))); err != nil {
+		t.Fatal(err)
+	}
+	puts := len(f.certPuts)
+	_, err := exportbundle.Import(context.Background(), tgt, importBundle(t, certItem("fp", strings.Repeat("b", exportbundle.TagSize))))
+	if err == nil || !strings.Contains(err.Error(), "certs/fp") || len(f.certPuts) != puts || len(f.certDestroys) != 0 {
+		t.Fatalf("err = %v puts %v destroys %v", err, f.certPuts, f.certDestroys)
+	}
+}
+
+func userItem(id, data string) exportbundle.Item {
+	return exportbundle.Item{Kind: "users", OldID: id, OldRevision: 1, Data: []byte(data)}
+}
+
+// A second export where an account changed and another is gone: the changed one
+// is replaced under the digest the cluster recorded, the gone one is removed
+// last, and the same bundle again sends nothing.
+func TestAChangedAccountIsReplacedAndOneThatIsGoneIsRemoved(t *testing.T) {
+	f := newFake()
+	tgt := importTarget{send: f}
+	first := importBundle(t, userItem("alice", `{"ID":"alice","Username":"alice","Enabled":true}`), userItem("bob", `{"ID":"bob","Username":"bob","Enabled":true}`))
+	if _, err := exportbundle.Import(context.Background(), tgt, first); err != nil {
+		t.Fatal(err)
+	}
+	second := importBundle(t, userItem("alice", `{"ID":"alice","Username":"alice","Enabled":false}`))
+	f.calls = nil
+	steps, err := exportbundle.Import(context.Background(), tgt, second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(f.calls, ",") != "adopt-user alice,adopt-user bob" || steps[0].Action != "replace" || steps[len(steps)-1].Action != "remove" {
+		t.Fatalf("calls %v steps %+v", f.calls, steps)
+	}
+	if _, ok := f.have["users"]["bob"]; ok || len(f.have["users"]) != 1 {
+		t.Fatalf("have = %v", f.have["users"])
+	}
+	f.calls = nil
+	if _, err = exportbundle.Import(context.Background(), tgt, second); err != nil || len(f.calls) != 0 {
+		t.Fatalf("a second run sent %v (%v)", f.calls, err)
+	}
+}
+
+// The account that runs the import is replaced after every other adoption, so
+// its own session lasts until the rest is done.
+func TestTheAccountThatRunsTheImportIsReplacedLast(t *testing.T) {
+	f := newFake()
+	f.self = "alice"
+	tgt := importTarget{send: f}
+	first := importBundle(t, userItem("alice", `{"ID":"alice","Username":"alice","Enabled":true}`), userItem("bob", `{"ID":"bob","Username":"bob","Enabled":true}`))
+	if _, err := exportbundle.Import(context.Background(), tgt, first); err != nil {
+		t.Fatal(err)
+	}
+	second := importBundle(t, userItem("alice", `{"ID":"alice","Username":"alice","Enabled":true,"SystemAdmin":true}`), userItem("bob", `{"ID":"bob","Username":"bob","Enabled":false}`), item("storage", "n1/data", false), item("node-shell", "policy", false))
+	f.calls = nil
+	if _, err := exportbundle.Import(context.Background(), tgt, second); err != nil {
+		t.Fatal(err)
+	}
+	// Plain order is storage, alice, bob, node-shell; alice, who runs the import, is last of all.
+	want := "adopt-storage n1/data,adopt-user bob,adopt-node-shell policy,adopt-user alice"
+	if got := strings.Join(f.calls, ","); got != want {
+		t.Fatalf("calls %s, want %s", got, want)
+	}
+}
+
+// An account that names a verifier the bundle does not carry is refused by
+// name, before anything is sent.
+func TestAnAccountNamingAMissingVerifierIsRefusedByName(t *testing.T) {
+	data := `{"ID":"alice","Username":"alice","Enabled":true,"Credentials":[{"ID":"pw","Method":"password","VerifierRef":"vault/builtin/system/credentials/p@1","Enabled":true}]}`
+	b := importBundle(t, userItem("alice", data))
+	err := checkItems(b)
+	if err == nil || !strings.Contains(err.Error(), "alice") || !strings.Contains(err.Error(), "vault/builtin/system/credentials/p@1") {
+		t.Fatalf("err = %v", err)
+	}
+	with := importBundle(t, userItem("alice", data), item("user-credentials", "vault/builtin/system/credentials/p@1", true))
+	if err := checkItems(with); err != nil {
+		t.Fatalf("a complete bundle was refused: %v", err)
+	}
+}
+
+func registryItem(oldID, data string) exportbundle.Item {
+	return exportbundle.Item{Kind: "registries", OldID: oldID, OldRevision: 1, Data: []byte(data)}
+}
+
+const externalGhcr = `{"Type":"external","Source":{"Tenant":"t","ID":"ghcr","Authority":"ghcr.io","Repository":"team/**","Enabled":%s}}`
+const hostedMain = `{"Type":"hosted","Spec":{"Tenant":"t","ID":"main","Enabled":%s}}`
+
+// An external registry source that a later export carries differently is
+// replaced in place, and one it no longer carries is removed, last. The same
+// bundle again changes nothing.
+func TestAnExternalRegistryIsReplacedAndRemovedBySecondExport(t *testing.T) {
+	f := newFake()
+	tgt := importTarget{send: f}
+	ctx := context.Background()
+	if _, err := exportbundle.Import(ctx, tgt, importBundle(t, registryItem("external/t/ghcr", fmt.Sprintf(externalGhcr, "true")), registryItem("external/t/gone", fmt.Sprintf(externalGhcr, "true")))); err != nil {
+		t.Fatal(err)
+	}
+	second := importBundle(t, registryItem("external/t/ghcr", fmt.Sprintf(externalGhcr, "false")))
+	steps, err := exportbundle.Import(ctx, tgt, second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if steps[len(steps)-1].Action != "remove" || steps[len(steps)-1].OldID != "external/t/gone" {
+		t.Fatalf("the removal is not last: %+v", steps)
+	}
+	if _, gone := f.have["registries"]["external/t/gone"]; gone || len(f.have["registries"]) != 1 {
+		t.Fatalf("registries after the second import: %v", f.have["registries"])
+	}
+	calls := len(f.calls)
+	if _, err := exportbundle.Import(ctx, tgt, second); err != nil || len(f.calls) != calls {
+		t.Fatalf("a retry wrote: %v %q", err, f.calls[calls:])
+	}
+}
+
+// A hosted registry runs over its adopted volume: a later export that changes
+// or drops it stops by name and sends nothing, instead of leaving it silently.
+func TestAHostedRegistryThatChangedOrWentStopsByName(t *testing.T) {
+	for name, items := range map[string][]exportbundle.Item{
+		"changed": {registryItem("hosted/t/main", fmt.Sprintf(hostedMain, "false"))},
+		"dropped": nil,
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFake()
+			tgt := importTarget{send: f}
+			ctx := context.Background()
+			if _, err := exportbundle.Import(ctx, tgt, importBundle(t, registryItem("hosted/t/main", fmt.Sprintf(hostedMain, "true")))); err != nil {
+				t.Fatal(err)
+			}
+			calls := len(f.calls)
+			_, err := exportbundle.Import(ctx, tgt, importBundle(t, items...))
+			if err == nil || !strings.Contains(err.Error(), "t/main") || !strings.Contains(err.Error(), "hosted registry") || len(f.calls) != calls {
+				t.Fatalf("err = %v calls %q", err, f.calls[calls:])
+			}
+		})
+	}
+}
+
+// The dry run of a bundle that changes or drops a hosted registry stops by
+// name as the import does, before the old cluster is stopped; and an external
+// source's first import only adopts (no bind or start), so the entry is as the
+// adoption left it when the second export comes.
+func TestDryRunStopsOnAHostedRegistryThatChangedAndImportNeverBindsExternal(t *testing.T) {
+	f := newFake()
+	tgt := importTarget{send: f}
+	ctx := context.Background()
+	first := importBundle(t, registryItem("hosted/t/main", fmt.Sprintf(hostedMain, "true")), registryItem("external/t/ghcr", fmt.Sprintf(externalGhcr, "true")))
+	if _, err := exportbundle.Import(ctx, tgt, first); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range f.calls {
+		if strings.Contains(c, "bind") {
+			t.Fatalf("the import bound a source: %q", f.calls)
+		}
+	}
+	var out bytes.Buffer
+	err := dryRunImport(ctx, &out, tgt, importBundle(t, registryItem("hosted/t/main", fmt.Sprintf(hostedMain, "false")), registryItem("external/t/ghcr", fmt.Sprintf(externalGhcr, "true"))))
+	if err == nil || !strings.Contains(out.String(), "t/main") {
+		t.Fatalf("dry run err = %v\n%s", err, out.String())
+	}
+}
+
+// A network that changed between the two exports is sent as a replacement; the
+// cluster decides whether the change can be made in place and, when it cannot
+// (a pool, a member, the gateway mode), refuses by name with the way out. Once
+// the standby is emptied the changed export imports as a first import, exactly
+// as it would on a standby that never held the first one.
+func TestAChangedNetworkIsSentAsAReplacementAndAnEmptiedStandbyTakesTheNewExport(t *testing.T) {
+	network := func(members string) exportbundle.Item {
+		return exportbundle.Item{Kind: "networks", OldID: "t/net", OldRevision: 1, Data: []byte(`{"Tenant":"t","Name":"net","Members":` + members + `}`)}
+	}
+	ctx := context.Background()
+	f := newFake()
+	if _, err := exportbundle.Import(ctx, importTarget{send: f}, importBundle(t, network(`[{"Node":"n1"}]`))); err != nil {
+		t.Fatal(err)
+	}
+	changed := importBundle(t, network(`[{"Node":"n1"},{"Node":"n2"}]`))
+	calls := len(f.calls)
+	steps, err := exportbundle.Import(ctx, importTarget{send: f}, changed)
+	if err != nil || len(steps) != 1 || steps[0].Action != "replace" || len(f.calls) != calls+1 {
+		t.Fatalf("err = %v steps %+v calls %q", err, steps, f.calls[calls:])
+	}
+	emptied, fresh := newFake(), newFake()
+	if _, err := exportbundle.Import(ctx, importTarget{send: emptied}, changed); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := exportbundle.Import(ctx, importTarget{send: fresh}, changed); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(emptied.calls, fresh.calls) || !maps.EqualFunc(emptied.have["networks"], fresh.have["networks"], func(a, b exportbundle.Adopted) bool { return a == b }) {
+		t.Fatalf("emptied %q %v, fresh %q %v", emptied.calls, emptied.have["networks"], fresh.calls, fresh.have["networks"])
+	}
+}
+
+// A domain that a later export carries differently is replaced and one it no
+// longer carries is removed, last; the same bundle again changes nothing.
+func TestADomainIsReplacedAndRemovedBySecondExport(t *testing.T) {
+	f := newFake()
+	tgt := importTarget{send: f}
+	ctx := context.Background()
+	domain := func(host, owner string) exportbundle.Item {
+		return exportbundle.Item{Kind: "domains", OldID: host, OldRevision: 1, Data: []byte(`{"Op":"domain-add","Address":"` + host + `","Value":{"Owner":{"Kind":"` + owner + `"}}}`)}
+	}
+	if _, err := exportbundle.Import(ctx, tgt, importBundle(t, domain("example.com", "cluster"), domain("gone.org", "cluster"))); err != nil {
+		t.Fatal(err)
+	}
+	// The same owner under a new old revision (the old point's Since moved) is
+	// a replacement that only moves the record.
+	moved := domain("example.com", "cluster")
+	moved.OldRevision = 5
+	if steps, err := exportbundle.Import(ctx, tgt, importBundle(t, moved, domain("gone.org", "cluster"))); err != nil || len(steps) == 0 || steps[0].Action != "replace" {
+		t.Fatalf("the moved record: %v %+v", err, steps)
+	}
+	second := importBundle(t, domain("example.com", "tenant"))
+	steps, err := exportbundle.Import(ctx, tgt, second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if steps[len(steps)-1].Action != "remove" || steps[len(steps)-1].OldID != "gone.org" {
+		t.Fatalf("the removal is not last: %+v", steps)
+	}
+	if _, gone := f.have["domains"]["gone.org"]; gone || len(f.have["domains"]) != 1 {
+		t.Fatalf("domains after the second import: %v", f.have["domains"])
+	}
+	calls := len(f.calls)
+	if _, err := exportbundle.Import(ctx, tgt, second); err != nil || len(f.calls) != calls {
+		t.Fatalf("a retry wrote: %v %q", err, f.calls[calls:])
+	}
+}
+
+// A tenant that a later export carries differently is replaced; one it no
+// longer carries stops the import, and its dry run, by name before anything is
+// written: an import never removes a tenant.
+func TestATenantIsReplacedAndOneThatWentStopsByName(t *testing.T) {
+	tenant := func(id, nodes string) exportbundle.Item {
+		return exportbundle.Item{Kind: "tenants", OldID: id, OldRevision: 1, Data: []byte(`{"ID":"` + id + `","AllowedNodes":` + nodes + `}`)}
+	}
+	f := newFake()
+	tgt := importTarget{send: f}
+	ctx := context.Background()
+	if _, err := exportbundle.Import(ctx, tgt, importBundle(t, tenant("shop", `["n1"]`), tenant("old", `[]`))); err != nil {
+		t.Fatal(err)
+	}
+	second := importBundle(t, tenant("shop", `["n1","n2"]`), tenant("old", `[]`))
+	steps, err := exportbundle.Import(ctx, tgt, second)
+	if err != nil || len(steps) != 2 || steps[0].Action != "skip" || steps[1].Action != "replace" {
+		t.Fatalf("the replacement: %v %+v", err, steps)
+	}
+	calls := len(f.calls)
+	if _, err := exportbundle.Import(ctx, tgt, second); err != nil || len(f.calls) != calls {
+		t.Fatalf("a retry wrote: %v %q", err, f.calls[calls:])
+	}
+	gone := importBundle(t, tenant("shop", `["n1","n2"]`))
+	var out bytes.Buffer
+	if err := dryRunImport(ctx, &out, tgt, gone); err == nil || !strings.Contains(out.String(), "the tenant old is gone") || len(f.calls) != calls {
+		t.Fatalf("dry run err = %v calls %q", err, f.calls[calls:])
+	}
+	if _, err := exportbundle.Import(ctx, tgt, gone); err == nil || !strings.Contains(err.Error(), "does not remove a tenant") || len(f.have["tenants"]) != 2 {
+		t.Fatalf("import err = %v have %v", err, f.have["tenants"])
+	}
+}
+
+// A network that a later export carries differently is sent as a replacement;
+// one it no longer carries stops the import, and its dry run, by name before
+// anything is written: an import never removes a network.
+func TestANetworkIsReplacedAndOneThatWentStopsByName(t *testing.T) {
+	network := func(name, toggles string) exportbundle.Item {
+		return exportbundle.Item{Kind: "networks", OldID: "t/" + name, OldRevision: 1, Data: []byte(`{"Tenant":"t","Name":"` + name + `","Members":[],"Toggles":` + toggles + `}`)}
+	}
+	f := newFake()
+	tgt := importTarget{send: f}
+	ctx := context.Background()
+	if _, err := exportbundle.Import(ctx, tgt, importBundle(t, network("lan", `[]`), network("old", `[]`))); err != nil {
+		t.Fatal(err)
+	}
+	second := importBundle(t, network("lan", `["bridge-inbound"]`), network("old", `[]`))
+	steps, err := exportbundle.Import(ctx, tgt, second)
+	if err != nil || len(steps) != 2 || steps[0].Action != "replace" || steps[1].Action != "skip" {
+		t.Fatalf("the replacement: %v %+v", err, steps)
+	}
+	gone := importBundle(t, network("lan", `["bridge-inbound"]`))
+	calls := len(f.calls)
+	var out bytes.Buffer
+	if err := dryRunImport(ctx, &out, tgt, gone); err == nil || !strings.Contains(out.String(), "the network t/old is gone") || len(f.calls) != calls {
+		t.Fatalf("dry run err = %v out %q calls %q", err, out.String(), f.calls[calls:])
+	}
+	if _, err := exportbundle.Import(ctx, tgt, gone); err == nil || !strings.Contains(err.Error(), "does not remove a network") || len(f.have["networks"]) != 2 {
+		t.Fatalf("import err = %v have %v", err, f.have["networks"])
 	}
 }

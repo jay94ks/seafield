@@ -78,7 +78,7 @@ func (r *Runtime) removeOriginalVolume(ctx context.Context, work control.VolumeD
 func (r *Runtime) reconcileVolumeDeletions(ctx context.Context, v control.Volumes) error {
 	var failed error
 	for _, work := range v.Deletions() {
-		if work.Native.Owner.Key != r.Identity.Public {
+		if !deletionIsOpenHere(work, r.Identity.Public) {
 			continue
 		}
 		noteVolumeWork(ctx)

@@ -190,3 +190,16 @@ func folderIgnore(root *os.Root, dockerfile string) (*patternmatcher.PatternMatc
 	}
 	return matcher, nil
 }
+
+// ReadFile returns the content of the listed file at name.
+func (f *Folder) ReadFile(name string) ([]byte, error) {
+	e, ok := f.List.Entry(name)
+	if !ok || e.Kind != FolderFile || e.Size > MaxDockerfileBytes {
+		return nil, fmt.Errorf("%s: no file of at most %d bytes in the folder", name, MaxDockerfileBytes)
+	}
+	body, err := f.root.ReadFile(f.paths[e.Digest])
+	if err != nil || int64(len(body)) != e.Size || sha256.Sum256(body) != e.Digest {
+		return nil, fmt.Errorf("%s changed while it was read", name)
+	}
+	return body, nil
+}

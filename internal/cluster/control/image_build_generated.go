@@ -66,7 +66,7 @@ func publishBuildArchive(b *ImageBuildCatalog, context ImageBuildContextRecord, 
 	if scope.Length > policy.Spec.CacheBytes || b.storedBytes(scope.Tenant) > policy.Spec.CacheBytes-scope.Length {
 		return state.ConditionFailed
 	}
-	u := ImageBuildUploadRecord{Scope: scope, Revision: 1, Closed: true, Version: versionID, Begin: op, Origin: op}
+	u := ImageBuildUploadRecord{Scope: scope, Revision: 1, Version: versionID, Begin: op, Origin: op}
 	// Reserve future cleanup metadata without persisting fabricated evidence.
 	reserve := u
 	var maxHash [32]byte

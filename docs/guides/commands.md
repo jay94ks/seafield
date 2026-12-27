@@ -378,6 +378,8 @@ sfcli vps stop vps2
 | `sfcd --config node.yaml upgrade-dry-run` | 새 빌드가 지금 상태를 읽을 수 있는지 업그레이드 전에 확인한다 |
 | `sfcd --config node.yaml set-listen` | 노드 주소를 바꾼 뒤 node.yaml의 `listen`을 받아들인다(sfcd를 멈춘 채) |
 | `sfcd --config node.yaml engine-stop` | 엔진을 안전하게 멈춘다 |
+| `sfcd --config node.yaml archive --debs DIR` | 0.2로 올리기 전에 이 노드의 옛 상태를 보관한다(옛 sfcd를 멈춘 뒤, 클러스터 앱은 `--stop-cluster-apps`로 멈춘다). `--begin DIR`·`--check DIR`로 보관본을 확인한다. 옆에 미리 띄운 새 클러스터가 있으면 `--standby-config NEW.yaml --standby-unit UNIT`을 함께 준다 |
+| `sfcd rollback --archive DIR` | 보관한 옛 상태로 이 노드를 되돌린다. 데몬 없이 돌고 두 번 실행해도 안전하다 |
 | `sfcd --config node.yaml recover …` | 투표 노드 과반을 잃었을 때 남은 노드로 정족수를 되살린다 |
 | `sfcd --config node.yaml restore …` | 클러스터 백업 파일로 클러스터를 새로 세운다 |
 

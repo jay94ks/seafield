@@ -147,6 +147,12 @@ func (e *Engine) management(ctx context.Context, s *sfcp.Session, stream *quic.S
 	if !envelope.Forwarded && (request.Method == "submit") != (f.Kind == sfcp.KindRequest) {
 		return sfcp.ErrFrame
 	}
+	if request.Method == "ingress-observe-list" || request.Method == "ingress-health-observe" {
+		// This read is as long as its caller waits for it.
+		var cancel context.CancelFunc
+		ctx, cancel = sfcp.UntilCallerGone(ctx, stream)
+		defer cancel()
+	}
 	caller, approved := e.mesh.Peer(envelope.Caller)
 	reply := ManagementReply{Schema: 1, Code: "denied", Message: "current caller permission denied", Node: e.id}
 	if approved && ((request.Method == "submit" && caller.Manage) || (request.Method != "submit" && caller.Read)) {

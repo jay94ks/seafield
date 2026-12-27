@@ -11,12 +11,13 @@ import (
 	"github.com/jay94ks/seafield/internal/cluster/control"
 	"github.com/jay94ks/seafield/internal/cluster/state"
 	"github.com/jay94ks/seafield/internal/credentials"
+	"github.com/jay94ks/seafield/internal/logsub"
 	"github.com/jay94ks/seafield/internal/sfcp"
 )
 
 // builtinLedger is the builtin credential store of this node: sealed
-// records in Raft (control/credentials), opened with the cluster master key
-// that only current voters hold.
+// records in Raft (control/credentials); each is opened with a data key that
+// only current voters hold in boxes sealed to their own node keys.
 type builtinLedger struct{ r *Runtime }
 
 func (l builtinLedger) Cluster() [32]byte { return l.r.controlPolicy.Cluster }
@@ -35,19 +36,14 @@ func (l builtinLedger) Ready() bool {
 	if err != nil || !members.VoterKey(l.Self()) {
 		return false
 	}
-	for _, owner := range r.physicalOwners() {
-		if owner.reports != nil && owner.certificateNative().HasMaster() {
-			return true
-		}
-	}
-	return false
+	return true
 }
 
 func (l builtinLedger) HandOver(ctx context.Context, rec credentials.BuiltinRecord, key []byte) error {
 	if !rec.ValidPayload() {
 		return credentials.ErrDenied
 	}
-	return l.r.handOverDataKey(ctx, credentialKeyItem(rec.ID), key, rec.Sealed)
+	return l.r.handOverDataKey(ctx, credentialKeyItem(rec.ID), key, rec.Sealed, nil)
 }
 
 func (l builtinLedger) Payload(ctx context.Context, rec credentials.BuiltinRecord) ([]byte, error) {
@@ -56,6 +52,18 @@ func (l builtinLedger) Payload(ctx context.Context, rec credentials.BuiltinRecor
 
 func (l builtinLedger) OpenKey(ctx context.Context, rec credentials.BuiltinRecord) ([]byte, error) {
 	return l.r.openDataKey(ctx, credentialKeyItem(rec.ID), rec.KeyID)
+}
+
+// Lost reports whether a force removal accepted losing rec: the committed state
+// marks its digest.
+func (l builtinLedger) Lost(ctx context.Context, rec credentials.BuiltinRecord) bool {
+	view, err := l.r.physicalOwners()[0].currentView(ctx)
+	if err != nil || view.Local || !l.r.controlPolicy.LostSecret(view.State, control.HolderCredential, rec.ID, rec.Digest) {
+		return false
+	}
+	// The caller answers as for a wrong password; the reason is only here.
+	logsub.Changed(logsub.Engine, "credential-lost/"+rec.ID, "credential record %s was lost when a node was removed; set the credential again (sfcli node lost lists the lost secrets)", rec.ID)
+	return true
 }
 
 func (l builtinLedger) Record(ctx context.Context, id string) (credentials.BuiltinRecord, bool, error) {

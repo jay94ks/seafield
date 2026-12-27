@@ -46,7 +46,7 @@ func TestRealServerNetworkChange(t *testing.T) {
 	}
 	member := func(st map[string]any) map[string]any { return st["members"].([]any)[0].(map[string]any) }
 
-	step("", map[string]any{"kind": "tun", "name": "mesh", "members": []map[string]any{{"node": "node-0", "cidr": "10.50.1.0/24"}}})
+	step("", map[string]any{"kind": "tun", "name": "mesh", "members": []map[string]any{{"node": srv0, "cidr": "10.50.1.0/24"}}})
 	if st := status("mesh"); st["kind"] != "tun" || member(st)["phase"] != "none" || st["next"] != "" {
 		t.Fatalf("initial: %v", st)
 	}
@@ -55,7 +55,7 @@ func TestRealServerNetworkChange(t *testing.T) {
 	// bridge exists still closes.
 
 	// TUN: plan, drain, fence, commit
-	plan := step("/mesh/change", map[string]any{"node": "node-0", "cidr": "10.50.9.0/24"})
+	plan := step("/mesh/change", map[string]any{"node": srv0, "cidr": "10.50.9.0/24"})
 	var p control.NetworkChangePlan
 	userPayload(t, f, "u-admin", plan["op"].(map[string]any)["id"].(string), &p)
 	if p.Target.Pools[0].Prefix.String() != "10.50.9.0/24" || p.Target.Logical != "mesh" {
@@ -64,19 +64,19 @@ func TestRealServerNetworkChange(t *testing.T) {
 	if st := status("mesh"); member(st)["phase"] != "reserved" || member(st)["target"] != "10.50.9.0/24" || st["next"] != "drain" {
 		t.Fatalf("reserved: %v", st)
 	}
-	if code, out := post("/mesh/change", map[string]any{"node": "node-0", "cidr": "10.50.8.0/24"}); code != 409 || errCode(out) != "change-pending" {
+	if code, out := post("/mesh/change", map[string]any{"node": srv0, "cidr": "10.50.8.0/24"}); code != 409 || errCode(out) != "change-pending" {
 		t.Fatalf("double plan: %d %v", code, out)
 	}
 	if code, out := post("/mesh/change/commit", map[string]any{}); code != 409 || errCode(out) != "not-fenced" {
 		t.Fatalf("commit early: %d %v", code, out)
 	}
-	step("/mesh/change/drain", map[string]any{"node": "node-0"})
+	step("/mesh/change/drain", map[string]any{"node": srv0})
 	if st := status("mesh"); member(st)["phase"] != "draining" || st["next"] != "fence" {
 		t.Fatalf("draining: %v", st)
 	}
 	// node-0 reports the drained member closed; then it is fenced
 	c.Wait("fenced", func() bool {
-		code, out := post("/mesh/change/fence", map[string]any{"node": "node-0"})
+		code, out := post("/mesh/change/fence", map[string]any{"node": srv0})
 		if code == 409 && errCode(out) == "in-use" {
 			return false
 		}
@@ -85,7 +85,7 @@ func TestRealServerNetworkChange(t *testing.T) {
 		}
 		return true
 	})
-	if code, out := post("/mesh/change/fence", map[string]any{"node": "node-0"}); code != 409 || errCode(out) != "not-draining" {
+	if code, out := post("/mesh/change/fence", map[string]any{"node": srv0}); code != 409 || errCode(out) != "not-draining" {
 		t.Fatalf("fence twice: %d %v", code, out)
 	}
 	c.Wait("commit next", func() bool { return status("mesh")["next"] == "commit" })
@@ -96,10 +96,10 @@ func TestRealServerNetworkChange(t *testing.T) {
 	if code, out := post("/mesh/retire", map[string]any{}); code != 409 || errCode(out) != "not-fenced" {
 		t.Fatalf("retire early: %d %v", code, out)
 	}
-	step("/mesh/change", map[string]any{"node": "node-0", "cidr": "10.50.10.0/24"})
-	step("/mesh/change/drain", map[string]any{"node": "node-0"})
+	step("/mesh/change", map[string]any{"node": srv0, "cidr": "10.50.10.0/24"})
+	step("/mesh/change/drain", map[string]any{"node": srv0})
 	c.Wait("fenced again", func() bool {
-		code, out := post("/mesh/change/fence", map[string]any{"node": "node-0"})
+		code, out := post("/mesh/change/fence", map[string]any{"node": srv0})
 		return code != 409 && opState(t, code, out) == "applied"
 	})
 	c.Wait("retire", func() bool {

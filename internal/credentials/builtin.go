@@ -29,7 +29,7 @@ const BuiltinInfo = "sfc/credential/v1"
 const MaxBuiltinSealed = MaxMaterial + secrets.SealOverhead
 
 // ErrBuiltinUnavailable means this node cannot open builtin records: it is
-// not a current voter holding the master key.
+// not a current voter.
 var ErrBuiltinUnavailable = errors.New("builtin credential store needs a voter")
 
 // BuiltinRecord is one builtin credential as stored in Raft. It is public
@@ -149,10 +149,25 @@ type BuiltinLedger interface {
 	Payload(ctx context.Context, r BuiltinRecord) ([]byte, error)
 	// OpenKey is the data key of r: this node's own box, or a holder's.
 	OpenKey(ctx context.Context, r BuiltinRecord) ([]byte, error)
+	// Lost reports whether a force removal accepted losing r (no live node held
+	// it). A reader asks only after opening it failed.
+	Lost(ctx context.Context, r BuiltinRecord) bool
 	Record(ctx context.Context, id string) (BuiltinRecord, bool, error)
 	Put(ctx context.Context, r BuiltinRecord) error
 	Consume(ctx context.Context, id string) error
 }
+
+// ErrLost: the value was lost when a node was removed. To a caller it is the
+// plain denial, word for word, so a login for an account whose verifier was lost
+// answers exactly as a wrong password does; only errors.Is(err, ErrLost) tells
+// the node's own log and its administrator apart.
+var ErrLost error = lostDenial{}
+
+type lostDenial struct{}
+
+func (lostDenial) Error() string        { return ErrDenied.Error() }
+func (lostDenial) Unwrap() error        { return ErrDenied }
+func (lostDenial) Is(target error) bool { _, ok := target.(lostDenial); return ok }
 
 type builtinStore struct{ ledger BuiltinLedger }
 
@@ -202,13 +217,22 @@ func (s builtinStore) read(ctx context.Context, ref secrets.Reference, receipt s
 	}
 	key, err := s.ledger.OpenKey(ctx, r)
 	if err != nil {
-		return nil, ErrDenied
+		return nil, s.unreadable(ctx, r)
 	}
 	defer clear(key)
 	if r.Sealed, err = s.ledger.Payload(ctx, r); err != nil {
-		return nil, ErrDenied
+		return nil, s.unreadable(ctx, r)
 	}
 	return OpenBuiltin(key, r)
+}
+
+// unreadable is the answer when r could not be opened: ErrLost when a removal
+// accepted losing it, else the plain denial.
+func (s builtinStore) unreadable(ctx context.Context, r BuiltinRecord) error {
+	if s.ledger.Lost(ctx, r) {
+		return ErrLost
+	}
+	return ErrDenied
 }
 
 func (s builtinStore) Read(ctx context.Context, ref secrets.Reference, receipt string) ([]byte, error) {

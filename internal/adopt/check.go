@@ -27,6 +27,9 @@ const (
 	ReasonRunning      = "running"
 	ReasonUnreadable   = "unreadable"
 	ReasonUnsupported  = "unsupported"
+	// ReasonStandby: the node waits beside another cluster and looks at
+	// nothing until standby is turned off.
+	ReasonStandby      = "standby"
 	schema             = 1
 	maxSubject, maxWhy = 512, 512
 	// maxPath bounds the subject of a fixed directory check, which is a path.

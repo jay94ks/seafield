@@ -12,6 +12,8 @@ import { node } from '../api/endpoints';
 import { useAuth, useSession } from '../auth/session';
 import { Badge, Card, Field, HelpBox, KV, PageHeader, Segmented, ScreenIds } from '../components/ui';
 import { ErrorBand, Load } from '../components/states';
+import { BlockListState } from '../components/BlockListState';
+import { defaultPrefix, keepFirst, sourceTenants } from '../lib/blockChoices';
 import { MutationError, OpPanel, useMutation } from '../components/OpPanel';
 import { Dialog } from '../components/Dialog';
 import { Menu } from '../components/Menu';
@@ -33,7 +35,9 @@ import { AddrList } from '../components/AddressPicker';
 import { tr } from '../i18n';
 import { Tabs } from '../components/Tabs';
 import { IngressDomainsTab, TenantDomainsTab } from './IngressDomains';
-import { ingressHistoryLive, ingressLive, kindsLive } from '../lib/liveTopics';
+import { ingressBlocksLive, ingressHistoryLive, ingressLive, kindsLive } from '../lib/liveTopics';
+import { ingressReads } from '../lib/ingressReads';
+import { useLatch } from '../lib/useLatch';
 import { NodeName, nodeName } from '../lib/nodeNames';
 import { paths } from '../lib/paths';
 
@@ -108,7 +112,7 @@ function MIngress() {
   const admin = !!session?.user.systemAdmin;
   const navigate = useNavigate();
   const q = usePoll((s) => ingress({}, s), [], 5_000, ingressLive());
-  const bq = usePoll((s) => ingressBlocks(s), [], 5_000, ingressLive());
+  const bq = usePoll((s) => ingressBlocks(s), [], 5_000, ingressBlocksLive());
   // 해제 중(lifting)인 차단은 걸린 차단으로 세지 않는다.
   const blocks = (bq.data?.items ?? []).filter((b) => b.state !== 'lifting');
   const [view, setView] = useState<'blocks' | Flat>();
@@ -301,6 +305,9 @@ function MIngress() {
   );
 }
 
+/** 지금 보이지 않아 읽지 않는 조회의 값 */
+const unread = <T,>() => Promise.resolve(undefined as unknown as T);
+
 function DesktopIngress() {
   const session = useSession();
   const admin = !!session?.user.systemAdmin;
@@ -326,13 +333,29 @@ function DesktopIngress() {
     if (k === 'view') p.delete('pick');
     setSp(p, { replace: true });
   };
-  const q = usePoll((s) => ingress(view === 'node' && pick ? { node: pick } : view !== 'node' && pick ? { tenant: pick } : {}, s), [view, pick], 5_000, ingressLive());
-  const bq = usePoll((s) => ingressBlocks(s), [], 5_000, ingressLive());
   const [block, setBlock] = useState<BlockScope | 'new'>();
+  // 지금 보이는 것에 필요한 것만 읽는다. 한 번 읽기 시작한 것은 탭을 오가도 버리지 않는다
+  const [hostBlocks, setHostBlocks] = useState(false);
+  const need = ingressReads({ inTenant, treeTab, pick, dialog: !!block, hostBlocks });
+  const needAll = useLatch(need.all);
+  const needBlocks = useLatch(need.blocks);
+  const bq = usePoll((s) => (needBlocks ? ingressBlocks(s) : unread<Awaited<ReturnType<typeof ingressBlocks>>>()), [needBlocks], 5_000, ingressBlocksLive());
   // 차단 탭은 해제 중인 것까지 보여 주고, 나머지(띠·지도)는 걸린 것만 쓴다.
   const allBlocks = bq.data?.items ?? [];
   const blocks = allBlocks.filter((b) => b.state !== 'lifting');
-  const all = usePoll((s) => ingress({}, s), [], 30_000, ingressLive());
+  const hasHostBlock = blocks.some((b) => !b.scope.app && b.scope.host);
+  useEffect(() => setHostBlocks(hasHostBlock), [hasHostBlock]);
+  // 거르지 않으면 이 조회가 화면의 목록이고(5초), 거르면 선택 칸만 쓴다(30초)
+  const all = usePoll((s) => (needAll ? ingress({}, s) : unread<IngressView>()), [needAll], 5_000, ingressLive());
+  const fq = usePoll(
+    (s) => (need.filtered ? ingress(view === 'node' ? { node: pick } : { tenant: pick }, s) : unread<IngressView>()),
+    [need.filtered, view, pick],
+    5_000,
+    ingressLive(),
+  );
+  const q = pick ? fq : all;
+  const setAllInterval = all.setInterval;
+  useEffect(() => setAllInterval(pick ? 30_000 : 5_000), [pick, setAllInterval]);
   const nodeNames = all.data?.nodes.map((x) => x.node) ?? [];
   const tenantNames = all.data?.tenants.map((x) => x.tenant) ?? [];
   const tabTo = (k: Tab) => {
@@ -429,7 +452,7 @@ function DesktopIngress() {
         </span>
       </div>
       )}
-      {!inTenant && blocks.length > 0 && tab !== 'blocks' && <BlockBand blocks={blocks} onList={() => set('tab', 'blocks')} view={q.data} />}
+      {!inTenant && blocks.length > 0 && tab !== 'blocks' && <BlockBand blocks={blocks} onList={() => set('tab', 'blocks')} view={all.data ?? q.data} />}
       {!treeTab && (
       <Load q={q} what={tr('인그레스를 읽지 못했습니다')}>
         {(v) => (
@@ -442,9 +465,10 @@ function DesktopIngress() {
         )}
       </Load>
       )}
-      {block && all.data && (
+      {block && (
         <BlockDialog
           v={all.data}
+          list={{ error: all.error, retry: all.refreshByUser }}
           preset={block === 'new' ? undefined : block}
           admin={admin}
           onClose={() => setBlock(undefined)}
@@ -1772,7 +1796,14 @@ const KINDS: [BlockKind, string, (s: BlockScope) => string, boolean][] = [
   ['tenant', tr('테넌트'), () => tr('테넌트의 모든 앱 · 시스템 관리자'), true],
   ['gateway', tr('게이트웨이'), () => tr('외부망 게이트웨이 전체 (모든 노드) · 시스템 관리자'), true],
 ];
-export function BlockDialog({ v, preset, admin, onClose, onDone }: { v: IngressView; preset?: BlockScope; admin: boolean; onClose: () => void; onDone: () => void }) {
+const NO_VIEW: IngressView = { nodes: [], instances: [], tenants: [], summary: { rps: 0, err5xx: 0, p95Ms: 0 }, observedAt: '' };
+
+/** 목록(v)이 아직 없어도 열린다: 목록에서 고르는 값은 처음 온 목록으로 채워 그대로 두고, 출발지 차단은 목록 없이 건다 */
+export function BlockDialog({ v: listed, list, preset, admin, onClose, onDone }: { v: IngressView | undefined; list?: { error: unknown; retry: () => void }; preset?: BlockScope; admin: boolean; onClose: () => void; onDone: () => void }) {
+  // 열린 동안에는 처음 받은 목록으로만 고른다(lib/blockChoices)
+  const [kept, setKept] = useState(listed);
+  if (keepFirst(kept, listed) !== kept) setKept(listed);
+  const v: IngressView = kept ?? NO_VIEW;
   const toast = useToast();
   const { tenant: cur } = useAuth();
   const session = useSession();
@@ -1780,11 +1811,15 @@ export function BlockDialog({ v, preset, admin, onClose, onDone }: { v: IngressV
   const rows = flatten(v);
   const hosts = [...new Set(rows.filter((f) => canNet(f.i.tenant)).map((f) => f.r.host))];
   const [kind, setKind] = useState<BlockKind>(preset?.kind ?? 'route');
-  const [host, setHost] = useState(preset?.host ?? hosts[0] ?? '');
+  const [hostSel, setHost] = useState(preset?.host);
+  const host = hostSel ?? hosts[0] ?? '';
   const hostRoutes = rows.filter((f) => f.r.host === host);
-  const [prefix, setPrefix] = useState(preset?.prefix ?? hostRoutes.find((f) => !f.r.blocked)?.r.prefix ?? hostRoutes[0]?.r.prefix ?? '/');
+  const [prefixSel, setPrefix] = useState(preset?.prefix);
+  const prefix = prefixSel ?? defaultPrefix(hostRoutes);
   const apps = [...new Map(v.instances.filter((i) => canNet(i.tenant)).map((i) => [`${i.tenant}/${i.app}`, i])).values()];
-  const [appKey, setAppKey] = useState(preset?.app ? `${preset.tenant}/${preset.app}` : (apps.find((i) => i.tenant === cur) ?? apps[0]) ? `${(apps.find((i) => i.tenant === cur) ?? apps[0]).tenant}/${(apps.find((i) => i.tenant === cur) ?? apps[0]).app}` : '');
+  const [appSel, setAppKey] = useState(preset?.app ? `${preset.tenant}/${preset.app}` : undefined);
+  const firstApp = apps.find((i) => i.tenant === cur) ?? apps[0];
+  const appKey = appSel ?? (firstApp ? `${firstApp.tenant}/${firstApp.app}` : '');
   // route·task·app 차단은 노드 하나의 매핑에 걸린다. 앱이 여러 노드에 있으면 노드를 고른다(없으면 422 scope.node).
   const [pickNode, setPickNode] = useState(preset?.node ?? '');
   const appInsts = v.instances.filter((i) => `${i.tenant}/${i.app}` === appKey);
@@ -1794,16 +1829,21 @@ export function BlockDialog({ v, preset, admin, onClose, onDone }: { v: IngressV
   const prefixes = [...new Map(hostRoutes.map((f) => [f.r.prefix, f])).values()];
   const nodeChoices = kind === 'route' ? routeAt.map((x) => x.i) : kind === 'task' || kind === 'app' ? appInsts : [];
   const tasks = inst ? [...new Map(inst.routes.flatMap((r) => r.backends.map((b) => [b.task, { b, r }] as const))).values()] : [];
-  const [task, setTask] = useState(preset?.task ?? tasks.find(({ b }) => !b.blocked)?.b.task ?? '');
+  const [taskSel, setTask] = useState(preset?.task);
+  const task = taskSel ?? tasks.find(({ b }) => !b.blocked)?.b.task ?? '';
   const [sources, setSources] = useState((preset?.sources ?? []).join(', '));
   // 출발지 차단은 sfcd가 테넌트 하나에 건다(클러스터 전체 '모든 앱'은 없음, 없으면 422 source-needs-tenant).
   // 값: '<테넌트>/'는 그 테넌트의 모든 앱, '<테넌트>/<앱>'은 그 앱 하나.
-  const srcTenants = [...new Set([...(cur && canNet(cur) ? [cur] : []), ...apps.map((i) => i.tenant), ...(admin ? v.tenants.map((t) => t.tenant) : [])])];
+  const [atOpen] = useState(() => (listed ? [] : (session?.tenants ?? []).map((t) => t.id).filter(canNet)));
+  const srcTenants = sourceTenants(cur && canNet(cur) ? cur : undefined, [...apps.map((i) => i.tenant), ...(admin ? v.tenants.map((t) => t.tenant) : [])], atOpen);
+  // 출발지 차단의 테넌트는 창을 열 때 정한다
   const [srcApp, setSrcApp] = useState(preset?.app ? `${preset.tenant}/${preset.app}` : preset?.tenant ? `${preset.tenant}/` : srcTenants[0] ? `${srcTenants[0]}/` : '');
   const [srcT, srcA] = srcApp.split('/');
-  const [node, setNode] = useState(preset?.node ?? v.nodes.find((x) => x.module)?.node ?? '');
+  const [nodeSel, setNode] = useState(preset?.node);
+  const node = nodeSel ?? v.nodes.find((x) => x.module)?.node ?? '';
   const [nodeGw, setNodeGw] = useState<'all' | 'external'>('external');
-  const [tenantSel, setTenantSel] = useState(preset?.tenant ?? v.tenants[0]?.tenant ?? '');
+  const [tenantPick, setTenantSel] = useState(preset?.tenant);
+  const tenantSel = tenantPick ?? v.tenants[0]?.tenant ?? '';
   const [gwSel, setGwSel] = useState<'external' | 'local' | 'all'>('external');
   const [response, setResponse] = useState<IngressBlock['response']>(preset?.kind === 'source' ? 'drop' : '503');
   const [dur, setDur] = useState('0');
@@ -1881,7 +1921,7 @@ export function BlockDialog({ v, preset, admin, onClose, onDone }: { v: IngressV
     }
   };
   const adminOnly = KINDS.find(([k]) => k === kind)?.[3];
-  const blocked = busy || !reason.trim() || !!srcBad || (kind === 'source' && (!srcList.length || !srcT)) || (adminOnly && typed !== typedTarget) || (kind === 'task' && !task) || ((kind === 'app' || kind === 'task') && !inst) || ((kind === 'route' || kind === 'host') && !host);
+  const blocked = busy || !reason.trim() || !!srcBad || (kind === 'source' && (!srcList.length || !srcT)) || (adminOnly && typed !== typedTarget) || (kind === 'node' && !node) || (kind === 'tenant' && !tenantSel) || (kind === 'task' && !task) || ((kind === 'app' || kind === 'task') && !inst) || ((kind === 'route' || kind === 'host') && !host);
   const submit = async () => {
     setBusy(true);
     setError(undefined);
@@ -1979,6 +2019,7 @@ export function BlockDialog({ v, preset, admin, onClose, onDone }: { v: IngressV
         </>
       }
     >
+      {!listed && list && <BlockListState error={list.error} onRetry={list.retry} />}
       <span className="small muted">{tr('무엇을 막을까요')}</span>
       <div className="opt-grid">
         {KINDS.map(([k, l, d, needAdmin]) => {
@@ -2096,6 +2137,7 @@ export function BlockDialog({ v, preset, admin, onClose, onDone }: { v: IngressV
           </Field>
           <Field label={tr('적용 앱')}>
             <select value={srcApp} onChange={(e) => setSrcApp(e.target.value)}>
+              {!srcApp && <option value="">{tr('테넌트 고르기')}</option>}
               {srcTenants.map((t) => (
                 <option key={`${t}/`} value={`${t}/`}>
                   {tr('{t}의 모든 앱', { t })}

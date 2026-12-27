@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/jay94ks/seafield/internal/exportbundle"
+	"github.com/jay94ks/seafield/internal/exportopen"
 	"github.com/jay94ks/seafield/internal/exportseal"
 )
 
@@ -20,6 +21,7 @@ type adoptFixture struct {
 	m         Material
 	old       ID
 	pub       [32]byte
+	voter     [32]byte
 	priv      *exportseal.PrivateKey
 	a         exportbundle.Adoption
 	now       int64
@@ -39,21 +41,27 @@ func newAdoptFixture(t *testing.T, names ...string) *adoptFixture {
 		t.Fatal(err)
 	}
 	data, _ := json.Marshal(AdoptData{Names: names, Source: "upload", Chain: string(m.Chain)})
-	a := exportbundle.Adoption{Kind: AdoptKind, OldID: in.Metadata.ID.String(), OldRevision: 7, BundleID: "bundle-1", Data: data}
-	box, err := exportseal.Seal(pub, exportbundle.AAD(exportbundle.Item{Kind: a.Kind, OldID: a.OldID, Data: data}, a.BundleID, pub), m.Key)
+	a := exportbundle.Adoption{Kind: AdoptKind, OldID: in.Metadata.ID.String(), OldRevision: 7, BundleID: "bundle-1", ImportCluster: [32]byte{9}, ImportEpoch: 2, Data: data}
+	box, err := exportseal.Seal(pub, exportbundle.AAD(exportbundle.Item{Kind: a.Kind, OldID: a.OldID, Data: data}, exportbundle.BoundID(a.BundleID, a.ImportCluster, a.ImportEpoch), pub), m.Key)
 	if err != nil {
 		t.Fatal(err)
 	}
-	a.Sealed = box
+	voter := [32]byte{4}
+	a.Boxes = []exportbundle.Box{{Voter: voter, Sealed: box}}
 	a.Digest = exportbundle.AdoptionDigest(a)
-	return &adoptFixture{t: t, m: m, old: in.Metadata.ID, pub: pub, priv: priv, a: a, now: now, masterKey: bytes.Repeat([]byte{5}, 32)}
+	return &adoptFixture{t: t, m: m, old: in.Metadata.ID, pub: pub, voter: voter, priv: priv, a: a, now: now, masterKey: bytes.Repeat([]byte{5}, 32)}
 }
 
 // prepare is PrepareAdoption with the digest of the item as given, so a test
 // of one refusal is not shadowed by the digest check.
-func (f *adoptFixture) prepare(a exportbundle.Adoption, priv *exportseal.PrivateKey, recipient [32]byte) (CertRecord, CertBody, error) {
+func (f *adoptFixture) prepare(a exportbundle.Adoption, priv *exportseal.PrivateKey, voter [32]byte) (CertRecord, CertBody, error) {
 	a.Digest = exportbundle.AdoptionDigest(a)
-	return PrepareAdoption(a, priv, recipient, 0x1122334455667788, [32]byte{1}, "admin", "adopt-1", f.now, func(Material) ([]byte, error) { return bytes.Clone(f.masterKey), nil }, testSigner)
+	return PrepareAdoption(a, openWith(priv, voter), 0x1122334455667788, [32]byte{1}, "admin", "adopt-1", f.now, func(Material) ([]byte, error) { return bytes.Clone(f.masterKey), nil }, testSigner)
+}
+
+// openWith is the voter's opener: its own seal key and its identity key.
+func openWith(priv *exportseal.PrivateKey, voter [32]byte) func(exportbundle.Adoption) ([]byte, error) {
+	return func(a exportbundle.Adoption) ([]byte, error) { return exportopen.Open(a, voter, priv) }
 }
 
 func reason(err error) string {
@@ -69,7 +77,7 @@ func reason(err error) string {
 // new one, and the key is the one that was exported.
 func TestPrepareAdoptionKeepsChainAndKey(t *testing.T) {
 	f := newAdoptFixture(t, "shop.example", "www.shop.example")
-	rec, body, err := f.prepare(f.a, f.priv, f.pub)
+	rec, body, err := f.prepare(f.a, f.priv, f.voter)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -115,13 +123,14 @@ func TestPrepareAdoptionKeepsChainAndKey(t *testing.T) {
 // error carries any part of the key.
 func TestPrepareAdoptionRefusals(t *testing.T) {
 	f := newAdoptFixture(t, "shop.example")
-	otherPub, otherPriv, _ := exportseal.GenerateKey()
+	_, otherPriv, _ := exportseal.GenerateKey()
 	other := certificateMaterial(t, []string{"shop.example"}, f.now-3600, f.now+86400)
 	expired := certificateMaterial(t, []string{"shop.example"}, f.now-7200, f.now-3600)
 	with := func(mut func(*exportbundle.Adoption)) exportbundle.Adoption {
 		a := f.a
 		a.Data = append([]byte{}, a.Data...)
-		a.Sealed = append([]byte{}, a.Sealed...)
+		a.Boxes = append([]exportbundle.Box(nil), a.Boxes...)
+		a.Boxes[0].Sealed = append([]byte{}, a.Boxes[0].Sealed...)
 		mut(&a)
 		return a
 	}
@@ -137,18 +146,18 @@ func TestPrepareAdoptionRefusals(t *testing.T) {
 		pub  [32]byte
 		want string
 	}{
-		{"kind", with(func(a *exportbundle.Adoption) { a.Kind = "volumes" }), f.priv, f.pub, AdoptKindMismatch},
-		{"old id", with(func(a *exportbundle.Adoption) { a.OldID = "xyz" }), f.priv, f.pub, AdoptOldID},
-		{"data", with(func(a *exportbundle.Adoption) { a.Data = []byte(`{}`) }), f.priv, f.pub, AdoptBadData},
-		{"chain is another certificate", with(func(a *exportbundle.Adoption) { a.Data = chainOf(other, "shop.example") }), f.priv, f.pub, AdoptChain},
-		{"no box", with(func(a *exportbundle.Adoption) { a.Sealed = nil }), f.priv, f.pub, AdoptNoBox},
-		{"another recipient", f.a, otherPriv, otherPub, AdoptOpen},
-		{"tampered data", with(func(a *exportbundle.Adoption) { a.Data = chainOf(f.m, "shop.example", "shop.example") }), f.priv, f.pub, AdoptOpen},
-		{"another bundle", with(func(a *exportbundle.Adoption) { a.BundleID = "bundle-2" }), f.priv, f.pub, AdoptOpen},
-		{"another item", with(func(a *exportbundle.Adoption) { a.OldID = oldOf(other) }), f.priv, f.pub, AdoptChain},
-		{"tampered box", with(func(a *exportbundle.Adoption) { a.Sealed[len(a.Sealed)-1] ^= 1 }), f.priv, f.pub, AdoptOpen},
-		{"name not covered", with(func(a *exportbundle.Adoption) { a.Data = chainOf(f.m, "other.example") }), f.priv, f.pub, AdoptNames},
-		{"expired", with(func(a *exportbundle.Adoption) { a.Data = chainOf(expired, "shop.example"); a.OldID = oldOf(expired) }), f.priv, f.pub, AdoptInvalid},
+		{"kind", with(func(a *exportbundle.Adoption) { a.Kind = "volumes" }), f.priv, f.voter, AdoptKindMismatch},
+		{"old id", with(func(a *exportbundle.Adoption) { a.OldID = "xyz" }), f.priv, f.voter, AdoptOldID},
+		{"data", with(func(a *exportbundle.Adoption) { a.Data = []byte(`{}`) }), f.priv, f.voter, AdoptBadData},
+		{"chain is another certificate", with(func(a *exportbundle.Adoption) { a.Data = chainOf(other, "shop.example") }), f.priv, f.voter, AdoptChain},
+		{"no box", with(func(a *exportbundle.Adoption) { a.Boxes = nil }), f.priv, f.voter, AdoptNoBox},
+		{"another voter key", f.a, otherPriv, f.voter, AdoptOpen},
+		{"tampered data", with(func(a *exportbundle.Adoption) { a.Data = chainOf(f.m, "shop.example", "shop.example") }), f.priv, f.voter, AdoptOpen},
+		{"another bundle", with(func(a *exportbundle.Adoption) { a.BundleID = "bundle-2" }), f.priv, f.voter, AdoptOpen},
+		{"another item", with(func(a *exportbundle.Adoption) { a.OldID = oldOf(other) }), f.priv, f.voter, AdoptChain},
+		{"tampered box", with(func(a *exportbundle.Adoption) { a.Boxes[0].Sealed[len(a.Boxes[0].Sealed)-1] ^= 1 }), f.priv, f.voter, AdoptOpen},
+		{"name not covered", with(func(a *exportbundle.Adoption) { a.Data = chainOf(f.m, "other.example") }), f.priv, f.voter, AdoptNames},
+		{"expired", with(func(a *exportbundle.Adoption) { a.Data = chainOf(expired, "shop.example"); a.OldID = oldOf(expired) }), f.priv, f.voter, AdoptInvalid},
 	}
 	for _, c := range cases {
 		_, _, err := f.prepare(c.a, c.priv, c.pub)
@@ -167,13 +176,13 @@ func TestPrepareAdoptionRefusals(t *testing.T) {
 func TestPrepareAdoptionRefusesAKeyOfAnotherCertificate(t *testing.T) {
 	f := newAdoptFixture(t, "shop.example")
 	other := certificateMaterial(t, []string{"shop.example"}, f.now-3600, f.now+86400)
-	box, err := exportseal.Seal(f.pub, exportbundle.AAD(exportbundle.Item{Kind: f.a.Kind, OldID: f.a.OldID, Data: f.a.Data}, f.a.BundleID, f.pub), other.Key)
+	box, err := exportseal.Seal(f.pub, exportbundle.AAD(exportbundle.Item{Kind: f.a.Kind, OldID: f.a.OldID, Data: f.a.Data}, exportbundle.BoundID(f.a.BundleID, f.a.ImportCluster, f.a.ImportEpoch), f.pub), other.Key)
 	if err != nil {
 		t.Fatal(err)
 	}
 	a := f.a
-	a.Sealed = box
-	if _, _, err := f.prepare(a, f.priv, f.pub); reason(err) != AdoptKeyMismatch {
+	a.Boxes = []exportbundle.Box{{Voter: f.voter, Sealed: box}}
+	if _, _, err := f.prepare(a, f.priv, f.voter); reason(err) != AdoptKeyMismatch {
 		t.Fatal(err)
 	}
 }
@@ -185,12 +194,12 @@ func TestPrepareAdoptionKeepsADisabledCertificateDisabled(t *testing.T) {
 	data, _ := json.Marshal(AdoptData{Names: []string{"shop.example"}, Source: "upload", Chain: string(f.m.Chain), Disabled: true, DisabledBy: "ops"})
 	a := f.a
 	a.Data = data
-	box, err := exportseal.Seal(f.pub, exportbundle.AAD(exportbundle.Item{Kind: a.Kind, OldID: a.OldID, Data: data}, a.BundleID, f.pub), f.m.Key)
+	box, err := exportseal.Seal(f.pub, exportbundle.AAD(exportbundle.Item{Kind: a.Kind, OldID: a.OldID, Data: data}, exportbundle.BoundID(a.BundleID, a.ImportCluster, a.ImportEpoch), f.pub), f.m.Key)
 	if err != nil {
 		t.Fatal(err)
 	}
-	a.Sealed = box
-	rec, _, err := f.prepare(a, f.priv, f.pub)
+	a.Boxes = []exportbundle.Box{{Voter: f.voter, Sealed: box}}
+	rec, _, err := f.prepare(a, f.priv, f.voter)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -214,12 +223,12 @@ func TestPrepareAdoptionKeepsADisabledCertificateDisabled(t *testing.T) {
 	long, _ := json.Marshal(AdoptData{Names: []string{"shop.example"}, Chain: string(f.m.Chain), Disabled: true, DisabledBy: strings.Repeat("u", 129)})
 	b := f.a
 	b.Data = long
-	box2, _ := exportseal.Seal(f.pub, exportbundle.AAD(exportbundle.Item{Kind: b.Kind, OldID: b.OldID, Data: long}, b.BundleID, f.pub), f.m.Key)
-	b.Sealed = box2
-	if _, _, err := f.prepare(b, f.priv, f.pub); reason(err) != AdoptBadData {
+	box2, _ := exportseal.Seal(f.pub, exportbundle.AAD(exportbundle.Item{Kind: b.Kind, OldID: b.OldID, Data: long}, exportbundle.BoundID(b.BundleID, b.ImportCluster, b.ImportEpoch), f.pub), f.m.Key)
+	b.Boxes = []exportbundle.Box{{Voter: f.voter, Sealed: box2}}
+	if _, _, err := f.prepare(b, f.priv, f.voter); reason(err) != AdoptBadData {
 		t.Fatal(err)
 	}
-	if _, _, err := f.prepare(f.a, f.priv, f.pub); err != nil {
+	if _, _, err := f.prepare(f.a, f.priv, f.voter); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -231,12 +240,12 @@ func TestPrepareAdoptionRecomputesTheDigest(t *testing.T) {
 	for _, d := range []string{"12", strings.Repeat("0", 64), ""} {
 		a := f.a
 		a.Digest = d
-		_, _, err := PrepareAdoption(a, f.priv, f.pub, 1, [32]byte{1}, "admin", "r", f.now, func(Material) ([]byte, error) { return bytes.Clone(f.masterKey), nil }, testSigner)
+		_, _, err := PrepareAdoption(a, openWith(f.priv, f.voter), 1, [32]byte{1}, "admin", "r", f.now, func(Material) ([]byte, error) { return bytes.Clone(f.masterKey), nil }, testSigner)
 		if reason(err) != AdoptDigest {
 			t.Fatalf("%q: %v", d, err)
 		}
 	}
-	if _, _, err := PrepareAdoption(f.a, f.priv, f.pub, 1, [32]byte{1}, "admin", "r", f.now, func(Material) ([]byte, error) { return bytes.Clone(f.masterKey), nil }, testSigner); err != nil {
+	if _, _, err := PrepareAdoption(f.a, openWith(f.priv, f.voter), 1, [32]byte{1}, "admin", "r", f.now, func(Material) ([]byte, error) { return bytes.Clone(f.masterKey), nil }, testSigner); err != nil {
 		t.Fatal(err)
 	}
 }

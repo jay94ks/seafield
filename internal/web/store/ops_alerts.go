@@ -37,6 +37,9 @@ type OpsAlert struct {
 	Route  string `json:"route,omitempty"`
 	Days   int    `json:"days,omitempty"`
 	Detail string `json:"detail,omitempty"`
+	// start-gave-up: the container ("service/instance") and its exit code.
+	Task     string `json:"task,omitempty"`
+	ExitCode *int   `json:"exitCode,omitempty"`
 	// Apps: node-down, the apps each tenant had on the node when it was
 	// told (tenant → apps), so the recovery reaches the same people.
 	Apps       map[string][]string `json:"apps,omitempty"`

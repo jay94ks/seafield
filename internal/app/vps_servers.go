@@ -4,6 +4,7 @@ package app
 
 import (
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -28,10 +29,6 @@ import (
 
 const (
 	vpsTick = 15 * time.Second
-	// vpsCreateTimeout bounds creating: an instance that is not running
-	// with a public address by then is reported failed (it may still be
-	// billed; deleting it is the user's step).
-	vpsCreateTimeout = 30 * time.Minute
 )
 
 // vpsCredential opens account's sealed key pair. Only a voter can: the data
@@ -45,14 +42,30 @@ func (r *Runtime) vpsCredential(account control.VPSAccount) (vps.Credential, err
 	defer cancel()
 	key, err := r.openDataKey(ctx, providerKeyItem(account.Credential.KeyID), account.Credential.KeyID)
 	if err != nil {
-		return vps.Credential{}, err
+		return vps.Credential{}, r.unreadableProviderKey(ctx, account, err)
 	}
 	defer clear(key)
 	sealed := account.Credential
 	if sealed.Box, err = r.dataPayload(ctx, providerKeyItem(sealed.KeyID), sealed.Digest); err != nil {
-		return vps.Credential{}, err
+		return vps.Credential{}, r.unreadableProviderKey(ctx, account, err)
 	}
 	return vps.Open(sealed, key)
+}
+
+// errProviderKeyLost is the fixed reason when a provider key was lost in a force
+// removal.
+var errProviderKeyLost = errors.New("the provider key was lost when a node was removed; replace the key of the account")
+
+// unreadableProviderKey is the answer when account's key could not be opened:
+// errProviderKeyLost when a force removal accepted losing it (looked at only
+// after opening failed), else cause.
+func (r *Runtime) unreadableProviderKey(ctx context.Context, account control.VPSAccount, cause error) error {
+	view, err := r.physicalOwners()[0].currentView(ctx)
+	if err != nil || view.Local || !r.controlPolicy.LostSecret(view.State, control.HolderProvider, hex.EncodeToString(account.Credential.KeyID[:]), account.Credential.Digest) {
+		return cause
+	}
+	logsub.Changed(logsub.Members, "provider-key-lost/"+account.Name, "provider account %s: its key was lost when a node was removed; replace the key (sfcli provider key)", account.Name)
+	return errProviderKeyLost
 }
 
 func (r *Runtime) vpsLoop() {
@@ -193,7 +206,7 @@ func (r *Runtime) vpsStep(ctx context.Context, sshTried map[string]time.Time, me
 			continue
 		}
 		if server.Phase == control.VPSDeleting {
-			outcome := deleteVPSInstance(ctx, p, server, time.Now(), r.vps.createdID(vpsCreatedKey(server)), vpsTakenIDs(catalog, string(server.Name)))
+			outcome := deleteVPSInstance(ctx, p, server, time.Now(), r.vps.createdID(vpsCreatedKey(server)), vpsTakenIDs(catalog, string(server.Name)), r.controlPolicy.VPSCreateWait(v.State))
 			if outcome.Note != "" && r.vps.noteChanged("delete/"+string(server.Name), outcome.Note) {
 				logsub.Warnf(logsub.Members, "vps: %s: still deleting: %s", server.Name, outcome.Note)
 			}
@@ -202,7 +215,7 @@ func (r *Runtime) vpsStep(ctx context.Context, sshTried map[string]time.Time, me
 			}
 			continue
 		}
-		outcome := lookupVPSCreate(ctx, p, server, time.Now(), r.vps.createdID(vpsCreatedKey(server)), vpsTakenIDs(catalog, string(server.Name)))
+		outcome := lookupVPSCreate(ctx, p, server, time.Now(), r.vps.createdID(vpsCreatedKey(server)), vpsTakenIDs(catalog, string(server.Name)), r.controlPolicy.VPSCreateWait(v.State))
 		if outcome.Note != "" && r.vps.noteChanged(vpsCreatedKey(server), outcome.Note) {
 			logsub.Infof(logsub.Members, "vps: %s: still creating: %s", server.Name, outcome.Note)
 		}
@@ -316,12 +329,12 @@ type vpsOutcome struct {
 // name, zone or description is ever used to find an instance. A Create
 // whose answer was lost leaves no ID: the record fails with TIMEOUT at the
 // deadline and the leader's log says to check the vendor console.
-func lookupVPSCreate(ctx context.Context, p vps.ManagedProvider, server control.VPSServer, now time.Time, known string, taken []string) vpsOutcome {
+func lookupVPSCreate(ctx context.Context, p vps.ManagedProvider, server control.VPSServer, now time.Time, known string, taken []string, wait time.Duration) vpsOutcome {
 	since := server.CreatedAt
 	if server.CreateSentAt != 0 {
 		since = server.CreateSentAt
 	}
-	late := now.Sub(time.Unix(since, 0)) > vpsCreateTimeout
+	late := now.Sub(time.Unix(since, 0)) > wait
 	if server.CreateSentAt == 0 {
 		if late {
 			return vpsOutcome{Action: control.VPSFailed, Failure: "TIMEOUT"}
@@ -473,7 +486,7 @@ func vpsJoined(server vpsTarget, members membership.Directory) bool {
 // it is not searched for by name here (a delete is final, and a person's
 // same-named instance must stay), so after the create timeout the record
 // goes with a warning to check the vendor console.
-func deleteVPSInstance(ctx context.Context, p vps.ManagedProvider, server control.VPSServer, now time.Time, known string, taken []string) vpsOutcome {
+func deleteVPSInstance(ctx context.Context, p vps.ManagedProvider, server control.VPSServer, now time.Time, known string, taken []string, wait time.Duration) vpsOutcome {
 	id := server.InstanceID
 	if id == "" && known != "" && !slices.Contains(taken, known) {
 		id = known // Create answered it, but the delete came before instance-created
@@ -487,7 +500,7 @@ func deleteVPSInstance(ctx context.Context, p vps.ManagedProvider, server contro
 			// was made, so nothing can turn up late.
 			return vpsOutcome{Action: control.VPSDeleted}
 		}
-		if now.Sub(time.Unix(server.CreateSentAt, 0)) <= vpsCreateTimeout {
+		if now.Sub(time.Unix(server.CreateSentAt, 0)) <= wait {
 			return vpsOutcome{} // a late instance may still get its ID recorded
 		}
 		logsub.Warnf(logsub.Members, "vps: %s: deleted without an instance ID (the create reply was lost); check the vendor console for an instance named %s in %s", server.Name, server.Name, server.Zone)

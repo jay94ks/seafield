@@ -67,6 +67,17 @@ type fakeSealer struct {
 	src    *fakeSource
 	tamper func([]SealedBox) []SealedBox
 	rev    map[string]uint64 // revision at seal time, by kind/oldID
+	retag  func(call int, r SealRequest, tag string) string
+}
+
+// tagOf is the content tag the old cluster would put into the box: it depends
+// on the value, not on the box.
+func (f *fakeSealer) tagOf(r SealRequest, _ []byte) string {
+	tag := ContentTag([]byte("test export key"), [32]byte{1}, r.Kind, r.OldID, "value", []byte(f.values[r.Kind+"/"+r.OldID]))
+	if f.retag != nil {
+		return f.retag(f.calls, r, tag)
+	}
+	return tag
 }
 
 func (f *fakeSealer) Seal(_ context.Context, recipient [32]byte, reqs []SealRequest) ([]SealedBox, error) {
@@ -80,16 +91,22 @@ func (f *fakeSealer) Seal(_ context.Context, recipient [32]byte, reqs []SealRequ
 	}
 	var out []SealedBox
 	for _, r := range reqs {
-		box, err := exportseal.Seal(recipient, r.AAD, []byte(f.values[r.Kind+"/"+r.OldID]))
+		tag := f.tagOf(r, nil)
+		box, err := exportseal.Seal(recipient, WithTag(r.AAD, tag), []byte(f.values[r.Kind+"/"+r.OldID]))
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, SealedBox{r.Kind, r.OldID, f.rev[r.Kind+"/"+r.OldID], box})
+		out = append(out, SealedBox{Kind: r.Kind, OldID: r.OldID, OldRevision: f.rev[r.Kind+"/"+r.OldID], Box: box, Tag: tag})
 	}
 	if f.tamper != nil && len(out) > 1 { // only the two-value batch (secrets)
 		out = f.tamper(out)
 	}
 	return out, nil
+}
+
+// oneVoter is the recipients of a window with a single voter whose seal key is pub.
+func oneVoter(pub [32]byte) Recipients {
+	return Recipients{Cluster: sampleCluster, Epoch: sampleEpoch, Voters: []Voter{{Key: sampleVoter, Seal: pub}}}
 }
 
 func newFake() (*fakeSource, *fakeSealer) {
@@ -110,7 +127,7 @@ func TestExportSealsEverySecretAndTheCheckAgrees(t *testing.T) {
 		t.Fatal(err)
 	}
 	src, sl := newFake()
-	b, facts, err := Export(context.Background(), src, sl, "bundle-x", pub)
+	b, facts, err := Export(context.Background(), src, sl, "bundle-x", oneVoter(pub))
 	if err != nil || len(b.Items) != 4 || len(facts) != 4 {
 		t.Fatal("export", err, len(b.Items))
 	}
@@ -119,12 +136,15 @@ func TestExportSealsEverySecretAndTheCheckAgrees(t *testing.T) {
 	}
 	for _, it := range b.Items {
 		if it.Kind != "secrets" && it.Kind != "certs" {
-			if len(it.Sealed) != 0 {
+			if len(it.Boxes) != 0 {
 				t.Fatal("a sealed box on a kind without a secret")
 			}
 			continue
 		}
-		p, err := exportseal.Open(priv, AAD(it, "bundle-x", pub), it.Sealed)
+		if len(it.Boxes) != 1 || it.Boxes[0].Voter != sampleVoter || b.ImportCluster != sampleCluster || b.ImportEpoch != sampleEpoch {
+			t.Fatal("the box is not the voter's, or the window is not the bundle's")
+		}
+		p, err := exportseal.Open(priv, AAD(it, BoundID("bundle-x", sampleCluster, sampleEpoch), pub), it.Boxes[0].Sealed)
 		if err != nil || (string(p) != secretMarker && string(p) != keyMarker) {
 			t.Fatal("secret did not open", err)
 		}
@@ -142,7 +162,7 @@ func TestExportSealsEverySecretAndTheCheckAgrees(t *testing.T) {
 func TestVerifyCatchesWhatChangedInTheOldCluster(t *testing.T) {
 	pub, _, _ := exportseal.GenerateKey()
 	src, sl := newFake()
-	b, _, err := Export(context.Background(), src, sl, "bundle-x", pub)
+	b, _, err := Export(context.Background(), src, sl, "bundle-x", oneVoter(pub))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -160,11 +180,11 @@ func TestExportStopsOnASourceOrSealerFailure(t *testing.T) {
 	pub, _, _ := exportseal.GenerateKey()
 	src, sl := newFake()
 	sl.fail = true
-	if _, _, err := Export(context.Background(), src, sl, "b", pub); !errors.Is(err, ErrSource) {
+	if _, _, err := Export(context.Background(), src, sl, "b", oneVoter(pub)); !errors.Is(err, ErrSource) {
 		t.Fatal("a sealer failure must stop the export", err)
 	}
 	src.err = errors.New("unreachable")
-	if _, _, err := Export(context.Background(), src, sl, "b", pub); !errors.Is(err, ErrSource) {
+	if _, _, err := Export(context.Background(), src, sl, "b", oneVoter(pub)); !errors.Is(err, ErrSource) {
 		t.Fatal(err)
 	}
 	if err := Verify(context.Background(), src, Bundle{ID: "b"}); !errors.Is(err, ErrSource) {
@@ -180,7 +200,7 @@ func TestSealRequestsAreBatchedAndEveryBoxIsNeeded(t *testing.T) {
 		src.recs["secrets"] = append(src.recs["secrets"], Record{OldID: id, Data: []byte(`{}`), HasSecret: true})
 		sl.values["secrets/"+id] = "v"
 	}
-	if _, _, err := Export(context.Background(), src, sl, "b", pub); err != nil {
+	if _, _, err := Export(context.Background(), src, sl, "b", oneVoter(pub)); err != nil {
 		t.Fatal(err)
 	}
 	if sl.maxReq > MaxSealBatch || sl.calls < 4 {
@@ -205,13 +225,13 @@ func TestBoxesAreMatchedByNameNotPosition(t *testing.T) {
 	src.recs["secrets"] = append(src.recs["secrets"], Record{OldID: "db2", Data: []byte(`{}`), HasSecret: true})
 	sl.values["secrets/db2"] = "second"
 	sl.tamper = func(b []SealedBox) []SealedBox { slices.Reverse(b); return b }
-	b, _, err := Export(context.Background(), src, sl, "b", pub)
+	b, _, err := Export(context.Background(), src, sl, "b", oneVoter(pub))
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, it := range b.Items {
 		if it.Kind == "secrets" {
-			p, err := exportseal.Open(priv, AAD(it, "b", pub), it.Sealed)
+			p, err := exportseal.Open(priv, AAD(it, BoundID("b", sampleCluster, sampleEpoch), pub), it.Boxes[0].Sealed)
 			want := map[string]string{"db": secretMarker, "db2": "second"}[it.OldID]
 			if err != nil || string(p) != want {
 				t.Fatal("a reordered answer put a box on the wrong item", it.OldID, err)
@@ -226,7 +246,7 @@ func TestBoxesAreMatchedByNameNotPosition(t *testing.T) {
 		"empty box":  func(b []SealedBox) []SealedBox { b[0].Box = nil; return b },
 	} {
 		sl.tamper = tamper
-		if _, _, err := Export(context.Background(), src, sl, "b", pub); !errors.Is(err, ErrSource) {
+		if _, _, err := Export(context.Background(), src, sl, "b", oneVoter(pub)); !errors.Is(err, ErrSource) {
 			t.Fatal(name, "reply was accepted", err)
 		}
 	}
@@ -238,7 +258,7 @@ func TestBoxesAreMatchedByNameNotPosition(t *testing.T) {
 func TestExportRefusesToMixTwoMoments(t *testing.T) {
 	pub, _, _ := exportseal.GenerateKey()
 	src, sl := newFake()
-	b, _, err := Export(context.Background(), src, sl, "b", pub)
+	b, _, err := Export(context.Background(), src, sl, "b", oneVoter(pub))
 	if err != nil || b.SnapshotIndex != 4242 || b.SnapshotAt != 1700000000000 {
 		t.Fatal("the snapshot moment is not recorded", err, b.SnapshotIndex)
 	}
@@ -248,7 +268,7 @@ func TestExportRefusesToMixTwoMoments(t *testing.T) {
 	}
 	sl.rev["secrets/db"] = 10 // rotated after the snapshot
 	sl.rev["certs/c1"] = 9    // renewed after the snapshot
-	_, _, err = Export(context.Background(), src, sl, "b", pub)
+	_, _, err = Export(context.Background(), src, sl, "b", oneVoter(pub))
 	var changed *ErrChanged
 	if !errors.As(err, &changed) || len(changed.Items) != 2 {
 		t.Fatal("a changed value was mixed in silently", err)
@@ -269,7 +289,7 @@ func TestVerifyReadsAgainAfterTheSeal(t *testing.T) {
 	src, sl := newFake()
 	var log []string
 	src.log, sl.src = &log, src
-	b, _, err := Export(context.Background(), src, sl, "b", pub)
+	b, _, err := Export(context.Background(), src, sl, "b", oneVoter(pub))
 	if err != nil {
 		t.Fatal(err)
 	}

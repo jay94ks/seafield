@@ -31,6 +31,11 @@ type RegistryAdopted struct {
 	ExportDigest string
 	OldID        string
 	OldRevision  uint64
+	// Node is the id, in this cluster, of the node the bundle names by its old
+	// id (the specification of the signed original keeps the old one). The
+	// adoption stores it once, from the nodes adopted; every later check of the
+	// stored entry against its original reads it from here.
+	Node string `json:",omitempty"`
 }
 
 // registryAdoptOf decodes an adopt-registry change into the item and the
@@ -90,7 +95,21 @@ func (p Policy) reduceRegistryAdopt(s state.State, users access.Catalog, book Re
 	if _, exists := users.Tenant(spec.Tenant); !exists && spec.Tenant != "" {
 		return refuse(AdoptCheckRefused, "adopt registries: the tenant "+spec.Tenant+" of "+a.OldID+" is not adopted yet")
 	}
-	owner, err := p.nodeOwner(s, spec.Node)
+	// The bundle names the node by the old cluster's id: the entry is kept
+	// under the id of the node adopted for it.
+	ids, missing, err := p.NewNodeIDs(s, []string{spec.Node})
+	if err != nil {
+		return nil, state.Invalid
+	}
+	if missing != "" {
+		return refuse(AdoptCheckRefused, "adopt registries: the registry "+a.OldID+" names the old node "+missing+", which was not re-registered")
+	}
+	node := ids[0]
+	spec.Node = node
+	if err := p.authorizeRegistryOn(users, op.Session, op.At, spec.Tenant, node); err != nil {
+		return nil, state.Forbidden
+	}
+	owner, err := p.nodeOwner(s, node)
 	if err != nil {
 		return refuse(AdoptCheckRefused, "adopt registries: the node "+spec.Node+" of "+a.OldID+" is not in the cluster")
 	}
@@ -105,13 +124,13 @@ func (p Policy) reduceRegistryAdopt(s state.State, users access.Catalog, book Re
 		return refuse(AdoptCheckRefused, "adopt registries: the data volume of "+a.OldID+" is still being adopted")
 	case volumeErr != nil:
 		return refuse(AdoptCheckRefused, "adopt registries: the data volume of "+a.OldID+" is not adopted yet")
-	case volumeOwner.Node != spec.Node:
+	case volumeOwner.Node != node:
 		return refuse(AdoptCheckRefused, "adopt registries: the data volume of "+a.OldID+" is on another node than the registry")
 	case row.Adopted == nil:
 		return refuse(AdoptCheckRefused, "adopt registries: the data volume of "+a.OldID+" was not adopted from the export")
 	}
 	book.entries[key] = RegistryEntry{Spec: spec, Revision: 1, DataOwner: owner, Initial: op, Definition: op, Origin: op,
-		Adopted: &RegistryAdopted{ExportDigest: a.Digest, OldID: a.OldID, OldRevision: a.OldRevision}}
+		Adopted: &RegistryAdopted{ExportDigest: a.Digest, OldID: a.OldID, OldRevision: a.OldRevision, Node: node}}
 	writes, code := p.registryCheckpoint(s, book)
 	if code != state.Applied {
 		return refuse(AdoptCheckRefused, "adopt registries: "+a.OldID+" does not fit this cluster's registries (address, authority or port in use)")

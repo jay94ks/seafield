@@ -14,8 +14,17 @@ var ErrCommand = errors.New("invalid management command encoding")
 
 const MaxCommand = 66 << 10
 
-// MaxCommandFeatures bounds the features one entry may use.
-const MaxCommandFeatures = 16
+// MaxValue is the most one control object or command value may hold. A signed
+// user operation is the value of the command it travels in, so it must fit.
+const MaxValue = 64 << 10
+
+// MaxCommandFeatures bounds the features one entry may use. Builds up to
+// 0.1.2.62 read at most 16, later ones 32 before they read this many. An
+// entry names only features every node has, and what a deploy entry names with
+// all features of a build fits the bound of that build
+// (TestEntryFeaturesFitTheBound), so an entry over a build's bound is never
+// written while a node runs it.
+const MaxCommandFeatures = 64
 
 // EncodeCommand is schema-1 canonical LE encoding, not a Go memory dump. The
 // authenticated adapter must match Actor to the connection/caller proof.

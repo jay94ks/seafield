@@ -38,3 +38,15 @@ type LoginRecordsReply struct {
 var LoginRecordsMethod = Method[LoginRecordsQuery, LoginRecordsReply]{Name: "login-records"}
 
 var OwnSessionsMethod = Method[NoParams, loginlog.Page]{Name: "own-sessions"}
+
+// UserSessionsQuery names the account (its ID) whose open sessions a system
+// administrator asks for.
+type UserSessionsQuery struct {
+	User string
+}
+
+func (q UserSessionsQuery) Valid() bool {
+	return q.User != "" && loginlog.Query{User: q.User, Limit: 1}.Valid()
+}
+
+var UserSessionsMethod = Method[UserSessionsQuery, loginlog.Page]{Name: "user-sessions"}

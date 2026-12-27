@@ -142,7 +142,7 @@ func (p Policy) planImageBuildJob(s state.State, c access.Catalog, b ImageBuildC
 	} else {
 		rootError = p.buildRootCurrent(s, c, session, at, tenant, u.Scope.Root)
 	}
-	if !ok || !u.Closed || u.Reclaimed != nil || u.Version != v.ID || ctx.Spec.Root != u.Scope.Root || rootError != nil {
+	if !ok || u.Reclaimed != nil || u.Version != v.ID || ctx.Spec.Root != u.Scope.Root || rootError != nil {
 		return ImageBuildJobPlan{}, access.ErrDenied
 	}
 	registries, err := p.Registries(s)

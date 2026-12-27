@@ -86,14 +86,13 @@ func TestGitSaveKeepsCheckedCommitDespiteRefMovementAndUsesOneOriginalArchive(t 
 	if err != nil || tree.Digest() != plan.Tree {
 		t.Fatal("latest ref replaced checked source", err)
 	}
-	u := Upload{Scope: scope, Revision: 1, Closed: true, Version: VersionID(saved.Fact)}
-	if err := spool.Reclaim(u, false); !errors.Is(err, ErrUsed) {
+	if err := spool.Reclaim(scope, false); !errors.Is(err, ErrUsed) {
 		t.Fatal("open reader did not protect original archive", err)
 	}
 	if err := reader.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if err := spool.Reclaim(u, false); err != nil {
+	if err := spool.Reclaim(scope, false); err != nil {
 		t.Fatal("same generated archive GC not reused", err)
 	}
 }

@@ -2,9 +2,10 @@
 
 // 전체 찾기 오버레이(Ctrl/⌘+K, 캔버스 v224 StartSearch UI-10A). 열 때 내 권한으로 읽을 수 있는 목록을 모아 이름으로 찾는다.
 // 찾기 전용 끝점은 없어 기존 목록 API를 묶는다. 하나가 실패해도 나머지로 찾는다.
+import { loadImageCatalog } from '../lib/imageCatalog';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { appPath, apps, images, networks, nodesOverview, users, volumes } from '../api/endpoints';
+import { appPath, apps, networks, nodesOverview, users, volumes } from '../api/endpoints';
 import { ingress } from '../api/ingress';
 import { useAuth, useSession } from '../auth/session';
 import { clusterItems, tenantItems } from '../layout/TopBar';
@@ -62,7 +63,7 @@ function useHits(open: boolean) {
       job(apps(t, s).then((p) => p.items.map((a): Hit => ({ kind: '앱', label: a.app, sub: `${t} · ${(HEALTH[a.health] ?? HEALTH.unknown)[1]}`, to: appPath(t, a.app), tenant: t }))));
       job(networks(t, s).then((p) => p.items.map((n): Hit => ({ kind: '망', label: n.name, sub: tr('{t} · 노드 {length}', { t, length: n.nodes.length }), to: paths.network(t, n.name), tenant: t }))));
       job(volumes(t, s).then((p) => p.items.map((v): Hit => ({ kind: '데이터 저장소', label: v.name, sub: t, to: paths.volume(t, v.name), tenant: t }))));
-      job(images(t, s).then((p) => p.items.map((i): Hit => ({ kind: '이미지', label: `${i.repo}:${i.tag}`, sub: t, to: `/t/${encodeURIComponent(t)}/images`, tenant: t, keys: i.registry }))));
+      job(loadImageCatalog(t, false, s).then((c) => c.groups.flatMap((g) => (g.page?.items ?? []).flatMap((i) => (i.tags.length ? i.tags : ['']).map((tag): Hit => ({ kind: '이미지', label: tag ? `${i.repository}:${tag}` : i.repository, sub: t, to: `/t/${encodeURIComponent(t)}/images`, tenant: t, keys: g.reg.id }))))));
     }
     job(
       ingress({}, s).then((v) => ingressHits(v, !!admin)),

@@ -19,6 +19,7 @@ import (
 	"github.com/jay94ks/seafield/internal/cluster/nodeid"
 	"github.com/jay94ks/seafield/internal/config"
 	"github.com/jay94ks/seafield/internal/identity"
+	"github.com/jay94ks/seafield/internal/userauth/api"
 )
 
 // Drain, isolate, restore, remove and rotate-key keep running after the
@@ -244,7 +245,6 @@ func nodeVoteCommand(g *globals, verb string) *cli.Command {
 					return err
 				}
 				holders = plan.Holders
-				noteUnchecked(c, holders)
 				fmt.Fprintf(c.Err, "Voters after: %d (quorum %d, can lose %d)\n", plan.VotersAfter, plan.QuorumAfter, plan.FaultToleranceAfter)
 				if err := blockers(c, plan.Blockers); err != nil {
 					return err
@@ -563,7 +563,6 @@ invitation is cancelled and its name, key and endpoint are free again.`,
 				}
 				ch = change{Action: "remove-node", Payload: control.NodeLifecycleChange{ID: node, Operation: operation, Epoch: plan.Epoch, Holders: plan.Holders}}
 			}
-			noteUnchecked(c, plan.Holders)
 			fmt.Fprintf(c.Err, "Voters after: %d (quorum %d, can lose %d); %d containers, %d volumes, %d storage roots stay behind\n",
 				plan.VotersAfter, plan.QuorumAfter, plan.FaultToleranceAfter, len(plan.Tasks), len(plan.Volumes), len(plan.Storage))
 			if err := blockers(c, plan.Blockers); err != nil {
@@ -579,8 +578,36 @@ invitation is cancelled and its name, key and endpoint are free again.`,
 				return cli.ExitError{Code: 3, Err: errors.New("the node changed; nothing was sent")}
 			}
 			ch.Kind, ch.Summary, ch.ID, ch.Expected, ch.Async = "node-lifecycle", "node remove "+shown, id, plan.Expected, true
-			return g.apply(c, s, ch, f.noWait)
+			if err := g.apply(c, s, ch, f.noWait); err != nil || !force || acceptLoss == "" {
+				return err
+			}
+			// The loss was marked with the removal: say which secrets to set
+			// again (names only).
+			noteLost(ctx, c, s)
+			return nil
 		},
+	}
+}
+
+// noteLost says, on stderr (so a JSON document on stdout stays one), which
+// secrets the removal marked lost. The removal is done either way: when the
+// list cannot be read, it says where to read it.
+func noteLost(ctx context.Context, c *cli.Context, s *session) {
+	page, err := s.Client.NodeSummary(ctx, s.Target, s.Stored.Session, api.NodeObservationQuery{})
+	if err != nil {
+		fmt.Fprintln(c.Err, "The removal is done. The lost secrets could not be listed now; run `sfcli node lost` to see them.")
+		return
+	}
+	if len(page.Lost) == 0 {
+		return
+	}
+	fmt.Fprintln(c.Err, "Secrets lost with this removal (set them again; `sfcli node lost` lists them):")
+	for _, l := range page.Lost {
+		if l.ID == "" {
+			fmt.Fprintf(c.Err, "  %s: every item of this kind (%d)\n", l.Kind, l.Count)
+			continue
+		}
+		fmt.Fprintf(c.Err, "  %s %s\n", l.Kind, l.ID)
 	}
 }
 
@@ -776,11 +803,4 @@ func parseAcceptLoss(v string) (map[string]int, error) {
 		out[kind] = n
 	}
 	return out, nil
-}
-
-// noteUnchecked says which per-node secrets the holder receipts do not cover.
-func noteUnchecked(c *cli.Context, ev *control.HolderEvidence) {
-	if ev != nil && len(ev.Unchecked) > 0 {
-		fmt.Fprintf(c.Err, "Not checked: the holders of %s secrets (their receipts are not part of this removal yet)\n", strings.Join(ev.Unchecked, ", "))
-	}
 }

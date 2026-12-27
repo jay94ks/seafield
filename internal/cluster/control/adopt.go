@@ -4,6 +4,7 @@ package control
 
 import (
 	"bytes"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -81,6 +82,10 @@ func (p Policy) adoptTenant(s state.State, c access.Catalog, change Change) (map
 	if code != state.Applied {
 		return refused, code
 	}
+	if a.Replaces != "" && len(a.Data) == 0 {
+		w, code := state.RefuseCode(AdoptCheckRefused, "adopt tenants: the tenant "+a.OldID+" is gone from the later export, but an import does not remove a tenant (what is under it would go too): delete it with the tenant commands after looking at what it holds")
+		return w, code
+	}
 	var d access.TenantAdoption
 	if !strictAdoptData(a.Data, &d) || d.ID != a.OldID {
 		w, code := state.RefuseCode(AdoptDigestMismatch, "adopt tenants: the item's data is not the tenant "+a.OldID)
@@ -91,17 +96,52 @@ func (p Policy) adoptTenant(s state.State, c access.Catalog, change Change) (map
 		w, code := state.RefuseCode(AdoptAlready, "adopt tenants: the tenant "+d.ID+" is already adopted from this export")
 		return w, code
 	case "other":
-		w, code := state.RefuseCode(AdoptExists, "adopt tenants: the tenant "+d.ID+" already exists")
+		if a.Replaces == "" {
+			w, code := state.RefuseCode(AdoptExists, "adopt tenants: the tenant "+d.ID+" already exists")
+			return w, code
+		}
+	case "none":
+		if a.Replaces != "" {
+			w, code := state.RefuseCode(AdoptCheckRefused, "adopt tenants: the tenant "+d.ID+" names an adoption it replaces, but none is recorded")
+			return w, code
+		}
+	}
+	// The ids a bundle carries are the old cluster's: they become the ids of the
+	// nodes adopted for them, and an old node that was not re-registered stops
+	// the tenant by name (it is never dropped).
+	allowed, missing, nodesErr := p.NewNodeIDs(s, d.AllowedNodes)
+	if nodesErr != nil {
+		return nil, state.Invalid
+	}
+	if missing != "" {
+		w, code := state.RefuseCode(AdoptCheckRefused, "adopt tenants: the tenant "+d.ID+" names the old node "+missing+", which was not re-registered")
 		return w, code
 	}
+	d.AllowedNodes = allowed
 	for _, node := range d.AllowedNodes {
 		if _, err := p.nodeOwner(s, node); err != nil {
 			w, code := state.RefuseCode(AdoptCheckRefused, "adopt tenants: the node "+node+" is not in the cluster")
 			return w, code
 		}
 	}
-	next, err := c.AdoptTenant(change.Principal, d, access.Adopted{ExportDigest: a.Digest, OldID: a.OldID, OldRevision: a.OldRevision})
+	from := access.Adopted{ExportDigest: a.Digest, OldID: a.OldID, OldRevision: a.OldRevision}
+	var next access.Catalog
+	var err error
+	if a.Replaces != "" {
+		next, err = c.ReplaceAdoptedTenant(change.Principal, d, a.Replaces, from)
+	} else {
+		next, err = c.AdoptTenant(change.Principal, d, from)
+	}
 	switch {
+	case errors.Is(err, access.ErrNotAdopted):
+		w, code := state.RefuseCode(AdoptCheckRefused, "adopt tenants: the tenant "+d.ID+" does not replace the adoption recorded for it")
+		return w, code
+	case errors.Is(err, access.ErrOlderExport):
+		w, code := state.RefuseCode(AdoptCheckRefused, "adopt tenants: the tenant "+d.ID+" is older than the adoption recorded for it")
+		return w, code
+	case errors.Is(err, access.ErrChangedHere):
+		w, code := state.RefuseCode(AdoptCheckRefused, "adopt tenants: the tenant "+d.ID+" was changed in this cluster since it was adopted (servers, image sources, turned off or retiring); it is not overwritten")
+		return w, code
 	case errors.Is(err, access.ErrDenied):
 		return nil, state.Forbidden
 	case errors.Is(err, access.ErrConflict):
@@ -122,6 +162,9 @@ func (p Policy) adoptUser(s state.State, c access.Catalog, change Change) (map[s
 	if code != state.Applied {
 		return refused, code
 	}
+	if len(a.Data) == 0 {
+		return p.removeAdoptedUser(s, c, change, a)
+	}
 	var d access.UserAdoption
 	if !strictAdoptData(a.Data, &d) || d.ID != a.OldID {
 		w, code := state.RefuseCode(AdoptDigestMismatch, "adopt users: the item's data is not the account "+a.OldID)
@@ -132,11 +175,18 @@ func (p Policy) adoptUser(s state.State, c access.Catalog, change Change) (map[s
 		w, code := state.RefuseCode(AdoptAlready, "adopt users: the account "+d.ID+" is already adopted from this export")
 		return w, code
 	case "other":
-		w, code := state.RefuseCode(AdoptExists, "adopt users: an account "+d.ID+" already exists")
-		return w, code
+		if a.Replaces == "" {
+			w, code := state.RefuseCode(AdoptExists, "adopt users: an account "+d.ID+" already exists")
+			return w, code
+		}
+	case "none":
+		if a.Replaces != "" {
+			w, code := state.RefuseCode(AdoptCheckRefused, "adopt users: the account "+d.ID+" names an adoption it replaces, but none is recorded")
+			return w, code
+		}
 	}
 	if c.UsernameTaken(d.ID, d.Username) {
-		w, code := state.RefuseCode(AdoptCheckRefused, "adopt users: the user name "+d.Username+" is used by another account")
+		w, code := state.RefuseCode(AdoptCheckRefused, "adopt users: the user name "+d.Username+" is used by another account (often the first administrator of this cluster: give the account that runs the import another user name, the old cluster's accounts bring their own)")
 		return w, code
 	}
 	tenants := map[string]bool{}
@@ -154,8 +204,24 @@ func (p Policy) adoptUser(s state.State, c access.Catalog, change Change) (map[s
 			return w, code
 		}
 	}
-	next, err := c.AdoptUser(change.Principal, d, access.Adopted{ExportDigest: a.Digest, OldID: a.OldID, OldRevision: a.OldRevision})
+	from := access.Adopted{ExportDigest: a.Digest, OldID: a.OldID, OldRevision: a.OldRevision}
+	var next access.Catalog
+	var err error
+	if a.Replaces != "" {
+		next, err = c.ReplaceAdoptedUser(change.Principal, d, a.Replaces, from)
+	} else {
+		next, err = c.AdoptUser(change.Principal, d, from)
+	}
 	switch {
+	case errors.Is(err, access.ErrNotAdopted):
+		w, code := state.RefuseCode(AdoptCheckRefused, "adopt users: the account "+d.ID+" does not replace the adoption recorded for it")
+		return w, code
+	case errors.Is(err, access.ErrOlderExport):
+		w, code := state.RefuseCode(AdoptCheckRefused, "adopt users: the account "+d.ID+" is older than the adoption recorded for it")
+		return w, code
+	case errors.Is(err, access.ErrChangedHere):
+		w, code := state.RefuseCode(AdoptCheckRefused, "adopt users: the account "+d.ID+" or one of its memberships was changed in this cluster since it was adopted")
+		return w, code
 	case errors.Is(err, access.ErrDenied):
 		return nil, state.Forbidden
 	case errors.Is(err, access.ErrConflict):
@@ -166,6 +232,39 @@ func (p Policy) adoptUser(s state.State, c access.Catalog, change Change) (map[s
 		return w, code
 	case err != nil:
 		w, code := state.RefuseCode(AdoptCheckRefused, "adopt users: the account "+d.ID+" does not fit this cluster's account rules")
+		return w, code
+	}
+	return p.checkpoint(s, next)
+}
+
+// removeAdoptedUser takes back an adopted account the later export does not
+// carry. Replaces is the digest the account was adopted from; the account that
+// sends the request is never removed.
+func (p Policy) removeAdoptedUser(s state.State, c access.Catalog, change Change, a exportbundle.Adoption) (map[string][]byte, state.Code) {
+	if a.Replaces == "" {
+		w, code := state.RefuseCode(AdoptDigestMismatch, "adopt users: the item of "+a.OldID+" has no data and replaces nothing")
+		return w, code
+	}
+	if change.Principal == a.OldID {
+		w, code := state.RefuseCode(AdoptCheckRefused, "adopt users: the account "+a.OldID+" runs this import and is not removed by it")
+		return w, code
+	}
+	next, err := c.RemoveAdoptedUser(change.Principal, a.OldID, a.Replaces)
+	switch {
+	case errors.Is(err, access.ErrNotAdopted):
+		w, code := state.RefuseCode(AdoptCheckRefused, "adopt users: the account "+a.OldID+" does not replace the adoption recorded for it")
+		return w, code
+	case errors.Is(err, access.ErrChangedHere):
+		w, code := state.RefuseCode(AdoptCheckRefused, "adopt users: the account "+a.OldID+" or one of its memberships was changed in this cluster since it was adopted")
+		return w, code
+	case errors.Is(err, access.ErrTombstonesFull):
+		w, code := state.RefuseCode(AdoptCheckRefused, "adopt users: the catalog keeps no more deleted account IDs")
+		return w, code
+	case errors.Is(err, access.ErrDenied):
+		w, code := state.RefuseCode(AdoptCheckRefused, "adopt users: the account "+a.OldID+" is the last enabled administrator or the sender may not remove it")
+		return w, code
+	case err != nil:
+		w, code := state.RefuseCode(AdoptCheckRefused, "adopt users: the account "+a.OldID+" cannot be removed")
 		return w, code
 	}
 	return p.checkpoint(s, next)
@@ -192,6 +291,52 @@ func (p Policy) Adopted(s state.State, kind string) (map[string]AdoptedItem, err
 	if kind == "networks" {
 		return p.AdoptedNetworks(s)
 	}
+	if kind == "quotas" {
+		r, err := p.Resources(s)
+		if err != nil {
+			return nil, err
+		}
+		return p.AdoptedQuotas(r), nil
+	}
+	if kind == "cluster-firewall" {
+		return p.AdoptedClusterFirewall(s)
+	}
+	if kind == "virtual-apps" {
+		return p.AdoptedVirtualApps(s)
+	}
+	if kind == "vpn-addresses" {
+		return p.AdoptedVPNAddresses(s)
+	}
+	if kind == "egress" {
+		return p.AdoptedEgress(s)
+	}
+	if kind == "dns-upstreams" {
+		return p.AdoptedDNSUpstreams(s)
+	}
+	if kind == "dns-records" {
+		return p.AdoptedDNSRecords(s)
+	}
+	if kind == "network-dns" {
+		return p.AdoptedNetworkDNS(s)
+	}
+	switch kind {
+	case "backup-stores":
+		return p.AdoptedBackupStores(s)
+	case "diagnostics-read":
+		return p.AdoptedDiagnosticsReads(s)
+	case "image-merge":
+		return p.AdoptedImageMerge(s)
+	case "node-shell":
+		return p.AdoptedNodeShell(s)
+	case "checker-policies":
+		return p.AdoptedCheckerPolicies(s)
+	case "image-build-policies":
+		return p.AdoptedImageBuildPolicies(s)
+	case "image-build-contexts":
+		return p.AdoptedImageBuildContexts(s)
+	case "access-settings":
+		return p.AdoptedAccessSettings(s)
+	}
 	if kind == "storage" {
 		return p.AdoptedStorage(s)
 	}
@@ -204,6 +349,9 @@ func (p Policy) Adopted(s state.State, kind string) (map[string]AdoptedItem, err
 	if kind == "apps" {
 		return p.AdoptedApps(s)
 	}
+	if kind == "certs" {
+		return p.AdoptedCertificates(s)
+	}
 	if kind == "registries" {
 		hosted, err := p.AdoptedRegistries(s)
 		if err != nil {
@@ -214,6 +362,13 @@ func (p Policy) Adopted(s state.State, kind string) (map[string]AdoptedItem, err
 			return nil, err
 		}
 		for id, item := range external {
+			hosted[id] = item
+		}
+		off, err := p.AdoptedTenantRegistrySources(s)
+		if err != nil {
+			return nil, err
+		}
+		for id, item := range off {
 			hosted[id] = item
 		}
 		return hosted, nil
@@ -234,6 +389,23 @@ func (p Policy) Adopted(s state.State, kind string) (map[string]AdoptedItem, err
 	for _, t := range c.Tenants() {
 		if t.Adopted != nil {
 			out[t.Adopted.OldID] = AdoptedItem{Digest: t.Adopted.ExportDigest, NewID: t.ID}
+		}
+	}
+	return out, nil
+}
+
+// AdoptedCertificates lists the certificate records adopted from an export, by
+// old ID (the chain's fingerprint): the digest of the export item and the
+// record's own 64-bit ID.
+func (p Policy) AdoptedCertificates(s state.State) (map[string]AdoptedItem, error) {
+	b, err := p.CertRecords(s)
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]AdoptedItem{}
+	for _, r := range b.All() {
+		if r.Adopted != nil {
+			out[r.Adopted.OldID.String()] = AdoptedItem{Digest: hex.EncodeToString(r.Adopted.ExportDigest[:]), NewID: r.ID.String()}
 		}
 	}
 	return out, nil

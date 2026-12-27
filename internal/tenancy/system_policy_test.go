@@ -52,11 +52,11 @@ func TestSystemPolicyUsersAreSortedAndKeptAcrossDecode(t *testing.T) {
 	}
 }
 
-func TestNextSystemMemberTakesTheFirstFreeAddresses(t *testing.T) {
+func TestNextSystemMemberTakesTheHighestFreeAddresses(t *testing.T) {
 	f, q, _ := logicalFixture(t)
 	n := f.n
 	a, err := n.NextSystemMember("node-a", public(f.a))
-	if err != nil || len(a.Addresses) != 0 || a.Pools[0].Prefix != netip.MustParsePrefix("10.254.1.0/24") || a.Pools[0].MTU != SystemMTU || a.Pools[0].Gateway != netip.MustParseAddr("10.254.1.1") || a.Pools[0].IPAM.Dynamic != netip.MustParsePrefix("10.254.1.128/25") {
+	if err != nil || len(a.Addresses) != 0 || a.Pools[0].Prefix != netip.MustParsePrefix("10.254.239.0/24") || a.Pools[0].MTU != SystemMTU || a.Pools[0].Gateway != netip.MustParseAddr("10.254.239.1") || a.Pools[0].IPAM.Dynamic != netip.MustParsePrefix("10.254.239.128/25") {
 		t.Fatalf("first: %+v %v", a, err)
 	}
 	sys := TUNDefinition{Name: SystemNetwork, System: true, GatewayMode: network.ManagedGatewayMode, Members: []TUNNode{a}}
@@ -64,7 +64,7 @@ func TestNextSystemMemberTakesTheFirstFreeAddresses(t *testing.T) {
 		t.Fatal(err)
 	}
 	b, err := n.NextSystemMember("node-b", public(f.b))
-	if err != nil || b.Pools[0].Prefix != netip.MustParsePrefix("10.254.2.0/24") {
+	if err != nil || b.Pools[0].Prefix != netip.MustParsePrefix("10.254.238.0/24") {
 		t.Fatalf("second: %+v %v", b, err)
 	}
 	if n, err = n.JoinSystemTUN(q, n.Revision(), b); err != nil {
@@ -91,7 +91,7 @@ func TestNextSystemMemberTakesTheFirstFreeAddresses(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if m, err := small.NextSystemMember("node-c", public(f.a)); err != nil || m.Pools[0].Prefix != netip.MustParsePrefix("10.254.3.0/24") {
+	if m, err := small.NextSystemMember("node-c", public(f.a)); err != nil || m.Pools[0].Prefix != netip.MustParsePrefix("10.254.237.0/24") {
 		t.Fatalf("last pool: %+v %v", m, err)
 	}
 }
@@ -213,7 +213,7 @@ func TestClusterAppRunsOnOneServer(t *testing.T) {
 	if node, addr, ok := n.ClusterAppAddress("web", both); !ok || node != "node-b" || addr != netip.MustParseAddr("10.254.0.2") {
 		t.Fatalf("address: %s %v %v", node, addr, ok)
 	}
-	if node, addr, ok := n.ClusterAppPoolAddress("web", both); !ok || node != "node-b" || addr != netip.MustParseAddr("10.254.2.2") {
+	if node, addr, ok := n.ClusterAppPoolAddress("web", both); !ok || node != "node-b" || addr != netip.MustParseAddr("10.254.238.2") {
 		t.Fatalf("pool address: %s %v %v", node, addr, ok)
 	}
 	rows, err := n.TUNSources("", SystemNetwork)
@@ -248,5 +248,16 @@ func TestClusterAppRunsOnOneServer(t *testing.T) {
 	// stopping cluster apps drops the server's runs
 	if n, err = n.SetSystemUse("node-a", false); err != nil || len(n.SystemPolicy().Runners) != 0 {
 		t.Fatalf("off: %+v %v", n.SystemPolicy(), err)
+	}
+}
+
+// A server without a system member can be given any of the next free /24s,
+// one for each such server.
+func TestSystemPoolsAhead(t *testing.T) {
+	servers := map[string]netip.Addr{"a": netip.MustParseAddr("10.254.240.1"), "b": netip.MustParseAddr("10.254.240.2")}
+	f, _, _ := logicalFixture(t)
+	got := f.n.WithServers(servers).SystemPoolsAhead("a")
+	if len(got) != 2 || got[0].String() != "10.254.239.0/24" || got[1].String() != "10.254.238.0/24" {
+		t.Fatal(got)
 	}
 }

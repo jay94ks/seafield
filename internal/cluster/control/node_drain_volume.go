@@ -4,7 +4,6 @@ package control
 
 import (
 	"bytes"
-	"encoding/json"
 	"github.com/jay94ks/seafield/internal/access"
 	"github.com/jay94ks/seafield/internal/cluster/membership"
 	"github.com/jay94ks/seafield/internal/cluster/state"
@@ -134,12 +133,6 @@ func drainMoveDeployment(j VolumeMove) string {
 func drainMoveSelection(job NodeDrainJob) VolumeMoveSelection {
 	return VolumeMoveSelection{Scope: job.Move.Begin.Scope, ID: job.Move.Begin.ID}
 }
-func sameDrainMove(a, b *NodeDrainVolumeMove) bool {
-	x, _ := json.Marshal(a)
-	y, _ := json.Marshal(b)
-	return string(x) == string(y)
-}
-
 func (p Policy) drainMoveJob(d membership.Directory, node, operation, child string) (UserOperation, NodeDrainJob, error) {
 	for _, row := range d.Drains {
 		if row.Node != node || row.Operation != operation {

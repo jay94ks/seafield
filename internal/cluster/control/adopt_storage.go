@@ -44,13 +44,19 @@ func (p Policy) adoptStorage(s state.State, c access.Catalog, roots nodestorage.
 	if !strictAdoptData(a.Data, &d) || a.OldID != d.Node+"/"+d.ID {
 		return refuse(AdoptDigestMismatch, "adopt storage: the item's data is not the storage "+a.OldID)
 	}
-	switch roots.AdoptStatus(d.Node, d.ID, a.Digest) {
+	// The export names the node by its name; the root is kept under the id of
+	// the node adopted for that name.
+	node, named := p.adoptedNodeID(s, d.Node)
+	if !named {
+		return refuse(AdoptCheckRefused, "adopt storage: the node "+d.Node+" of "+a.OldID+" was not re-registered")
+	}
+	switch roots.AdoptStatus(node, d.ID, a.Digest) {
 	case "same":
 		return refuse(AdoptAlready, "adopt storage: "+a.OldID+" is already adopted from this export")
 	case "other":
 		return refuse(AdoptExists, "adopt storage: a storage "+d.ID+" already exists on node "+d.Node)
 	}
-	key, err := p.workNodeOwner(s, d.Node)
+	key, err := p.workNodeOwner(s, node)
 	if err != nil {
 		return refuse(AdoptCheckRefused, "adopt storage: the node "+d.Node+" is not in the cluster")
 	}
@@ -59,7 +65,7 @@ func (p Policy) adoptStorage(s state.State, c access.Catalog, roots nodestorage.
 			return refuse(AdoptCheckRefused, "adopt storage: the tenant "+t+" of "+a.OldID+" is not adopted yet")
 		}
 	}
-	definition := nodestorage.Definition{Node: d.Node, Key: key, ID: d.ID, Path: d.Path, Tenants: d.Tenants, AllTenants: d.AllTenants, CapacityBytes: d.CapacityBytes}
+	definition := nodestorage.Definition{Node: node, Key: key, ID: d.ID, Path: d.Path, Tenants: d.Tenants, AllTenants: d.AllTenants, CapacityBytes: d.CapacityBytes}
 	next, err := roots.Adopt(c, op.Session.User, definition, d.ArchiveDefault, nodestorage.Adopted{ExportDigest: a.Digest, OldID: a.OldID, OldRevision: a.OldRevision})
 	switch {
 	case errors.Is(err, access.ErrDenied):

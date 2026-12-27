@@ -24,6 +24,10 @@ type peerState struct {
 	// abort stops a QUIC dial still waiting for its handshake once the
 	// peer has connected to this node instead.
 	abort context.CancelFunc
+	// directOnly marks a dial in progress that wants the direct path.
+	directOnly bool
+	// asking is set while older sessions are asked for an answer (askOlder).
+	asking bool
 	// live counts live sessions of any kind; since is when the count last
 	// went from zero to one (ConnectedSince).
 	live  int

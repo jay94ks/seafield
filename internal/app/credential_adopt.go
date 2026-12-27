@@ -7,13 +7,14 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"time"
 
 	"github.com/jay94ks/seafield/internal/access"
 	"github.com/jay94ks/seafield/internal/cluster"
 	"github.com/jay94ks/seafield/internal/credentials"
 	"github.com/jay94ks/seafield/internal/exportbundle"
-	"github.com/jay94ks/seafield/internal/exportseal"
+	"github.com/jay94ks/seafield/internal/exportopen"
 	"github.com/jay94ks/seafield/internal/logsub"
 	"github.com/jay94ks/seafield/internal/userauth/api"
 )
@@ -26,7 +27,7 @@ type adoptedCredentialData struct {
 }
 
 // adoptCredential stores one exported verifier as a builtin credential record
-// sealed under this cluster's master key. The account must have been adopted
+// sealed under a data key the voters hold. The account must have been adopted
 // and must name this verifier reference on this credential; the box must open
 // for its own item and bundle under the open import key. Nothing but a reason
 // without values is logged, and the plaintext is cleared. A record that is
@@ -38,7 +39,7 @@ func (r *Runtime) adoptCredential(ctx context.Context, view cluster.View, q api.
 	}
 	ledger := builtinLedger{r}
 	if !ledger.Ready() {
-		return refuse("unavailable", "this voter holds no master key yet")
+		return refuse("unavailable", "this server is not a voter yet")
 	}
 	var data adoptedCredentialData
 	if json.Unmarshal(q.Data, &data) != nil || data.UserID == "" || data.CredentialID == "" {
@@ -77,18 +78,14 @@ func (r *Runtime) adoptCredential(ctx context.Context, view cluster.View, q api.
 		}
 		return api.AdoptCredentialReply{Already: true}, "ok"
 	}
-	key, err := r.controlPolicy.ImportKey(view.State)
-	if err != nil || !key.Open {
-		return refuse("unavailable", "the cluster is not open to an import")
-	}
-	private, err := r.deriveImportKey(ctx, key.Epoch)
-	if err != nil {
-		return refuse("unavailable", "this voter has no master key to derive the import key")
-	}
-	defer private.Destroy()
-	aad := exportbundle.AAD(exportbundle.Item{Kind: "user-credentials", OldID: q.OldID, Data: q.Data}, q.BundleID, private.Public())
-	material, err := exportseal.Open(private, aad, q.Sealed)
-	if err != nil {
+	material, err := r.openImportBox(view, exportbundle.Adoption{Kind: "user-credentials", OldID: q.OldID, BundleID: q.BundleID,
+		ImportCluster: q.ImportCluster, ImportEpoch: q.ImportEpoch, Data: q.Data, Boxes: q.Boxes, Tag: q.Tag})
+	switch {
+	case errors.Is(err, errImportWindow):
+		return refuse("unavailable", "the export was sealed for another import window, or the cluster is not open to an import")
+	case errors.Is(err, exportopen.ErrNoBox):
+		return refuse("recipients-changed", "the export has no box for this voter: export again against the current import recipients")
+	case err != nil:
 		return refuse("invalid", "the sealed verifier does not open for this item and bundle")
 	}
 	defer clear(material)

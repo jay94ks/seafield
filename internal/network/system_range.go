@@ -6,8 +6,8 @@ import "net/netip"
 
 // SystemRange is the system network's fixed address range (sfc-system;
 // Jay 2026-11-26: no user ever changes it). ClusterBlock comes first, then
-// one /24 pool per server that runs cluster apps (10.254.1.0/24 …
-// 10.254.239.0/24), and ServerBlock last.
+// one /24 pool per server that runs cluster apps (10.254.239.0/24 down to
+// 10.254.1.0/24), and ServerBlock last.
 var SystemRange = netip.MustParsePrefix("10.254.0.0/16")
 
 // ClusterBlock is kept for cluster-wide addresses (such as a cluster app's

@@ -3,6 +3,7 @@
 package control
 
 import (
+	"encoding/hex"
 	"fmt"
 	"testing"
 
@@ -68,5 +69,25 @@ func TestCertRecordsAdoptedKeepsTheOldFingerprint(t *testing.T) {
 	b, _ := f.p.CertRecords(f.s)
 	if r, ok := b.ByOldID(old); !ok || r.ID != 5 {
 		t.Fatal("old fingerprint does not resolve", r, ok)
+	}
+}
+
+// The importer reads what was adopted of the certificates: the old fingerprint,
+// the digest of the export item and the record's own ID. A record that was not
+// adopted is not listed.
+func TestAdoptedCertificatesListsOnlyTheAdoptedRecords(t *testing.T) {
+	f := newNodeStorageFixture(t)
+	f.apply("admin", "create-cert-record", 0, CertRecordPut{nextRecord(f, 4, "admin", "plain.example")}, state.Applied)
+	old := certstore.ID{7}
+	r := nextRecord(f, 5, "admin", "shop.example")
+	r.Source, r.Adopted = certstore.SourceAdopted, &certstore.CertAdopted{OldID: old, ExportDigest: [32]byte{9}, OldRevision: 4}
+	f.apply("admin", "create-cert-record", 0, CertRecordPut{r}, state.Applied)
+	got, err := f.p.Adopted(f.s, "certs")
+	if err != nil || len(got) != 1 {
+		t.Fatalf("adopted = %v, %v", got, err)
+	}
+	item, ok := got[old.String()]
+	if !ok || item.NewID != certstore.CertID(5).String() || item.Digest != hex.EncodeToString(append([]byte{9}, make([]byte, 31)...)) {
+		t.Fatalf("item = %+v", item)
 	}
 }

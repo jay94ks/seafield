@@ -11,6 +11,7 @@ import (
 
 	"github.com/jay94ks/seafield/internal/cluster/membership"
 	"github.com/jay94ks/seafield/internal/identity"
+	"github.com/jay94ks/seafield/internal/logsub"
 	"github.com/jay94ks/seafield/internal/observability"
 	"github.com/jay94ks/seafield/internal/sfcp"
 	"github.com/jay94ks/seafield/internal/topiclast"
@@ -203,17 +204,28 @@ func (o *observationTopics) published(report observability.Report, raw []byte, d
 // report's own and the publisher its server; the usual admission (member
 // key, freshness, newer than stored) then applies.
 func (r *Runtime) acceptObservation(m sfcp.Message) bool {
-	if m.Binary {
+	refused := func(reason string) bool {
+		// once per server and reason: the same report comes back every round
+		logsub.Changed(logsub.Members, "report-refused/"+m.PublisherID+"/"+reason, "node observation refused: from=%s reason=%s", m.PublisherID, reason)
 		return false
+	}
+	if m.Binary {
+		return refused("binary")
 	}
 	report, err := observability.Decode(m.Data)
-	if err != nil || report.Node != m.PublisherID {
-		return false
+	if err != nil {
+		return refused("unreadable-or-unsigned")
+	}
+	if report.Node != m.PublisherID {
+		return refused("names-another-server")
 	}
 	if topic, ok := observationTopic(report); !ok || topic != m.Topic {
-		return false
+		return refused("wrong-topic")
 	}
-	return r.storeNodeObservation(m.Publisher, m.Data) == nil
+	if r.storeNodeObservation(m.Publisher, m.Data) != nil {
+		return refused("not-admitted")
+	}
+	return true
 }
 
 // dialObservations opens an obs subscription to the member called peer.

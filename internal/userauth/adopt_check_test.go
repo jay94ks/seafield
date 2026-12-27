@@ -59,3 +59,22 @@ func TestValidAdoptCheckStopQuestion(t *testing.T) {
 		t.Error("a volume question with sockets was accepted")
 	}
 }
+
+func TestValidAdoptCheckImageQuestion(t *testing.T) {
+	q := api.AdoptCheckQuery{Node: "jay1", Images: []api.ImageWanted{{Ref: "docker.io/library/nginx:1"}}}
+	if !validAdoptCheck(q) {
+		t.Fatal("an image question")
+	}
+	for name, change := range map[string]func(*api.AdoptCheckQuery){
+		"with a volume": func(q *api.AdoptCheckQuery) { q.Native = "v" },
+		"with a path":   func(q *api.AdoptCheckQuery) { q.FixedPath = "/x" },
+		"empty ref":     func(q *api.AdoptCheckQuery) { q.Images = []api.ImageWanted{{}} },
+		"too many":      func(q *api.AdoptCheckQuery) { q.Images = make([]api.ImageWanted, api.MaxImageQuestion+1) },
+	} {
+		bad := q
+		change(&bad)
+		if validAdoptCheck(bad) {
+			t.Fatal(name)
+		}
+	}
+}

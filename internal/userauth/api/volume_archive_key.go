@@ -37,12 +37,12 @@ type VolumeArchiveKeyReply struct {
 	// OtherScopes is true when an archive of the same ID exists in another
 	// scope: a schema 1 box (bound by ID only) could then be another's.
 	OtherScopes bool
-	Boxes       []clusterbackup.SealedMaster
+	Boxes       []clusterbackup.SealedKey
 }
 
 // VolumeArchiveKeyRead is the owner's answer to a read.
 type VolumeArchiveKeyRead struct {
-	Boxes []clusterbackup.SealedMaster
+	Boxes []clusterbackup.SealedKey
 	Seal  control.ArchiveSealStatement
 }
 

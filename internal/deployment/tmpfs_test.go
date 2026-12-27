@@ -41,16 +41,16 @@ func TestComposeTmpfsExactOptionsAndResolvedBudget(t *testing.T) {
 	web.Tmpfs = []string{"/scratch:size=32m"}
 	input.Services["web"] = web
 	ctx := contextFor(t, f)
-	node := ctx.Nodes["node-a"]
+	node := ctx.Nodes[srvA]
 	node.DefaultMemory = 16 << 20
-	ctx.Nodes["node-a"] = node
+	ctx.Nodes[srvA] = node
 	if _, err = Compile(input, f.c, ctx); err == nil || !strings.Contains(err.Error(), "INVALID_TMPFS") {
 		t.Fatal("node-default budget was not applied", err)
 	}
 	// No node-wide cap: an unlimited container's tmpfs is not capped, and
 	// its goal keeps cpus / mem_limit empty (no container limit).
 	node.DefaultMemory, node.DefaultCPU = 0, 0
-	ctx.Nodes["node-a"] = node
+	ctx.Nodes[srvA] = node
 	web.CPUs = ""
 	input.Services["web"] = web
 	b, err := Compile(input, f.c, ctx)
@@ -62,12 +62,12 @@ func TestComposeTmpfsExactOptionsAndResolvedBudget(t *testing.T) {
 	for _, room := range []workload.Resources{{CPU: 0, Memory: node.Capacity.Memory}, {CPU: node.Capacity.CPU, Memory: 0}} {
 		full := node
 		full.Capacity, full.Used = room, workload.Resources{}
-		ctx.Nodes["node-a"] = full
+		ctx.Nodes[srvA] = full
 		if _, err := Compile(input, f.c, ctx); err == nil || !strings.Contains(err.Error(), "NODE_CAPACITY") {
 			t.Fatalf("unlimited container with no room %+v: %v", room, err)
 		}
 	}
-	ctx.Nodes["node-a"] = node
+	ctx.Nodes[srvA] = node
 	for _, step := range b.d.Steps {
 		if step.Kind == "task" {
 			var g ComposeService

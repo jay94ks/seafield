@@ -361,6 +361,7 @@ func volumeArchiveListCommand(g *globals) *cli.Command {
 					if j.Failure != "" {
 						phase += ": " + j.Failure
 					}
+					phase += archiveWaitingText(j.Waiting)
 					t.Add(volumeName(j.Scope), j.ID, j.Node, j.Root, phase, size, packed, string(j.Compression))
 				}
 				return t
@@ -421,8 +422,8 @@ func volumeArchiveAdminKeyCommand(g *globals, f *changeFlags) *cli.Command {
 	return &cli.Command{
 		Name:  "admin-key",
 		Short: "Show or set the administrator's key new packages are sealed to (system administrator)",
-		Long: `Every new package is sealed to two keys: the cluster's own, which the
-voters derive from the cluster master key, and the administrator's, which
+		Long: `Every new package is sealed to two keys: the owner node's, which only
+that node opens, and the administrator's, which
 opens packages when the whole cluster is lost. Without --key-file this
 prints both public keys.
 
@@ -508,6 +509,7 @@ func archiveProgress(ctx context.Context, s *session, action string, raw []byte)
 	if j.Failure != "" {
 		phase += ": " + j.Failure
 	}
+	phase += archiveWaitingText(j.Waiting)
 	want := map[string]string{"archive-volume": "Archived", "cancel-volume-archive": "Cancelled", "unarchive-volume": "Restored", "discard-volume-archive": "Discarded"}[action]
 	switch {
 	case j.Phase == want:
@@ -704,4 +706,18 @@ compared with the node that wrote it.`,
 			return nil
 		},
 	}
+}
+
+// archiveWaitingText says, for a Restoring archive, what its owner reports it
+// waits on (an observation, never committed). The words are fixed.
+func archiveWaitingText(code string) string {
+	switch code {
+	case "":
+		return ""
+	case "ARCHIVE_KEY_MISSING":
+		return " (waiting: the owner server holds no data key for the package; rekey it with the administrator key)"
+	case control.ArchiveOwnerSilent:
+		return " (the owner server has not reported lately)"
+	}
+	return " (waiting: " + code + ")"
 }

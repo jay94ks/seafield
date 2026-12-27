@@ -8,6 +8,8 @@ ingress는 앱 route를 노드의 공용 게이트웨이(external·local)에 붙
 |---|---|
 | `sfcli ingress list [--all] [--node NODE] [--app APP]` | ingress와 노드별 상태 |
 | `sfcli ingress show KEY` · `metrics KEY` · `errors KEY` | ingress 하나의 설정, 요청 지표, 최근 오류. KEY는 `list`에 나온다 |
+| `sfcli ingress limits KEY` | route마다 적용 중인 한도와 그 출처. 요청을 받는 서버와 KEY를 맡은 노드가 모두 이 조회를 지원해야 한다 |
+| `sfcli ingress health list\|check [--node NODE]` | 노드마다 내려간 것으로 보는 backend와 다시 검사할 때(`list`), 기다리지 않고 지금 검사하게 하는 것(`check`). 답하지 않은 노드가 있으면 나머지를 보인 뒤 종료 코드 1이다. ingress를 돌리지 않는 노드는 오류가 아니다 |
 | `sfcli ingress history` | 최근 게이트웨이·분배·drain 변경 |
 | `sfcli ingress blocks` | 차단 목록과 노드별 적용 상태. 지운 차단은 상태 `removed`로 남는다 |
 
@@ -32,6 +34,11 @@ ingress는 앱 route를 노드의 공용 게이트웨이(external·local)에 붙
 | `sfcli ingress slot remove ADDR [--entry E]` | slot이나 항목 하나를 지운다 |
 | `sfcli ingress slot enable\|disable ADDR [--entry E]` | 의결로 켜고 끈다. 끈 slot은 자리를 지키고 그 아래가 모두 멈춘다(기본 404) |
 | `sfcli ingress slot switch ADDR --off E,... --on E,...` | 한 번의 의결로 항목을 끄고 켠다(새 앱으로 넘기기) |
+| `sfcli ingress error set ADDR --match M,... (--static STATUS \| --to T)` | ADDR(host, `HOST:PORT`, 경로)에 error 규칙을 둔다. 규칙은 mappable에 있어서 app.yaml이 만든 slot의 주소에도 둘 수 있고 배포가 지우지 않는다. `--match`는 인그레스 실패(`disabled`, `no-target`, `upstream-dial`, `timeout`, `limit`, `upstream`)와 upstream 상태(`403`, `5xx`, `500-504`)다. 답은 고정 응답(`--static`, `--content-type`, `--body-file` 64KiB까지), 다른 대상(`--to`, `--network`, `--health`), `--to @seafield`(클러스터 오류 페이지) 중 하나다. 고정 응답과 대상은 그 host의 internal slot으로 둔다. 다시 `set`하면 이 명령이 둔 규칙을 바꾼다 |
+| `sfcli ingress error list [ADDR]` | error 규칙을 보인다. `ADDR`를 주면 그 host의 것만 |
+| `sfcli ingress error clear ADDR` | ADDR의 error 규칙을 모두 지우고 `set`이 만든 internal slot도 지운다 |
+| `sfcli ingress error stopped ADDR [--voted STATUS] [--hold STATUS]` | 끈(기본 404)·붙잡힌(기본 503) 자리가 답하는 상태를 정한다. 옵션이 없으면 기본으로 되돌린다 |
+| `sfcli ingress error minimal HOST[:PORT] [--off]` | 앱의 4xx·5xx 본문을 클러스터 오류 페이지로 바꾼다 |
 | `sfcli ingress port set HOST[:PORT[,PORT]] [--secured[=false]] [--protocols h2,http/1.1,h3] [--upgrade\|--no-upgrade]` | host의 포트 설정을 정한다(트리 `port-add`). 준 옵션만 바뀌고 묶음의 다른 포트와 다른 설정은 그대로다. `--secured`면 클러스터 인증서로 TLS를 끝낸다(게이트웨이에 그 포트의 TLS 수신 주소가 있어야 한다). 기본 묶음은 `:80` + `:443`(secured)이고, `HOST:80`, `HOST:443`, `HOST:80,443`, `HOST`는 모두 기본 묶음을 쓴다. 평문 80을 443으로 보내려면 `port set HOST:80 --upgrade`다. 그 밖의 포트는 따로 묶음이 된다 |
 | `sfcli ingress port remove HOST[:PORT[,PORT]]` | 포트 묶음과 그 host:port 자리에 둔 설정(Routable, placement, 오류 설정)을 지운다. 아래 slot은 남는다 |
 | `sfcli ingress placement set ADDR --on PLACES` | ADDR(host, `HOST:PORT`, 경로)을 `--on`에 적은 곳에서만 연다(트리 `placement-set`). `PLACES`는 쉼표로 나눈 `NODE:GATEWAY`(예 `vps1:external`), `NODE`, `:GATEWAY`다. 다른 ingress 노드는 답하지 않고 TLS 키도 그 노드에만 간다. 백엔드는 그대로다. 시스템 관리자 명령이다 |
@@ -44,6 +51,7 @@ ingress는 앱 route를 노드의 공용 게이트웨이(external·local)에 붙
 - 트리를 바꾸는 명령은 범위의 트리 revision으로, `enable`·`disable`·`switch`는 그 slot의 revision으로 보낸다. 그래서 배포가 트리를 다시 짜도 켜기·끄기는 실패하지 않는다. `--if-revision`으로 정할 수도 있다.
 - 앱의 `x-sfc.ingress` 줄이 트리에 들어가지 못하면(도메인 없음, 손으로 만든 slot과 겹침 등) `sfcli ingress tree`가 표 아래에 `app TENANT/APP: … (INGRESS_*)`로 그 이유를 알린다. `-o json`에는 `autoStatus`로 들어 있다.
 - app.yaml이 만든 slot(`auto`)은 app.yaml로만 고친다. 여기서는 `enable`, `disable`, `switch`만 된다(`INGRESS_AUTO_OWNED`).
+- 점검 화면: `sfcli ingress error set shop.example.com --match disabled --static 503 --body-file notice.html`로 한 번 두고, `sfcli ingress slot disable shop.example.com/`로 켜고 `enable`로 끈다. 규칙이 그 slot의 host에 있으므로 앱을 다시 배포해도 화면이 유지된다. 끄면 그 slot에서 처리 중이던 요청과 SSE·WebSocket 연결은 몇 초 안에 끊긴다. `switch`로 다른 항목에 넘기면 SSE·WebSocket만 끊기고 일반 요청은 끝까지 간다.
 - 임시 정지(`slot hold`·`release`)는 인그레스 실행부와 함께 더한다.
 
 ## 차단

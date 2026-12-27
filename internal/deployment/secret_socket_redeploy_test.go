@@ -18,7 +18,7 @@ func TestSocketOnlyRedeployUpdatesTheTaskInPlace(t *testing.T) {
 		web := input.Services["web"]
 		web.Sfc.Socket = slices.Clone(web.Sfc.Sources[len(web.Sfc.Sources)-1:])
 		web.Sfc.Sources, web.Secrets, web.Sfc.SecretEnv = nil, nil, nil
-		web.Sfc.Node, web.Sfc.Nodes, web.Sfc.PerNode = "node-a", nil, 0
+		web.Sfc.Node, web.Sfc.Nodes, web.Sfc.PerNode = srvA, nil, 0
 		input.Services["web"] = web
 		ctx.Features["secret-socket"] = true
 		// Only the socket's own source (overrides) gets a new value.

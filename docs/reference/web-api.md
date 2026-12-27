@@ -57,7 +57,7 @@
 | 공급자 진단 로그 (시스템 관리자) | [web-api/45-provider-log.md](web-api/45-provider-log.md) |
 | 관리 변경 | [web-api/46-management-change.md](web-api/46-management-change.md) |
 | 최근 로그인 (내 계정) | [web-api/48-own-logins.md](web-api/48-own-logins.md) |
-| 열린 세션 (내 계정) | [web-api/49-own-sessions.md](web-api/49-own-sessions.md) |
+| 열린 세션 (내 계정 · 사용자) | [web-api/49-own-sessions.md](web-api/49-own-sessions.md) |
 | 네트워크 DNS 이름 | [web-api/50-network-dns-names.md](web-api/50-network-dns-names.md) |
 | 초대 링크 | [web-api/51-invite-links.md](web-api/51-invite-links.md) |
 | 변경 되돌리기 | [web-api/52-ops-revert.md](web-api/52-ops-revert.md) |

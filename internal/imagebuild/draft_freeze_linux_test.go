@@ -71,23 +71,16 @@ func TestFrozenDraftUsesOneOriginalArchiveAndExistingReaderReclaimFence(t *testi
 	if err != nil || tree.Digest() != frozen.Fact.Tree {
 		t.Fatal("existing archive reader diverged", err)
 	}
-	if err := spool.Begin(ctx, scope); err == nil {
-		t.Fatal("generated archive reopened as raw upload")
-	}
-	if _, err := spool.Put(ctx, scope, 0, body[:scope.PartLength(0)], key); err == nil {
-		t.Fatal("generated archive admitted uploaded bytes")
-	}
-	u := Upload{Scope: scope, Revision: 1, Closed: true, Version: VersionID(frozen.Fact)}
-	if err := spool.Reclaim(u, false); !errors.Is(err, ErrUsed) {
+	if err := spool.Reclaim(scope, false); !errors.Is(err, ErrUsed) {
 		t.Fatal("active reader reclaimed", err)
 	}
 	if err := reader.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if err := spool.Reclaim(u, true); !errors.Is(err, ErrUsed) {
+	if err := spool.Reclaim(scope, true); !errors.Is(err, ErrUsed) {
 		t.Fatal("retained version reclaimed", err)
 	}
-	if err := spool.Reclaim(u, false); err != nil {
+	if err := spool.Reclaim(scope, false); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := store.PrepareFreeze(ctx, plan); err == nil {
@@ -133,7 +126,7 @@ func TestFrozenDraftRecoversCompleteOriginalAndUnfinishedAdoption(t *testing.T) 
 			return ErrStorage
 		}
 		header.Seal = nil
-		header.Received = 0
+		header.Complete = false
 		raw, _ := json.Marshal(header)
 		return b.Put(spoolHeader, raw)
 	})

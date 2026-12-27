@@ -1,0 +1,20 @@
+[
+ {
+  "kind": "virtual-apps",
+  "oldId": "tenants-1/home",
+  "oldRevision": 1,
+  "data": {
+   "Tenant": "tenants-1",
+   "App": "home",
+   "Network": "networks-1",
+   "Pool": "10.8.0.0/24",
+   "Users": [
+    "users-1"
+   ],
+   "Gateways": [
+    "nodes-1"
+   ],
+   "Anchors": null
+  }
+ }
+]

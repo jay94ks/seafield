@@ -99,7 +99,7 @@ func (p Policy) LifecycleTrialTarget(s state.State, session access.Session, at i
 		if c.AuthorizeSession(session, p.Cluster, p.Issuer(session.Issuer), at, tenant, access.ManageServices, goal.Node) != nil {
 			continue
 		}
-		claim, ok := apps.Claim(tenant, app, source.Task)
+		claim, ok := apps.observedClaim(tenant, app, source.Task)
 		if !ok || claim.Removed || claim.Observation == nil {
 			continue
 		}

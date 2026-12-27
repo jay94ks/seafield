@@ -806,6 +806,8 @@ export interface DAppPlan {
   waitingHosts?: string[] | null;
   /** diff:true: 배포가 더하거나 바꾸거나 지우는 인그레스 트리 slot(sfcd AppDiff.IngressSlots). 바뀌지 않은 slot은 없다 */
   ingressSlots?: DIngressSlotChange[] | null;
+  /** diff:true: 파일의 x-sfc.cd가 sync.prune으로 정한다 */
+  followsGit?: boolean;
   /** diff:true: sfcd의 교체 계획. blockedCode가 있으면 이 배포는 거절된다(다른 노드까지 같이 멈춰야 해서 순차 교체가 안 됨) */
   replacement?: { required: boolean; all?: boolean; blockedCode?: string; blocker?: string; waves?: { node: string; tasks?: string[] | null }[] | null } | null;
 }
@@ -855,6 +857,8 @@ export interface DUpload {
 }
 
 export interface DVolume {
+  mode?: string;
+  shareRevision?: number;
   key: string;
   tenant: string;
   name: string;
@@ -950,6 +954,8 @@ export interface DVolumeArchive {
   /** 디스크의 보관본 크기 */
   dataBytes?: number;
   failure?: string;
+  /** 되살리는 중인 보관을 위치 서버가 기다리는 이유(ARCHIVE_KEY_MISSING) 또는 OWNER_NOT_REPORTED */
+  waiting?: string;
   revision: number;
 }
 export interface DVolumeDetail {

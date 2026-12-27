@@ -64,16 +64,16 @@ func TestRealServerIngressHolds(t *testing.T) {
 	// the configuration on an event after replay is ready, not on a tick.
 	var code int
 	var out map[string]any
-	c.Wait("node-0 listed", func() bool {
+	c.Wait(srv0+" listed", func() bool {
 		code, out = f.do("GET", "/api/v1/ingress/holds", nil)
 		nodes, _ := out["nodes"].([]any)
 		return code == 200 && len(nodes) == 1
 	})
 	nodes, _ := out["nodes"].([]any)
-	if code != 200 || len(nodes) != 1 || nodes[0].(map[string]any)["node"] != "node-0" || len(out["items"].([]any)) != 0 {
+	if code != 200 || len(nodes) != 1 || nodes[0].(map[string]any)["node"] != srv0 || len(out["items"].([]any)) != 0 {
 		t.Fatalf("list: %d %v", code, out)
 	}
-	code, out = f.do("POST", "/api/v1/nodes/node-0/ingress-holds", map[string]any{"slot": "nope", "hold": true, "until": time.Now().Add(time.Hour).Unix()})
+	code, out = f.do("POST", "/api/v1/nodes/"+srv0+"/ingress-holds", map[string]any{"slot": "nope", "hold": true, "until": time.Now().Add(time.Hour).Unix()})
 	if code != 503 || errCode(out) != "INGRESS_HOLD_UNAVAILABLE" {
 		t.Fatalf("no ingress: %d %v", code, out)
 	}

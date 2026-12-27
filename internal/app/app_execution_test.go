@@ -49,6 +49,14 @@ func TestRealControlOnlyLeaderAdvancesDeliveryMetadataWithoutNativeAdapters(t *t
 	testRealAppExecution(t, "delivery-metadata")
 }
 
+func TestRealRefusedRetirementDoesNotEndTheManagedPass(t *testing.T) {
+	testRealAppExecution(t, "retire-refused")
+}
+
+func TestRealLineTeardownWaitsForTheGateways(t *testing.T) {
+	testRealAppExecution(t, "line-wait")
+}
+
 func TestRealManagedPassCollectionDoesNotStarveNextApp(t *testing.T) {
 	testRealAppExecution(t, "managed-pass-progress")
 }
@@ -65,6 +73,17 @@ func TestRealDeployStepExplicitReplay(t *testing.T) {
 	testRealAppExecution(t, "step-replay")
 }
 
+// The owner asks by itself to send a command it has no answer for.
+func TestRealDeployStepResendsItself(t *testing.T) {
+	testRealAppExecution(t, "step-resend")
+}
+
+func TestRealDeployStepLostCommand(t *testing.T) {
+	for _, mode := range []string{"step-lost", "step-answer-lost", "step-lost-down"} {
+		t.Run(mode, func(t *testing.T) { testRealAppExecution(t, mode) })
+	}
+}
+
 func TestRealRetirementExplicitOriginalReplay(t *testing.T) {
 	for _, mode := range []string{"retirement-replay", "retirement-replay-late"} {
 		t.Run(mode, func(t *testing.T) { testRealAppExecution(t, mode) })
@@ -72,8 +91,9 @@ func TestRealRetirementExplicitOriginalReplay(t *testing.T) {
 }
 
 func testRealAppExecution(t *testing.T, reportMode string) {
-	deliveryMetadata := reportMode == "delivery-metadata" || reportMode == "delivery-tenant-auth" || reportMode == "managed-pass-progress" || reportMode == "delivery-source-uncertainty" || strings.HasPrefix(reportMode, "retirement-replay") || reportMode == "step-replay"
-	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
+	deliveryMetadata := reportMode == "retire-refused" || reportMode == "line-wait" || reportMode == "delivery-metadata" || reportMode == "delivery-tenant-auth" || reportMode == "managed-pass-progress" || reportMode == "delivery-source-uncertainty" || strings.HasPrefix(reportMode, "retirement-replay") || reportMode == "step-replay" || reportMode == "step-resend" || strings.HasPrefix(reportMode, "step-lost") || reportMode == "step-answer-lost"
+	// The whole scenario is bounded once; with -race it runs four times slower.
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
 	root := t.TempDir()
 	key := func(id string) *identity.Identity {
@@ -269,6 +289,7 @@ func testRealAppExecution(t *testing.T, reportMode string) {
 		return c.Result
 	}
 	counter := 0
+	var refusedAs *state.Code // the answer an owner reports with its next collect
 	progress := func(action, key string, observation *deployment.Observation, want state.Code, target ...string) state.Command {
 		t.Helper()
 		counter++
@@ -277,7 +298,7 @@ func testRealAppExecution(t *testing.T, reportMode string) {
 			appName = target[0]
 		}
 		s := read()
-		r := control.AppProgress{Schema: 1, Cluster: clusterID, Reporter: node.Public, Tenant: "tenant", App: appName, Operation: "rollout", Action: action, Key: key, Expected: inventoryRevision(appName), At: uint64(time.Now().Unix()), Observation: observation, Epoch: s.ModuleEpoch(), RequestID: fmt.Sprintf("progress-%d", counter), RootRevision: s.Object(control.AppsKey).Revision}
+		r := control.AppProgress{Refused: refusedAs, Schema: 1, Cluster: clusterID, Reporter: node.Public, Tenant: "tenant", App: appName, Operation: "rollout", Action: action, Key: key, Expected: inventoryRevision(appName), At: uint64(time.Now().Unix()), Observation: observation, Epoch: s.ModuleEpoch(), RequestID: fmt.Sprintf("progress-%d", counter), RootRevision: s.Object(control.AppsKey).Revision}
 		if control.StageReport(r.Action) {
 			r.Stage = policy.StageDigest(s, r.Tenant, r.App, r.Key)
 		}
@@ -431,8 +452,16 @@ func testRealAppExecution(t *testing.T, reportMode string) {
 		var installation managedInstallation
 		installation.record.Root.Self.ID = peer.ID // reply routing, not authority
 		r := &Runtime{Identity: node, Mesh: mesh, engine: engine, controlPolicy: policy, installation: &installation, ctx: ctx}
-		if reportMode == "step-replay" {
-			verifyRealStepReplay(t, ctx, r, read, userOp, func() uint64 { return inventoryRevision("app") })
+		if strings.HasPrefix(reportMode, "step-lost") || reportMode == "step-answer-lost" {
+			verifyRealStepLost(t, ctx, r, read, userOp, reportMode)
+			return
+		}
+		if strings.HasPrefix(reportMode, "step-lost") || reportMode == "step-answer-lost" {
+			verifyRealStepLost(t, ctx, r, read, userOp, reportMode)
+			return
+		}
+		if reportMode == "step-replay" || reportMode == "step-resend" {
+			verifyRealStepReplay(t, ctx, r, read, userOp, func() uint64 { return inventoryRevision("app") }, reportMode == "step-resend")
 			return
 		}
 		collected := false
@@ -467,6 +496,14 @@ func testRealAppExecution(t *testing.T, reportMode string) {
 		}
 		if execution().Status() == "Succeeded" {
 			t.Fatal("metadata commit impersonated native completion")
+		}
+		if reportMode == "retire-refused" {
+			verifyRefusedRetirementHoldsOnlyItsApp(t, ctx, r, read, userOp)
+			return
+		}
+		if reportMode == "line-wait" {
+			verifyLineTeardownWait(t, r, read)
+			return
 		}
 		if strings.HasPrefix(reportMode, "retirement-replay") {
 			verifyRealRetirementReplay(t, ctx, r, read, userOp, reportMode == "retirement-replay-late")
@@ -793,7 +830,10 @@ func testRealAppExecution(t *testing.T, reportMode string) {
 	rivalExecution, _ = apps().Execution("tenant", "rival")
 	rivalStage, _ = rivalExecution.Stage(rivalTask)
 	rivalRejected := apply(*rivalStage.Command, state.Invalid)
+	progress("collect", rivalTask, nil, state.NotMet, "rival") // nothing in the state records a refusal
+	refusedAs = &rivalRejected.Code
 	progress("collect", rivalTask, nil, state.Applied, "rival")
+	refusedAs = nil
 	if read().Object(rivalTask).Present {
 		t.Fatal("losing app published the duplicate endpoint")
 	}

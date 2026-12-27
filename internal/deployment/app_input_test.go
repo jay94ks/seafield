@@ -14,7 +14,7 @@ import (
 )
 
 func appInputDocument() string {
-	return "name: php-mysql\nx-sfc: {}\nservices:\n  web:\n    image: docker.io/library/php@sha256:" + strings.Repeat("a", 64) + "\n    command: []\n    environment: {MODE: app}\n    networks: {app: {ipv4_address: 10.240.10.10}}\n    x-sfc: {node: node-a}\nnetworks:\n  app: {name: shared-lan}\n"
+	return "name: php-mysql\nx-sfc: {}\nservices:\n  web:\n    image: docker.io/library/php@sha256:" + strings.Repeat("a", 64) + "\n    command: []\n    environment: {MODE: app}\n    networks: {app: {ipv4_address: 10.240.10.10}}\n    x-sfc: {node: " + srvA + "}\nnetworks:\n  app: {name: shared-lan}\n"
 }
 
 func TestAppInputSeparatesManagementBeforeNormalization(t *testing.T) {
@@ -118,11 +118,11 @@ func TestAppInputCompilesCurrentNamedSourceAndPreservesFrozenLegacy(t *testing.T
 			t.Fatal("release deletes borrowed source")
 		}
 	}
-	ctx.Current[ResourceKey("bridge", "tenant", "duplicate", "lan/node-a")] = before
+	ctx.Current[ResourceKey("bridge", "tenant", "duplicate", "lan/"+srvA)] = before
 	if _, err = CompileApp(c, f.c, ctx); err == nil {
 		t.Fatal("ambiguous current source accepted")
 	}
-	delete(ctx.Current, ResourceKey("bridge", "tenant", "duplicate", "lan/node-a"))
+	delete(ctx.Current, ResourceKey("bridge", "tenant", "duplicate", "lan/"+srvA))
 	v := ctx.Current[source]
 	v.Revision++
 	ctx.Current[source] = v
@@ -283,9 +283,9 @@ func TestServiceDNSIsUpstreamAdditions(t *testing.T) {
 // runtime_changes or an address_plan; networks.<name>.x-sfc is refused whole.
 func TestAppRefusesNetworkExtensionKeys(t *testing.T) {
 	for _, x := range []string{
-		"{tunnel_addresses: {node-a: 10.240.30.1/32}}",
+		"{tunnel_addresses: {" + srvA + ": 10.240.30.1/32}}",
 		"{runtime_changes: {authority: authenticated-sfcp-raft-cas}}",
-		"{pools: {node-a: {cidr: 10.240.10.0/24, gateway: 10.240.10.1, address_plan: {docker_ip_range: 10.240.10.0/25}}}}",
+		"{pools: {" + srvA + ": {cidr: 10.240.10.0/24, gateway: 10.240.10.1, address_plan: {docker_ip_range: 10.240.10.0/25}}}}",
 	} {
 		raw := strings.Replace(appInputDocument(), "  app: {name: shared-lan}\n", "  app: {name: shared-lan, x-sfc: "+x+"}\n", 1)
 		_, err := ParseApp([]byte(raw))

@@ -91,7 +91,7 @@ func (e Execution) validTaskInstance(i int, o Observation) bool {
 		return false
 	}
 	if p.User != nil {
-		return p.User.Operation != "" && p.User.Request == c.RequestDigest && p.Program == ([32]byte{}) && p.Checker == "" && p.Status == "" && (c.Action == checker.RestartContainer || taskService.Standalone && c.Action == checker.StartContainer)
+		return p.User.Operation != "" && p.User.Request == c.RequestDigest && p.Program == ([32]byte{}) && p.Checker == "" && p.Status == ""
 	}
 	var checks []checker.ResolvedCheck
 	var program [32]byte

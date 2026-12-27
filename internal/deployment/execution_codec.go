@@ -55,8 +55,11 @@ func (e Execution) ValidateRefusal() string {
 		if s.Key != d.Plan.Steps[i].Key {
 			return why("STAGE_KEY")
 		}
+		if s.Abandoned != nil && !validAbandoned(d.Plan.Cluster, s) {
+			return why("ABANDONED")
+		}
 		if s.Command == nil {
-			if s.Result != nil || s.Replay != nil || s.Observation != nil && (!s.Held() || !e.validObservationForPlan(i, *s.Observation, planDigest)) || s.Noop || !bytes.Equal(goal(s.Journal), goal(reconcile.State{})) {
+			if s.Result != nil || s.Replay != nil || s.Observation != nil && (s.source() == nil || !e.validObservationForPlan(i, *s.Observation, planDigest)) || s.Noop || !bytes.Equal(goal(s.Journal), goal(reconcile.State{})) {
 				return why("UNSENT_STAGE")
 			}
 			continue
@@ -209,7 +212,7 @@ func DecodeExecution(raw []byte) (Execution, error) {
 	if json.Unmarshal(raw, &d) != nil {
 		return Execution{}, ErrInputs
 	}
-	e := Execution{d}
+	e := Execution{d: d}
 	if err := e.validate(); err != nil {
 		return Execution{}, err
 	}

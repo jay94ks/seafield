@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { api, apiEvents, ApiError, markBackground } from '../api/client';
-import { refreshAll } from '../lib/usePoll';
+import { api, apiEvents, ApiError, markBackground, readLiveAt } from '../api/client';
+import { currentAt, refreshAll } from '../lib/usePoll';
 import { subscribeLive } from '../lib/live';
 import type { CredentialChallengeReply, CredentialMethod, SessionView } from '../api/types';
 import type { DKeyChallenge, DKeyLoginReply, DSession } from '../api/dto';
@@ -83,9 +83,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setTenantState((cur) => (cur && ids.includes(cur) ? cur : ids.includes(pref) ? pref : (ids[0] ?? '')));
   }, []);
 
+  // 지금 세션을 만든 조회의 실시간 번호(0: 모름)
+  const sessionAt = useRef(0);
   const refresh = useCallback(async () => {
+    const ctl = new AbortController();
     try {
-      adopt(toSession(await api.get<DSession>('/auth/session')));
+      adopt(toSession(await api.get<DSession>('/auth/session', ctl.signal)));
+      sessionAt.current = readLiveAt(ctl.signal);
     } catch (e) {
       if (e instanceof ApiError && e.status === 401) {
         setSession((cur) => {
@@ -103,7 +107,17 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [refresh]);
 
   // 클러스터 표시 이름이 바뀌면 모든 로그인에게 온다: 세션을 다시 읽는다 (web-api 56 cluster-name)
-  useEffect(() => subscribeLive({ match: (r) => r.kind === 'cluster-name', onRefs: () => void refresh(), onResync: () => void refresh() }), [refresh]);
+  useEffect(
+    () =>
+      subscribeLive({
+        match: (r) => r.kind === 'cluster-name',
+        onRefs: () => void refresh(),
+        onResync: (since) => {
+          if (since === undefined || !currentAt(sessionAt.current, since)) void refresh();
+        },
+      }),
+    [refresh],
+  );
 
   // sfcd 연결이 끊기면(disconnected) 세션 조회로 다시 묻는다. /auth/session은 sfcd를 거치므로 되면 연결이 돌아온 것이다.
   // 돌아오면 띠를 내리고 모든 화면을 한 번 다시 읽는다. 새로고침하지 않아도 된다.

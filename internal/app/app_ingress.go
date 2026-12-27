@@ -25,11 +25,44 @@ func managedIngressID(key string, generation uint64, spec ingress.Spec) string {
 	return ingress.ManagedNativeID(key, generation, spec)
 }
 
+// ingressReady is the listener's Ready as its deploy sees it: a listener whose
+// service list moves is not ready while the move is pending.
+func ingressReady(spec ingress.Spec, observed ingress.Observation) bool {
+	return observed.Ready && !(spec.ServiceSet && observed.Updating)
+}
+
+// waitingListenerReady is ready as the wave a listener waits for sees it: a
+// service the plan no longer declares has its containers stopped by this
+// deploy and does not count. Every other service still needs a healthy
+// backend.
+func waitingListenerReady(spec ingress.Spec, observed ingress.Observation, declares func(service string) bool) bool {
+	for _, id := range observed.Unready {
+		service, _, _ := strings.Cut(id, ":")
+		if declares(service) {
+			return false
+		}
+	}
+	observed.Ready = observed.Serving
+	return ingressReady(spec, observed)
+}
+
+// continuedNative is the native ID a listener whose service list moves carries
+// on under, or "": the permit's native when it is not the identity the
+// committed spec would start with (an ingress admitted before the list became
+// a moving part, or one carried on across updates), nothing for a listener
+// that starts with its own and for one whose list does not move.
+func continuedNative(key string, generation uint64, committed ingress.Spec, native string) string {
+	if !committed.ServiceSet || native == ingress.ManagedNativeID(key, generation, committed) {
+		return ""
+	}
+	return native
+}
+
 func (r *Runtime) reconcileManagedIngress(v cluster.View, p control.ResourceProjection, apps control.Apps) (uint64, error) {
 	// A node reports the backends of the tasks it owns whether or not it runs
 	// an ingress itself: the gateway is another node, and a worker without the
 	// ingress module is the usual owner.
-	r.reportLiveBackends(p)
+	r.reportLiveBackends(v.State, p)
 	if r.ingress == nil {
 		return 0, nil
 	}
@@ -68,7 +101,7 @@ func (r *Runtime) reconcileManagedIngress(v cluster.View, p control.ResourceProj
 // The runtime includes fixed and followed service backends. These optional
 // transition facts belong only to the original explicit replica identity set;
 // fixed Task health and the complete listener's Ready remain separate facts.
-func ingressReplicaFacts(goal deployment.GoalCommand, execution deployment.Execution, observed ingress.Observation) (backends, drained []deployment.ObjectRef) {
+func ingressReplicaFacts(goal deployment.GoalCommand, execution deployment.Execution, key string, observed ingress.Observation) (backends, drained []deployment.ObjectRef) {
 	if observed.Ready {
 		for _, backend := range observed.Backends {
 			if slices.Contains(goal.Follow, backend.Task) {
@@ -81,13 +114,73 @@ func ingressReplicaFacts(goal deployment.GoalCommand, execution deployment.Execu
 			continue
 		}
 		task, exists := execution.Stage(backend.Task)
-		if !exists || task.Previous == nil || task.Previous.Result.Generation != backend.Generation {
+		if !exists {
 			continue
 		}
-		original := task.Previous.Result
+		var original state.Result
+		switch {
+		case task.Previous != nil && task.Previous.Result.Generation == backend.Generation:
+			original = task.Previous.Result
+		case task.Abandoned != nil && task.Abandoned.Result.Generation == backend.Generation:
+			original = task.Abandoned.Result
+		default:
+			continue
+		}
 		drained = append(drained, deployment.ObjectRef{Key: backend.Task, Generation: original.Generation, Revision: original.Revision})
 	}
+	// A generation the listener no longer holds at all is drained too: the
+	// listener names it as drained only while it still knows it, and the
+	// retirement of its Task needs the proof for as long as it is open.
+	if observed.Ready {
+		for _, key := range goal.Follow {
+			task, exists := execution.Stage(key)
+			if !exists || slices.ContainsFunc(drained, func(r deployment.ObjectRef) bool { return r.Key == key }) {
+				continue
+			}
+			if left, ok := leftGeneration(task, key, observed); ok {
+				drained = append(drained, deployment.ObjectRef{Key: key, Generation: left.Generation, Revision: left.Revision})
+			}
+		}
+	}
+	// Tasks that left the plan have no stage: the Inventory names the original
+	// the retirement stops, and the listener is done with it when it has
+	// drained it or no longer holds it.
+	for _, ref := range execution.LeftRoutes(key) {
+		of := func(b ingress.BackendObservation) bool { return b.Task == ref.Key && b.Generation == ref.Generation }
+		if slices.ContainsFunc(observed.DrainedBackends, of) || observed.Ready && !slices.ContainsFunc(observed.HeldBackends, of) {
+			drained = append(drained, ref)
+		}
+	}
+	slices.SortFunc(drained, func(a, b deployment.ObjectRef) int { return strings.Compare(a.Key, b.Key) })
 	return backends, drained
+}
+
+// leftGeneration is the older generation of a Task that a ready listener has
+// let go of for good, without it being named among the drained ones:
+//   - a takeover keeps the newer generation as the original and leaves the
+//     older one behind, which a listener may have dropped before this deploy.
+//     It is named only while it is open (no Gone, no node cleanup) or a down
+//     claimed it to retire it; a report names one generation per Task;
+//   - a surge original that the listener dropped once it served the new
+//     generation.
+func leftGeneration(task deployment.StageRecord, key string, observed ingress.Observation) (state.Result, bool) {
+	if task.Previous == nil {
+		return state.Result{}, false
+	}
+	held := func(generation uint64) bool {
+		return slices.ContainsFunc(observed.HeldBackends, func(b ingress.BackendObservation) bool {
+			return b.Task == key && b.Generation == generation
+		})
+	}
+	previous := task.Previous.Result
+	if a := task.Abandoned; a != nil && a.Result.Generation < previous.Generation && len(a.Gone) == 0 && a.Cleanup == 0 {
+		return a.Result, !held(a.Result.Generation)
+	}
+	serves := task.Result != nil && task.Result.Generation > previous.Generation &&
+		slices.ContainsFunc(observed.Backends, func(b ingress.BackendObservation) bool {
+			return b.Task == key && b.Generation == task.Result.Generation
+		})
+	return previous, serves && !held(previous.Generation)
 }
 
 func (d ingressDependencies) managedDependency(ctx context.Context, b ingress.BackendSpec) (string, uint64, bool, error) {
@@ -242,6 +335,17 @@ func holdEachIngressKey(keys []string, step func(key string) (uint64, error)) (u
 	return floor, failures
 }
 
+// ingressFacts sets what an ingress report states: whether it serves and which
+// backends it holds and has drained. The requests in flight are not a fact:
+// they change with every request, and a changed fact is a Raft write. The
+// release check reads them from the listener itself (app_retirement.go), and
+// Pins stays zero here.
+func ingressFacts(o *deployment.Observation, observed ingress.Observation, backends, drained []deployment.ObjectRef) {
+	o.Applied = observed.Started
+	o.IngressBackends = backends
+	o.IngressDrained = drained
+}
+
 // reconcileIngressKey is one listener's pass: its spec, permit, runtime and
 // the observation reports of the apps waiting on it.
 func (r *Runtime) reconcileIngressKey(v cluster.View, p control.ResourceProjection, apps control.Apps, key string) (uint64, error) {
@@ -292,6 +396,10 @@ func (r *Runtime) reconcileIngressKey(v cluster.View, p control.ResourceProjecti
 			return 0, held(key, fmt.Sprintf("the permit does not match (decode=%v kind=%q native=%t source=%t owner=%t spec=%t)", err, permit.Kind, permit.Native == native, permit.Source == (deployment.ObjectRef{Key: key, Generation: o.Generation, Revision: o.Revision}), permit.Owner == r.Identity.Public, permit.Spec == ingress.SpecDigest(committed)), deployment.ErrInputs)
 		}
 	}
+	// A listener whose service list moves keeps the identity it was admitted
+	// under: the control's permit named that native from the applied claim,
+	// and the manager checks it against the record it keeps.
+	spec.Continues = continuedNative(key, o.Generation, committed, native)
 	if err = r.ingress.Reconcile(r.ctx, key, o.Revision, o.Generation, &spec); err != nil {
 		failures = errors.Join(failures, fmt.Errorf("ingress %s runtime reconcile: %w", key, err))
 		// Serving with some backends still to acquire (their path is
@@ -312,32 +420,55 @@ func (r *Runtime) reconcileIngressKey(v cluster.View, p control.ResourceProjecti
 	if !observed.Ready && !spec.DynamicBackends {
 		return 0, failures
 	}
+	// A listener whose service list moves is not Healthy for its deploy until
+	// the move is done: the joining service's backends are acquired and every
+	// request pinned to a leaving service has ended. The deploy, and a
+	// retirement of the leaving service's Tasks, waits on that.
+	ready := ingressReady(spec, observed)
+	if spec.ServiceSet && observed.Updating {
+		logsub.Changed(logsub.Ingress, "service-set/"+key, "ingress %s waits for its service list to settle: %d request(s) still run on it", key, observed.Requests)
+	} else {
+		logsub.ClearChanged(logsub.Ingress, "service-set/"+key)
+	}
 	for _, app := range apps.Records() {
 		e, ok := apps.Execution(app.Tenant, app.App)
 		if !ok {
 			continue
 		}
 		stage, ok := e.Stage(key)
+		// A listener that waits for its wave reports as the committed one:
+		// the wave goes on only once it has drained the originals.
+		kept, waiting := stage.ListenerSource()
+		if waiting {
+			stage = kept
+		}
 		if !ok || stage.Command == nil || stage.Result == nil || stage.Result.Code != state.Applied {
 			continue
 		}
-		backends, drained := ingressReplicaFacts(g.Goal, e, observed)
+		// The listener that waits still lists what the deploy removes.
+		ready, seen := ready, observed
+		if waiting && !ready && waitingListenerReady(spec, observed, e.Blueprint().DeclaresService) {
+			ready, seen.Ready = true, true
+		}
+		backends, drained := ingressReplicaFacts(g.Goal, e, key, seen)
 		// A Task whose new step is not applied yet still serves; it is
 		// reported once this execution has its result (E4 install test
 		// 2026-12-07: naming it was refused, the refusal stopped the
 		// pass, and the Task never moved).
 		backends = slices.DeleteFunc(backends, func(ref deployment.ObjectRef) bool { return !e.IngressBackendCurrent(ref) })
-		if r.freshAppEvidence(stage, native, observed.Started, observed.Ready) && slices.Equal(stage.Observation.IngressBackends, backends) && slices.Equal(stage.Observation.IngressDrained, drained) {
+		if waiting {
+			// The committed listener also routes to services the plan no
+			// longer has; the new step does not hear about those.
+			backends, drained = ownRoutes(e, key, backends), ownRoutes(e, key, drained)
+		}
+		if r.freshAppEvidence(stage, native, observed.Started, ready) && slices.Equal(stage.Observation.IngressBackends, backends) && slices.Equal(stage.Observation.IngressDrained, drained) {
 			continue
 		}
-		observation, err := r.appObservation(app, stage, native, observed.Ready)
+		observation, err := r.appObservation(app, stage, native, ready)
 		if err != nil {
 			return 0, held(key, "its observation cannot be built", err)
 		}
-		observation.Pins = uint64(observed.Requests)
-		observation.Applied = observed.Started
-		observation.IngressBackends = backends
-		observation.IngressDrained = drained
+		ingressFacts(&observation, observed, backends, drained)
 		observation.Signature = ed25519.Sign(r.Identity.Private, deployment.ObservationBytes(observation))
 		index, err := r.sendAppProgressAt(r.ctx, r.newAppProgress(v, app, "observe", key, &observation))
 		if err != nil {
@@ -349,4 +480,11 @@ func (r *Runtime) reconcileIngressKey(v cluster.View, p control.ResourceProjecti
 	}
 	return 0, failures
 
+}
+
+// ownRoutes drops the refs of services that the listener step key of e does
+// not route to.
+func ownRoutes(e deployment.Execution, key string, refs []deployment.ObjectRef) []deployment.ObjectRef {
+	routes := e.ListenerRoutes(key)
+	return slices.DeleteFunc(refs, func(ref deployment.ObjectRef) bool { return !slices.Contains(routes, ref.Key) })
 }

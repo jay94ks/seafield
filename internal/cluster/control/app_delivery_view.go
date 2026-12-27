@@ -115,6 +115,7 @@ func (p Policy) ObserveAppCD(s state.State, a Apps, c access.Catalog, row *AppVi
 		return
 	}
 	carryDomainPermit(&ctx, entry)
+	deployment.DeliveryVerdicts(&ctx, a.BoundNeeds(row.Tenant, row.App))
 	ctx.Project, ctx.Deployment = row.App, row.Deployment
 	if begin, err := appOriginBegin(entry.Origin, entry.Inventory.Scope()); err == nil {
 		ctx.DefaultNode = begin.DefaultNode

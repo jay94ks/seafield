@@ -213,6 +213,7 @@ func (p Policy) appDeliveryAccessFromApps(s state.State, a Apps, entry appEntry)
 	if begin, err := appOriginBegin(entry.Origin, scope); err == nil {
 		ctx.DefaultNode = begin.DefaultNode
 	}
+	deployment.DeliveryVerdicts(&ctx, a.BoundNeeds(scope.Tenant, scope.App))
 	return c, ctx, nil
 }
 

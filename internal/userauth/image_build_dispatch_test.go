@@ -66,10 +66,6 @@ func TestBuildMethodsActualWireKeepReadSeparateFromPreparation(t *testing.T) {
 			_, err := call(f.ctx, f.client, f.peers[0], s, api.BuildDraftMethod, api.BuildDraftQuery{Tenant: tenant, Request: imagebuild.DraftRequest{Context: "source", Kind: "plan"}})
 			return err
 		}},
-		{"build-zip-transfer", false, func(s access.Session, tenant string) error {
-			_, err := call(f.ctx, f.client, f.peers[0], s, api.BuildZIPTransferMethod, api.BuildZIPTransferQuery{Tenant: tenant, Request: imagebuild.Transfer{Upload: "original", Kind: "seal", Expected: 1}})
-			return err
-		}},
 		{"save-build-git", false, func(s access.Session, tenant string) error {
 			plan := git.Plan
 			plan.Tenant = tenant

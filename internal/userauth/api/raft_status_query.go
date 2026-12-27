@@ -28,9 +28,15 @@ type RaftNodeStatus struct {
 }
 
 type RaftStatus struct {
-	LastManualCompact                                   *control.CompactSummary `json:",omitempty"`
-	ObservationStorageError                             string                  `json:",omitempty"`
-	NodesNext                                           string
+	LastManualCompact       *control.CompactSummary `json:",omitempty"`
+	ObservationStorageError string                  `json:",omitempty"`
+	NodesNext               string
+	// Standby is the cluster's standby record ("waiting" or "switched"); empty
+	// for a cluster that never waited.
+	Standby string `json:",omitempty"`
+	// StandbyImports are the bundles noted while the cluster waited (first,
+	// last and the snapshot index of the last); nil when none was noted.
+	StandbyImports                                      *control.StandbyImports `json:",omitempty"`
 	NodesRootRevision                                   uint64
 	Leader, ObservedBy                                  string
 	Term, CommitIndex, AppliedIndex, ConfigurationIndex uint64

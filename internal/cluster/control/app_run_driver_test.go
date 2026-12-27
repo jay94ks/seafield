@@ -12,6 +12,7 @@ import (
 
 	"github.com/jay94ks/seafield/internal/buildinfo"
 	"github.com/jay94ks/seafield/internal/cluster/state"
+	"github.com/jay94ks/seafield/internal/containerops"
 	"github.com/jay94ks/seafield/internal/deployment"
 )
 
@@ -26,6 +27,13 @@ type appRun struct {
 	app   string
 	seq   int
 	stuck []string // "kind key action: code" of every refused report or command
+	// tagBase shifts the digests the tags resolve to; running, when set, is
+	// the image digest a task's observation reports.
+	tagBase int
+	running string
+	// routeSet makes the resolve-images report name the route-set and
+	// line-close verdicts, as the leader's does.
+	routeSet bool
 }
 
 func newAppRun(t *testing.T, f *backupCoreFixture, nodeKeys map[string]ed25519.PrivateKey, app string) *appRun {
@@ -99,11 +107,11 @@ func (r *appRun) resolveImages() {
 	}
 	var images []deployment.ImageResolution
 	for i, tag := range e.TagImages() {
-		images = append(images, deployment.ImageResolution{Ref: tag, Digest: fmt.Sprintf("%s@sha256:%064x", strings.SplitN(tag, ":", 2)[0], i+1)})
+		images = append(images, deployment.ImageResolution{Ref: tag, Digest: fmt.Sprintf("%s@sha256:%064x", strings.SplitN(tag, ":", 2)[0], r.tagBase+i+1)})
 	}
 	i, _ := apps.Inventory("tenant", r.app)
 	r.seq++
-	p := AppProgress{Schema: 1, Cluster: f.p.Cluster, Reporter: [32]byte(f.node.Public().(ed25519.PublicKey)), Tenant: "tenant", App: r.app, Operation: e.ActiveOperation(), Action: "resolve-images", Expected: i.Revision(), At: 1 << 40, Epoch: f.s.ModuleEpoch(), RootRevision: f.s.Object(AppsKey).Revision, RequestID: fmt.Sprintf("%s-images-%d", r.app, r.seq), Images: images, IngressShared: true, BindingNeeds: true}
+	p := AppProgress{Schema: 1, Cluster: f.p.Cluster, Reporter: [32]byte(f.node.Public().(ed25519.PublicKey)), Tenant: "tenant", App: r.app, Operation: e.ActiveOperation(), Action: "resolve-images", Expected: i.Revision(), At: 1 << 40, Epoch: f.s.ModuleEpoch(), RootRevision: f.s.Object(AppsKey).Revision, RequestID: fmt.Sprintf("%s-images-%d", r.app, r.seq), Images: images, IngressShared: true, BindingNeeds: true, RouteSet: r.routeSet, LineClose: r.routeSet}
 	p.Signature = ed25519.Sign(f.node, AppProgressBytes(p))
 	cmd, err := p.Command()
 	if err != nil {
@@ -160,6 +168,9 @@ func (r *appRun) advance(step deployment.Step, phase map[string]int) bool {
 			}
 		case 4:
 			o := deployment.Observation{Cluster: f.p.Cluster, Plan: e.Blueprint().Digest(), Operation: e.ActiveOperation(), Key: step.Key, Native: "native-" + step.Kind, Owner: step.Owner, Command: state.Digest(*stage.Command), Generation: stage.Result.Generation, Revision: stage.Result.Revision, Sequence: 1, At: 1 << 20, Applied: true, Healthy: true, Facts: e.Facts()}
+			if step.Kind == "task" && r.running != "" {
+				o.TaskFact = &containerops.TaskFact{State: "running", ImageDigest: r.running}
+			}
 			// A listener reports the backends it serves: every followed Task
 			// at the result it committed.
 			for _, key := range step.Identity {

@@ -1,0 +1,15 @@
+[
+ {
+  "kind": "vpn-addresses",
+  "oldId": "shop/home/dev/phone",
+  "oldRevision": 2,
+  "data": {
+   "Tenant": "shop",
+   "App": "home",
+   "User": "dev",
+   "Credential": "phone",
+   "Pool": "10.8.0.0/24",
+   "Address": "10.8.0.4"
+  }
+ }
+]

@@ -17,7 +17,7 @@ const BuiltinStoreLimit = 256 << 20
 // BuiltinStore is a voter's local store of sealed builtin values, keyed by
 // digest, with an index from each original write to the one value it may
 // have. Nothing in it is plain: a copy of the file opens nothing without
-// the master key. Writes are synced before they return.
+// the data keys, which live in the voters' own boxes. Writes are synced before they return.
 type BuiltinStore struct {
 	mu    sync.Mutex
 	db    *storage.DB

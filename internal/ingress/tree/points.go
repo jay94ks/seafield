@@ -4,6 +4,7 @@ package tree
 
 import (
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 )
@@ -362,4 +363,30 @@ func validNodeID(s string) bool {
 		}
 	}
 	return true
+}
+
+// DomainTouched says what is set on a domain point or lies under it besides its
+// owner and the provenance of its adoption: a setting of its own (certificate,
+// alias, port, placement, on/off state), another point under its host (a host
+// requested or delegated, a mapped path) or a slot (a route). It is "" for a
+// domain that carries nothing, and names one thing otherwise. A domain that is
+// touched is not given another owner or removed from outside, which would drop
+// what is under it.
+func (t Tree) DomainTouched(d Point) string {
+	clean := d
+	clean.Owner, clean.Domain, clean.Adopted, clean.Since = Owner{}, false, nil, 0
+	if !bare(clean) {
+		return "a setting of its own (certificate, alias, port, placement or on/off state)"
+	}
+	for _, id := range slices.Sorted(maps.Keys(t.Points)) {
+		if other := t.Points[id]; id != d.ID && under(other.Address.Host, d.Address.Host) {
+			return "the host " + other.Address.String()
+		}
+	}
+	for _, id := range slices.Sorted(maps.Keys(t.Slots)) {
+		if slot := t.Slots[id]; under(hostBase(slot.Address.Host), d.Address.Host) {
+			return "the route " + slot.Address.String()
+		}
+	}
+	return ""
 }

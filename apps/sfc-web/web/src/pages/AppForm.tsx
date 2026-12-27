@@ -22,7 +22,6 @@ export interface ServiceForm {
   name: string;
   image: string;
   node: string;
-  replicas: number;
   command: string;
   /** 엔진의 init(tini)을 PID 1로 띄운다. 바꾸면 컨테이너를 새로 만든다 */
   init: boolean;
@@ -46,7 +45,6 @@ export const emptyService = (i: number): ServiceForm => ({
   name: i === 0 ? 'web' : `svc${i + 1}`,
   image: '',
   node: '',
-  replicas: 1,
   command: '',
   init: false,
   ports: '',
@@ -68,7 +66,6 @@ export function serviceToObject(s: ServiceForm, refs?: { nets: Set<string>; vols
   const svc: Record<string, unknown> = { image: s.image || undefined };
   if (s.command.trim()) svc.command = s.command.trim().split(/\s+/);
   if (s.init) svc.init = true;
-  if (s.replicas > 1) svc.deploy = { replicas: s.replicas };
   const ports = s.ports
     .split(',')
     .map((p) => p.trim())
@@ -108,7 +105,6 @@ export function serviceFromObject(name: string, o: Record<string, unknown> | nul
   f.name = name;
   f.image = typeof v.image === 'string' ? v.image : '';
   f.node = typeof v['x-sfc']?.node === 'string' ? v['x-sfc'].node : '';
-  f.replicas = Number(v.deploy?.replicas) || 1;
   f.command = Array.isArray(v.command) ? v.command.join(' ') : typeof v.command === 'string' ? v.command : '';
   f.init = v.init === true;
   f.ports = Array.isArray(v.ports) ? v.ports.map(portText).filter(Boolean).join(', ') : '';
@@ -191,7 +187,7 @@ export type TenantChoices = ReturnType<typeof useTenantChoices>;
 
 /**
  * 서비스 하나의 칸(이미지·노드·명령·포트·환경 변수·망·저장소·비밀값·로그).
- * 앱 편집 폼과 단독 컨테이너 폼(UI-3F)이 같이 쓴다. standalone이면 서비스 이름·복제본 칸을 뺀다.
+ * 앱 편집 폼과 단독 컨테이너 폼(UI-3F)이 같이 쓴다. standalone이면 서비스 이름 칸을 뺀다.
  */
 export function ServiceFields({ tenant, value: s, onChange: set, nodes, choices: ch, standalone, extra }: { tenant: string; value: ServiceForm; onChange: (patch: Partial<ServiceForm>) => void; nodes: SelItem[]; choices: TenantChoices; standalone?: boolean; extra?: React.ReactNode }) {
   return (
@@ -208,11 +204,6 @@ export function ServiceFields({ tenant, value: s, onChange: set, nodes, choices:
         <Field label={tr('노드')}>
           <Pick kind={NODE_KIND} items={nodes} value={s.node} onChange={(node) => set({ node })} where={tr('앱 구성 › 노드')} />
         </Field>
-        {!standalone && (
-          <Field label={tr('복제본')}>
-            <input type="number" min={1} max={16} value={s.replicas} onChange={(e) => set({ replicas: Math.max(1, Number(e.target.value) || 1) })} />
-          </Field>
-        )}
         {extra}
         <Field label={tr('명령 (선택)')}>
           <input className="mono" value={s.command} onChange={(e) => set({ command: e.target.value })} placeholder="php worker.php" />

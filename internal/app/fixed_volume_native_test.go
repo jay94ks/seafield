@@ -222,6 +222,12 @@ func prepareFixedAppNativeSource(t *testing.T, ctx context.Context, r *Runtime, 
 	}
 	f.cli(t, ctx, 0, "op", "show", "fixed-register")
 	f.cli(t, ctx, 0, "volume", "show", "data")
+	// A registered volume is measured by its name, and its tenant reads no
+	// size of the node's disk.
+	used := f.cli(t, ctx, 0, "volume", "usage", "data")
+	if string(used["LogicalBytes"]) == "" || string(used["FilesystemBytes"]) != "0" || string(used["FilesystemAvailableBytes"]) != "0" {
+		t.Fatal("registered volume usage", used)
+	}
 	f.cli(t, ctx, -1, "volume", "register", "outside", "--node", "node-a", "--storage", "hdd", "--root-generation", fmt.Sprint(hdd.Generation), "--path", filepath.Join(base, "ssd"), "--id", "fixed-outside")
 	return f
 }

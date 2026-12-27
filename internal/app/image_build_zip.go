@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"os"
 	"time"
 
 	"github.com/jay94ks/seafield/internal/access"
@@ -89,7 +90,7 @@ func zipLog(tenant, context, id, reason string, err error) {
 // folderTarget is Service.FolderBuilds.
 func (r *Runtime) folderTarget(_ context.Context, session access.Session, q userauth.FolderBuildBegin, place control.FolderBuildPlace) (userauth.FolderTarget, string) {
 	if q.Context == "" {
-		return userauth.FolderTarget{}, "unavailable"
+		return r.folderBuildTarget(q, place)
 	}
 	if r.nodeRoots == nil || r.reports == nil || r.imageBuild.folders == nil {
 		zipLog(q.Tenant, q.Context, q.ID, "this node does not keep build data", nil)
@@ -378,8 +379,8 @@ func (s *zipSink) discard() error {
 }
 
 // collectImageBuildZIPPartials drops the sends of an upload context that
-// expired before their ZIP was complete. The caller holds life and the image
-// build gate.
+// expired before their ZIP was complete, and the folder store left beside a
+// kept ZIP. The caller holds life and the image build gate.
 func (r *Runtime) collectImageBuildZIPPartials(ctx context.Context, record control.ImageBuildContextRecord) error {
 	root, tenant := record.Spec.Root, record.Spec.Tenant
 	plans, err := imagebuild.PartialZIPSaves(r.reports, root, tenant, record.Spec.ID, uint64(time.Now().Unix()-zipPartialGraceTime))
@@ -396,9 +397,53 @@ func (r *Runtime) collectImageBuildZIPPartials(ctx context.Context, record contr
 			continue
 		}
 		dropped++
-		failed = errors.Join(failed, r.dropImageBuildZIP(ctx, plan))
+		err := r.dropImageBuildZIP(ctx, plan)
+		if err == nil {
+			slog.Info("removed a context ZIP send that expired before it completed", "tenant", plan.Tenant, "context", plan.Context, "upload", plan.ID, "expired", plan.ExpiresAt)
+		}
+		failed = errors.Join(failed, err)
+	}
+	kept, err := imagebuild.KeptZIPSaves(r.reports, root, tenant, record.Spec.ID)
+	if err != nil {
+		return errors.Join(failed, err)
+	}
+	for _, plan := range kept {
+		if !r.zipSending(plan.Tenant, plan.ID) {
+			failed = errors.Join(failed, r.dropKeptZIPStore(plan))
+		}
 	}
 	return failed
+}
+
+// dropKeptZIPStore removes the folder store of a ZIP that is kept as an
+// archive: the archive holds the only copy. It does nothing without a store or
+// after the archive's root pin is returned. The caller holds life and the image
+// build gate.
+func (r *Runtime) dropKeptZIPStore(plan imagebuild.ZIPSavePlan) (failure error) {
+	_, held, err := r.nodeRoots.RecordedPin(plan.Root, zipSaveConsumer(plan))
+	if err != nil || !held {
+		return err
+	}
+	opened, err := r.nodeRoots.OpenRecordedPin(plan.Root, zipSaveConsumer(plan))
+	if err != nil || opened.Directory == nil {
+		return errors.Join(imagebuild.ErrStorage, err)
+	}
+	defer func() { failure = errors.Join(failure, opened.Directory.Close()) }()
+	base, key := folderStoreBase(opened), zipStoreKey(plan.Context, plan.ID)
+	dir, err := imagebuild.FolderStoreDir(base, plan.Tenant, key)
+	if err != nil {
+		return err
+	}
+	if _, err := os.Lstat(dir); errors.Is(err, os.ErrNotExist) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	if err := r.imageBuild.folders.RemoveStore(plan.Root.ID, base, plan.Tenant, key); err != nil {
+		return err
+	}
+	slog.Info("removed the transfer store left beside a kept context ZIP", "tenant", plan.Tenant, "context", plan.Context, "upload", plan.ID)
+	return nil
 }
 
 // dropImageBuildZIP removes an incomplete save: its folder store, its record

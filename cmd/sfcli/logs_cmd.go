@@ -198,6 +198,10 @@ func (g *globals) nodeLogs(c *cli.Context, s *session, t logsTarget, follow bool
 	if err != nil {
 		return err
 	}
+	// The server answers with the node's id, whatever the query named.
+	if q.Node, err = g.node(c, s, q.Node); err != nil {
+		return err
+	}
 	format := g.output.Format()
 	if follow && format == cli.YAML {
 		return cli.Usagef("-o yaml cannot follow; use -o json")
@@ -220,13 +224,13 @@ func (g *globals) nodeLogs(c *cli.Context, s *session, t logsTarget, follow bool
 			if follow && ctx.Err() != nil {
 				return nil
 			}
-			return err
+			return fmt.Errorf("read the log on node %s: %w", t.Node, err)
 		}
 		switch page.Code {
 		case "not-found":
-			return cli.ExitError{Code: 1, Err: fmt.Errorf("no stored log matches on %s", q.Node)}
+			return cli.ExitError{Code: 1, Err: fmt.Errorf("no stored log matches on %s", t.Node)}
 		case "ambiguous":
-			return cli.ExitError{Code: 1, Err: fmt.Errorf("container %q names several logs on %s; give more of the ID", q.Container, q.Node)}
+			return cli.ExitError{Code: 1, Err: fmt.Errorf("container %q names several logs on %s; give more of the ID", q.Container, t.Node)}
 		}
 		if limit > 0 {
 			all := page.Lines

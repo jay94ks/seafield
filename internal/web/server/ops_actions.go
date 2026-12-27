@@ -64,7 +64,7 @@ func actionCategory(action, key string) string {
 			return "tenants"
 		}
 		return "users"
-	case "members", "storage", "raft-maintenance", "node-cleanups", "cluster-backups", "import-key", "tunnel-reconnects", "node-storage", "firewall", "diagnostics-read", "root-grants":
+	case "members", "storage", "raft-maintenance", "node-cleanups", "cluster-backups", "import-key", "tunnel-reconnects", "node-storage", "firewall", "diagnostics-read", "root-grants", "standby":
 		return "nodes"
 	case "resources":
 		if action == "set-node-quota" || strings.HasSuffix(action, "reservation") || action == "reserve-task" {

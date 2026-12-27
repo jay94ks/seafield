@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
+import { RemoteModeDialog, remoteModeText } from './VolumeRemote';
 import { useMemo, useState } from 'react';
 import { Link, Navigate, Route, Routes, useNavigate, useParams } from 'react-router-dom';
 import { useTenantRole } from '../auth/session';
@@ -33,11 +34,11 @@ export function VolumeDetailPage() {
   const { isAdmin, canDeploy } = useTenantRole();
   const phone = usePhone();
   const nodeLabelOf = useNodeName();
-  const list = usePoll((s) => volumes(tenant, s), [tenant], 0, volumesLive(tenant));
+  const list = usePoll((s) => volumes(tenant, s, name), [tenant, name], 0, volumesLive(tenant));
   const v = list.data?.items.find((x) => x.name === name);
   const detail = useVolumeDetail(tenant, v);
   const relations = useMemo(() => (v ? volumeRelations(tenant, v, nodeLabelOf) : []), [tenant, v, nodeLabelOf]);
-  const [dlg, setDlg] = useState<'users' | 'move' | 'cap' | 'del'>();
+  const [dlg, setDlg] = useState<'users' | 'move' | 'cap' | 'del' | 'remote'>();
   const nav = useNavigate();
   const base = paths.volume(tenant, name);
   const taken = (list.data?.items ?? []).map((x) => x.name);
@@ -67,6 +68,7 @@ export function VolumeDetailPage() {
                   { label: tr('쓰는 앱 보기'), onSelect: () => setDlg('users') },
                   ...hubNavItems('volume', { tenant, name }, nav),
                   { label: tr('용량 늘리기…'), onSelect: () => setDlg('cap'), disabledReason: !isAdmin ? tr('시스템 관리자만 바꿀 수 있습니다') : undefined },
+                  { label: tr('다른 노드에서 쓰기…'), onSelect: () => setDlg('remote'), disabledReason: !canDeploy ? NEED : v.shareRevision === undefined ? tr('이 서버의 sfcd는 이 설정을 알려 주지 않습니다') : undefined },
                   { label: tr('이관…'), onSelect: () => setDlg('move'), disabledReason: moveBlocked(v, canDeploy) },
                   { label: '', sep: true },
                   { label: v.kind === 'fixed' ? tr('등록 해제…') : tr('삭제…'), danger: true, onSelect: () => setDlg('del'), disabledReason: !canDeploy ? NEED : undefined },
@@ -101,6 +103,7 @@ export function VolumeDetailPage() {
                           </span>,
                         ],
                         [tr('앱을 내려도 보관'), v.retain ? tr('예') : tr('아니오')],
+                        [tr('다른 노드'), remoteModeText(v)],
                       ]}
                     />
                     <span className="small muted">{tr('사용량은 소유 노드가 주기적으로 잰 값이고, 최근 30분 안에 잰 값이 없으면 —입니다. 강제 사용 한도나 일관 백업의 증거가 아닙니다.')}</span>
@@ -123,6 +126,7 @@ export function VolumeDetailPage() {
       </Load>
       {v && dlg === 'users' && <ResourceUsersDialog tenant={tenant} kind="volume" name={v.name} app={v.app} onClose={() => setDlg(undefined)} />}
       {v && dlg === 'move' && <MoveDialog tenant={tenant} v={v} onClose={() => setDlg(undefined)} onDone={() => void list.refresh()} />}
+      {v && dlg === 'remote' && <RemoteModeDialog tenant={tenant} v={v} onClose={() => setDlg(undefined)} onDone={() => void list.refresh()} />}
       {v && dlg === 'cap' && <CapacityDialog tenant={tenant} v={v} onClose={() => setDlg(undefined)} onDone={() => void list.refresh()} />}
       {v && dlg === 'del' && <DeleteVolumeDialog tenant={tenant} v={v} onClose={() => setDlg(undefined)} onDone={() => void list.refresh()} />}
       {v && !v.app && <span className="small muted">{NO_APP}</span>}

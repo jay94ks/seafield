@@ -77,9 +77,9 @@ func (n Native) Recover(user, request string) (Certificate, error) {
 }
 
 // Prepare durably stores the public receipt of an upload, sealed with key
-// (the key derived for this certificate), before it is exposed. Recovery
-// reads that same fact without accepting key bytes. No key is kept here:
-// a voter derives it again from the master key.
+// (the data key of this certificate), before it is exposed. Recovery reads that
+// same fact without accepting key bytes. No key is kept here: the data key
+// lives only in the boxes of the nodes that hold it.
 func (n Native) Prepare(user, request string, at int64, material Material, key []byte) (Certificate, error) {
 	if !n.valid() {
 		return Certificate{}, ErrCertificate

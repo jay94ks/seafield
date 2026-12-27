@@ -145,7 +145,7 @@ func TestRealBoundarySingleFileCombinedInputsAndReadiness(t *testing.T) {
 	}
 	defer native.Close()
 	scope := f.v["tenant/php-mysql/mysql-data"].Scope()
-	vs := volumes.NativeSpec{Schema: 1, Scope: scope, Node: "node-b", NodeKey: public(f.nb), Materialization: "initial", UID: 10001, GID: 10001, Mode: 0750, Retain: true}
+	vs := volumes.NativeSpec{Schema: 1, Scope: scope, Node: srvB, NodeKey: public(f.nb), Materialization: "initial", UID: 10001, GID: 10001, Mode: 0750, Retain: true}
 	vkey, err := native.Desired(vs, 1, 1, 4)
 	if err != nil {
 		t.Fatal(err)
@@ -176,13 +176,13 @@ services:
     tmpfs: ["/scratch:size=4m,uid=10001,gid=10001,mode=0700"]
     healthcheck: {test: [CMD, /backend, --projection-probe], interval: 1s, timeout: 1s, retries: 2}
     networks: {app: {ipv4_address: %s}}
-    x-sfc: {node: node-b, secrets: {from: [group/common]}, ready: {http: /readyz, port: 8080}}
+    x-sfc: {node: `+srvB+`, secrets: {from: [group/common]}, ready: {http: /readyz, port: 8080}}
 networks:
   app:
-    x-sfc: {mtu: 1280, pools: {node-b: {cidr: %s, gateway: %s}}}
+    x-sfc: {mtu: 1280, pools: {`+srvB+`: {cidr: %s, gateway: %s}}}
 volumes:
   mysql-data:
-    x-sfc: {node: node-b, uid: 10001, gid: 10001, mode: "0750"}
+    x-sfc: {node: `+srvB+`, uid: 10001, gid: 10001, mode: "0750"}
 secrets:
   db-password:
     x-sfc: {key: DB_PASSWORD}
@@ -221,7 +221,7 @@ secrets:
 	if err != nil {
 		t.Fatal(err)
 	}
-	netID := PoolID("tenant", "php-mysql", "app", "node-b")
+	netID := PoolID("tenant", "php-mysql", "app", srvB)
 	bridge := network.BridgeSpec{Schema: 1, Network: netID, Owner: owner, MTU: 1280, Internal: true, Pools: []network.Pool{{ID: "pool", Network: netID, Owner: owner, Prefix: prefix, Gateway: prefix.Addr().Next(), MTU: 1280}}}
 	npath, wpath, apath := filepath.Join(root, "network.db"), filepath.Join(root, "workload.db"), filepath.Join(root, "activations.db")
 	n, err := network.OpenManager(npath, c)
@@ -229,7 +229,7 @@ secrets:
 		t.Fatal(err)
 	}
 	defer func() { _ = n.Close() }()
-	bridgeKey := ResourceKey("bridge", "tenant", "php-mysql", "app/node-b")
+	bridgeKey := ResourceKey("bridge", "tenant", "php-mysql", "app/"+srvB)
 	if err = n.Desired(bridgeKey, 1, 1, &bridge, 4); err != nil {
 		t.Fatal(err)
 	}

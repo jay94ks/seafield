@@ -3,9 +3,11 @@
 package control
 
 import (
+	"fmt"
 	"slices"
 
 	"github.com/jay94ks/seafield/internal/access"
+	"github.com/jay94ks/seafield/internal/buildpermit"
 	"github.com/jay94ks/seafield/internal/cluster/state"
 	"github.com/jay94ks/seafield/internal/imagebuild"
 )
@@ -15,6 +17,10 @@ type ImageBuildBaseQuery struct {
 	Snapshot    [32]byte
 	Source      imagebuild.Source
 	At          int64
+	// Permit replaces the job for a folder build. Pinned is the digest
+	// reference the build fixed for Source, once it has.
+	Permit *buildpermit.Signed `json:",omitempty"`
+	Pinned string              `json:",omitempty"`
 }
 
 func (q ImageBuildBaseQuery) Valid() bool {
@@ -52,6 +58,12 @@ func (p Policy) ImageBuildBaseRead(s state.State, caller [32]byte, q ImageBuildB
 		return ImageBuildBaseRead{}, err
 	}
 	if !q.Valid() {
+		return ImageBuildBaseRead{}, access.ErrInvalid
+	}
+	if q.Permit != nil {
+		return p.folderBaseRead(s, caller, q)
+	}
+	if q.Pinned != "" {
 		return ImageBuildBaseRead{}, access.ErrInvalid
 	}
 	work, err := p.ImageBuildJobWork(s, caller, ImageBuildJobWorkQuery{Tenant: q.Tenant, ID: q.Job, At: q.At})
@@ -126,9 +138,57 @@ func (p Policy) ValidateImageBuildBaseResult(s state.State, read ImageBuildBaseR
 	if _, err := c.CheckImageTrust(read.Query.Tenant, result.Result.Image.Pinned); err != nil {
 		return access.ErrDenied
 	}
-	work, err := p.ImageBuildJobWork(s, read.Builder, ImageBuildJobWorkQuery{Tenant: read.Query.Tenant, ID: read.Query.Job, At: at})
-	if err != nil || !work.Allowed || p.imageCacheAvailable(s, work.Run.Spec.Scope.Root.Node, result.Result.Image.Pinned) != nil {
+	var node string
+	if permit := read.Query.Permit; permit != nil {
+		// CurrentImageBuildBaseRead judged the permit on this state.
+		node = permit.Permit.Node
+	} else {
+		work, err := p.ImageBuildJobWork(s, read.Builder, ImageBuildJobWorkQuery{Tenant: read.Query.Tenant, ID: read.Query.Job, At: at})
+		if err != nil || !work.Allowed {
+			return access.ErrDenied
+		}
+		node = work.Run.Spec.Scope.Root.Node
+	}
+	if p.imageCacheAvailable(s, node, result.Result.Image.Pinned) != nil {
 		return access.ErrDenied
 	}
 	return nil
+}
+
+// folderBaseRead is ImageBuildBaseRead for a folder build: the permit of the
+// user takes the place of the job.
+func (p Policy) folderBaseRead(s state.State, caller [32]byte, q ImageBuildBaseQuery) (ImageBuildBaseRead, error) {
+	permit := q.Permit.Permit
+	if permit.Tenant != q.Tenant || permit.ID != q.Job {
+		return ImageBuildBaseRead{}, fmt.Errorf("%w: it is for another build", ErrBuildPermit)
+	}
+	place, err := p.FolderPermitImage(s, caller, q.At, *q.Permit, q.Source.Reference)
+	if err != nil {
+		return ImageBuildBaseRead{}, err
+	}
+	builder := q.Source.Kind == imagebuild.BuilderKind
+	if builder && q.Source.Reference != place.Policy.BuilderImage || !builder && !slices.Contains(place.Policy.Platforms, q.Source.Platform) {
+		return ImageBuildBaseRead{}, fmt.Errorf("%w: the image or platform is not the policy's", ErrBuildPermit)
+	}
+	reference := q.Source.Reference
+	if q.Pinned != "" {
+		named, err := access.ParseImage(q.Source.Reference)
+		pinned, cause := access.PinImage(q.Pinned)
+		if err != nil || cause != nil || pinned.Reference != q.Pinned || pinned.Registry != named.Registry || pinned.Repository != named.Repository || named.Pinned() && named.Reference != q.Pinned {
+			return ImageBuildBaseRead{}, fmt.Errorf("%w: %s is not a digest of %s", ErrBuildPermit, q.Pinned, q.Source.Reference)
+		}
+		reference = q.Pinned
+	}
+	c, err := p.Catalog(s)
+	if err != nil {
+		return ImageBuildBaseRead{}, err
+	}
+	target, err := p.imageResolveTarget(s, c, q.At, q.Tenant, reference, caller)
+	if err != nil {
+		return ImageBuildBaseRead{}, err
+	}
+	if target.Code == "" && p.imageCacheAvailable(s, place.Root.Node, target.Normalized) != nil {
+		return ImageBuildBaseRead{}, access.ErrDenied
+	}
+	return ImageBuildBaseRead{Cluster: p.Cluster, Builder: caller, Query: q, Target: target, Index: s.Index(), Epoch: s.ModuleEpoch()}, nil
 }

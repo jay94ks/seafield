@@ -53,15 +53,35 @@ func (p Policy) adoptVault(c access.Catalog, v Vault, change Change) (Vault, map
 		w, rc := state.RefuseCode(code, reason)
 		return v, w, rc
 	}
+	kind := map[string]string{AdoptGroupAction: "group", AdoptSecretAction: "secrets"}[change.Action]
+	var head exportbundle.Adoption
+	if canonical(change.Payload, &head) == nil && head.Replaces != "" && len(head.Data) == 0 && change.Expected == 0 {
+		return p.removeAdoptedVault(c, v, change, head, kind)
+	}
 	a, d, err := vaultAdoptionOf(change)
 	if err != nil || change.Expected != 0 {
 		return v, nil, state.Invalid
 	}
-	kind := map[string]string{AdoptGroupAction: "group", AdoptSecretAction: "secrets"}[change.Action]
 	if a.Kind != kind {
 		return refuse(AdoptUnknownKind, "adopt "+kind+": the item is of kind "+a.Kind)
 	}
-	if a.OldID == "" || a.Digest == "" || exportbundle.AdoptionDigest(a) != a.Digest {
+	if kind == "secrets" {
+		// The command goes out without the boxes: they are sealed values and
+		// stay out of the Raft log. The digest covers them, so it is recorded as
+		// sent; the voter that writes the value recomputes it over the data and
+		// the boxes it is given and refuses unless it is this one.
+		if len(a.Boxes) != 0 {
+			return refuse(AdoptDigestMismatch, "adopt secrets: the command must not carry the sealed boxes")
+		}
+		if a.OldID == "" || len(a.Digest) != 64 {
+			return refuse(AdoptDigestMismatch, "adopt secrets: the item carries no digest")
+		}
+		// A tagged item's digest does not cover the boxes, so it can be checked
+		// here: the data and the content tag give exactly this digest.
+		if a.Tag != "" && exportbundle.AdoptionDigest(a) != a.Digest {
+			return refuse(AdoptDigestMismatch, "adopt secrets: the item does not match its digest")
+		}
+	} else if a.OldID == "" || a.Digest == "" || exportbundle.AdoptionDigest(a) != a.Digest {
 		return refuse(AdoptDigestMismatch, "adopt "+kind+": the item does not match its digest")
 	}
 	if a.OldID != d.Realm+"/"+d.ID || d.Kind != map[string]string{"group": "group", "secrets": "secret"}[kind] {
@@ -99,13 +119,21 @@ func (p Policy) adoptVault(c access.Catalog, v Vault, change Change) (Vault, map
 			return refuse(AdoptCheckRefused, "adopt group: "+a.OldID+" is not a valid realm root")
 		}
 	}
-	if kind == "group" && d.Parent == "" {
+	switch {
+	case a.Replaces != "":
+		if !exists {
+			return refuse(AdoptCheckRefused, "adopt "+kind+": "+a.OldID+" names an adoption it replaces, but the vault has no such realm")
+		}
+		tree, err = tree.ReplaceAdopted(c, change.Principal, obj, adoption, a.Replaces)
+	case kind == "group" && d.Parent == "":
 		tree, err = tree.AdoptRoot(c, change.Principal, obj, adoption)
-	} else {
+	default:
 		tree, err = tree.Adopt(c, change.Principal, obj, adoption)
 	}
 	switch {
 	case err == nil:
+	case a.Replaces != "":
+		return refuse(replaceVaultCode(err), "adopt "+kind+": "+a.OldID+": "+replaceVaultReason(err))
 	case errors.Is(err, access.ErrDenied):
 		return v, nil, state.Forbidden
 	case errors.Is(err, secrets.ErrAdoptAlready):
@@ -147,4 +175,75 @@ func (p Policy) AdoptedVault(s state.State, kind string) (map[string]AdoptedItem
 		}
 	}
 	return out, nil
+}
+
+// replaceVaultCode and replaceVaultReason name why a replacement or removal of
+// an adopted vault object is refused; the reasons name the object, never a value.
+func replaceVaultCode(err error) string {
+	if errors.Is(err, secrets.ErrAdoptAlready) {
+		return AdoptAlready
+	}
+	return AdoptCheckRefused
+}
+
+func replaceVaultReason(err error) string {
+	switch {
+	case errors.Is(err, secrets.ErrAdoptAlready):
+		return "it is already adopted from this export"
+	case errors.Is(err, secrets.ErrAdoptNotReplaced):
+		return "it does not replace the adoption recorded for it"
+	case errors.Is(err, secrets.ErrAdoptUnfinished):
+		return "the value of an earlier export is written but its record was not moved: run the import of that export again to the end first"
+	case errors.Is(err, secrets.ErrAdoptChangedHere):
+		return "it was changed in this cluster since it was adopted"
+	case errors.Is(err, secrets.ErrAdoptOlder):
+		return "the export is older than the adopted one"
+	case errors.Is(err, secrets.ErrAdoptMoved):
+		return "the later export puts it in another group"
+	case errors.Is(err, secrets.ErrAdoptValueFirst):
+		return "the value of the later export is not written yet"
+	case errors.Is(err, access.ErrDenied):
+		return "the account may not manage this vault"
+	}
+	return "the vault refused it (a group that still holds objects, or one with a write under way, is not taken away)"
+}
+
+// removeAdoptedVault takes away an adopted group or secret the later export no
+// longer carries (empty Data, Replaces set).
+func (p Policy) removeAdoptedVault(c access.Catalog, v Vault, change Change, a exportbundle.Adoption, kind string) (Vault, map[string][]byte, state.Code) {
+	refuse := func(code, reason string) (Vault, map[string][]byte, state.Code) {
+		w, rc := state.RefuseCode(code, reason)
+		return v, w, rc
+	}
+	if a.Kind != kind {
+		return refuse(AdoptUnknownKind, "adopt "+kind+": the item is of kind "+a.Kind)
+	}
+	if a.OldID == "" || len(a.Replaces) != 64 {
+		return refuse(AdoptDigestMismatch, "adopt "+kind+": the removal of "+a.OldID+" names no adoption it replaces")
+	}
+	for realm, tree := range v.Trees {
+		o, ok := tree.AdoptedObject(a.OldID)
+		if !ok {
+			continue
+		}
+		if (o.Kind == secrets.Group) != (kind == "group") {
+			return refuse(AdoptUnknownKind, "adopt "+kind+": "+a.OldID+" was adopted as another kind")
+		}
+		oldRevision := o.Adopted.OldRevision
+		next, err := tree.RemoveAdopted(c, change.Principal, o.ID, a.Replaces, oldRevision, v.Approvals)
+		if err != nil {
+			if errors.Is(err, access.ErrDenied) {
+				return v, nil, state.Forbidden
+			}
+			return refuse(AdoptCheckRefused, "adopt "+kind+": "+a.OldID+" is not taken away: "+replaceVaultReason(err))
+		}
+		trees := make(map[string]secrets.Tree, len(v.Trees))
+		for k, t := range v.Trees {
+			trees[k] = t
+		}
+		trees[realm] = next
+		v.Trees = trees
+		return v, nil, state.Applied
+	}
+	return refuse(AdoptCheckRefused, "adopt "+kind+": "+a.OldID+" names an adoption it replaces, but none is recorded")
 }

@@ -404,6 +404,10 @@ func testRealManagedJoin(t *testing.T, streamPlan bool, scenario ...string) {
 			verifyTwoNodeObservations(t, ctx, a, runtime, client, session, source, n.peer, policy, submit, wait)
 			return
 		}
+		if len(scenario) > 0 && scenario[0] == "node-logs" {
+			verifyTwoNodeLogs(t, ctx, a, runtime, client, session, source, submit)
+			return
+		}
 		if len(scenario) > 0 && scenario[0] == "events" {
 			verifyTwoNodeEventBoundary(t, ctx, a, runtime, client, session, source, submit, wait)
 			return

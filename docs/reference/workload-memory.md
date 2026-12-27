@@ -35,6 +35,14 @@ Compose `mem_reservation`은 노드가 컨테이너를 위해 잡아 두는 메�
 
 노드가 자기 RAM·swap을 Raft 책 `control/node-hardware`에 서명해 커밋한 뒤에만(바뀔 때만) 계획이 예산을 쓴다. 커밋한 기록이 없는 노드는 전과 같다. 계획은 (1) 같은 노드의 모든 tenant 메모리 한도 합이 RAM 예산 안, (2) 각 한도의 swap 허용 합이 swap 예산 안인지 본다. 이미 예약한 것보다 낮아지지는 않아 예산을 넘겨 돌고 있는 노드는 새 작업만 받지 않는다(`NODE_CAPACITY`).
 
+### 기능 `app-node-budget-replace`
+
+이 기능을 실은 계획은 예산을 테넌트 quota와 따로, **배포가 끝난 뒤 노드가 쥐는 합**으로 판정한다. 합은 (지금 노드의 합 − 이 앱이 계획의 서비스에 쥔 양 + 계획의 양)이고, 그 합이 예산 안이거나 앱이 그 노드에서 지금 쥔 양(내려 둔 앱은 내리기 전에 쥐던 양)보다 늘지 않으면 통과한다. 그래서 같은 크기나 더 작은 크기의 교체, 내린 앱을 다시 올리는 것, 실패한 배포 뒤의 재시도는 예산을 넘긴 노드에서도 거절되지 않는다. 다른 노드로 옮기는 서비스는 그 노드에서 새 것으로 센다. swap 허용도 같은 식이다. 거절 문구는 노드, 예산, 배포 뒤의 합, 넘는 양을 알려 준다.
+
+예산은 surge를 stop-first로 바꾸지 않는다. 교체하는 동안에는 옛 것과 새 것이 함께 돌아 잠깐 예산을 넘을 수 있다.
+
+하드웨어를 커밋한 노드가 없으면 이 기능은 아무 판정도 바꾸지 않는다. 지금 빌드는 노드가 하드웨어를 보고하지 않고(`reportHardware`), 도는 컨테이너의 한도도 맞추지 않는다(`syncSoftMemory`).
+
 ## 보고
 
 `node-hardware-report`(바뀐 사실 관찰, 한 번 커밋 후 같은 값은 거절): `Schema:1, Cluster, Reporter, Node, Epoch, RootRevision, At, RAM, Swap, Signature`. 서명은 `sfc-node-hardware-report-1\0` 뒤 Signature=nil인 JSON의 Ed25519다. 명령에 기능이 실려 있어야 하고, 없으면 `Invalid`다.

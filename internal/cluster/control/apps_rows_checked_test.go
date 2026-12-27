@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"crypto/ed25519"
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/jay94ks/seafield/internal/cluster/state"
@@ -163,6 +164,11 @@ func TestAppsRowMemosKeepTwoFormsPerLiveApp(t *testing.T) {
 	if appRowsDecoded.count()+appRowsChecked.count()+inventoryMemo.count() != 0 {
 		t.Fatal("forms of an app that is no longer in the book were kept")
 	}
+	for key := range storedRefsRead.entries {
+		if strings.HasPrefix(key, appRowPrefix) {
+			t.Fatal("the stored refs of an app row that left the book were kept: " + key)
+		}
+	}
 }
 
 // The memo itself: newest first, two per app, the same bytes are not stored
@@ -189,5 +195,34 @@ func TestFormMemoKeepsTheNewestTwoPerApp(t *testing.T) {
 	m.retain([]string{"b"})
 	if _, ok := m.get("a", [32]byte{5}); ok || m.count() != 1 {
 		t.Fatal("a dead app's forms were kept")
+	}
+}
+
+// An app row that left the book is never read again, so its remembered stored
+// refs would stay for ever. Creating and deleting apps under many names leaves
+// one entry per stored row, not one per name ever used.
+func TestStoredRefsMemoFollowsTheStoredRows(t *testing.T) {
+	var m refsMemo
+	refs := map[string]bool{"a": true}
+	m.put(state.ObjectsMark{}, AppsKey, refs)
+	m.put(state.ObjectsMark{}, "control/vault", refs)
+	var live []string
+	for i := 0; i < 500; i++ {
+		name := appKey("hsim", fmt.Sprint("app-", i))
+		m.put(state.ObjectsMark{}, appRowKey(name), refs)
+		if i%50 == 0 {
+			live = append(live, name)
+		}
+		if i%100 == 99 {
+			m.retainRows(live)
+		}
+	}
+	m.retainRows(live)
+	if got, want := m.count(), len(live)+2; got != want {
+		t.Fatalf("%d entries for %d stored rows and 2 other books", got, len(live))
+	}
+	m.retainRows(nil)
+	if got := m.count(); got != 2 {
+		t.Fatalf("%d entries left after every app was deleted, want the 2 other books", got)
 	}
 }

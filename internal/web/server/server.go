@@ -97,14 +97,21 @@ type Server struct {
 	acmeHTTP      acmeHTTPState
 	providerKeys  providerKeyCache // provider_keys.go
 	live          liveState
-	mcpOAuth      mcpOAuthState
-	images        imageCache // registry catalog pages (memory only)
-	uploads       uploadSet  // image archive uploads (data folder)
-	backup        autoBackupState
-	aiLive        aiLive // coordinator transcripts (memory only)
-	watch         incidentWatch
-	alerts        opsAlertState
-	hooks         webhookState
+	flights       flights // flight.go
+	// homeWait is homeSectionWait (shorter in tests).
+	homeWait time.Duration
+	// readDone, when set (tests), is told each read's sfcd call count.
+	readDone func(route string, calls int)
+	mcpOAuth mcpOAuthState
+	images   imageCache // registry catalog pages (memory only)
+	uploads  uploadSet  // image archive uploads (data folder)
+	backup   autoBackupState
+	aiLive   aiLive // coordinator transcripts (memory only)
+	watch    incidentWatch
+	// Only the watcher's rounds use these (start_tries.go).
+	incidentsWereOff, startTriesRead bool
+	alerts                           opsAlertState
+	hooks                            webhookState
 }
 
 // New builds a Server. Call Run to start background sweeping.
@@ -124,7 +131,7 @@ func New(opt Options) *Server {
 	if opt.CallTimeout == 0 {
 		opt.CallTimeout = 30 * time.Second
 	}
-	s := &Server{opt: opt, log: opt.Logger, now: opt.Now, mux: newRouteMux()}
+	s := &Server{opt: opt, log: opt.Logger, now: opt.Now, mux: newRouteMux(), homeWait: homeSectionWait}
 	s.sessions = newSessions(opt.Store, opt.Now, opt.LoginTTL)
 	s.loadSettings()
 	s.sessions.limits = s.sessionLimits
@@ -326,6 +333,8 @@ func (s *Server) backendError(ws *webSession, err error) (int, apiError) {
 			code = "disconnected"
 		case sfc.CodeTransport:
 			code = "disconnected"
+		case sfc.CodeReadWait:
+			return http.StatusGatewayTimeout, apiError{Code: "timeout", Message: me.Detail}
 		}
 		return statusOf(code), apiError{Code: code, InputCode: me.InputCode, Leader: me.Leader, Message: me.Detail}
 	}
@@ -353,10 +362,11 @@ func readJSON(w http.ResponseWriter, r *http.Request, v any) bool {
 	return true
 }
 
-// callCtx bounds one sfcd call. A read does not follow the browser's
-// cancellation: a login's calls share one sfcd connection, and a call
-// cancelled mid-way closes it for every call behind it, so a read runs to
-// its answer or CallTimeout. A write still stops when the request does.
+// callCtx bounds one request's sfcd calls. A read does not follow the
+// browser's cancellation: a call cancelled mid-way closes its sfcd
+// connection for every call behind it, so a call on the wire runs to its
+// answer or CallTimeout (flight.go keeps further ones from starting). A
+// write still stops when the request does.
 func (s *Server) callCtx(r *http.Request) (context.Context, context.CancelFunc) {
 	parent := r.Context()
 	if r.Method == http.MethodGet || r.Method == http.MethodHead {

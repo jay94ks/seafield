@@ -466,3 +466,11 @@ func (f *Fake) SetTaskImage(tenant, app string, v ImageFreshness) {
 		}
 	}
 }
+
+// StopTask leaves a task stopped.
+func (f *Fake) StopTask(tenant, app, service, instance string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	t, _ := f.taskFor(tenant, app, service, instance)
+	t.Observed, t.Health = "exited", "unhealthy"
+}

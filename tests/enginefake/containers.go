@@ -5,6 +5,7 @@ package enginefake
 import (
 	"encoding/binary"
 	"fmt"
+	"maps"
 	"net/http"
 	"slices"
 	"strconv"
@@ -323,6 +324,11 @@ func (e *Engine) containerStart(w http.ResponseWriter, _ *http.Request, a []stri
 	e.withContainer(w, a[0], func(c *ctr) {
 		if c.State.Running {
 			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+		if e.refuseStarts > 0 {
+			e.refuseStarts--
+			writeError(w, http.StatusInternalServerError, "start refused by the test")
 			return
 		}
 		if err := e.run(c); err != nil {
@@ -688,6 +694,16 @@ func (e *Engine) Running() []string {
 	return out
 }
 
+// Labels returns a container's labels as created.
+func (e *Engine) Labels(ref string) map[string]string {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if c := e.lookupContainer(ref); c != nil {
+		return maps.Clone(c.Config.Labels)
+	}
+	return nil
+}
+
 // Env returns a container's environment as created (image defaults merged).
 func (e *Engine) Env(ref string) []string {
 	e.mu.Lock()
@@ -713,6 +729,15 @@ func (e *Engine) Exit(ref string, code int) error {
 
 // Log appends an output line to a container.
 func (e *Engine) Log(ref string, stderr bool, text string) error {
+	return e.log(ref, stderr, text, true)
+}
+
+// LogUnannounced appends a line whose "lines stored" event has not arrived.
+func (e *Engine) LogUnannounced(ref string, stderr bool, text string) error {
+	return e.log(ref, stderr, text, false)
+}
+
+func (e *Engine) log(ref string, stderr bool, text string, announce bool) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	c := e.lookupContainer(ref)
@@ -722,7 +747,9 @@ func (e *Engine) Log(ref string, stderr bool, text string) error {
 	c.logSeq++
 	c.Logs = append(c.Logs, LogLine{Time: time.Now().UTC(), Stderr: stderr, Text: text, seq: c.logSeq})
 	// As the seafield-queue log driver: a data-free "lines stored" event.
-	e.emit("container", "seafield.logs", c.ID, c.attributes())
+	if announce {
+		e.emit("container", "seafield.logs", c.ID, c.attributes())
+	}
 	return nil
 }
 
@@ -883,4 +910,12 @@ func memoryReservationRefusal(limit, reservation int64) string {
 		return "Minimum memory limit can not be less than memory reservation limit, see usage"
 	}
 	return ""
+}
+
+// RefuseStarts makes the next n container starts fail with an answer that
+// the engine did not start the container.
+func (e *Engine) RefuseStarts(n int) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.refuseStarts = n
 }

@@ -159,7 +159,7 @@ func (p Policy) CurrentImageBuildCacheInventory(s state.State, r ImageBuildCache
 }
 
 func ValidImageBuildCacheInventoryPage(page ImageBuildPage, q ImageBuildQuery, after string, observed bool) bool {
-	if q.Part != "caches" || !q.Valid() || page.Schema != 1 || !validID(page.Tenant) || page.Part != "caches" || page.Epoch == 0 || page.InventoryRoot == nil || *page.InventoryRoot == ([32]byte{}) || len(page.Caches) > ImageBuildCacheInventoryRows || len(page.Policies)+len(page.Contexts)+len(page.Versions)+len(page.Uploads)+len(page.Jobs)+len(page.Missing)+len(page.CachePrunes) != 0 || page.UploadRevision != 0 {
+	if q.Part != "caches" || !q.Valid() || page.Schema != 1 || !validID(page.Tenant) || page.Part != "caches" || page.Epoch == 0 || page.InventoryRoot == nil || *page.InventoryRoot == ([32]byte{}) || len(page.Caches) > ImageBuildCacheInventoryRows || len(page.Policies)+len(page.Contexts)+len(page.Versions)+len(page.Uploads)+len(page.Jobs)+len(page.CachePrunes) != 0 {
 		return false
 	}
 	root, key, err := registryclient.CatalogueCursor(after)

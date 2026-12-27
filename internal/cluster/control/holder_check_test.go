@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/jay94ks/seafield/internal/access"
+	"github.com/jay94ks/seafield/internal/cluster/membership"
 	"github.com/jay94ks/seafield/internal/cluster/state"
 	"github.com/jay94ks/seafield/internal/credentials"
 	"github.com/jay94ks/seafield/internal/nodeseal"
@@ -37,7 +38,11 @@ func TestVoterRemovalNeedsHolderReceipts(t *testing.T) {
 
 	// node-a, node-b and node-c remain once node-d is gone.
 	cands := [][32]byte{pub("node-a"), pub("node-b"), pub("node-c")}
-	needs, err := f.p.holderItems(f.s, cands)
+	members, err := f.p.Members(f.s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	needs, err := f.p.holderItems(f.s, members, "node-d", cands)
 	if err != nil || len(needs) != 1 || needs[0].Kind != HolderCredential || len(needs[0].Candidates) != 3 {
 		t.Fatalf("needs %+v %v", needs, err)
 	}
@@ -78,6 +83,32 @@ func TestVoterRemovalNeedsHolderReceipts(t *testing.T) {
 	refused(true, &HolderEvidence{AcceptLoss: map[string]int{HolderVault: 1}}, HolderLost)
 	allowed(true, &HolderEvidence{AcceptLoss: map[string]int{HolderCredential: 1}})
 
+	// The accepted loss is named, from the same list the counts were checked
+	// against, and marked in the directory; a mark counts for the digest it was
+	// made for, and the next members entry drops it once the item is replaced.
+	lost, _, code := f.p.holderJudge(needs, "node-d", true, &HolderEvidence{AcceptLoss: map[string]int{HolderCredential: 1}}, at)
+	if code != state.Applied || len(lost) != 1 || lost[0].Kind != HolderCredential || lost[0].ID != needs[0].Entry.ID || lost[0].Digest != needs[0].Entry.Digest {
+		t.Fatalf("the accepted loss was not named: %+v %v", lost, code)
+	}
+	if lost, _, _ := f.p.holderJudge(needs, "node-d", true, &HolderEvidence{Receipts: []nodeseal.HolderReceipt{receipt("node-a")}}, at); len(lost) != 0 {
+		t.Fatalf("an item with a live holder was marked: %+v", lost)
+	}
+	marked := members.MarkLost(lost)
+	if !f.p.keepLost(f.s, marked).IsLost(HolderCredential, needs[0].Entry.ID, needs[0].Entry.Digest) {
+		t.Fatal("a mark of a present item was dropped")
+	}
+	stale := members.MarkLost([]membership.LostSecret{{Kind: HolderCredential, ID: needs[0].Entry.ID, Digest: [32]byte{7}}})
+	if len(f.p.keepLost(f.s, stale).Lost) != 0 {
+		t.Fatal("a mark for a replaced digest was kept")
+	}
+	gone := members.MarkLost([]membership.LostSecret{{Kind: HolderCredential, ID: "no-such-record", Digest: needs[0].Entry.Digest}})
+	if len(f.p.keepLost(f.s, gone).Lost) != 0 {
+		t.Fatal("a mark of a deleted item was kept")
+	}
+	if names, err := f.p.LostSecrets(f.s); err != nil || len(names) != 0 {
+		t.Fatalf("names before any removal: %v %v", names, err)
+	}
+
 	// A cluster with no secret at all passes without receipts.
 	if _, code := f.p.holderDecide(nil, "node-d", false, nil, at); code != state.Applied {
 		t.Fatal("an empty cluster was gated")
@@ -91,4 +122,17 @@ func joinWrites(w map[string][]byte) string {
 		b.WriteByte(' ')
 	}
 	return b.String()
+}
+
+// The receipts of one removal are bounded by node count, not by a small fixed
+// number: a cluster with many gateway and registry nodes still sends all of
+// them, and an absurd list is refused.
+func TestHolderEvidenceLimitFollowsTheNodeCount(t *testing.T) {
+	receipts := func(n int) *HolderEvidence { return &HolderEvidence{Receipts: make([]nodeseal.HolderReceipt, n)} }
+	if !receipts(4 * 100).valid() {
+		t.Fatal("receipts of four kinds from a hundred nodes were refused")
+	}
+	if receipts(4*128 + 1).valid() {
+		t.Fatal("more receipts than four kinds from 128 nodes were accepted")
+	}
 }

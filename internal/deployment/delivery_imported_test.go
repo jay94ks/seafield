@@ -40,7 +40,7 @@ func TestImportedFieldsApplyUntilAnchored(t *testing.T) {
 
 	// Never both anchored and not.
 	both, _ := f.d.clone()
-	both.d.Overrides = []DeliveryOverride{{Path: appModeOverridePath(), Value: json.RawMessage(`"x"`), Revision: 1, Actor: "alice", CatalogRevision: 1, Anchors: []DeliveryOverrideAnchor{{Object: f.currentTaskRefs("web")[0], Node: "node-a", Owner: [32]byte{1}}}}}
+	both.d.Overrides = []DeliveryOverride{{Path: appModeOverridePath(), Value: json.RawMessage(`"x"`), Revision: 1, Actor: "alice", CatalogRevision: 1, Anchors: []DeliveryOverrideAnchor{{Object: f.currentTaskRefs("web")[0], Node: srvA, Owner: [32]byte{1}}}}}
 	if both.validate() == nil {
 		t.Fatal("a field held twice validated")
 	}

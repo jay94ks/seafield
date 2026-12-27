@@ -71,7 +71,7 @@ func TestContextZIPResumesAcrossRestartAndPublishesOnce(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
 	defer cancel()
-	c := New(t, ctx, 1)
+	c := NewIDs(t, ctx, ServerIDs(1))
 	node := c.Nodes[0]
 	disk := t.TempDir()
 	if err := os.Chmod(disk, 0o755); err != nil {

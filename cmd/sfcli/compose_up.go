@@ -35,7 +35,11 @@ func fetchComposePlanSources(ctx context.Context, c userauth.Client, target sfcp
 	if _, err := (cliprofile.Selection{Tenant: tenant}).CheckTenant("", document.Sfc.Tenant, true); err != nil {
 		return nil, err
 	}
-	request := control.AppPlanRequest{Standalone: o.standalone, Document: raw, Project: o.project.value, Deployment: o.deployment.value, Node: o.node.value, Diff: o.method == "diff", ReplaceAll: o.replaceAll}
+	// Refused here too, so that the reason is in words and nothing is sent.
+	if cd := document.Sfc.Delivery; o.prune && cd != nil && cd.Enabled && !cd.Sync.Prune {
+		return nil, errors.New("--prune: this app follows Git: set x-sfc.cd sync.prune in the file")
+	}
+	request := control.AppPlanRequest{Standalone: o.standalone, Document: raw, Project: o.project.value, Deployment: o.deployment.value, Node: o.node.value, Diff: o.method == "diff", ReplaceAll: o.replaceAll, Prune: o.prune}
 	request.CheckerSources = facts
 	artifact, err := c.StreamAppPlan(ctx, target, stored.Session, tenant, request)
 	if err != nil {
@@ -242,7 +246,7 @@ func runComposeUp(ctx context.Context, o composeOptions, tenant, home string, c 
 			return code
 		}
 	}
-	begin := control.AppBegin{Target: intent.Target, Tenant: tenant, App: intent.Scope.App, Deployment: intent.Scope.Deployment, Upload: intent.ID, Operation: intent.ID, DisableCD: o.disableCD}
+	begin := control.AppBegin{Target: intent.Target, Tenant: tenant, App: intent.Scope.App, Deployment: intent.Scope.Deployment, Upload: intent.ID, Operation: intent.ID, DisableCD: o.disableCD, Prune: o.prune}
 	if plan, err := deployment.DecodeBlueprint(intent.Artifact); err == nil {
 		if policy, enabled := plan.DeliveryPolicy(); enabled {
 			begin.Prune, begin.DefaultNode = policy.Sync.Prune, plan.CDDefaultNode()

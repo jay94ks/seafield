@@ -16,6 +16,8 @@ Commands:
   show         Show one ingress: routes, backends, listeners and certificates
   metrics      Show the last 60 seconds of request metrics of one ingress
   errors       Show recent failed requests of one ingress
+  limits       Show the limits in force on each route of one ingress
+  health       List the backends an ingress holds down, or check them now
   history      Show recent gateway and drain changes
   blocks       List blocks and where they are applied
   block        Block traffic to an ingress target for a while
@@ -26,6 +28,7 @@ Commands:
   undrain      Send requests to a drained app again
   tree         Show the ingress tree: domains, hosts, paths and their slots
   slot         Add, change, remove, enable or disable ingress slots
+  error        Answer failed or stopped requests with a page or another service
   domain       Add or remove domains of the ingress tree (system administrators)
   port         Set the ports a host answers on and whether they are secured
   port-permit  Grant or revoke the tcp and udp ports a tenant may use on a node
@@ -79,6 +82,58 @@ Show the last 60 seconds of request metrics of one ingress. KEY is a key from 's
 Usage: sfcli ingress errors KEY [options]
 
 Show recent failed requests of one ingress. KEY is a key from 'sfcli ingress list'.
+```
+
+## sfcli ingress limits
+
+```text
+Usage: sfcli ingress limits KEY [options]
+
+Show the limits in force on each route of one ingress, as the node serving it applies them. KEY is a key from 'sfcli ingress list'.
+```
+
+## sfcli ingress health
+
+```text
+Usage: sfcli ingress health COMMAND [options]
+
+A backend the ingress found down answers 503 until its recheck (3 minutes
+unless the route says otherwise). 'health list' shows what each node holds
+down and when its recheck is; 'health check' cancels those waits and
+checks them at the next round, which is what to run after the cause (a
+restarted server, a path that came back) is gone.
+
+Commands:
+  list   List the backends each node holds down
+  check  Check the backends that are down now, without waiting for their recheck
+
+Run 'sfcli ingress health COMMAND --help' for more about a command.
+```
+
+## sfcli ingress health list
+
+```text
+Usage: sfcli ingress health list [options]
+
+List the backends each node holds down. Without --node every node the tenant may use is asked; a system
+administrator sees every tenant's backends, a tenant user the tenant's own
+(a check needs the right to manage the tenant's routes).
+
+Options:
+  --node node  only this node (default: every node)
+```
+
+## sfcli ingress health check
+
+```text
+Usage: sfcli ingress health check [options]
+
+Check the backends that are down now, without waiting for their recheck. Without --node every node the tenant may use is asked; a system
+administrator sees every tenant's backends, a tenant user the tenant's own
+(a check needs the right to manage the tenant's routes).
+
+Options:
+  --node node  only this node (default: every node)
 ```
 
 ## sfcli ingress history
@@ -388,6 +443,109 @@ Options:
   --off entries           comma-separated entries to turn off
   --on entries            comma-separated entries to turn on
   --slot ID               the slot ID instead of ADDR
+```
+
+## sfcli ingress error
+
+```text
+Usage: sfcli ingress error COMMAND [options]
+
+Answer failed or stopped requests with a page or another service
+
+Commands:
+  set      Send requests that fail at an address to a page or another service
+  clear    Remove the error rules of an address
+  list     List error rules (ADDR: those of its host)
+  stopped  Set the status of requests to a disabled or held address
+  minimal  Replace an app's 4xx and 5xx bodies with the cluster's error page
+
+Run 'sfcli ingress error COMMAND --help' for more about a command.
+```
+
+## sfcli ingress error set
+
+```text
+Usage: sfcli ingress error set ADDR [options]
+
+Sets the error rule of ADDR (a host, host:port or host/path), also
+where an app.yaml built the slot; a deploy keeps it. --match lists the
+ingress failures and upstream statuses it takes over: disabled, no-target,
+upstream-dial, timeout, limit, upstream, 403, 5xx, 500-504. The request is
+then answered by --static STATUS (--content-type, --body-file up to 64KiB),
+by --to KIND/NAME[/SERVICE][:PORT], or by --to @seafield. Running set again
+replaces the rule it set before. A rule nearer the request is tried first.
+
+A maintenance page:
+  sfcli ingress error set shop.example.com --match disabled --static 503 --body-file notice.html
+  sfcli ingress slot disable shop.example.com/    # on
+  sfcli ingress slot enable shop.example.com/     # off
+
+Options:
+  --body-file file              file with the static reply's body
+  --cluster                     in the cluster's tree (system administrators)
+  --content-type string         Content-Type of the static reply
+  --health path                 health check path of the target
+  --id ID                       operation ID (default: a new one)
+  --if-revision revision        only if the tree of the scope is still at this revision
+  --match failures or statuses  comma-separated failures or statuses
+  --network network             the target's network (when its service has more than one)
+  --static status               answer with this HTTP status
+  --to target                   the target that answers, such as app/shop-notice/notice:8080
+```
+
+## sfcli ingress error clear
+
+```text
+Usage: sfcli ingress error clear ADDR [options]
+
+Remove the error rules of an address
+
+Options:
+  --cluster               in the cluster's tree (system administrators)
+  --id ID                 operation ID (default: a new one)
+  --if-revision revision  only if the tree of the scope is still at this revision
+```
+
+## sfcli ingress error list
+
+```text
+Usage: sfcli ingress error list [ADDR] [options]
+
+List error rules (ADDR: those of its host)
+
+Options:
+  --cluster  the cluster's tree (system administrators)
+```
+
+## sfcli ingress error stopped
+
+```text
+Usage: sfcli ingress error stopped ADDR [options]
+
+Sets what ADDR answers while a slot under it is disabled (--voted,
+default 404) or held by the cluster (--hold, default 503). Without either
+option both go back to the defaults.
+
+Options:
+  --cluster               in the cluster's tree (system administrators)
+  --hold status           status while held
+  --id ID                 operation ID (default: a new one)
+  --if-revision revision  only if the tree of the scope is still at this revision
+  --voted status          status while disabled
+```
+
+## sfcli ingress error minimal
+
+```text
+Usage: sfcli ingress error minimal HOST[:PORT] [options]
+
+Replace an app's 4xx and 5xx bodies with the cluster's error page
+
+Options:
+  --cluster               in the cluster's tree (system administrators)
+  --id ID                 operation ID (default: a new one)
+  --if-revision revision  only if the tree of the scope is still at this revision
+  --off                   show the app's own bodies again
 ```
 
 ## sfcli ingress domain

@@ -79,6 +79,14 @@ func appUploadID(a exportbundle.Adoption) string {
 
 // adoptApp registers one app; attempt names the changes of this run.
 func adoptApp(t appUpload, a exportbundle.Adoption, attempt string) (_, _ string, result error) {
+	if len(a.Data) == 0 {
+		// A later export no longer has the app: the request names only it.
+		tenant, app, ok := strings.Cut(a.OldID, "/")
+		if !ok {
+			return "", "", fmt.Errorf("the app %s: not a tenant and an app", a.OldID)
+		}
+		return t.change(attempt, control.AdoptAppAction, 0, control.AppAdopt{Tenant: tenant, App: app, Operation: attempt, Adoption: a})
+	}
 	var d control.AppAdoptionData
 	if err := json.Unmarshal(a.Data, &d); err != nil || d.Tenant == "" || d.App == "" {
 		return "", "", fmt.Errorf("the app %s: its data is not an app", a.OldID)

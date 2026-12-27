@@ -148,3 +148,23 @@ func TestLayersOrderAndRequired(t *testing.T) {
 		t.Fatal("a server policy wins")
 	}
 }
+
+// The cluster firewall an import brings over can have a drop policy whose only
+// allow rule is for the old cluster's port. sfcd's own SFCP port is a locked
+// rule, checked before every operator rule and before the policy, so the new
+// cluster's servers can still reach each other.
+func TestSFCPPortStaysOpenUnderADropPolicyThatAllowsOtherPortsOnly(t *testing.T) {
+	cluster, _, err := NewCluster().Change(0, Delta{Add: []Rule{{Action: "allow", Proto: "udp", Ports: "7000"}}, Policy: PolicyDrop})
+	if err != nil {
+		t.Fatal(err)
+	}
+	l := Locks{Ports: []Port{{Proto: "udp", Port: 7443, Reason: "sfcp"}}}
+	for _, family := range Families {
+		lines := Lines(family, Layers{Node: New(), Cluster: cluster}, l)
+		joined := strings.Join(lines, "\n")
+		lock, drop := strings.Index(joined, "--dport 7443"), strings.Index(joined, "sfc policy drop")
+		if lock < 0 || drop < 0 || lock > drop || !strings.Contains(joined[lock:drop], "-j ACCEPT") {
+			t.Fatalf("family %d: the SFCP port is not accepted before the drop:\n%s", family, joined)
+		}
+	}
+}

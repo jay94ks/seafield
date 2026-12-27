@@ -87,10 +87,14 @@ func (p Policy) NativePermit(s state.State, caller [32]byte, r NativeRequest) (N
 	var result state.Result
 	found := false
 	if stage.Command != nil && stage.Command.Value == o.Value {
-		result, found = s.LookupResult(*stage.Command)
+		result, found = deployment.AppliedResult(s, *stage.Command)
 		if stage.Result != nil {
 			result, found = *stage.Result, true
 		}
+	} else if kept, waiting := stage.ListenerSource(); waiting && goal.Ingress != nil && kept.Command.Value == o.Value {
+		// The committed listener keeps serving while its new step waits for
+		// a surge wave.
+		result, found = *kept.Result, true
 	} else if goal.Ingress != nil && goal.Ingress.DynamicBackends {
 		// A new rollout may not yet have collected its unchanged listener
 		// Noop. Its exact retained source remains governed by the new accepted
@@ -145,6 +149,8 @@ func (p Policy) NativePermit(s state.State, caller [32]byte, r NativeRequest) (N
 		if err := admitIngressConsumers(projected, goal); err != nil {
 			return NativePermit{}, err
 		}
+		// ListenerSource copies the kept claim: take it once.
+		kept, waiting := stage.ListenerSource()
 		if goal.Ingress.DynamicBackends {
 			for _, service := range goal.Ingress.Services {
 				for _, backend := range service.Backends {
@@ -163,15 +169,38 @@ func (p Policy) NativePermit(s state.State, caller [32]byte, r NativeRequest) (N
 					accepted := entry
 					accepted.Origin, accepted.Sync = source.Origin, source.Sync
 					execution := e
+					var removed *deployment.Claim
+					config := projected.Goals[backend.Task].Goal.Config
 					if old, held := e.HeldExecution(backend.Task); held {
 						execution = old
+					} else if old, held := e.HeldExecutionAt(backend.Task, backend.Generation); held {
+						// A surge original that still serves: its own goal.
+						execution = old
+						command, ok := e.IngressBackendCommand(ref)
+						var original deployment.GoalCommand
+						if !ok || json.Unmarshal([]byte(command.Value), &original) != nil {
+							return NativePermit{}, ErrCatalog
+						}
+						config = original.Config
+					} else if _, planned := e.Stage(backend.Task); waiting && !planned {
+						// A kept listener still serves a Task this rollout no
+						// longer has; the Task's own claim names its step.
+						for _, claim := range entry.Inventory.Claims() {
+							if !claim.Removed && claim.Step.Key == backend.Task && claim.Result.Generation == backend.Generation {
+								removed, config = &claim, claim.Step.Goal
+							}
+						}
 					}
-					if p.authorizeAppSourceStep(s, catalog, accepted, execution, backend.Task) != nil {
+					if removed != nil {
+						if p.authorizeAcceptedStep(s, catalog, accepted, e.Scope().Tenant, removed.Step, removed.Step.Node) != nil {
+							return NativePermit{}, ErrCatalog
+						}
+					} else if p.authorizeAppSourceStep(s, catalog, accepted, execution, backend.Task) != nil {
 						return NativePermit{}, ErrCatalog
 					}
 					if source.Sync != nil && source.Sync.Local != nil {
 						var input deployment.ComposeService
-						if json.Unmarshal(projected.Goals[backend.Task].Goal.Config, &input) != nil || p.authorizeLocalNeeds(s, catalog, source.Sync.Local, binding.Needs(), input) != nil {
+						if json.Unmarshal(config, &input) != nil || p.authorizeLocalNeeds(s, catalog, source.Sync.Local, binding.Needs(), input) != nil {
 							return NativePermit{}, ErrCatalog
 						}
 					}
@@ -190,6 +219,9 @@ func (p Policy) NativePermit(s state.State, caller [32]byte, r NativeRequest) (N
 				break
 			}
 			matched := false
+			if waiting && *kept.Result == claim.Result && *kept.Command == claim.Command {
+				native, matched = claim.Native, true
+			}
 			if stage.Command != nil {
 				for _, step := range e.Steps() {
 					if step.Key == r.Source.Key {

@@ -10,8 +10,8 @@ import (
 
 	"github.com/jay94ks/seafield/internal/cluster/control"
 	"github.com/jay94ks/seafield/internal/exportbundle"
-	"github.com/jay94ks/seafield/internal/exportseal"
 	"github.com/jay94ks/seafield/internal/identity"
+	"github.com/jay94ks/seafield/internal/secrets"
 	"github.com/jay94ks/seafield/internal/userauth"
 )
 
@@ -27,58 +27,50 @@ func TestOpenAdoptedSecret(t *testing.T) {
 	}
 	m := newManagedMembers(t, ctx, t.TempDir(), admin, 3, 2)
 	voter := m.Nodes[0]
-	for !voter.certificateNative().HasMaster() {
-		if ctx.Err() != nil {
-			t.Fatal("voter never received the master key")
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
-	data, err := json.Marshal(map[string]any{"Realm": "tenant-a", "ID": "db", "Keys": []string{"password", "user"}})
+	data, err := json.Marshal(control.VaultAdoption{Realm: "", ID: "db", Parent: "root", Kind: "secret", Keys: []string{"password", "user"}})
 	if err != nil {
 		t.Fatal(err)
 	}
+	var epoch uint64
 	request := func(public [32]byte, bundle string, values map[string][]byte, mutate func(*userauth.SecretAdopt)) userauth.SecretRequest {
 		plain, err := json.Marshal(values)
 		if err != nil {
 			t.Fatal(err)
 		}
-		item := exportbundle.Item{Kind: "secrets", OldID: "tenant-a/db", Data: data}
-		box, err := exportseal.Seal(public, exportbundle.AAD(item, bundle, public), plain)
-		if err != nil {
-			t.Fatal(err)
-		}
-		a := &userauth.SecretAdopt{Kind: "secrets", OldID: "tenant-a/db", BundleID: bundle, Data: data, Sealed: box}
+		item := exportbundle.Item{Kind: "secrets", OldID: "/db", OldRevision: 4, Data: data}
+		cluster, boxes := boxFor(t, voter, epoch, bundle, item, public, plain)
+		a := &userauth.SecretAdopt{Kind: "secrets", OldID: "/db", BundleID: bundle, ImportCluster: cluster, ImportEpoch: epoch, Data: data, Boxes: boxes}
 		if mutate != nil {
 			mutate(a)
 		}
-		return userauth.SecretRequest{Schema: 1, Realm: "tenant-a", ID: "db", Mode: "execute", Adopt: a}
+		return userauth.SecretRequest{Schema: 1, Realm: "", ID: "adopt-1", Mode: "execute", Adopt: a}
 	}
 	values := map[string][]byte{"password": []byte("p"), "user": []byte("u")}
 
 	// Closed: nothing opens, even a well-formed box to a derived key.
-	key, err := voter.deriveImportKey(ctx, 1)
-	if err != nil {
-		t.Fatal(err)
-	}
-	closed := request(key.Public(), "b1", values, nil)
-	key.Destroy()
-	if got, ok := voter.openAdoptedSecret(ctx, closed); ok || got != nil {
+	epoch = 1
+	closed := request(sealKeyOf(t, voter), "b1", values, nil)
+	if got, ok := voter.openAdoptedSecret(ctx, closed, "db", ""); ok || got != nil {
 		t.Fatal("a closed cluster opened an adopted value")
 	}
 
-	m.Change(0, "open-1", control.OpenImportKeyAction, 0, control.ImportKeyChange{})
-	r, err := m.client.ImportKey(ctx, m.Peer(0), m.session)
-	if err != nil || !r.Open {
-		t.Fatal("import key did not open", err)
-	}
-	ok := request(r.Public, "b1", values, nil)
+	epoch = openImportWindow(t, ctx, m, "open-1")
+	ok := request(sealKeyOf(t, voter), "b1", values, nil)
+	// The adoption command carries no boxes; the digest it records covers the
+	// data and the boxes this request holds.
+	rootData, _ := json.Marshal(control.VaultAdoption{Realm: "", ID: "root", Kind: "group"})
+	root := exportbundle.Adoption{Kind: "group", OldID: "/root", OldRevision: 1, BundleID: "b1", Data: rootData}
+	root.Digest = exportbundle.AdoptionDigest(root)
+	m.Change(0, "adopt-root", control.AdoptGroupAction, 0, root)
+	secret := exportbundle.Adoption{Kind: "secrets", OldID: "/db", OldRevision: 4, BundleID: "b1", Data: data}
+	secret.Digest = exportbundle.AdoptionDigest(exportbundle.Adoption{Kind: "secrets", OldID: "/db", OldRevision: 4, Data: data, Boxes: ok.Adopt.Boxes})
+	m.Change(0, "adopt-db", control.AdoptSecretAction, 0, secret)
 	var got map[string][]byte
 	for deadline := time.Now().Add(20 * time.Second); ; time.Sleep(50 * time.Millisecond) {
 		var opened bool
-		if got, opened = voter.openAdoptedSecret(ctx, ok); opened || time.Now().After(deadline) {
+		if got, opened = voter.openAdoptedSecret(ctx, ok, "db", ""); opened || time.Now().After(deadline) {
 			break
 		}
-		ok = request(r.Public, "b1", values, nil)
 	}
 	if string(got["password"]) != "p" || string(got["user"]) != "u" || len(got) != 2 {
 		t.Fatalf("the voter did not open its own item: %d values", len(got))
@@ -86,23 +78,60 @@ func TestOpenAdoptedSecret(t *testing.T) {
 
 	refused := map[string]userauth.SecretRequest{
 		"another bundle": func() userauth.SecretRequest {
-			q := request(r.Public, "b1", values, nil)
+			q := request(sealKeyOf(t, voter), "b1", values, nil)
 			q.Adopt.BundleID = "b2"
 			return q
 		}(),
 		"another secret": func() userauth.SecretRequest {
-			q := request(r.Public, "b1", values, nil)
-			q.ID = "other"
+			q := request(sealKeyOf(t, voter), "b1", values, nil)
 			return q
 		}(),
-		"another old id": request(r.Public, "b1", values, func(a *userauth.SecretAdopt) { a.OldID = "tenant-a/other" }),
-		"extra key":      request(r.Public, "b1", map[string][]byte{"password": []byte("p"), "user": []byte("u"), "x": []byte("x")}, nil),
-		"missing key":    request(r.Public, "b1", map[string][]byte{"password": []byte("p")}, nil),
-		"not a box":      request(r.Public, "b1", values, func(a *userauth.SecretAdopt) { a.Sealed = []byte("plain") }),
+		"another old id": request(sealKeyOf(t, voter), "b1", values, func(a *userauth.SecretAdopt) { a.OldID = "/other" }),
+		// Fresh boxes are another seal of the same values: their digest is not
+		// the one the adoption recorded.
+		"other boxes": request(sealKeyOf(t, voter), "b1", values, nil),
+		"extra key":   request(sealKeyOf(t, voter), "b1", map[string][]byte{"password": []byte("p"), "user": []byte("u"), "x": []byte("x")}, nil),
+		"missing key": request(sealKeyOf(t, voter), "b1", map[string][]byte{"password": []byte("p")}, nil),
+		"not a box": request(sealKeyOf(t, voter), "b1", values, func(a *userauth.SecretAdopt) {
+			a.Boxes = []exportbundle.Box{{Voter: voter.Identity.Public, Sealed: []byte("plain")}}
+		}),
+	}
+	object := func(name string) string {
+		if name == "another secret" {
+			return "other"
+		}
+		return "db"
 	}
 	for name, q := range refused {
-		if got, ok := voter.openAdoptedSecret(ctx, q); ok || got != nil {
+		if got, ok := voter.openAdoptedSecret(ctx, q, object(name), ""); ok || got != nil {
 			t.Fatalf("%s: the voter opened it", name)
 		}
 	}
+
+	// The value of a replacing export (the second import) is written while the
+	// record still holds the first digest: it opens only under the write the new
+	// digest names, and only for an export not older than the adoption.
+	again := request(sealKeyOf(t, voter), "b2", map[string][]byte{"password": []byte("q"), "user": []byte("v")}, func(a *userauth.SecretAdopt) { a.OldRevision = 6 })
+	digest := exportbundle.AdoptionDigest(exportbundle.Adoption{Kind: "secrets", OldID: "/db", OldRevision: 6, Data: data, Boxes: again.Adopt.Boxes})
+	opened := false
+	var next map[string][]byte
+	for deadline := time.Now().Add(20 * time.Second); !opened && time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
+		next, opened = voter.openAdoptedSecret(ctx, again, "db", secrets.AdoptWriteID(digest))
+	}
+	if !opened || string(next["password"]) != "q" {
+		t.Fatal("the voter did not open the value of a replacing export under its own write")
+	}
+	if got, ok := voter.openAdoptedSecret(ctx, again, "db", ""); ok || got != nil {
+		t.Fatal("a replacing value opened with no write id")
+	}
+	if got, ok := voter.openAdoptedSecret(ctx, again, "db", secrets.AdoptWriteID(adoptedDigestOther)); ok || got != nil {
+		t.Fatal("a replacing value opened under another export's write")
+	}
+	older := request(sealKeyOf(t, voter), "b2", map[string][]byte{"password": []byte("q"), "user": []byte("v")}, func(a *userauth.SecretAdopt) { a.OldRevision = 3 })
+	olderDigest := exportbundle.AdoptionDigest(exportbundle.Adoption{Kind: "secrets", OldID: "/db", OldRevision: 3, Data: data, Boxes: older.Adopt.Boxes})
+	if got, ok := voter.openAdoptedSecret(ctx, older, "db", secrets.AdoptWriteID(olderDigest)); ok || got != nil {
+		t.Fatal("an export older than the adoption was opened")
+	}
 }
+
+const adoptedDigestOther = "1111111111111111111111111111111111111111111111111111111111111111"

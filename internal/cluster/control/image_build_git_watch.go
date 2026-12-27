@@ -76,8 +76,8 @@ func (p Policy) ImageBuildGitWatchWork(s state.State, caller [32]byte, tenant, i
 		return ImageBuildGitWatchWork{}, err
 	}
 	origin := row.Definition
-	var put ImageBuildContextPut
-	if origin.VerifyOriginal(p.Cluster) != nil || origin.Change.Action != "put-build-context" || canonical(origin.Change.Payload, &put) != nil || !buildJSONEqual(put.Spec, row.Spec) || origin.Change.Expected+1 != row.Revision || at < origin.At || users.OperationAllowed(origin.Session, "put-build-context") != nil || users.AuthorizeAccepted(origin.Session, p.Cluster, origin.At, tenant, access.ManageRegistry, row.Spec.Root.Node) != nil {
+	put, ok := contextOrigin(origin.Change)
+	if origin.VerifyOriginal(p.Cluster) != nil || !ok || put.deleted || !buildJSONEqual(put.context, row.Spec) || !put.adopted && origin.Change.Expected+1 != row.Revision || at < origin.At || users.OperationAllowed(origin.Session, origin.Change.Action) != nil || users.AuthorizeAccepted(origin.Session, p.Cluster, origin.At, tenant, access.ManageRegistry, row.Spec.Root.Node) != nil {
 		return ImageBuildGitWatchWork{}, access.ErrDenied
 	}
 	roots, err := p.NodeStorage(s)
@@ -119,7 +119,7 @@ func validImageBuildGitObservation(row ImageBuildContextRecord, cluster [32]byte
 	}
 	observation := row.GitObservation
 	r := observation.Report
-	if observation.Revision == 0 || r.Schema != 1 || r.Kind != "git-observation" || r.Cluster != cluster || r.Owner != row.Spec.Root.Key || r.Definition != imageBuildContextDefinition(row) || r.Tenant != row.Spec.Tenant || row.Spec.Git == nil || !row.Spec.Git.Automatic || r.Expected == math.MaxUint64 || r.Expected+1 != observation.Revision || r.RootRevision == 0 || r.Epoch == 0 || r.At == 0 || r.At > math.MaxInt64 || row.Definition.At <= 0 || r.At < uint64(row.Definition.At) || r.Result.ContextRevision != row.Definition.Change.Expected+1 || r.Result.PolicyRevision == 0 || r.Result.Epoch != r.Epoch || !ed25519.Verify(r.Owner[:], ImageBuildGitObservationReportBytes(r), r.Signature) {
+	if observation.Revision == 0 || r.Schema != 1 || r.Kind != "git-observation" || r.Cluster != cluster || r.Owner != row.Spec.Root.Key || r.Definition != imageBuildContextDefinition(row) || r.Tenant != row.Spec.Tenant || row.Spec.Git == nil || !row.Spec.Git.Automatic || r.Expected == math.MaxUint64 || r.Expected+1 != observation.Revision || r.RootRevision == 0 || r.Epoch == 0 || r.At == 0 || r.At > math.MaxInt64 || row.Definition.At <= 0 || r.At < uint64(row.Definition.At) || !definesContextRevision(row, r.Result.ContextRevision) || r.Result.PolicyRevision == 0 || r.Result.Epoch != r.Epoch || !ed25519.Verify(r.Owner[:], ImageBuildGitObservationReportBytes(r), r.Signature) {
 		return false
 	}
 	// A previous policy may have changed since this read-only fact. Validate
@@ -200,4 +200,13 @@ func imageBuildGitObservationView(observation *ImageBuildGitObservation) *ImageB
 // changed fact, not a proof that the source is currently reachable.
 func (observation ImageBuildGitObservation) Same(work ImageBuildGitWatchWork, result ImageBuildSourceResult) bool {
 	return observation.Report.Definition == work.Definition && observation.Report.Result == result
+}
+
+// definesContextRevision says that rev is the context revision the row's
+// definition produced. An adopted definition names none.
+func definesContextRevision(row ImageBuildContextRecord, rev uint64) bool {
+	if origin, _ := contextOrigin(row.Definition.Change); origin.adopted {
+		return rev > 0 && rev <= row.Revision
+	}
+	return rev == row.Definition.Change.Expected+1
 }

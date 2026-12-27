@@ -10,7 +10,7 @@ import (
 )
 
 func TestNetworkConsumerDemandUsesSameGraphForLocalAndRemoteIngress(t *testing.T) {
-	for _, node := range []string{"node-a", "node-b"} {
+	for _, node := range []string{srvA, srvB} {
 		t.Run(node, func(t *testing.T) {
 			f := makeFixture(t)
 			input := smallCompose(t)
@@ -37,10 +37,10 @@ func TestNetworkConsumerDemandUsesSameGraphForLocalAndRemoteIngress(t *testing.T
 				seen[id] = true
 				counts[d.Source]++
 			}
-			bridge := ResourceKey("bridge", "tenant", "php-mysql", "app/node-a")
-			tunnel := ResourceKey("tunnel", "tenant", "php-mysql", "app/node-b")
+			bridge := ResourceKey("bridge", "tenant", "php-mysql", "app/"+srvA)
+			tunnel := ResourceKey("tunnel", "tenant", "php-mysql", "app/"+srvB)
 			wantBridge, wantTunnel := 2, 1
-			if node == "node-b" {
+			if node == srvB {
 				wantBridge, wantTunnel = 1, 2
 			}
 			if counts[bridge] != wantBridge || counts[tunnel] != wantTunnel {
@@ -64,7 +64,7 @@ func TestNetworkConsumerDemandUsesSameGraphForLocalAndRemoteIngress(t *testing.T
 
 func TestNetworkConsumersMultipleRoutesPreserveFixedReplicaAndDistinctLeases(t *testing.T) {
 	f, input, ctx := replicaFixture(t)
-	i := &IngressDeclaration{Node: "node-a", Listeners: []ListenerDeclaration{{Shared: "https"}}, Runtime: IngressRuntime{MaxRequests: 2, MaxConnections: 8, MaxHeaderBytes: 4096, MaxBodyBytes: 1 << 20, BufferBytes: 128 << 10, RequestTimeoutMS: 30000, DialTimeoutMS: 1000, ResponseHeaderTimeoutMS: 2000, HealthIntervalMS: 100}, Routes: []IngressRouteDeclaration{
+	i := &IngressDeclaration{Node: srvA, Listeners: []ListenerDeclaration{{Shared: "https"}}, Runtime: IngressRuntime{MaxRequests: 2, MaxConnections: 8, MaxHeaderBytes: 4096, MaxBodyBytes: 1 << 20, BufferBytes: 128 << 10, RequestTimeoutMS: 30000, DialTimeoutMS: 1000, ResponseHeaderTimeoutMS: 2000, HealthIntervalMS: 100}, Routes: []IngressRouteDeclaration{
 		{ID: "web", Host: "app.test", Path: "/", Service: "web", Network: "app", Port: 8080, HealthPath: "/readyz"},
 		{ID: "db", Host: "app.test", Path: "/db", Service: "db", Network: "app", Port: 3306, HealthPath: "/"},
 		{ID: "audit", Host: "app.test", Path: "/audit", Service: "web", Network: "app", Port: 8080, HealthPath: "/readyz"},
@@ -111,7 +111,7 @@ func TestNetworkConsumersMultipleRoutesPreserveFixedReplicaAndDistinctLeases(t *
 				continue
 			}
 			if mode == "unmatched-identity" {
-				steps[at].Identity = append(steps[at].Identity, ResourceKey("task", "tenant", "php-mysql", (TaskInstance{Service: "foreign", Node: "node-a", Ordinal: 1}).ResourceID()))
+				steps[at].Identity = append(steps[at].Identity, ResourceKey("task", "tenant", "php-mysql", (TaskInstance{Service: "foreign", Node: srvA, Ordinal: 1}).ResourceID()))
 			} else {
 				var declaration IngressDeclaration
 				if err := json.Unmarshal(steps[at].Goal, &declaration); err != nil {
@@ -141,7 +141,7 @@ func TestBorrowedNetworkDemandRetainsReferenceAndTaskConsumers(t *testing.T) {
 		t.Fatal("borrow and Task must reserve separate actual pins", demands)
 	}
 	for _, d := range demands {
-		if d.Source != source || d.Tenant != "tenant" || d.Node != "node-a" || d.Owner != public(f.na) {
+		if d.Source != source || d.Tenant != "tenant" || d.Node != srvA || d.Owner != public(f.na) {
 			t.Fatal("borrow changed source identity", d)
 		}
 	}

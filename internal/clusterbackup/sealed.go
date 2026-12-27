@@ -27,7 +27,7 @@ const (
 )
 
 // RecipientFromSeed derives a long-lived recipient key from a secret seed,
-// such as the cluster key from the cluster master key. label separates uses.
+// such as a node seed. label separates uses.
 func RecipientFromSeed(seed []byte, label string) (Recipient, error) {
 	if len(seed) < 32 || label == "" {
 		return Recipient{}, ErrBackup
@@ -54,7 +54,7 @@ type SealedTo struct {
 
 func (s SealedTo) valid() bool { return s.Context != "" && len(s.Context) <= 1024 }
 
-func encodeSealedKeys(keys []SealedMaster) ([]byte, bool) {
+func encodeSealedKeys(keys []SealedKey) ([]byte, bool) {
 	if len(keys) == 0 || len(keys) > maxSealedKeys {
 		return nil, false
 	}
@@ -72,7 +72,7 @@ func encodeSealedKeys(keys []SealedMaster) ([]byte, bool) {
 
 // readSealedHead reads the fixed header and the sealed keys; head is every
 // byte read, the AAD prefix of each chunk.
-func readSealedHead(br *bufio.Reader) (header, []byte, []SealedMaster, error) {
+func readSealedHead(br *bufio.Reader) (header, []byte, []SealedKey, error) {
 	head := make([]byte, headerSize, headerSize+1+maxSealedKeys*(33+maxSealedBox))
 	if _, err := io.ReadFull(br, head); err != nil {
 		return header{}, nil, nil, ErrBackup
@@ -86,7 +86,7 @@ func readSealedHead(br *bufio.Reader) (header, []byte, []SealedMaster, error) {
 		return header{}, nil, nil, ErrBackup
 	}
 	head = append(head, count)
-	keys := make([]SealedMaster, 0, count)
+	keys := make([]SealedKey, 0, count)
 	for range count {
 		var eph [33]byte
 		if _, err := io.ReadFull(br, eph[:]); err != nil {
@@ -100,7 +100,7 @@ func readSealedHead(br *bufio.Reader) (header, []byte, []SealedMaster, error) {
 		if _, err := io.ReadFull(br, box); err != nil {
 			return header{}, nil, nil, ErrBackup
 		}
-		var k SealedMaster
+		var k SealedKey
 		copy(k.Ephemeral[:], eph[:32])
 		k.Box = box
 		keys = append(keys, k)
@@ -156,9 +156,9 @@ func WriteSealedKey(w io.Writer, recipients [][32]byte, to SealedTo) (io.WriteCl
 }
 
 func writeSealed(w io.Writer, recipients [][32]byte, to SealedTo, dataKey []byte) (io.WriteCloser, error) {
-	keys := make([]SealedMaster, 0, len(recipients))
+	keys := make([]SealedKey, 0, len(recipients))
 	for _, r := range recipients {
-		k, err := SealMaster(r, to.Cluster, to.Context, dataKey)
+		k, err := SealKey(r, to.Cluster, to.Context, dataKey)
 		if err != nil {
 			return nil, err
 		}
@@ -188,13 +188,13 @@ func writeSealed(w io.Writer, recipients [][32]byte, to SealedTo, dataKey []byte
 
 // SealedKeys reads only the sealed data keys of a kdf 3 file, so the key can
 // be unsealed elsewhere (a voter holds the cluster key) before OpenSealed.
-func SealedKeys(r io.Reader) ([]SealedMaster, error) {
+func SealedKeys(r io.Reader) ([]SealedKey, error) {
 	_, _, keys, err := readSealedHead(bufio.NewReader(r))
 	return keys, err
 }
 
 // UnsealDataKey opens the data key sealed to r among keys.
-func (r Recipient) UnsealDataKey(to SealedTo, keys []SealedMaster) ([]byte, error) {
+func (r Recipient) UnsealDataKey(to SealedTo, keys []SealedKey) ([]byte, error) {
 	if !to.valid() {
 		return nil, ErrBackup
 	}

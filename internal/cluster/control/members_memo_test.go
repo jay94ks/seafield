@@ -99,3 +99,45 @@ func mustMembersRaw(t *testing.T, p Policy, s state.State) ([]byte, uint64) {
 	}
 	return raw, revision
 }
+
+// Only a voter of the committed members is taken as one: the genesis voter,
+// yes; an invited node and a key that is not in the directory, no.
+func TestPolicyVoterKeyAnswersFromTheCommittedMembers(t *testing.T) {
+	key := func(i int) (config.Peer, [32]byte) {
+		seed := sha256.Sum256([]byte(fmt.Sprint("voter", i)))
+		pub := ed25519.NewKeyFromSeed(seed[:]).Public().(ed25519.PublicKey)
+		var k [32]byte
+		copy(k[:], pub)
+		return config.Peer{ID: fmt.Sprint("node-", i), Key: hex.EncodeToString(pub), Endpoint: fmt.Sprintf("127.0.0.1:%d", 9200+i), Voter: i == 0}, k
+	}
+	genesis, voterKey := key(0)
+	invited, invitedKey := key(1)
+	_, strangerKey := key(2)
+	p := Policy{Cluster: [32]byte{84}, BootstrapKey: [32]byte{85}, TrustRoot: voterKey, Genesis: genesis}
+	d, err := membership.New(p.Cluster, genesis)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d, err = d.Invite(invited, "join-1", nil); err != nil {
+		t.Fatal(err)
+	}
+	s, _ := state.New("admin")
+	writes, code := p.memberCheckpoint(s, d)
+	if code != state.Applied {
+		t.Fatal(code)
+	}
+	c := state.Command{Kind: state.Module, Actor: "admin", Epoch: 1, RequestID: "voter", Key: MembersKey, Value: "fixed-test-checkpoint"}
+	s, result, err := state.ApplyReduced(s, 1, c, p.Validate, func(state.State, state.Command) (map[string][]byte, state.Code) { return writes, state.Applied })
+	if err != nil || result.Code != state.Applied {
+		t.Fatal(result, err)
+	}
+	if !p.VoterKey(s, voterKey) {
+		t.Fatal("the committed voter was refused")
+	}
+	if p.VoterKey(s, invitedKey) {
+		t.Fatal("an invited node was taken as a voter")
+	}
+	if p.VoterKey(s, strangerKey) {
+		t.Fatal("a stranger was taken as a voter")
+	}
+}

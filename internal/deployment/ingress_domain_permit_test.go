@@ -17,13 +17,13 @@ import (
 func TestIngressOnSharedListenersNeedsNoNodeGrantWithDomainPermit(t *testing.T) {
 	f := makeFixture(t)
 	raw := strings.ReplaceAll(composeFixture, "DIGEST", strings.Repeat("a", 64))
-	raw = strings.ReplaceAll(strings.ReplaceAll(strings.ReplaceAll(raw, "node: node-b", "node: node-a"), "10.240.20.10", "10.240.10.20"), "mysql-data", "mysql-local") + "x-sfc:\n  ingress:\n  - node: node-b\n    host: php-mysql.test\n    service: web\n    port: 8080\n    health: /readyz\n"
+	raw = strings.ReplaceAll(strings.ReplaceAll(strings.ReplaceAll(raw, "node: "+srvB, "node: "+srvA), "10.240.20.10", "10.240.10.20"), "mysql-data", "mysql-local") + "x-sfc:\n  ingress:\n  - node: " + srvB + "\n    host: php-mysql.test\n    service: web\n    port: 8080\n    health: /readyz\n"
 	c, e := ParseCompose([]byte(raw))
 	if e != nil {
 		t.Fatal(e)
 	}
 	tenant, _ := f.c.Tenant("tenant")
-	cat, err := f.c.SetNodes("admin", "tenant", tenant.Revision, []string{"node-a"})
+	cat, err := f.c.SetNodes("admin", "tenant", tenant.Revision, []string{srvA})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -36,9 +36,9 @@ func TestIngressOnSharedListenersNeedsNoNodeGrantWithDomainPermit(t *testing.T) 
 				t.Fatal("shared-listener ingress refused with the feature:", e)
 			}
 			// A node that does not take work refuses either way, naming that check.
-			node := ctx.Nodes["node-b"]
+			node := ctx.Nodes[srvB]
 			node.Draining = true
-			ctx.Nodes["node-b"] = node
+			ctx.Nodes[srvB] = node
 			if _, e = Compile(c, cat, ctx); e == nil || !strings.Contains(e.Error(), "does not take work") {
 				t.Fatal("a draining gateway node was accepted:", e)
 			}
@@ -51,14 +51,14 @@ func TestIngressOnSharedListenersNeedsNoNodeGrantWithDomainPermit(t *testing.T) 
 				t.Fatal("the plan does not carry the feature", e)
 			}
 			for _, step := range plan.Steps() {
-				switch want := map[string]string{"node-a": "node-a", "node-b": ""}[step.Node]; {
-				case step.Node == "node-b" && plan.StepNode(step) != "", step.Node == "node-a" && plan.StepNode(step) != want:
+				switch want := map[string]string{srvA: srvA, srvB: ""}[step.Node]; {
+				case step.Node == srvB && plan.StepNode(step) != "", step.Node == srvA && plan.StepNode(step) != want:
 					t.Fatal("step node grant wrong:", step.Kind, step.Node, plan.StepNode(step))
 				}
 			}
 			continue
 		}
-		if e == nil || !strings.HasPrefix(e.Error(), "NODE_ADMISSION_REQUIRED: node-b (the node does not take work now") {
+		if e == nil || !strings.HasPrefix(e.Error(), "NODE_ADMISSION_REQUIRED: "+srvB+" (the node does not take work now") {
 			t.Fatal("without the feature the grant is required, with its committed text:", e)
 		}
 	}
@@ -68,13 +68,13 @@ func TestIngressOnSharedListenersNeedsNoNodeGrantWithDomainPermit(t *testing.T) 
 // on: only a node the app uses solely for shared-listener ingress is exempt.
 func TestIngressDomainPermitKeepsGrantForTaskNodes(t *testing.T) {
 	f := makeFixture(t)
-	raw := strings.ReplaceAll(composeFixture, "DIGEST", strings.Repeat("a", 64)) + "x-sfc:\n  ingress:\n  - node: node-b\n    host: php-mysql.test\n    service: web\n    port: 8080\n    health: /readyz\n"
+	raw := strings.ReplaceAll(composeFixture, "DIGEST", strings.Repeat("a", 64)) + "x-sfc:\n  ingress:\n  - node: " + srvB + "\n    host: php-mysql.test\n    service: web\n    port: 8080\n    health: /readyz\n"
 	c, e := ParseCompose([]byte(raw)) // mysql and its volume stay on node-b
 	if e != nil {
 		t.Fatal(e)
 	}
 	tenant, _ := f.c.Tenant("tenant")
-	cat, err := f.c.SetNodes("admin", "tenant", tenant.Revision, []string{"node-a"})
+	cat, err := f.c.SetNodes("admin", "tenant", tenant.Revision, []string{srvA})
 	if err != nil {
 		t.Fatal(err)
 	}

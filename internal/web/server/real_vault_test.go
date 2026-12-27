@@ -283,7 +283,7 @@ func realVaultBackends(t *testing.T, v *vaultfixture.Vault, realm string) cluste
 // realVaultProfiles lets node-0 write the realm's values and verifiers.
 func realVaultProfiles(t *testing.T, c *clusterfixture.Cluster, realm string) {
 	t.Helper()
-	for _, p := range []secrets.WriteProfile{{ID: "values", Node: "node-0", Key: c.Nodes[0].Key, Enabled: true, Values: true}, {ID: "auth", Node: "node-0", Key: c.Nodes[0].Key, Enabled: true, Verifiers: true}} {
+	for _, p := range []secrets.WriteProfile{{ID: "values", Node: srv0, Key: c.Nodes[0].Key, Enabled: true, Values: true}, {ID: "auth", Node: srv0, Key: c.Nodes[0].Key, Enabled: true, Verifiers: true}} {
 		v, err := c.Policy.Vault(c.State())
 		if err != nil {
 			t.Fatal(err)

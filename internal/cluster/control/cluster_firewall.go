@@ -35,6 +35,11 @@ type clusterFirewallCheckpoint struct {
 	Cluster  [32]byte
 	Firewall firewall.State
 	Last     ClusterFirewallChange
+	// Adopted is present exactly when the last change is an adopt command's
+	// (clusterFirewallOrigin checks both ways): the export item that made this
+	// firewall. The next ordinary change rewrites the checkpoint without it,
+	// which is how a later import sees the firewall was changed here.
+	Adopted *ClusterFirewallAdopted `json:",omitempty"`
 }
 
 // ClusterFirewall is the committed cluster firewall; before its first change
@@ -45,21 +50,28 @@ func (p Policy) ClusterFirewall(s state.State) (firewall.State, error) {
 }
 
 func (p Policy) clusterFirewall(s state.State) (firewall.State, ClusterFirewallChange, error) {
+	f, last, _, err := p.clusterFirewallRecord(s)
+	return f, last, err
+}
+
+// clusterFirewallRecord is clusterFirewall with the provenance of an adopted
+// firewall (nil when the last change is an ordinary one, or there is none).
+func (p Policy) clusterFirewallRecord(s state.State) (firewall.State, ClusterFirewallChange, *ClusterFirewallAdopted, error) {
 	raw, revision, err := readCheckpoint(s, ClusterFirewallKey, p.Cluster, p.TrustRoot)
 	if err != nil {
-		return firewall.State{}, ClusterFirewallChange{}, err
+		return firewall.State{}, ClusterFirewallChange{}, nil, err
 	}
 	if raw == nil {
-		return firewall.NewCluster(), ClusterFirewallChange{}, nil
+		return firewall.NewCluster(), ClusterFirewallChange{}, nil, nil
 	}
 	var disk clusterFirewallCheckpoint
-	if canonical(raw, &disk) != nil || disk.Schema != 1 || disk.Cluster != p.Cluster || disk.Firewall.Scope != firewall.ScopeCluster || !disk.Firewall.Valid() || disk.Firewall.Revision != revision || disk.Last.To != revision || disk.Last.From+1 != revision || disk.Last.Origin.VerifyOriginal(p.Cluster) != nil || disk.Last.Origin.Change.Action != ClusterFirewallAction || disk.Last.Origin.Change.Expected != disk.Last.From {
-		return firewall.State{}, ClusterFirewallChange{}, ErrCatalog
+	if canonical(raw, &disk) != nil || disk.Schema != 1 || disk.Cluster != p.Cluster || disk.Firewall.Scope != firewall.ScopeCluster || !disk.Firewall.Valid() || disk.Firewall.Revision != revision || disk.Last.To != revision || disk.Last.From+1 != revision || disk.Last.Origin.VerifyOriginal(p.Cluster) != nil || disk.Last.Origin.Change.Expected != disk.Last.From && disk.Last.Origin.Change.Action != AdoptClusterFirewallAction || !clusterFirewallOrigin(disk.Last.Origin.Change, disk.Adopted, disk.Firewall) {
+		return firewall.State{}, ClusterFirewallChange{}, nil, ErrCatalog
 	}
 	if disk.Firewall.Rules == nil {
 		disk.Firewall.Rules = []firewall.Rule{}
 	}
-	return disk.Firewall, disk.Last, nil
+	return disk.Firewall, disk.Last, disk.Adopted, nil
 }
 
 func (p Policy) reduceClusterFirewall(s state.State, cmd state.Command) (map[string][]byte, state.Code) {
@@ -75,8 +87,11 @@ func (p Policy) reduceClusterFirewall(s state.State, cmd state.Command) (map[str
 		return nil, state.Invalid
 	}
 	op, err := p.Operation(users, cmd, false)
-	if err != nil || op.Change.Action != ClusterFirewallAction || p.authorizeChange(s, users, op) != nil {
+	if err != nil || op.Change.Action != ClusterFirewallAction && op.Change.Action != AdoptClusterFirewallAction || p.authorizeChange(s, users, op) != nil {
 		return nil, state.Forbidden
+	}
+	if op.Change.Action == AdoptClusterFirewallAction {
+		return p.adoptClusterFirewall(s, op)
 	}
 	var d firewall.Delta
 	if canonical(op.Change.Payload, &d) != nil || d.Empty() {
@@ -100,7 +115,7 @@ func (p Policy) reduceClusterFirewall(s state.State, cmd state.Command) (map[str
 // clusterFirewallBook is the ClusterFirewallKey Raft book (see book.go).
 var clusterFirewallBook = Book{
 	Key:       ClusterFirewallKey,
-	Actions:   []string{ClusterFirewallAction},
+	Actions:   []string{ClusterFirewallAction, AdoptClusterFirewallAction},
 	Reduce:    Policy.reduceClusterFirewall,
 	Authorize: authorizeSystemCluster,
 	Events:    rootEvents(clusterFirewallEvents),
@@ -115,8 +130,7 @@ func clusterFirewallEvents(p Policy, before, after state.State, emit eventEmitte
 	if err != nil || next.Revision == old.Revision {
 		return err
 	}
-	var d firewall.Delta
-	_ = canonical(last.Origin.Change.Payload, &d)
+	d := clusterFirewallDelta(last.Origin.Change)
 	detail := eventlog.Detail{Operation: last.Origin.RequestID, FromVersion: last.From, ToVersion: last.To}
 	eventReason(&detail, last.Origin)
 	detail.OperatorReason, detail.Reason = detail.Reason, firewall.Summary(d, last.Added)

@@ -233,6 +233,17 @@ func (s State) Principal(actor string) (Rights, uint64, uint64, bool) {
 	p, ok := s.principals[actor]
 	return p.Rights, p.Epoch, p.Revision, ok
 }
+
+// PrincipalCount is how many actors the ledger holds (users and nodes), and
+// PrincipalLimit how many it admits.
+func (s State) PrincipalCount() int {
+	s.readOther(ReadPrincipals)
+	return len(s.principals)
+}
+
+// PrincipalLimit is ModuleActorLimit: past it no new login's change is admitted.
+func PrincipalLimit() int { return ModuleActorLimit }
+
 func Digest(c Command) [32]byte { return commandDigest(c) }
 
 func commandDigest(c Command) [32]byte {

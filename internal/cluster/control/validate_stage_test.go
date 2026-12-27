@@ -28,7 +28,7 @@ func TestValidateStageNamesTheRefusingInvariant(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	err = f.p.validateAppCommands(after, apps, stray)
+	err = f.p.validateAppCommands(after, apps)
 	var reason invariantFailure
 	if !errors.As(err, &reason) || reason != "unbound-goal" || !errors.Is(err, ErrCatalog) {
 		t.Fatal(err)

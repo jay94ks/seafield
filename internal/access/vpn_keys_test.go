@@ -121,3 +121,19 @@ func TestVPNKeyIsNoLoginMethodAndNeverComesWithAnAccount(t *testing.T) {
 		}
 	}
 }
+
+// A VPN key is no way to log in: the last private key of an account that
+// also holds one cannot be turned off.
+func TestVPNKeyIsNotWhatIsLeftToLogInWith(t *testing.T) {
+	login := func(id string, seed byte) Credential {
+		return Credential{ID: id, Method: PrivateKey, PublicKey: [32]byte{seed, 2}, Enabled: true}
+	}
+	u := User{ID: "person", Username: "person", Enabled: true, Credentials: []Credential{login("only", 1), vpnKey("vpn", 3)}}
+	if _, err := u.WithPrivateKeyDisabled("only"); err == nil {
+		t.Fatal("the account was left with a VPN key only")
+	}
+	u.Credentials = append(u.Credentials, login("second", 4))
+	if _, err := u.WithPrivateKeyDisabled("only"); err != nil {
+		t.Fatal(err)
+	}
+}

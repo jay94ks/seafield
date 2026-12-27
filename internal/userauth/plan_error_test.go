@@ -52,3 +52,12 @@ func TestBareInputsRefusalCarriesItsCheckAsInputCode(t *testing.T) {
 		t.Fatal("staged inputs refusal", reply)
 	}
 }
+
+func TestPlanLimitRefusalSaysTheServerAndTheLimit(t *testing.T) {
+	const detail = "server a has 0 consumers allowed, at least 1 is needed"
+	reply := appPlanErrorReply(&deployment.InputError{Code: "NODE_CONNECTIONS_NOT_ALLOWED", Path: detail})
+	err := &Error{Code: reply.Code, Phase: sfcp.Completed, Cause: appPlanInputCause(reply), Refusal: reply.Refusal}
+	if !strings.Contains(err.Error(), "NODE_CONNECTIONS_NOT_ALLOWED: "+detail) {
+		t.Fatal(err)
+	}
+}

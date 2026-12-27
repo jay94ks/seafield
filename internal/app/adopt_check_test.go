@@ -132,3 +132,24 @@ func TestAdoptCheckStopQuestionSeesARealLock(t *testing.T) {
 		t.Fatalf("an absent root was %q: %s", c.Verdict, c.Reason)
 	}
 }
+
+// A node in standby answers a volume, directory and stop question with its own
+// signed refusal, which the importer reads as "after the switch".
+func TestAStandbyNodeAnswersItsChecksWithStandby(t *testing.T) {
+	id, err := identity.Ephemeral()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cluster := [32]byte{4}
+	r := &Runtime{Identity: id, controlPolicy: control.Policy{Cluster: cluster}, standby: true}
+	for kind, q := range map[string]api.AdoptCheckQuery{
+		adopt.KindVolumeManaged:  {Node: "node-a", Native: "sfc-volume-old", Owner: "old/key", ExportDigest: [32]byte{9}},
+		adopt.KindVolumeFixed:    {Node: "node-a", FixedRoot: "hdd", FixedPath: "shop/data", ExportDigest: [32]byte{9}},
+		adopt.KindOldClusterStop: {Node: "node-a", OldRoot: "/var/lib/sfc", ExportDigest: [32]byte{9}},
+	} {
+		got, err := r.requestAdoptCheck(context.Background(), q, id.Public)
+		if c := got.Check; err != nil || adopt.Verify(c) != nil || c.Kind != kind || c.Verdict != adopt.VerdictRefused || !strings.HasPrefix(c.Reason, adopt.ReasonStandby+":") {
+			t.Fatalf("%s: %+v %v", kind, got.Check, err)
+		}
+	}
+}

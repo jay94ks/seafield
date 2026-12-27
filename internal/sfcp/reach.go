@@ -316,7 +316,7 @@ var (
 // returned when no relay works.
 func (t *Transport) dialFallback(ctx context.Context, peer Peer, direct error) (*Session, error) {
 	var unreachable *PeerUnreachableError
-	if !errors.As(direct, &unreachable) || t.transitPolicy() == nil || ctx.Err() != nil {
+	if !errors.As(direct, &unreachable) || t.transitPolicy() == nil || ctx.Err() != nil || ctx.Value(directOnlyKey{}) != nil {
 		return nil, direct
 	}
 	candidates := t.relayCandidates(peer.Key)

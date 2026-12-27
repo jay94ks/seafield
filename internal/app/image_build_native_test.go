@@ -124,28 +124,12 @@ func (f *managedRegistryNative) verifyImageBuildNative(t *testing.T, ctx context
 		f.verifyImageBuildCancelNative(t, ctx, r, root, spec, p, read, change)
 		return
 	}
-	if remaining == "transfer-gate" {
-		// Reuse only the registered root/policy setup. The helper owns its
-		// small Manager context; no BuildKit solve or large ZIP follows it.
-		f.verifyImageBuildTransferGateNative(t, ctx, r, root, spec, p, read, change)
-		book, err := p.ImageBuilds(read().State)
-		if err != nil {
-			t.Fatal(err)
-		}
-		storedPolicy, _ := book.Policy("tenant")
-		change("rq6-native-delete-policy", "delete-image-build-policy", storedPolicy.Revision, control.ImageBuildSelection{Tenant: "tenant"})
-		return
-	}
-	// The finite large-upload helper owns and retires its own context. An
-	// unused default context would correctly block the final policy deletion.
-	if remaining != "large-context" {
-		change("rq6-build-context", "put-build-context", 0, control.ImageBuildContextPut{Spec: spec})
-	}
+	change("rq6-build-context", "put-build-context", 0, control.ImageBuildContextPut{Spec: spec})
 	if remaining == "cache-runtime" {
 		f.verifyImageBuildCacheRuntimeNative(t, ctx, r, root, spec, p, read, change)
 		return
 	}
-	if remaining != "1" && remaining != "large-context" {
+	if remaining != "1" {
 		const contextProof = "rq6-native-upload-context"
 		secretDigest := sha256.Sum256([]byte("private-db-value"))
 		dockerfile := fmt.Sprintf("FROM %s\nUSER 0:0\nCOPY --chmod=0444 context-proof /build-context-proof\nRUN --mount=type=secret,id=native-secret,required=true [\"/backend\",\"--build-secret-fixture\",\"%x\"]\nLABEL org.sfc.test.owner=%q\nUSER 10001:10001\n", f.reference, secretDigest, f.public["Tag"])
@@ -236,18 +220,10 @@ func (f *managedRegistryNative) verifyImageBuildNative(t *testing.T, ctx context
 		// This explicit verifier selection does not resume/resubmit an old
 		// job. The caller retains current8's successful build/Secret/Tail,
 		// Git/manual+automatic/draft/file scopes as separate evidence.
-		f.public["ImageBuildScope"] = "external-and-large-context"
-		if remaining == "large-context" {
-			f.public["ImageBuildScope"] = "large-context"
-		}
+		f.public["ImageBuildScope"] = "external"
 		f.save()
 	}
-	if remaining != "large-context" {
-		f.verifyImageBuildExternalNative(t, ctx, r, root, spec, p, read, change)
-	}
-	if os.Getenv("SFC_TEST_RQ6_LARGE_CONTEXT") == "1" {
-		f.verifyLargeImageBuildZIPNative(t, ctx, root, spec, p, read, change)
-	}
+	f.verifyImageBuildExternalNative(t, ctx, r, root, spec, p, read, change)
 	book, err := p.ImageBuilds(read().State)
 	if err != nil {
 		t.Fatal(err)

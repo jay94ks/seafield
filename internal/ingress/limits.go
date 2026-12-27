@@ -31,6 +31,20 @@ type Limits struct {
 	L4PerClient   int `yaml:"l4PerClient,omitempty"`
 	UDPFlows      int `yaml:"udpFlows,omitempty"`
 	UDPPPS        int `yaml:"udpPPS,omitempty"`
+	// RealtimeMemoryMiB is the memory the node's open realtime connections
+	// (event streams and upgraded connections) may take, apart from every
+	// other limit; each is counted as 128 KiB. 0 is DefaultRealtimeMemoryMiB.
+	RealtimeMemoryMiB int `yaml:"realtimeMemoryMiB,omitempty"`
+	// RealtimeDiskMiB is the sum of the files that hold what realtime
+	// receivers have not taken, and RealtimeConnectionDiskKiB one
+	// connection's file, both directions together. 0 is 512 MiB and 1024 KiB.
+	RealtimeDiskMiB           int `yaml:"realtimeDiskMiB,omitempty"`
+	RealtimeConnectionDiskKiB int `yaml:"realtimeConnectionDiskKiB,omitempty"`
+	// OrdinaryStreams is the most streams that carry the data of backend
+	// connections between this node and another; 0 is 8.
+	OrdinaryStreams int `yaml:"ordinaryStreams,omitempty"`
+	// RealtimeStreams is the same for the connections that stay open; 0 is 2.
+	RealtimeStreams int `yaml:"realtimeStreams,omitempty"`
 }
 
 const (
@@ -43,6 +57,15 @@ const (
 	maxL4PerClient   = 1 << 16
 	maxUDPFlows      = 1 << 20
 	maxUDPPPS        = 1 << 20
+
+	DefaultRealtimeMemoryMiB = 64
+	maxRealtimeMemoryMiB     = 4096
+	realtimeConnectionKiB    = 128
+
+	DefaultRealtimeDiskMiB           = 512
+	DefaultRealtimeConnectionDiskKiB = 1024
+	maxRealtimeDiskMiB               = 1 << 16
+	maxRealtimeConnectionDiskKiB     = 1 << 16
 )
 
 // Validate refuses a value outside what the ingress can keep.
@@ -64,6 +87,16 @@ func (l Limits) Validate() error {
 		return fmt.Errorf("ingress limits: udpFlows %d is outside 0..%d", l.UDPFlows, maxUDPFlows)
 	case l.UDPPPS < 0 || l.UDPPPS > maxUDPPPS:
 		return fmt.Errorf("ingress limits: udpPPS %d is outside 0..%d", l.UDPPPS, maxUDPPPS)
+	case l.RealtimeMemoryMiB < 0 || l.RealtimeMemoryMiB > maxRealtimeMemoryMiB:
+		return fmt.Errorf("ingress limits: realtimeMemoryMiB %d is outside 0..%d", l.RealtimeMemoryMiB, maxRealtimeMemoryMiB)
+	case l.RealtimeDiskMiB < 0 || l.RealtimeDiskMiB > maxRealtimeDiskMiB:
+		return fmt.Errorf("ingress limits: realtimeDiskMiB %d is outside 0..%d", l.RealtimeDiskMiB, maxRealtimeDiskMiB)
+	case l.RealtimeConnectionDiskKiB < 0 || l.RealtimeConnectionDiskKiB > maxRealtimeConnectionDiskKiB:
+		return fmt.Errorf("ingress limits: realtimeConnectionDiskKiB %d is outside 0..%d", l.RealtimeConnectionDiskKiB, maxRealtimeConnectionDiskKiB)
+	case l.OrdinaryStreams < 0 || l.OrdinaryStreams > 16:
+		return fmt.Errorf("ingress limits: ordinaryStreams %d is outside 0..16", l.OrdinaryStreams)
+	case l.RealtimeStreams < 0 || l.RealtimeStreams > 8:
+		return fmt.Errorf("ingress limits: realtimeStreams %d is outside 0..8", l.RealtimeStreams)
 	}
 	return nil
 }

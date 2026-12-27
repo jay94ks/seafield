@@ -4,7 +4,7 @@
 
 | 요청 | 본문 | sfcd |
 |---|---|---|
-| `GET /ingress/health?node=` | | 노드마다 `ingress-health` list |
+| `GET /ingress/health?node=` | | `ingress-health-list` 한 번(`node`를 주었거나 모든 member에 `member-health-list-v1`이 있지 않으면 노드마다 `ingress-health` list) |
 | `POST /ingress/health/check` | `{node?}` | 건강하지 않은 backend를 보는 노드마다 `ingress-health` check, 그 뒤 다시 list |
 
 ## 목록
@@ -29,8 +29,10 @@
 - `items`: 지금 건강하지 않은 backend. `at`은 마지막으로 down을 확인한 때, `recheckAt`은 잡힌 재검사, `lateAt`은 요청이 없을 때 대신 하는 검사(둘 중 하나만 있다). 모두 **Unix 밀리초**다. 클러스터 앱은 `tenant`가 없다.
   서버로 가는 경로가 막 열리거나 바뀐 뒤 한 재검사 대기 시간 안에 요청이 실패하면(서버가 재시작한 직후), 그 backend는 "시작 중"으로 보아 `recheckAt`이 대기 시간이 아니라 검사 간격(최소 1초) 뒤로 잡힌다. 그 창이 지나면 원래 규칙(대기 시간 뒤)으로 돌아간다.
 - `nodes`: 노드별 답. `unavailable`은 그 노드에 인그레스가 없음, `error:"unreachable"`은 닿지 못함(나머지 노드는 그대로 답한다).
+- `truncated:true`인 노드는 down backend가 많아 한 응답에 다 담지 못했다. 그 노드의 `down`과 `items`는 일부이며 화면은 개수를 "N개 이상"으로 보인다.
 - `node`를 주면 그 노드만 읽는다. 노드 이름 모양이 틀리면 422 `invalid`.
 - 권한은 sfcd가 정한다. 시스템 관리자는 모두, 테넌트 사용자는 읽기 권한이 있는 테넌트의 행만 본다. 테넌트 없는 대상(클러스터 앱)은 시스템 관리자만.
+- 모든 member에 `member-health-list-v1`이 있으면 `ingress-health-list`가 사용자 session으로 볼 수 있는 노드를 고른다. 자동화 계정은 쓰지 않고, 테넌트 사용자의 `nodes`에는 볼 행이 있는 노드만 나온다. 아래는 그 기능이 없을 때다.
 - 테넌트 사용자는 노드 목록을 읽을 수 없어서, 노드 이름은 자동화 계정 세션으로 얻고 각 노드의 답은 사용자 세션으로 받는다. 이때 `nodes`에는 그 사용자가 볼 행이 있는 노드만 나온다. 자동화 계정이 없으면 빈 목록이다.
 
 ## 즉시 검사

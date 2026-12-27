@@ -293,6 +293,13 @@ export const VENDOR_LOGO: Record<string, [string, string]> = {
   fake: ['F', '#1F5FBF'],
 };
 
+/** 공급자의 DNS 관리 화면. 주소가 없는 공급자(rfc2136 등)는 링크를 두지 않는다 */
+export const VENDOR_CONSOLE: Record<string, string> = {
+  hostinger: 'https://hpanel.hostinger.com/domains',
+  cloudflare: 'https://dash.cloudflare.com/',
+  route53: 'https://console.aws.amazon.com/route53/v2/hostedzones',
+};
+
 export const DNS_ERROR: Record<string, string> = {
   'borrow-key-missing': tr('자동 작업 계정의 빌리기 키가 등록돼 있지 않습니다 · 웹 앱 설정 › 자동 작업 계정에서 다시 등록하세요'),
   'borrow-denied': tr('클러스터가 공급자 키를 빌려 주지 않았습니다 · 빌리기 키의 허용 동작을 확인하세요'),

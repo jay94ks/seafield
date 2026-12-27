@@ -148,6 +148,48 @@ func TestFullJournalTakesTheReleasingOperation(t *testing.T) {
 	}
 }
 
+// An operation that carried a release is released like any other once it is
+// settled: a long run of operations never fills the journal.
+func TestLongRunNeverFillsTheJournal(t *testing.T) {
+	home, c, s, _ := journalFixture(t)
+	for i := 0; i < 3000; i++ {
+		op := journalOperation(t, c, s, fmt.Sprintf("op-%05d", i))
+		op.At = s.IssuedAt + int64(i)
+		op.Release = ReleasableOperations(home, c, s, 1)
+		op.Signature = ed25519.Sign(c.Self.Private, control.OperationBytes(op))
+		if _, err := StageOperation(home, c, op); err != nil {
+			t.Fatalf("operation %d has no slot: %v", i, err)
+		}
+		if err := RecordOperationResult(home, c, s, op, state.Result{Code: state.Applied, Index: uint64(10 + i)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r, err := operationRoot(home, c, s.User, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	settled, unsettled := journalCounts(r, c, s, 1)
+	if settled+unsettled >= operationLimit || unsettled != 0 {
+		t.Fatalf("journal holds %d settled, %d unsettled after 3000 operations", settled, unsettled)
+	}
+	// The journal holds about the newest 192; without the fix about one record
+	// in 32 (the ones that carried a release) stays for good, old ones too.
+	records, err := journalRecords(r, c, s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := 0
+	for _, rec := range records {
+		if rec.Operation.RequestID < "op-02600" {
+			old++
+		}
+	}
+	if old != 0 {
+		t.Fatalf("%d records older than the newest 400 operations are still in the journal", old)
+	}
+}
+
 // Incident #1943 follow-up: a refused journal operation names the check that
 // refused it, and still matches ErrPrivateState.
 func TestJournalRefusalNamesTheCheck(t *testing.T) {

@@ -227,7 +227,7 @@ func (p Policy) fixedOrigin(j VolumeCreation) bool {
 	if j.Origin.Change.Action == AdoptVolumeAction {
 		_, d, create, ok := volumeAdoptOf(p.Cluster, j.Origin.Change)
 		return ok && d.Fixed && j.Adopted != nil && j.Adopted.Native == d.Native && j.Adopted.Owner == d.Owner && j.Adopted.Check.Subject == d.FixedPath &&
-			create.Scope == j.Spec.Scope && root.Node == d.Node && root.ID == d.FixedRoot && j.Fixed.Path == d.FixedPath
+			create.Scope == j.Spec.Scope && j.Adopted.Node != "" && root.Node == j.Adopted.Node && root.ID == d.FixedRoot && j.Fixed.Path == d.FixedPath
 	}
 	var q VolumeFixedRegister
 	return j.Adopted == nil && j.Origin.Change.Action == "register-fixed-volume" && j.Origin.Change.Expected == 0 && canonical(j.Origin.Change.Payload, &q) == nil &&

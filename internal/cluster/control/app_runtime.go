@@ -6,6 +6,8 @@ import (
 	"slices"
 
 	"github.com/jay94ks/seafield/internal/cluster/state"
+	"github.com/jay94ks/seafield/internal/deployment"
+	"github.com/jay94ks/seafield/internal/reconcile"
 	"github.com/jay94ks/seafield/internal/schema"
 )
 
@@ -151,12 +153,34 @@ func (p Policy) ResolveAppCommand(s state.State, method string, caller [32]byte,
 		if err != nil {
 			return cmd, err
 		}
-		if !p.AdmitAppMutation(s, cmd) {
+		if !p.AdmitAppMutation(s, cmd) && !p.stoppedAppCommand(s, cmd) {
 			return cmd, ErrCatalog
 		}
 		return cmd, nil
 	}
 	return state.Command{}, ErrCatalog
+}
+
+// stoppedAppCommand reports a sent command without a result of an app that is
+// going down. The leader submits it when its owner sends it again: the reducer
+// refuses it, or the ledger answers with its first result, and either way the
+// down has the result it waits for.
+func (p Policy) stoppedAppCommand(s state.State, cmd state.Command) bool {
+	a, err := p.Apps(s)
+	if err != nil {
+		return false
+	}
+	for _, entry := range a.each() {
+		e, ok := entry.Inventory.Execution()
+		if !ok || e.Status() != "Stopping" {
+			continue
+		}
+		stage, ok := e.StageCommand(cmd.Key)
+		if ok && stage.Command != nil && *stage.Command == cmd && stage.Result == nil && stage.HasPending && (stage.Pending == reconcile.Dispatched || stage.Pending == reconcile.RecoveryRequired) {
+			return true
+		}
+	}
+	return false
 }
 
 type AppResult struct {
@@ -175,15 +199,12 @@ func (p Policy) AppResult(s state.State, caller [32]byte, cmd state.Command) (Ap
 	}
 	for _, entry := range a.each() {
 		if result, known := appRemovalResult(entry, cmd); known {
-			if actual, found := s.LookupResult(cmd); found {
-				if result != nil && actual != *result {
-					return AppResult{}, ErrCatalog
-				}
-				return AppResult{true, &actual}, nil
-			}
 			if result != nil {
 				copy := *result
 				return AppResult{true, &copy}, nil
+			}
+			if actual, applied := deployment.AppliedResult(s, cmd); applied {
+				return AppResult{true, &actual}, nil
 			}
 			return AppResult{}, nil
 		}
@@ -193,13 +214,12 @@ func (p Policy) AppResult(s state.State, caller [32]byte, cmd state.Command) (Ap
 		}
 		stage, ok := e.Stage(cmd.Key)
 		if ok && stage.Command != nil && *stage.Command == cmd {
-			result, found := s.LookupResult(cmd)
-			if found {
-				return AppResult{true, &result}, nil
-			}
 			if stage.Result != nil {
 				r := *stage.Result
 				return AppResult{true, &r}, nil
+			}
+			if result, applied := deployment.AppliedResult(s, cmd); applied {
+				return AppResult{true, &result}, nil
 			}
 			return AppResult{}, nil
 		}

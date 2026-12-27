@@ -18,9 +18,11 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -31,6 +33,7 @@ import (
 	"github.com/jay94ks/seafield/internal/buildinfo"
 	"github.com/jay94ks/seafield/internal/cluster/membership"
 	"github.com/jay94ks/seafield/internal/config"
+	"github.com/jay94ks/seafield/internal/deployment"
 	"github.com/jay94ks/seafield/internal/logsub"
 	"github.com/jay94ks/seafield/internal/logsub/logtest"
 	"github.com/jay94ks/seafield/tests/enginefake"
@@ -57,6 +60,13 @@ const (
 // kernel (TUN devices, routes, nftables rules, bridges) goes away with it,
 // and test packages running at once never meet.
 func Main(m *testing.M) {
+	if os.Getenv(holderEnv) != "" {
+		if err := holdNamespace(); err != nil {
+			fmt.Fprintln(os.Stderr, "clusterfixture holder:", err)
+			os.Exit(1)
+		}
+		os.Exit(0)
+	}
 	if spec := os.Getenv(childEnv); spec != "" {
 		if err := runChild(spec); err != nil {
 			fmt.Fprintln(os.Stderr, "clusterfixture child:", err)
@@ -243,6 +253,8 @@ type childSpec struct {
 	Source                  [32]byte
 	// Without are features this child's build leaves out (Without).
 	Without []string `json:",omitempty"`
+	// LateListener: see ListenerStepAfterSurge.
+	LateListener bool `json:",omitempty"`
 	// Reopen opens the node's existing state, as sfcd does when it starts
 	// again, instead of joining (Restart).
 	Reopen bool `json:",omitempty"`
@@ -384,11 +396,35 @@ func (c *Cluster) Log(i int) *logtest.Capture {
 	return logtest.Of(c.t, c.Nodes[i].log.text)
 }
 
+// StopDaemon stops sfcd of child node i and keeps its network namespace, for
+// StartDaemon.
+func (c *Cluster) StopDaemon(i int) error {
+	c.t.Helper()
+	n := c.Nodes[i]
+	if n.child == nil {
+		c.t.Fatal("StopDaemon is for NewIsolated children")
+	}
+	kept, err := netns.GetFromPid(n.child.Process.Pid)
+	if err != nil {
+		return err
+	}
+	stopChild(n)
+	n.child, n.stdin, n.kept = nil, nil, kept
+	return nil
+}
+
+// StartDaemon starts a node StopDaemon stopped.
+func (c *Cluster) StartDaemon(i int) error {
+	c.t.Helper()
+	return c.runChild(c.Nodes[i], i, childSpec{Reopen: true})
+}
+
 // runChild starts n as a child process with spec (its config filled in
 // here) and waits for its ready line.
 func (c *Cluster) runChild(n *Node, i int, spec childSpec) error {
 	c.t.Helper()
 	spec.Config, spec.EngineAPI, spec.EngineSocket, spec.Cluster, spec.Source, spec.Without = n.Config, n.Config.EngineAPI, n.Config.EngineSocket, c.ID, c.Nodes[0].Key, n.without
+	spec.LateListener = n.lateListener
 	raw, err := json.Marshal(spec)
 	if err != nil {
 		c.t.Fatal(err)
@@ -400,7 +436,11 @@ func (c *Cluster) runChild(n *Node, i int, spec childSpec) error {
 	cmd := exec.Command(os.Args[0], "-test.run=^$")
 	cmd.Env = append(os.Environ(), childEnv+"="+file)
 	cmd.Stderr = io.MultiWriter(os.Stderr, &n.log)
-	cmd.SysProcAttr = &syscall.SysProcAttr{Cloneflags: syscall.CLONE_NEWNET | syscall.CLONE_NEWNS, Pdeathsig: syscall.SIGKILL}
+	flags := uintptr(syscall.CLONE_NEWNS)
+	if n.kept == 0 {
+		flags |= syscall.CLONE_NEWNET
+	}
+	cmd.SysProcAttr = &syscall.SysProcAttr{Cloneflags: flags, Pdeathsig: syscall.SIGKILL}
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		c.t.Fatal(err)
@@ -409,12 +449,18 @@ func (c *Cluster) runChild(n *Node, i int, spec childSpec) error {
 	if err != nil {
 		c.t.Fatal(err)
 	}
-	if err = cmd.Start(); err != nil {
+	if err = startIn(n.kept, cmd); err != nil {
 		return err
 	}
 	n.child, n.stdin = cmd, stdin
-	if err = c.net.connect(cmd.Process.Pid, i); err != nil {
-		c.t.Fatal("child network", n.ID, err)
+	// A kept namespace still has its link to the others.
+	if n.kept == 0 {
+		if err = c.net.connect(cmd.Process.Pid, i); err != nil {
+			c.t.Fatal("child network", n.ID, err)
+		}
+	} else {
+		_ = n.kept.Close()
+		n.kept = 0
 	}
 	n.Engine.UseHost("/proc/" + strconv.Itoa(cmd.Process.Pid) + "/ns/net")
 	if _, err = stdin.Write([]byte("go\n")); err != nil {
@@ -448,6 +494,50 @@ func (c *Cluster) runChild(n *Node, i int, spec childSpec) error {
 	}
 	c.register(n)
 	return nil
+}
+
+// RestartDaemon is Restart for sfcd alone: the server's network namespace,
+// with its links, bridges and containers, stays.
+func (c *Cluster) RestartDaemon(i int) error {
+	c.t.Helper()
+	n := c.Nodes[i]
+	if n.child == nil {
+		c.t.Fatal("RestartDaemon is for NewIsolated children")
+	}
+	kept, err := netns.GetFromPid(n.child.Process.Pid)
+	if err != nil {
+		return err
+	}
+	stopChild(n)
+	n.child, n.stdin, n.kept = nil, nil, kept
+	return c.runChild(n, i, childSpec{Reopen: true})
+}
+
+// startIn starts cmd in the network namespace ns, or as it is when ns is 0. A
+// process takes the namespace of the thread that starts it.
+func startIn(ns netns.NsHandle, cmd *exec.Cmd) error {
+	if ns == 0 {
+		return cmd.Start()
+	}
+	runtime.LockOSThread()
+	own, err := netns.Get()
+	if err != nil {
+		runtime.UnlockOSThread()
+		return err
+	}
+	defer own.Close()
+	if err = netns.Set(ns); err != nil {
+		runtime.UnlockOSThread()
+		return err
+	}
+	err = cmd.Start()
+	if back := netns.Set(own); back != nil {
+		// The thread cannot be used again: it stays locked and ends with the
+		// goroutine.
+		return errors.Join(err, back)
+	}
+	runtime.UnlockOSThread()
+	return err
 }
 
 // stopChild closes the child's stdin (it closes its node and exits) and
@@ -512,6 +602,19 @@ func runChild(spec string) error {
 	if err != nil {
 		_ = ready.Encode(childReady{Error: "start: " + err.Error()})
 		return err
+	}
+	if s.LateListener {
+		var surged atomic.Bool
+		r.HoldPrepare(func(e deployment.Execution, step deployment.Step) bool {
+			wave, ok := e.Replacement()
+			if !ok || step.Kind != "ingress" || wave.Waves != 2 {
+				return false
+			}
+			if wave.Wave == 2 && wave.Phase == "surging" {
+				surged.Store(true)
+			}
+			return !surged.Load()
+		})
 	}
 	engine, _ := listenEngine(r, filepath.Dir(s.Config.Node.ManagementSocket))
 	if err = ready.Encode(childReady{Key: r.Identity.Public, Engine: engine}); err != nil {

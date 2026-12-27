@@ -88,6 +88,7 @@ export function DeployFlow({
   const [planning, setPlanning] = useState(false);
   const [reviewed, setReviewed] = useState(false);
   const [replaceAll, setReplaceAll] = useState(false);
+  const [prune, setPrune] = useState(false);
   const m = useMutation();
   const stale = plan && planFor !== yaml;
   const step: FlowStep = m.op ? 4 : plan && !stale ? (reviewed ? 3 : 2) : 1;
@@ -115,11 +116,11 @@ export function DeployFlow({
     <div className="note wa small">
       ⚠ {acmeHits.map(hitRows).join(', ')}: <code>/.well-known/acme-challenge/</code> {' '}{tr('경로는 인증서 자동화가 쓰므로 무시됩니다. 이 경로의 요청은 언제나 웹 앱의 HTTP 확인 응답기로 갑니다. 배포는 그대로 진행합니다.')}</div>
   );
-  const runPlan = async (all = replaceAll) => {
+  const runPlan = async (all = replaceAll, remove = prune) => {
     setPlanning(true);
     setPlanError(undefined);
     try {
-      const r = await fetchPlan(tenant, yaml, deployment, all);
+      const r = await fetchPlan(tenant, yaml, deployment, all, remove);
       setPlan(r);
       setPlanFor(yaml);
       setReviewed(false);
@@ -133,7 +134,7 @@ export function DeployFlow({
   };
   const deploy = async () => {
     const digest = await yamlDigest(yaml);
-    await m.run(`/t/${enc(tenant)}/apps/deploy`, { yaml, digest, ...(deployment ? { deployment } : {}), ...(replaceAll && plan?.replacement?.all ? { replaceAll: true } : {}) });
+    await m.run(`/t/${enc(tenant)}/apps/deploy`, { yaml, digest, ...(deployment ? { deployment } : {}), ...(replaceAll && plan?.replacement?.all ? { replaceAll: true } : {}), ...(prune ? { prune: true } : {}) });
   };
 
   return (
@@ -208,6 +209,7 @@ export function DeployFlow({
               {tr('init 프로세스 설정이 바뀌는 서비스: {s}. 실행 중인 컨테이너를 고칠 수 없어 새로 만들어 교체합니다. 다른 노드에 받아 줄 복제본이 없으면 교체하는 동안 멈춥니다(위 적용 방식 참고).', { s: initChanged.join(', ') })}
             </div>
           )}
+          <PlanPrune plan={plan} prune={prune} onPrune={(v) => { setPrune(v); void runPlan(replaceAll, v); }} busy={planning} />
           <PlanReplacement plan={plan} replaceAll={replaceAll} onReplaceAll={(v) => { setReplaceAll(v); void runPlan(v); }} busy={planning} />
           <PlanIngress plan={plan} tenant={tenant} />
           {acmeWarn}
@@ -354,6 +356,25 @@ export function PlanReplacement({ plan, replaceAll, onReplaceAll, busy }: { plan
           <input type="checkbox" checked={!!replaceAll} disabled={busy} onChange={(e) => onReplaceAll(e.target.checked)} /> {tr('전체 교체로 배포 (앱이 잠시 내려갑니다)')}
         </label>
       )}
+    </div>
+  );
+}
+
+/** 파일에서 뺀 서비스: 그대로 두는 것이 기본이고, 고르면 새 것이 뜬 뒤에 지운다 */
+export function PlanPrune({ plan, prune, onPrune, busy }: { plan: PlanReply; prune: boolean; onPrune: (v: boolean) => void; busy?: boolean }) {
+  const left = plan.changes.filter((c) => (c.action === 'KeepOrphan' || c.action === 'Remove') && c.key.startsWith('task/'));
+  if (!left.length && !prune) return null;
+  if (plan.followsGit) {
+    // Git을 따르는 앱은 파일의 sync.prune이 정한다. KeepOrphan만 남으면 꺼져 있는 것.
+    if (!left.some((c) => c.action === 'KeepOrphan')) return null;
+    return <p className="small">{tr('이 앱은 Git을 따릅니다. 파일에서 뺀 서비스를 지우려면 파일의 x-sfc.cd sync.prune을 설정하세요')}: <code>{left.map((c) => c.key).join(', ')}</code></p>;
+  }
+  return (
+    <div className="col" style={{ gap: 4 }}>
+      {!prune && <p className="small">{tr('파일에서 뺀 서비스는 계속 실행됩니다')}: <code>{left.map((c) => c.key).join(', ')}</code></p>}
+      <label className="small">
+        <input type="checkbox" checked={prune} disabled={busy} onChange={(e) => onPrune(e.target.checked)} /> {tr('파일에서 뺀 서비스도 지우기 (볼륨과 데이터는 남습니다)')}
+      </label>
     </div>
   );
 }

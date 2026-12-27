@@ -5,7 +5,6 @@ package imagebuild
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
 	"errors"
 	"os"
 	"path/filepath"
@@ -18,28 +17,8 @@ import (
 func TestSpoolContentInspectionRetainsOriginalAndRefusesReplacedOrReclaimedFile(t *testing.T) {
 	raw := makeZIP(t, zipInput{name: "Dockerfile", body: "FROM scratch\n"})
 	spool, scope, _, _ := openTestSpool(t, raw)
-	_, key := testScope(int64(len(raw)), sha256.Sum256(raw))
 	ctx := context.Background()
-	if err := spool.Begin(ctx, scope); err != nil {
-		t.Fatal(err)
-	}
-	upload, _ := BeginUpload(scope, 100)
-	for index := uint32(0); index < scope.Parts(); index++ {
-		start := int(index) * PartBytes
-		part, err := spool.Put(ctx, scope, index, raw[start:start+scope.PartLength(index)], key)
-		if err != nil {
-			t.Fatal(err)
-		}
-		upload, err = upload.Put(scope.Creator, upload.Revision, 101, part)
-		if err != nil {
-			t.Fatal(err)
-		}
-	}
-	seal, _, err := spool.Seal(ctx, scope, key)
-	if err != nil {
-		t.Fatal(err)
-	}
-	closed, err := upload.Consume(scope.Creator, scope.Context, upload.Revision, 102, seal)
+	seal, err := adoptTestArchive(spool, scope, raw)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -66,10 +45,10 @@ func TestSpoolContentInspectionRetainsOriginalAndRefusesReplacedOrReclaimedFile(
 	if err := os.WriteFile(name, raw, 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := spool.Reclaim(closed, true); !errors.Is(err, ErrUsed) {
+	if err := spool.Reclaim(scope, true); !errors.Is(err, ErrUsed) {
 		t.Fatal("live shared reference not protected", err)
 	}
-	if err := spool.Reclaim(closed, false); err != nil {
+	if err := spool.Reclaim(scope, false); err != nil {
 		t.Fatal(err)
 	}
 	if err := spool.CheckSeal(scope, seal); err == nil {
@@ -78,7 +57,7 @@ func TestSpoolContentInspectionRetainsOriginalAndRefusesReplacedOrReclaimedFile(
 	if _, err := spool.Inspect(ctx, scope, seal); err == nil {
 		t.Fatal("reclaimed original inspected")
 	}
-	page, err := content.Read(ContentQuery{Version: closed.Version, Part: "dockerfile"}, 0)
+	page, err := content.Read(ContentQuery{Version: VersionID(seal), Part: "dockerfile"}, 0)
 	if err != nil || !bytes.Equal(page.Data, tree.Dockerfile) {
 		t.Fatal("cached bytes were mutable", err)
 	}

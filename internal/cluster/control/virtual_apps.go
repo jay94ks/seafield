@@ -4,7 +4,6 @@ package control
 
 import (
 	"cmp"
-	"encoding/json"
 	"fmt"
 	"slices"
 
@@ -84,13 +83,16 @@ type virtualAppsCheckpoint struct {
 	Cluster  [32]byte
 	Revision uint64
 	Apps     []VirtualApp
-	Last     VirtualAppChange
+	// Adopted are the virtual apps that came from an export.
+	Adopted []settingProvenance `json:",omitempty"`
+	Last    VirtualAppChange
 }
 
 // VirtualApps is the committed book, sorted by tenant and name.
 type VirtualApps struct {
 	Revision uint64
 	Apps     []VirtualApp
+	Adopted  []settingProvenance `json:",omitempty"`
 }
 
 func virtualAppKey(tenant, app string) string { return tenant + "\x00" + app }
@@ -148,10 +150,14 @@ func (p Policy) virtualApps(s state.State) (VirtualApps, VirtualAppChange, error
 		return VirtualApps{Apps: []VirtualApp{}}, VirtualAppChange{}, nil
 	}
 	var disk virtualAppsCheckpoint
-	if canonical(raw, &disk) != nil || disk.Schema != 1 || disk.Cluster != p.Cluster || disk.Revision != revision || disk.Last.To != revision || disk.Last.From+1 != revision || len(disk.Apps) > MaxVirtualApps || disk.Last.Origin.VerifyOriginal(p.Cluster) != nil || disk.Last.Origin.Change.Expected != disk.Last.From {
+	if canonical(raw, &disk) != nil || disk.Schema != 1 || disk.Cluster != p.Cluster || disk.Revision != revision || disk.Last.To != revision || disk.Last.From+1 != revision || len(disk.Apps) > MaxVirtualApps || disk.Last.Origin.VerifyOriginal(p.Cluster) != nil {
 		return VirtualApps{}, VirtualAppChange{}, ErrCatalog
 	}
-	if a := disk.Last.Origin.Change.Action; a != PutVirtualAppAction && a != DeleteVirtualAppAction {
+	if a := disk.Last.Origin.Change.Action; a == PutVirtualAppAction || a == DeleteVirtualAppAction {
+		if disk.Last.Origin.Change.Expected != disk.Last.From {
+			return VirtualApps{}, VirtualAppChange{}, ErrCatalog
+		}
+	} else if a != AdoptVirtualAppAction && !vpnRowsCleanup(a) {
 		return VirtualApps{}, VirtualAppChange{}, ErrCatalog
 	}
 	for i, v := range disk.Apps {
@@ -162,7 +168,7 @@ func (p Policy) virtualApps(s state.State) (VirtualApps, VirtualAppChange, error
 	if disk.Apps == nil {
 		disk.Apps = []VirtualApp{}
 	}
-	return VirtualApps{Revision: disk.Revision, Apps: disk.Apps}, disk.Last, nil
+	return VirtualApps{Revision: disk.Revision, Apps: disk.Apps, Adopted: disk.Adopted}, disk.Last, nil
 }
 
 // authorizeVirtualApp: whoever manages the tenant's networks declares its
@@ -218,6 +224,46 @@ func sortedCopy(list []string) []string {
 	return slices.Compact(out)
 }
 
+// virtualAppFits checks what a declaration names against the cluster. A
+// non-empty fixed text is a refusal; detail has the values for the log.
+func (p Policy) virtualAppFits(s state.State, users access.Catalog, v VirtualApp) (fixed, detail string, code state.Code) {
+	if row, ok := users.Tenant(v.Tenant); !ok || row.Phase == access.TenantDeleted {
+		return "virtual app: there is no such tenant", "tenant " + v.Tenant + " does not exist or is deleted", state.Applied
+	}
+	apps, err := p.Apps(s)
+	if err != nil {
+		p.note("the apps book does not read: " + err.Error())
+		return "", "", state.Invalid
+	}
+	if _, taken := apps.lookup(appKey(v.Tenant, v.App)); taken {
+		return "virtual app: an app of that name exists", "the tenant " + v.Tenant + " already has an app named " + v.App, state.Applied
+	}
+	res, err := p.Resources(s)
+	if err != nil {
+		p.note("the resources book does not read: " + err.Error())
+		return "", "", state.Invalid
+	}
+	if !slices.ContainsFunc(res.Networks.AllNetworks(), func(n tenancy.Network) bool { return n.Tenant == v.Tenant && n.Logical == v.Network }) {
+		return "virtual app: there is no such network", "the tenant " + v.Tenant + " has no network named " + v.Network, state.Applied
+	}
+	for _, u := range v.Users {
+		if _, ok := users.User(u); !ok {
+			return "virtual app: a listed user does not exist", "user " + u + " does not exist", state.Applied
+		}
+	}
+	members, err := p.Members(s)
+	if err != nil {
+		p.note("the member directory does not read: " + err.Error())
+		return "", "", state.Invalid
+	}
+	for _, n := range slices.Concat(v.Gateways, v.Anchors) {
+		if e, ok := members.Entry(n); !ok || !membership.FullMember(e) {
+			return "virtual app: a listed node is not a full member", "node " + n + " is not a full member", state.Applied
+		}
+	}
+	return "", "", state.Applied
+}
+
 // The committed texts of a refused change are fixed in this file; the values
 // go to the node's log through ExplainVirtualApp.
 func (p Policy) reduceVirtualApps(s state.State, cmd state.Command) (map[string][]byte, state.Code) {
@@ -241,9 +287,12 @@ func (p Policy) reduceVirtualApps(s state.State, cmd state.Command) (map[string]
 		p.note("the signed operation does not verify: " + err.Error())
 		return nil, state.Forbidden
 	}
-	if err := p.authorizeVirtualApp(users, op); err != nil {
+	if err := authorizeVirtualAppBook(p, s, users, op); err != nil {
 		p.note("the session may not declare virtual apps of this tenant (needs the network right in the tenant and the action in its ceiling): " + err.Error())
 		return nil, state.Forbidden
+	}
+	if op.Change.Action == AdoptVirtualAppAction {
+		return p.adoptVirtualApp(s, users, op)
 	}
 	b, err := p.VirtualApps(s)
 	if err != nil {
@@ -295,39 +344,10 @@ func (p Policy) reduceVirtualApps(s state.State, cmd state.Command) (map[string]
 			p.note("the declaration is out of bounds (users, gateways or anchors too many, or no gateway)")
 			return nil, state.Invalid
 		}
-		if row, ok := users.Tenant(q.Tenant); !ok || row.Phase == access.TenantDeleted {
-			return refuse("virtual app: there is no such tenant", "tenant "+q.Tenant+" does not exist or is deleted")
-		}
-		apps, err := p.Apps(s)
-		if err != nil {
-			p.note("the apps book does not read: " + err.Error())
-			return nil, state.Invalid
-		}
-		if _, taken := apps.lookup(appKey(q.Tenant, q.App)); taken {
-			return refuse("virtual app: an app of that name exists", "the tenant "+q.Tenant+" already has an app named "+q.App)
-		}
-		res, err := p.Resources(s)
-		if err != nil {
-			p.note("the resources book does not read: " + err.Error())
-			return nil, state.Invalid
-		}
-		if !slices.ContainsFunc(res.Networks.AllNetworks(), func(n tenancy.Network) bool { return n.Tenant == q.Tenant && n.Logical == q.Network }) {
-			return refuse("virtual app: there is no such network", "the tenant "+q.Tenant+" has no network named "+q.Network)
-		}
-		for _, u := range v.Users {
-			if _, ok := users.User(u); !ok {
-				return refuse("virtual app: a listed user does not exist", "user "+u+" does not exist")
-			}
-		}
-		members, err := p.Members(s)
-		if err != nil {
-			p.note("the member directory does not read: " + err.Error())
-			return nil, state.Invalid
-		}
-		for _, n := range slices.Concat(v.Gateways, v.Anchors) {
-			if e, ok := members.Entry(n); !ok || !membership.FullMember(e) {
-				return refuse("virtual app: a listed node is not a full member", "node "+n+" is not a full member")
-			}
+		if fixed, detail, code := p.virtualAppFits(s, users, v); code != state.Applied {
+			return nil, code
+		} else if fixed != "" {
+			return refuse(fixed, detail)
 		}
 		old, exists := b.Lookup(q.Tenant, q.App)
 		if exists && old.Pool != v.Pool && holds(q.Tenant, q.App) {
@@ -358,18 +378,22 @@ func (p Policy) reduceVirtualApps(s state.State, cmd state.Command) (map[string]
 		p.note("the action " + op.Change.Action + " is not a virtual app action")
 		return nil, state.Invalid
 	}
-	raw, err := json.Marshal(virtualAppsCheckpoint{Schema: 1, Cluster: p.Cluster, Revision: next, Apps: b.Apps, Last: VirtualAppChange{Origin: op, From: b.Revision, To: next}})
-	if err != nil || len(raw) > 4<<20 {
-		p.note("the book does not encode or is too large")
-		return nil, state.Invalid
+	return p.writeVirtualApps(s, next, b, VirtualAppChange{Origin: op, From: b.Revision, To: next})
+}
+
+// authorizeVirtualAppBook: an import's adoption is the system
+// administrator's.
+func authorizeVirtualAppBook(p Policy, s state.State, c access.Catalog, op UserOperation) error {
+	if op.Change.Action == AdoptVirtualAppAction {
+		return authorizeSystemCluster(p, s, c, op)
 	}
-	return writeCheckpoint(s, VirtualAppsKey, p.Cluster, p.TrustRoot, next, raw)
+	return p.authorizeVirtualApp(c, op)
 }
 
 // virtualAppsBook is the VirtualAppsKey book (books.go).
 var virtualAppsBook = Book{
 	Key:       VirtualAppsKey,
-	Actions:   []string{PutVirtualAppAction, DeleteVirtualAppAction},
-	Authorize: catalogScope(Policy.authorizeVirtualApp),
+	Actions:   []string{PutVirtualAppAction, DeleteVirtualAppAction, AdoptVirtualAppAction},
+	Authorize: authorizeVirtualAppBook,
 	Reduce:    Policy.reduceVirtualApps,
 }

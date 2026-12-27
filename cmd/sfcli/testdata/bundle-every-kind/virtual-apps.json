@@ -1,0 +1,20 @@
+[
+ {
+  "kind": "virtual-apps",
+  "oldId": "shop/home",
+  "oldRevision": 1,
+  "data": {
+   "Tenant": "shop",
+   "App": "home",
+   "Network": "lan",
+   "Pool": "10.8.0.0/24",
+   "Users": [
+    "dev"
+   ],
+   "Gateways": [
+    "node-a"
+   ],
+   "Anchors": null
+  }
+ }
+]

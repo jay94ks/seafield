@@ -5,6 +5,8 @@ package userauth
 import (
 	"context"
 	"github.com/jay94ks/seafield/internal/userauth/api"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/jay94ks/seafield/internal/access"
@@ -23,7 +25,7 @@ var whoamiRoots = []string{
 	control.CertRecordsKey, control.ACMEResponderKey, control.PortPermitsKey, control.TransitPermitsKey, control.ProviderAccountsKey, control.VPSKey, control.OwnedVPSKey, control.IngressManagementKey, control.CompactKey,
 	control.ClusterBackupKey, control.ImportKeyKey, control.TunnelReconnectKey, control.MembersKey, control.NodeShellKey, control.DNSUpstreamsKey,
 	control.DiagnosticsReadKey, control.RootGrantsKey, control.EgressKey, control.TenantRegistrySourcesKey,
-	control.ClusterFirewallKey, control.VolumeSharesKey, control.ImageMergeKey, control.IngressTreeKey, control.BackupStoresKey, control.DNSRecordsKey, control.NodeCleanupsKey, control.VPNAddressesKey, control.VirtualAppsKey,
+	control.ClusterFirewallKey, control.VolumeSharesKey, control.ImageMergeKey, control.IngressTreeKey, control.BackupStoresKey, control.DNSRecordsKey, control.NodeCleanupsKey, control.VPNAddressesKey, control.VirtualAppsKey, control.StandbyKey,
 }
 
 // rootsOf reads each book's root revision from the one committed view; it
@@ -58,6 +60,10 @@ func (c Client) Tenants(ctx context.Context, target sfcp.Peer, session access.Se
 	return r, err
 }
 
+func (c Client) TenantSummaries(ctx context.Context, target sfcp.Peer, session access.Session, after string) (api.TenantSummariesReply, error) {
+	return call(ctx, c, target, session, api.TenantSummariesMethod, api.TenantSummariesQuery{After: after})
+}
+
 func (c Client) SelectTenant(ctx context.Context, target sfcp.Peer, session access.Session, tenant string) (api.SelectTenantReply, error) {
 	r, err := call(ctx, c, target, session, api.SelectTenantMethod, api.SelectTenantQuery{Tenant: tenant})
 	if err == nil && (r.User.ID != session.User || r.Tenant != tenant) {
@@ -82,7 +88,7 @@ var (
 		if !ok {
 			return api.WhoamiReply{}, "denied"
 		}
-		return api.WhoamiReply{User: user, ModuleEpoch: max(view.State.ModuleEpoch(), 1), Roots: rootsOf(view), Now: time.Now().UnixMilli(), ClockSkew: c.ClockSkew(), ClockRevision: c.Clock().Revision, Access: new(c.Access()), LedgerRelease: s.Engine.ClusterFeatures().Has(buildinfo.StateLedgerReleaseV1)}, "ok"
+		return api.WhoamiReply{User: user, ModuleEpoch: max(view.State.ModuleEpoch(), 1), Roots: rootsOf(view), Now: time.Now().UnixMilli(), ClockSkew: c.ClockSkew(), ClockRevision: c.Clock().Revision, VPSCreateMinutes: uint32(c.VPS().CreateWait().Minutes()), VPSRevision: c.VPS().Revision, Access: new(c.Access()), LedgerRelease: s.Engine.ClusterFeatures().Has(buildinfo.StateLedgerReleaseV1)}, "ok"
 	})
 	_ = define(api.TenantsMethod, true, func(_ context.Context, s Service, view cluster.View, session access.Session, _ api.NoParams) (api.TenantsReply, string) {
 		c, user, ok := s.sessionUser(view, session)
@@ -90,6 +96,17 @@ var (
 			return api.TenantsReply{}, "denied"
 		}
 		return s.tenantsOf(c, user, session, time.Now().Unix()), "ok"
+	})
+	_ = define(api.TenantSummariesMethod, true, func(_ context.Context, s Service, view cluster.View, session access.Session, q api.TenantSummariesQuery) (api.TenantSummariesReply, string) {
+		c, user, ok := s.sessionUser(view, session)
+		if !ok {
+			return api.TenantSummariesReply{}, "denied"
+		}
+		counts, err := s.Policy.TenantCounts(view.State)
+		if err != nil {
+			return api.TenantSummariesReply{}, "unavailable"
+		}
+		return s.tenantSummaries(c, user, session, time.Now().Unix(), q.After, counts), "ok"
 	})
 	_ = define(api.SelectTenantMethod, true, func(_ context.Context, s Service, view cluster.View, session access.Session, q api.SelectTenantQuery) (api.SelectTenantReply, string) {
 		c, user, ok := s.sessionUser(view, session)
@@ -114,6 +131,32 @@ func (s Service) tenantsOf(c access.Catalog, user api.UserView, session access.S
 			membership.Role = access.Manager
 		}
 		out.Tenants = append(out.Tenants, api.TenantView{ID: tenant.ID, Revision: tenant.Revision, Role: membership.Role, AllowedNodes: s.readableNodes(c, session, now, tenant)})
+	}
+	return out
+}
+
+const tenantSummaryPage = 64
+
+// tenantSummaries is one page of the tenants tenantsOf lists, with counts.
+func (s Service) tenantSummaries(c access.Catalog, user api.UserView, session access.Session, now int64, after string, counts map[string]control.TenantCounts) api.TenantSummariesReply {
+	members := map[string]int{}
+	for _, m := range c.Memberships() {
+		members[m.Tenant]++
+	}
+	out := api.TenantSummariesReply{Items: []api.TenantSummary{}}
+	visible := s.tenantsOf(c, user, session, now).Tenants
+	slices.SortFunc(visible, func(a, b api.TenantView) int { return strings.Compare(a.ID, b.ID) })
+	for _, v := range visible {
+		if v.ID <= after {
+			continue
+		}
+		if len(out.Items) == tenantSummaryPage {
+			out.Next = out.Items[len(out.Items)-1].ID
+			break
+		}
+		t, _ := c.Tenant(v.ID)
+		n := counts[v.ID]
+		out.Items = append(out.Items, api.TenantSummary{ID: v.ID, Phase: t.Phase, Enabled: t.Enabled, Members: members[v.ID], Nodes: len(v.AllowedNodes), Apps: n.Apps, Networks: n.Networks, Volumes: n.Volumes})
 	}
 	return out
 }

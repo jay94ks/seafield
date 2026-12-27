@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"math"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/jay94ks/seafield/internal/access"
@@ -74,6 +75,41 @@ func (q AppTaskPolicyReport) Command() (state.Command, error) {
 	return c, err
 }
 
+// AppStartDelay is how many seconds after a failed start of a stopped app
+// Task the next one may be planned: 10, doubling up to 5 minutes.
+func AppStartDelay(tries uint8) uint64 {
+	return min(uint64(10)<<min(tries, 5), 300)
+}
+
+// maxStartFailure bounds the recorded reason of a failed start.
+const maxStartFailure = 256
+
+func validStartFailure(s string) bool {
+	return len(s) <= maxStartFailure && !strings.ContainsAny(s, "\x00\r\n")
+}
+
+// StartFailureText is err as a recorded reason of a failed start.
+func StartFailureText(err string) string {
+	err = strings.Join(strings.Fields(strings.ReplaceAll(err, "\x00", " ")), " ")
+	if len(err) > maxStartFailure {
+		err = strings.ToValidUTF8(err[:maxStartFailure], "")
+	}
+	return err
+}
+
+// AppStartDue is when the next start of owner's Task key may be planned
+// after a failed one; false when its last start did not fail.
+func (a Apps) AppStartDue(owner [32]byte, key string) (uint64, bool) {
+	for _, e := range a.each() {
+		for _, r := range e.TaskRestarts {
+			if r.AppPolicy != nil && r.Plan.Container.Owner == owner && r.Plan.Container.Instance == key && r.Control != nil && r.Control.Phase == checker.ControlCanceled {
+				return r.At + AppStartDelay(r.Tries), true
+			}
+		}
+	}
+	return 0, false
+}
+
 func validAppTaskPolicyFields(q AppTaskPolicyReport, cluster [32]byte) bool {
 	return q.Schema == 1 && q.Kind == appTaskPolicyKind && q.Action == "restart" && q.Reason == "engine-stopped" && q.Cluster == cluster && q.At > 0 && q.At != math.MaxInt64 && q.Expected > 0 && lifecycle.ValidID(q.Tenant) && lifecycle.ValidID(q.App) && q.Registration != ([32]byte{}) && q.Target.Valid() && q.Target.Standalone == "" && q.Target.Cluster == cluster && q.Target.Tenant == q.Tenant && q.Target.App == q.App && q.Target.Owner == q.resourceOwner() && q.Target.NativeID != "" && q.Target.StartedAt != "" && ed25519.Verify(q.Reporter[:], AppTaskPolicyBytes(q), q.Signature)
 }
@@ -114,6 +150,7 @@ func (a Apps) AppTaskWork(owner [32]byte) []AppTaskWork {
 			continue
 		}
 		for _, c := range e.Inventory.Claims() {
+			c = e.observed(c)
 			if t, ok := a.appTaskTarget(e, c, owner); ok {
 				out = append(out, AppTaskWork{Tenant: t.Tenant, App: e.Inventory.Scope().App, Registration: appRegistrationDigest(e.Origin), Target: t, Exited: c.Observation.Exit != nil})
 			}
@@ -129,6 +166,27 @@ func (a Apps) AppTaskWork(owner [32]byte) []AppTaskWork {
 		return 0
 	})
 	return out
+}
+
+// observed is c with the newest observation of its container. A deploy that changes nothing about a Task keeps its claim, and the
+// Task's observations from then on belong to that deploy's stage
+// (taskClaimObservation); the claim's own ends there.
+func (e appEntry) observed(c deployment.Claim) deployment.Claim {
+	if execution, ok := e.Inventory.Execution(); ok {
+		if stage, ok := execution.Stage(c.Step.Key); ok {
+			c.Observation = taskClaimObservation(c, stage)
+		}
+	}
+	return c
+}
+
+// observedClaim is Claim with the newest observation, for reads.
+func (a Apps) observedClaim(tenant, app string, ref deployment.ObjectRef) (deployment.Claim, bool) {
+	c, ok := a.Claim(tenant, app, ref)
+	if !ok {
+		return c, false
+	}
+	return a.entry(appKey(tenant, app)).observed(c), true
 }
 
 func (a Apps) appTaskTarget(e appEntry, c deployment.Claim, owner [32]byte) (containerops.Target, bool) {
@@ -152,6 +210,7 @@ func appTaskPolicyID(q AppTaskPolicyReport) string {
 func (p Policy) reduceAppTaskPolicy(s state.State, cmd state.Command) (map[string][]byte, state.Code) {
 	q, err := p.appTaskPolicyReport(s, cmd)
 	if err != nil {
+		p.note("the report is not from this Task's server")
 		return nil, state.Forbidden
 	}
 	a, err := p.Apps(s)
@@ -161,34 +220,71 @@ func (p Policy) reduceAppTaskPolicy(s state.State, cmd state.Command) (map[strin
 	key := appKey(q.Tenant, q.App)
 	e, ok := a.lookup(key)
 	if !ok || e.Standalone != nil || q.Registration != appRegistrationDigest(e.Origin) || q.At < e.Origin.At {
+		p.note("the app was deployed again or removed since")
 		return nil, state.TaskNotDesiredRunning
 	}
 	if _, retiring := e.Inventory.Retirement(); retiring || e.Down != nil || e.PendingSync != nil {
+		p.note("the app is down, being removed or waits for a sync")
 		return nil, state.TaskNotDesiredRunning
 	}
 	t := q.Target
 	claim, ok := a.Claim(q.Tenant, q.App, deployment.ObjectRef{Key: t.Instance, Generation: t.Generation, Revision: t.Revision})
 	if !ok || claim.Removed {
+		p.note("the app no longer has this container")
 		return nil, state.TaskNotDesiredRunning
 	}
+	claim = e.observed(claim)
 	current, ok := a.appTaskTarget(e, claim, q.resourceOwner())
 	if !ok || current != t || claim.Observation.Exit == nil || claim.Observation.OwnerBoot == "" || !claim.Observation.Live(uint64(q.At)) {
+		p.note("the stored report of this container is another start of it, not an exit, or expired")
 		return nil, state.TaskIdentityChanged
 	}
 	e = pruneStandalonePolicyRestarts(e)
-	for _, old := range e.TaskRestarts {
+	retry := -1
+	for i, old := range e.TaskRestarts {
 		// One restart per stop (same container and start), and none while
 		// another restart of the Task runs.
-		if old.Plan.Container.Instance == t.Instance && (old.Control == nil || !old.Control.Terminal() || old.AppPolicy != nil && old.Plan.Container.NativeID == t.NativeID && old.Plan.Container.Generation == t.Generation && old.Plan.Container.StartedAt == t.StartedAt) {
+		if old.Plan.Container.Instance != t.Instance {
+			continue
+		}
+		if old.Control == nil || !old.Control.Terminal() {
+			p.note("another restart of it has not finished: " + old.Operation())
 			return nil, state.TaskRestartPending
 		}
+		if old.AppPolicy == nil || old.Plan.Container.NativeID != t.NativeID || old.Plan.Container.Generation != t.Generation || old.Plan.Container.StartedAt != t.StartedAt {
+			continue
+		}
+		// A canceled start, which did not start the container, is planned
+		// again after a delay.
+		if old.Control.Phase != checker.ControlCanceled || uint64(q.At) < old.At+AppStartDelay(old.Tries) {
+			p.note("this stop already had its start: " + old.Operation() + " " + string(old.Control.Phase))
+			return nil, state.TaskRestartPending
+		}
+		retry = i
+	}
+	var tries uint8
+	var failure string
+	if retry >= 0 {
+		// The new try replaces the failed one.
+		old := e.TaskRestarts[retry]
+		tries, failure = min(old.Tries, 254)+1, old.Failure
+		e.TaskRestarts = slices.Delete(slices.Clone(e.TaskRestarts), retry, retry+1)
 	}
 	var room bool
 	if e, room = makeTaskRestartRoom(e); !room {
 		return state.Refuse("the task restart list is full")
 	}
 	c, err := p.Catalog(s)
-	if err != nil || c.OperationAllowed(e.Origin.Session, e.Origin.Change.Action) != nil || c.AuthorizeAccepted(e.Origin.Session, p.Cluster, e.Origin.At, q.Tenant, access.Deploy, t.Node) != nil {
+	if err != nil {
+		p.note("the account book cannot be read")
+		return nil, state.Forbidden
+	}
+	if c.OperationAllowed(e.Origin.Session, e.Origin.Change.Action) != nil {
+		p.note("the account or login key that deployed the app changed since, or may no longer " + e.Origin.Change.Action)
+		return nil, state.Forbidden
+	}
+	if c.AuthorizeAccepted(e.Origin.Session, p.Cluster, e.Origin.At, q.Tenant, access.Deploy, t.Node) != nil {
+		p.note("the account that deployed the app may no longer deploy on this server")
 		return nil, state.Forbidden
 	}
 	var goal deployment.GoalCommand
@@ -206,23 +302,13 @@ func (p Policy) reduceAppTaskPolicy(s state.State, cmd state.Command) (map[strin
 	}
 	plan := TaskRestartPlan{Schema: 1, Tenant: q.Tenant, App: q.App, InventoryRevision: e.Inventory.Revision(), Action: checker.StartContainer, Registration: q.Registration, Container: t, OwnerBoot: claim.Observation.OwnerBoot, StopGraceSeconds: grace, PreserveNative: true, PreserveWritableLayer: true, PreserveLogs: true}
 	plan.Target = taskRestartTarget(plan)
-	row := TaskRestartRecord{Origin: e.Origin, AppPolicy: &q, Plan: plan, Revision: 1, At: uint64(q.At)}
+	row := TaskRestartRecord{Origin: e.Origin, AppPolicy: &q, Plan: plan, Revision: 1, At: uint64(q.At), Tries: tries, Failure: failure}
 	if _, err = row.InitialControl(); err != nil {
 		return nil, state.Invalid
 	}
 	e.TaskRestarts = append(slices.Clone(e.TaskRestarts), row)
 	a.setEntry(key, e)
 	return p.appsCheckpoint(s, a, uint64(q.At))
-}
-
-// CheckAppTaskPolicy runs the same reducer before an owner sends a report.
-func (p Policy) CheckAppTaskPolicy(s state.State, q AppTaskPolicyReport) state.Code {
-	cmd, err := q.Command()
-	if err != nil {
-		return state.Invalid
-	}
-	_, code := p.reduceAppTaskPolicy(s, cmd)
-	return code
 }
 
 func validAppTaskPolicyRestart(r TaskRestartRecord, scope deployment.AppScope) bool {
@@ -232,4 +318,20 @@ func validAppTaskPolicyRestart(r TaskRestartRecord, scope deployment.AppScope) b
 	}
 	initial, err := r.InitialControl()
 	return err == nil && (r.Control == nil || initial.CanAdvanceTo(*r.Control))
+}
+
+// ExplainAppTaskPolicy runs the same reducer before an owner sends a report,
+// and says which check refused.
+func (p Policy) ExplainAppTaskPolicy(s state.State, q AppTaskPolicyReport) (state.Code, string) {
+	cmd, err := q.Command()
+	if err != nil {
+		return state.Invalid, err.Error()
+	}
+	var why string
+	p.why = &why
+	writes, code := p.reduceAppTaskPolicy(s, cmd)
+	if code != state.Applied && why == "" {
+		why = string(writes[""])
+	}
+	return code, why
 }

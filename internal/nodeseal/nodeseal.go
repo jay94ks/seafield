@@ -20,6 +20,8 @@ import (
 	"encoding/hex"
 	"errors"
 
+	"github.com/jay94ks/seafield/internal/exportbundle"
+	"github.com/jay94ks/seafield/internal/exportopen"
 	"github.com/jay94ks/seafield/internal/exportseal"
 )
 
@@ -65,6 +67,13 @@ func NewKey(seed []byte) (*Key, error) {
 		return nil, err
 	}
 	return &Key{private: p, public: p.Public()}, nil
+}
+
+// OpenImport opens the box an export holds for voter (this node's identity
+// key) with this seal key; the box was sealed to the seal key this node
+// published. See exportopen.Open for what it refuses.
+func (k *Key) OpenImport(a exportbundle.Adoption, voter [32]byte) ([]byte, error) {
+	return exportopen.Open(a, voter, k.private)
 }
 
 // Public is the half published in the member record.

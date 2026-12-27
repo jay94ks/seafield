@@ -338,14 +338,14 @@ func (r *Runtime) reconcileAppDNS(ctx context.Context, v cluster.View, apps cont
 			if err != nil {
 				return false, err
 			}
-			o.Pins = uint64(observed.Settings.Users)
 			o.Signature = ed25519.Sign(r.Identity.Private, deployment.ObservationBytes(o))
 			return true, r.appProgress(ctx, v, ownerApp, "observe", row.Source.Key, &o)
 		}()
 		if err != nil {
 			recordErrs = append(recordErrs, fmt.Errorf("dns %s/%s: %w", row.Config.Tenant, row.Config.ID, err))
 		}
-		if changed {
+		// A refused report holds its own row only.
+		if changed && err == nil {
 			return true, errors.Join(recordErrs...)
 		}
 	}

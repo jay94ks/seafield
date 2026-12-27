@@ -117,7 +117,7 @@ func TestIngressProxyFailureObservationSettlesOriginalRequest(t *testing.T) {
 			now := i.record.Balances["api"].Backends[0].Spec
 			i.mu.Unlock()
 			m.mu.Unlock()
-			if now.Healthy || o.LastHealthFailure != "upstream-timeout" || o.Error != "" {
+			if now.Healthy || !strings.HasPrefix(o.LastHealthFailure, "upstream-timeout (backend ") || o.Error != "" {
 				t.Fatal("timeout not a failure, or poisoned owner", o)
 			}
 			break
@@ -153,7 +153,7 @@ func TestIngressProxyFailureObservationSettlesOriginalRequest(t *testing.T) {
 		// in the balancer right after (two steps, each under its own lock), so
 		// an observation between them has the reason and still the old
 		// verdict. Wait for the verdict too: the reason alone is not settled.
-		if o.LastHealthFailure == "http-503" && !o.Ready {
+		if strings.HasPrefix(o.LastHealthFailure, "http-503 (backend ") && !o.Ready {
 			if o.Error != "" {
 				t.Fatal("health rejection not distinguished", o)
 			}

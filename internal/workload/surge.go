@@ -57,6 +57,9 @@ func (p parkedDriver) RemoveCheckpoint(ctx context.Context, _ string, op reconci
 func (p parkedDriver) ExecuteCheckpoint(ctx context.Context, _ string, op reconcile.Operation, save func([]byte) error) (reconcile.Outcome, error) {
 	return p.d.ExecuteCheckpoint(ctx, p.key, op, save)
 }
+func (p parkedDriver) RecoverCheckpoint(ctx context.Context, _ string, op reconcile.Operation, save func([]byte) error) (reconcile.Outcome, error) {
+	return p.d.RecoverCheckpoint(ctx, p.key, op, save)
+}
 
 // Park moves the running original generation of key aside so its new
 // generation can start next to it. It refuses unless that generation is
@@ -70,6 +73,21 @@ func (m *Manager) Park(key string, generation uint64) error {
 	return m.journal.Move(key, ParkedKey(key, generation), func(r reconcile.Record) bool {
 		s := r.State
 		return s.Pending == nil && !s.Stopped && s.Applied.Present && s.Applied.Generation == generation && s.Desired.Resource == s.Applied
+	})
+}
+
+// ParkAbandoned moves aside a generation a takeover left behind so that the
+// new one can follow it. Unlike Park it takes one that stopped or never
+// settled; an operation still in flight refuses.
+func (m *Manager) ParkAbandoned(key string, generation uint64) error {
+	m.controlMu.Lock()
+	defer m.controlMu.Unlock()
+	if _, _, ok := ParkedTask(key); ok || generation == 0 {
+		return reconcile.ErrMove
+	}
+	return m.journal.Move(key, ParkedKey(key, generation), func(r reconcile.Record) bool {
+		s := r.State
+		return s.Pending == nil && s.Applied.Present && s.Applied.Generation == generation
 	})
 }
 

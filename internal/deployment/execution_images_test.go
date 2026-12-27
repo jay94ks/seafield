@@ -17,7 +17,7 @@ func taskStep(t *testing.T, key, image string) Step {
 
 func imageExecution(t *testing.T, images ...string) Execution {
 	t.Helper()
-	e := Execution{executionRecord{Schema: 1, Revision: 1, Operation: "op", Submitter: "user/a", Epoch: 1}}
+	e := Execution{d: executionRecord{Schema: 1, Revision: 1, Operation: "op", Submitter: "user/a", Epoch: 1}}
 	for i, image := range images {
 		key := "task/" + string(rune('a'+i))
 		e.d.Plan.Steps = append(e.d.Plan.Steps, taskStep(t, key, image))

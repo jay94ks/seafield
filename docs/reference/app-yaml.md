@@ -179,7 +179,7 @@ Mount targets must not overlap.
 | `x-sfc.ingress.limits.idle` | Time a connection may be idle. Default `60s`. |
 | `x-sfc.ingress.limits.response` | Time to wait for the response header. Default `10s`. |
 | `x-sfc.ingress.limits.body` | Largest request body. Default `8MiB`. |
-| `x-sfc.ingress.limits.requests` | Requests at once. Default 64. |
+| `x-sfc.ingress.limits.requests` | Requests at once. An ingress starts at 256 requests and 1024 connections; one planned before the cluster had the raised defaults starts at 64 and 256 until it is deployed again. The tenant's ingress limit lowers either. |
 
 ### Continuous deployment
 

@@ -173,6 +173,13 @@ type Adopted struct {
 	ExportDigest string
 	OldID        string
 	OldRevision  uint64
+	// Left and Members belong to an account: its own revision, and the number
+	// of its memberships, as the adoption or the last replacement left them
+	// (the memberships carry the same revision). An account or a membership
+	// that is not as left was changed in this cluster. A tenant records only
+	// Left, the same way.
+	Left    uint64 `json:",omitempty"`
+	Members int    `json:",omitempty"`
 }
 type Action string
 
@@ -206,7 +213,10 @@ type Catalog struct {
 	nodeCLI     NodeCLIPolicy
 	clock       ClockPolicy
 	access      AccessPolicy
-	nodeKeys    map[[32]byte]bool // borrowed membership context, never checkpointed
+	// adoptedSettings remembers the export items cluster settings came from.
+	adoptedSettings []AdoptedSetting
+	vps             VPSPolicy
+	nodeKeys        map[[32]byte]bool // borrowed membership context, never checkpointed
 	// credentialRevisions: per-credential revisions are on (X10
 	// account-credential-revisions-v1, credential_revisions.go).
 	credentialRevisions bool
@@ -284,6 +294,22 @@ func (c Catalog) Membership(tenant, user string) (Membership, bool) {
 	m, ok := c.members[memberKey(tenant, user)]
 	return m, ok
 }
+
+// Memberships returns every tenant membership, sorted by tenant then user.
+func (c Catalog) Memberships() []Membership {
+	out := make([]Membership, 0, len(c.members))
+	for _, m := range c.members {
+		out = append(out, m)
+	}
+	slices.SortFunc(out, func(a, b Membership) int {
+		if d := strings.Compare(a.Tenant, b.Tenant); d != 0 {
+			return d
+		}
+		return strings.Compare(a.User, b.User)
+	})
+	return out
+}
+
 func identifier(s string) bool {
 	// A server id (devel/design/node-internal-id.md) is a valid id too.
 	if nodeid.Text(s) {
@@ -391,6 +417,8 @@ func (c Catalog) clone() (Catalog, error) {
 	n.nodeCLI = c.nodeCLI
 	n.clock = c.clock
 	n.access = c.access
+	n.adoptedSettings = slices.Clone(c.adoptedSettings)
+	n.vps = c.vps
 	n.credentialRevisions = c.credentialRevisions
 	n.recoveryCards = c.recoveryCards
 	n.trustPrefixes = c.trustPrefixes
@@ -653,7 +681,56 @@ func (c Catalog) AdoptTenant(actor string, d TenantAdoption, from Adopted) (Cata
 	if err != nil {
 		return c, err
 	}
+	from.Left = n.revision
 	n.tenants[d.ID] = Tenant{ID: d.ID, Revision: n.revision, Enabled: true, Phase: TenantActive, AllowedNodes: nodes, ImageSources: rules, Adopted: &from}
+	return n, nil
+}
+
+// ReplaceAdoptedTenant takes the tenant a later export carries differently
+// over: its servers and image sources become the later export's. It replaces
+// only the adoption it names (replaces is the digest the tenant was adopted
+// from) and only while the tenant is as that adoption left it (its revision is
+// the one recorded in Left, it is enabled and active): a tenant changed here
+// (servers, trust, turned off, retiring) is ErrChangedHere and stays. An older
+// export than the recorded one is ErrOlderExport.
+func (c Catalog) ReplaceAdoptedTenant(actor string, d TenantAdoption, replaces string, from Adopted) (Catalog, error) {
+	if !c.SystemAllowed(actor) {
+		return c, ErrDenied
+	}
+	old, ok := c.tenants[d.ID]
+	if !ok || old.Adopted == nil || old.Adopted.ExportDigest != replaces {
+		return c, ErrNotAdopted
+	}
+	if from.OldRevision < old.Adopted.OldRevision {
+		return c, ErrOlderExport
+	}
+	if old.Adopted.Left == 0 || old.Revision != old.Adopted.Left || !old.Enabled || old.Phase != TenantActive || old.Retirement != nil {
+		return c, ErrChangedHere
+	}
+	if from.ExportDigest == "" || len(d.AllowedNodes) > maxRecords || len(d.ImageSources) > maxRecords {
+		return c, ErrInvalid
+	}
+	nodes := slices.Sorted(slices.Values(d.AllowedNodes))
+	for i, node := range nodes {
+		if !identifier(node) || i > 0 && node == nodes[i-1] {
+			return c, ErrInvalid
+		}
+	}
+	canonicalRules := CanonicalTrustRules
+	if !c.trustPrefixes {
+		canonicalRules = CanonicalTrust
+	}
+	rules, err := canonicalRules(d.ImageSources)
+	if err != nil {
+		return c, err
+	}
+	n, err := c.clone()
+	if err != nil {
+		return c, err
+	}
+	from.Left = n.revision
+	old.Revision, old.AllowedNodes, old.ImageSources, old.Adopted = n.revision, nodes, rules, &from
+	n.tenants[d.ID] = old
 	return n, nil
 }
 
@@ -853,16 +930,19 @@ type catalogRecord struct {
 	NodeCLI     *NodeCLIPolicy `json:",omitempty"`
 	Clock       *ClockPolicy   `json:",omitempty"`
 	Access      *AccessPolicy  `json:",omitempty"`
+	VPS         *VPSPolicy     `json:",omitempty"`
 	// CredentialRevisions: per-credential revisions are on.
 	CredentialRevisions bool `json:",omitempty"`
 	// RecoveryCards: recovery cards are on.
 	RecoveryCards bool `json:",omitempty"`
 	// DeletedUsers: tombstones of deleted accounts, in ID order.
 	DeletedUsers []DeletedUser `json:",omitempty"`
+	// AdoptedSettings: provenance of the adopted settings, by Target.
+	AdoptedSettings []AdoptedSetting `json:",omitempty"`
 }
 
 func (c Catalog) Encode() ([]byte, error) {
-	r := catalogRecord{Schema: 1, Revision: c.revision, Anchor: c.anchor, VolumeFiles: slices.Clone(c.volumeFiles), CredentialRevisions: c.credentialRevisions, RecoveryCards: c.recoveryCards}
+	r := catalogRecord{Schema: 1, Revision: c.revision, Anchor: c.anchor, VolumeFiles: slices.Clone(c.volumeFiles), CredentialRevisions: c.credentialRevisions, RecoveryCards: c.recoveryCards, AdoptedSettings: slices.Clone(c.adoptedSettings)}
 	if c.nodeCLI.Revision != 0 {
 		policy := c.nodeCLI
 		r.NodeCLI = &policy
@@ -874,6 +954,10 @@ func (c Catalog) Encode() ([]byte, error) {
 	if c.access.Revision != 0 {
 		policy := c.access
 		r.Access = &policy
+	}
+	if c.vps.Revision != 0 {
+		policy := c.vps
+		r.VPS = &policy
 	}
 	for _, v := range c.users {
 		v.Credentials = ownCredentials(v.Credentials)
@@ -950,6 +1034,12 @@ func fromRecord(r catalogRecord) (Catalog, error) {
 		}
 		c.access = *r.Access
 	}
+	if r.VPS != nil {
+		if r.VPS.Revision == 0 || r.VPS.Revision > r.Revision || r.VPS.CreateMinutes > MaxVPSCreateMinutes {
+			return Catalog{}, ErrInvalid
+		}
+		c.vps = *r.VPS
+	}
 	names := map[string]bool{}
 	admins := 0
 	for _, u := range r.Users {
@@ -1024,6 +1114,11 @@ func fromRecord(r catalogRecord) (Catalog, error) {
 		c.volumeFiles = append(c.volumeFiles, g)
 		lastFile = g.key()
 	}
+
+	if !validAdoptedSettings(r.AdoptedSettings) {
+		return Catalog{}, ErrInvalid
+	}
+	c.adoptedSettings = slices.Clone(r.AdoptedSettings)
 
 	if c.ValidateNodeCLI() != nil {
 		return Catalog{}, ErrInvalid

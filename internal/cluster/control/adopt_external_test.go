@@ -14,7 +14,7 @@ import (
 
 func externalAdoption(t *testing.T, spec images.Source, oldID string) exportbundle.Adoption {
 	t.Helper()
-	data, err := json.Marshal(ExternalRegistryAdoptionData{Type: "external", Spec: spec})
+	data, err := json.Marshal(ExternalRegistryAdoptionData{Type: "external", Source: spec})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -87,4 +87,118 @@ func TestAdoptExternalRegistry(t *testing.T) {
 		t.Fatalf("after put: %+v %v", entries, err)
 	}
 	refuse("the same export after an edit", a, "already adopted")
+}
+
+// The data is read as the 0.1.2.x export writes it.
+func TestAdoptExternalRegistryReadsTheExportedShape(t *testing.T) {
+	var d ExternalRegistryAdoptionData
+	raw := []byte(`{"Type":"external","Source":{"Tenant":"shop","ID":"hub","Authority":"docker.io","Repository":"**","Enabled":true,"Auth":"none"}}`)
+	if !strictAdoptData(raw, &d) || d.Source.ID != "hub" {
+		t.Fatalf("the exported item is not read: %+v", d)
+	}
+}
+
+// A later export of an adopted external source replaces it, or removes it when
+// the export no longer carries it; one that was changed here, adopted from
+// another export, or whose scope changed is refused by name and stays.
+func TestAdoptExternalRegistryReplaceAndRemove(t *testing.T) {
+	f, _ := registryFixture(t)
+	spec := images.Source{Tenant: "tenant", ID: "ghcr", Authority: "ghcr.io", Repository: "team/**", Enabled: true, Auth: "none"}
+	first := externalAdoption(t, spec, "external/tenant/ghcr")
+	f.apply("admin", AdoptExternalRegistryAction, 0, first, state.Applied)
+	later := func(s images.Source) exportbundle.Adoption {
+		a := externalAdoption(t, s, "external/tenant/ghcr")
+		a.OldRevision, a.Replaces = 9, first.Digest
+		a.Digest = exportbundle.AdoptionDigest(a)
+		return a
+	}
+	refuse := func(a exportbundle.Adoption, want string) {
+		t.Helper()
+		_, r := f.try("admin", AdoptExternalRegistryAction, 0, a)
+		if r.Code != state.NotMet || !strings.Contains(r.Reason, want) {
+			t.Fatalf("code %v reason %q (want %q)", r.Code, r.Reason, want)
+		}
+	}
+	scope := spec
+	scope.Authority = "quay.io"
+	refuse(later(scope), "cannot change")
+	stale := later(spec)
+	stale.Replaces = strings.Repeat("a", 64)
+	refuse(stale, "another export")
+
+	off := spec
+	off.Enabled = false
+	f.apply("admin", AdoptExternalRegistryAction, 0, later(off), state.Applied)
+	entries, err := f.p.ExternalRegistries(f.s)
+	if err != nil || len(entries) != 1 || entries[0].Spec.Enabled || entries[0].Revision != 2 || entries[0].Adopted.Left != 2 || entries[0].Adopted.ExportDigest != later(off).Digest {
+		t.Fatalf("after the replacement: %+v %v", entries, err)
+	}
+
+	// A person edits it here: the next export does not overwrite or remove it.
+	f.apply("manager", "put-external-registry", 2, ExternalRegistryPut{spec}, state.Applied)
+	second := later(off)
+	changedAgain := off
+	changedAgain.Auth = "none"
+	changedAgain.Enabled = true
+	next := externalAdoption(t, changedAgain, "external/tenant/ghcr")
+	next.OldRevision, next.Replaces = 11, second.Digest
+	next.Digest = exportbundle.AdoptionDigest(next)
+	refuse(next, "changed here")
+	gone := exportbundle.Adoption{Kind: "registries", OldID: "external/tenant/ghcr", OldRevision: 11, BundleID: "bundle-1", Replaces: second.Digest}
+	gone.Digest = exportbundle.AdoptionDigest(gone)
+	refuse(gone, "changed here")
+	if entries, _ = f.p.ExternalRegistries(f.s); len(entries) != 1 || entries[0].Deleted || !entries[0].Spec.Enabled {
+		t.Fatalf("a refused item changed the entry: %+v", entries)
+	}
+}
+
+// An external source that was not changed here is removed when the later export
+// no longer carries it; it is gone from the adopted list.
+func TestAdoptExternalRegistryRemoval(t *testing.T) {
+	f, _ := registryFixture(t)
+	spec := images.Source{Tenant: "tenant", ID: "ghcr", Authority: "ghcr.io", Repository: "team/**", Enabled: true, Auth: "none"}
+	first := externalAdoption(t, spec, "external/tenant/ghcr")
+	f.apply("admin", AdoptExternalRegistryAction, 0, first, state.Applied)
+	gone := exportbundle.Adoption{Kind: "registries", OldID: "external/tenant/ghcr", OldRevision: 11, BundleID: "bundle-1", Replaces: first.Digest}
+	gone.Digest = exportbundle.AdoptionDigest(gone)
+	f.apply("admin", AdoptExternalRegistryAction, 0, gone, state.Applied)
+	entries, err := f.p.ExternalRegistries(f.s)
+	if err != nil || len(entries) != 1 || !entries[0].Deleted {
+		t.Fatalf("after the removal: %+v %v", entries, err)
+	}
+	if items, err := f.p.Adopted(f.s, "registries"); err != nil || len(items) != 0 {
+		t.Fatalf("adopted registries after the removal: %v %v", items, err)
+	}
+}
+
+// The same definition exported again under another old revision (a bind or
+// unbind there moves it) changes nothing but the record of what was adopted:
+// the entry keeps its revision and definition.
+func TestAdoptExternalRegistrySameDefinitionOnlyMovesTheRecord(t *testing.T) {
+	f, _ := registryFixture(t)
+	spec := images.Source{Tenant: "tenant", ID: "ghcr", Authority: "ghcr.io", Repository: "team/**", Enabled: true, Auth: "none"}
+	first := externalAdoption(t, spec, "external/tenant/ghcr")
+	f.apply("admin", AdoptExternalRegistryAction, 0, first, state.Applied)
+	before, _ := f.p.ExternalRegistries(f.s)
+	again := externalAdoption(t, spec, "external/tenant/ghcr")
+	again.OldRevision, again.Replaces = 12, first.Digest
+	again.Digest = exportbundle.AdoptionDigest(again)
+	f.apply("admin", AdoptExternalRegistryAction, 0, again, state.Applied)
+	after, err := f.p.ExternalRegistries(f.s)
+	if err != nil || len(after) != 1 || after[0].Revision != before[0].Revision || after[0].Adopted.Left != before[0].Adopted.Left || after[0].Definition.Change.Action != AdoptExternalRegistryAction ||
+		after[0].Adopted.ExportDigest != again.Digest || after[0].Adopted.OldRevision != 12 {
+		t.Fatalf("after: %+v %v", after, err)
+	}
+	if a, _ := EntryCommand(after[0].Definition); a != mustEntryCommand(t, before[0].Definition) {
+		t.Fatal("the definition moved")
+	}
+}
+
+func mustEntryCommand(t *testing.T, op UserOperation) state.Command {
+	t.Helper()
+	c, err := EntryCommand(op)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c
 }

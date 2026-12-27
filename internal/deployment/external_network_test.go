@@ -24,9 +24,9 @@ func externalFixture(t *testing.T) (*fixture, Compose, PlanningContext, string) 
 	ctx := contextFor(t, f)
 	ctx.Features["network-reference"] = true
 	name := "shared-lan"
-	source := ResourceKey("bridge", "tenant", "shared-app", "lan/node-a")
+	source := ResourceKey("bridge", "tenant", "shared-app", "lan/"+srvA)
 	var e error
-	ctx.Networks, e = ctx.Networks.Create(f.c, "alice", ctx.Networks.Revision(), tenancy.Network{Tenant: "tenant", ID: name, Node: "node-a", Owner: public(f.na), Pools: []tenancy.Subnet{{ID: "pool", Prefix: mustPrefix("10.240.10.0/24"), Gateway: mustAddr("10.240.10.1"), MTU: 1280}}})
+	ctx.Networks, e = ctx.Networks.Create(f.c, "alice", ctx.Networks.Revision(), tenancy.Network{Tenant: "tenant", ID: name, Node: srvA, Owner: public(f.na), Pools: []tenancy.Subnet{{ID: "pool", Prefix: mustPrefix("10.240.10.0/24"), Gateway: mustAddr("10.240.10.1"), MTU: 1280}}})
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -35,7 +35,7 @@ func externalFixture(t *testing.T) (*fixture, Compose, PlanningContext, string) 
 	spec := network.BridgeSpec{Schema: 1, Network: name, Owner: owner, MTU: 1280, Pools: []network.Pool{{ID: "pool", Network: name, Owner: owner, Prefix: mustPrefix("10.240.10.0/24"), Gateway: mustAddr("10.240.10.1"), MTU: 1280}}}
 	raw, _ := json.Marshal(spec)
 	ctx.Current = map[string]state.Object{source: {Present: true, Revision: 31, Generation: 17, Value: string(raw)}}
-	ctx.ExternalNetworks = map[string]map[string]NetworkBinding{"app": {"node-a": {NetworkID: name, SourceKey: source}}}
+	ctx.ExternalNetworks = map[string]map[string]NetworkBinding{"app": {srvA: {NetworkID: name, SourceKey: source}}}
 	c.Networks = map[string]ComposeNetwork{"app": {External: true, Name: name}}
 	return f, c, ctx, source
 }
@@ -64,7 +64,7 @@ func TestExternalNetworkDockerIPAMIsFrozenAndCannotBeStripped(t *testing.T) {
 	if _, err := Compile(c, f.c, ctx); err != nil {
 		t.Fatal("ordinary static app cannot borrow reserved network", err)
 	}
-	ref, err := resolveNetworkReference(ctx, "tenant", "node-a", "shared-lan", NetworkBinding{"shared-lan", source})
+	ref, err := resolveNetworkReference(ctx, "tenant", srvA, "shared-lan", NetworkBinding{"shared-lan", source})
 	if err != nil || acceptsReferenceAddress(ref, "10.240.11.128") || !acceptsReferenceAddress(ref, "10.240.10.20") {
 		t.Fatal("app reference lost reserved/static distinction", err)
 	}
@@ -128,7 +128,7 @@ func TestExternalNetworkRejectsForeignDrainWrongOwnerOrChangedSource(t *testing.
 		func(c *PlanningContext, k string) { delete(c.Current, k) },
 		func(c *PlanningContext, k string) { v := c.Current[k]; v.Generation = 0; c.Current[k] = v },
 		func(c *PlanningContext, k string) {
-			c.ExternalNetworks["app"]["node-a"] = NetworkBinding{"shared-lan", ResourceKey("bridge", "other", "shared-app", "lan/node-a")}
+			c.ExternalNetworks["app"][srvA] = NetworkBinding{"shared-lan", ResourceKey("bridge", "other", "shared-app", "lan/"+srvA)}
 		},
 		func(c *PlanningContext, k string) {
 			v := c.Current[k]
@@ -141,9 +141,9 @@ func TestExternalNetworkRejectsForeignDrainWrongOwnerOrChangedSource(t *testing.
 			c.Current[k] = v
 		},
 		func(c *PlanningContext, k string) {
-			n := c.Nodes["node-a"]
+			n := c.Nodes[srvA]
 			n.Key = [32]byte{55}
-			c.Nodes["node-a"] = n
+			c.Nodes[srvA] = n
 		},
 	} {
 		f, c, ctx, source := externalFixture(t)

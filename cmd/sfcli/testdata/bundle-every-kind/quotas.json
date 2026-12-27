@@ -1,0 +1,42 @@
+[
+ {
+  "kind": "quotas",
+  "oldId": "/node-a",
+  "oldRevision": 1,
+  "data": {
+   "Tenant": "",
+   "Node": "node-a",
+   "CPU": 2000000000,
+   "Memory": 1073741824,
+   "Networks": 2,
+   "MaxConsumers": 128,
+   "PacketQueuePackets": 64,
+   "PacketQueueBytes": 1048576,
+   "MaxIngressInstances": 16,
+   "MaxIngressListeners": 64,
+   "MaxIngressRequests": 2048,
+   "MaxIngressConnections": 16384,
+   "IngressBufferBytes": 134217728
+  }
+ },
+ {
+  "kind": "quotas",
+  "oldId": "shop/node-a",
+  "oldRevision": 2,
+  "data": {
+   "Tenant": "shop",
+   "Node": "node-a",
+   "CPU": 2000000000,
+   "Memory": 1073741824,
+   "Networks": 2,
+   "MaxConsumers": 96,
+   "PacketQueuePackets": 64,
+   "PacketQueueBytes": 1048576,
+   "MaxIngressInstances": 16,
+   "MaxIngressListeners": 64,
+   "MaxIngressRequests": 2048,
+   "MaxIngressConnections": 16384,
+   "IngressBufferBytes": 134217728
+  }
+ }
+]

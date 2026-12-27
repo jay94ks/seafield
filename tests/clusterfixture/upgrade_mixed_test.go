@@ -47,7 +47,7 @@ func TestRollingUpgradeMixedBuilds(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
 	defer cancel()
-	c := NewIsolated(t, ctx, 3)
+	c := NewIsolatedIDs(t, ctx, ServerIDs(3))
 
 	root := func() uint64 {
 		book, err := c.Policy.IngressTree(c.State())
@@ -100,21 +100,21 @@ func mixedDeploy(t *testing.T, c *Cluster) {
 		t.Fatal(err)
 	}
 	tenant, _ := catalog.Tenant("shop")
-	c.Change(0, "shop-nodes", "set-nodes", tenant.Revision, control.NodeChangeTo("shop", tenant.AllowedNodes, []string{"node-0"}))
+	c.Change(0, "shop-nodes", "set-nodes", tenant.Revision, control.NodeChangeTo("shop", tenant.AllowedNodes, []string{ServerID(0)}))
 	for _, scope := range []string{"", "shop"} {
-		c.Change(0, "quota-"+scope, "set-node-quota", 0, tenancy.NodeLimit{Tenant: scope, Node: "node-0", Capacity: workload.Resources{CPU: 2e9, Memory: 1 << 30}, Networks: 2, MaxConsumers: 8, PacketQueuePackets: 64, PacketQueueBytes: 1 << 20})
+		c.Change(0, "quota-"+scope, "set-node-quota", 0, tenancy.NodeLimit{Tenant: scope, Node: ServerID(0), Capacity: workload.Resources{CPU: 2e9, Memory: 1 << 30}, Networks: 2, MaxConsumers: 8, PacketQueuePackets: 64, PacketQueueBytes: 1 << 20})
 	}
 	resources, err := c.Policy.Resources(c.State())
 	if err != nil {
 		t.Fatal(err)
 	}
-	lan := tenancy.TUNNode{Node: "node-0", Pools: []tenancy.Subnet{{ID: "pool", Prefix: netip.MustParsePrefix("10.199.1.0/24"), Gateway: netip.MustParseAddr("10.199.1.1"), MTU: 1280}}}
+	lan := tenancy.TUNNode{Node: ServerID(0), Pools: []tenancy.Subnet{{ID: "pool", Prefix: netip.MustParsePrefix("10.199.1.0/24"), Gateway: netip.MustParseAddr("10.199.1.1"), MTU: 1280}}}
 	c.Change(0, "shop-lan", "create-tun-network", resources.Networks.Revision(), tenancy.TUNDefinition{Tenant: "shop", Name: "lan", Members: []tenancy.TUNNode{lan}})
 	image := "docker.io/library/nginx@sha256:" + strings.Repeat("a", 64)
 	var cfg dockerspec.DockerOCIImage
 	cfg.Config.User, cfg.Config.Cmd = "10001:10001", []string{"/web"}
 	c.Nodes[0].Engine.Publish(cfg, image)
-	doc := "name: web\nservices:\n  web:\n    image: " + image + "\n    cpus: 0.1\n    mem_limit: 16m\n    networks: {app: {ipv4_address: 10.199.1.10}}\n    x-sfc: {node: node-0}\nnetworks:\n  app: {external: true, name: lan}\n"
+	doc := "name: web\nservices:\n  web:\n    image: " + image + "\n    cpus: 0.1\n    mem_limit: 16m\n    networks: {app: {ipv4_address: 10.199.1.10}}\n    x-sfc: {node: " + ServerID(0) + "}\nnetworks:\n  app: {external: true, name: lan}\n"
 	artifact := c.PlanApp(0, "shop", control.AppPlanRequest{Document: []byte(doc), Deployment: "prod"})
 	id := "mixed-web"
 	c.Change(0, id+"-upload", "begin-app-upload", 0, control.AppUploadBegin{Tenant: "shop", App: "web", Deployment: "prod", ID: id, Length: len(artifact), Digest: sha256.Sum256(artifact)})

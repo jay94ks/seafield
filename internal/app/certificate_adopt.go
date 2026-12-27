@@ -141,20 +141,18 @@ func (r *Runtime) adoptCertificate(ctx context.Context, view cluster.View, sessi
 	return api.AdoptCertificateReply{Record: rec}, "ok"
 }
 
-// prepareAdoption opens the item with the import key and seals it for this
+// prepareAdoption opens this voter's own box of the item and seals it for this
 // cluster under a new data key that is handed to the voters.
 func (r *Runtime) prepareAdoption(ctx context.Context, view cluster.View, a exportbundle.Adoption, id certstore.CertID, user, request string, at int64) (certstore.CertRecord, certstore.CertBody, error) {
-	open, err := r.controlPolicy.ImportKey(view.State)
-	if err != nil || !open.Open {
-		return certstore.CertRecord{}, certstore.CertBody{}, errors.New("the cluster is not open to an import")
-	}
-	private, err := r.deriveImportKey(ctx, open.Epoch)
-	if err != nil {
-		return certstore.CertRecord{}, certstore.CertBody{}, err
-	}
-	defer private.Destroy()
 	old, _ := certstore.ParseID(a.OldID)
-	return certstore.PrepareAdoption(a, private, private.Public(), id, r.controlPolicy.Cluster, user, request, at, func(m certstore.Material) ([]byte, error) {
+	opener := func(x exportbundle.Adoption) ([]byte, error) {
+		plain, err := r.openImportBox(view, x)
+		if errors.Is(err, errImportWindow) {
+			return nil, errImportWindow
+		}
+		return plain, err
+	}
+	return certstore.PrepareAdoption(a, opener, id, r.controlPolicy.Cluster, user, request, at, func(m certstore.Material) ([]byte, error) {
 		// A retry of the same adoption finds the key it drew the first time.
 		return r.uploadCertKey(ctx, view, old, m, at)
 	}, ed25519.PrivateKey(r.commandIdentity().Private))

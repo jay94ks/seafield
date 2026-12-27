@@ -367,6 +367,11 @@ func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 // authed wraps a handler that needs a live session.
 func (s *Server) authed(h func(http.ResponseWriter, *http.Request, *webSession)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			// before and after: a read begun during the write is not joined
+			s.flights.changed()
+			defer s.flights.changed()
+		}
 		// The coordinator's in-process call on the person's session
 		// (dispatch); a context value cannot come from the network.
 		if ws, ok := r.Context().Value(ctxSession{}).(*webSession); ok && ws != nil {
@@ -387,6 +392,10 @@ func (s *Server) authed(h func(http.ResponseWriter, *http.Request, *webSession))
 		}
 		if !recoveryAllowed(ws, r) {
 			writeRecoveryOnly(w)
+			return
+		}
+		if r.Method == http.MethodGet && r.Header.Get("Upgrade") == "" && r.Header.Get("Range") == "" {
+			s.serveRead(w, r, ws, h)
 			return
 		}
 		h(w, r, ws)

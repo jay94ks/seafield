@@ -46,7 +46,7 @@ func TestGitPublicationKeepsCommitVersionArtifactAndJobInputAtomic(t *testing.T)
 		t.Fatal(err)
 	}
 	u, ok := b.Upload(q.Tenant, q.Saved.Scope.Upload)
-	if !ok || !u.Closed || u.Received != 0 || u.Version != imagebuild.VersionID(q.Saved.Fact) || !b.ArtifactReferenced(u) || len(f.s.Objects(buildPartPrefix(q.Tenant, u.Scope.Upload))) != 0 {
+	if !ok || u.Version != imagebuild.VersionID(q.Saved.Fact) || !b.ArtifactReferenced(u) || len(f.s.Objects(buildPartPrefix(q.Tenant, u.Scope.Upload))) != 0 {
 		t.Fatal("generated Git archive did not use original closed artifact contract")
 	}
 	v, ok := b.Version(q.Tenant, u.Version)

@@ -46,6 +46,7 @@ func fixedAdoption(t *testing.T, f *nodeStorageFixture, d VolumeAdoptionData, ro
 // the adoption and never makes the directory, and a refusal names what failed.
 func TestAdoptFixedVolume(t *testing.T) {
 	f, q := fixedRegistrationFixture(t)
+	adoptNodeA(t, f)
 	d := VolumeAdoptionData{Tenant: "tenant", ID: "database", Node: "node-a", Native: "sfc-fixed-old", Fixed: true, FixedRoot: "hdd", FixedPath: "/mnt/hdd/database"}
 	refused := func(name string, a VolumeAdopt, want string) {
 		t.Helper()

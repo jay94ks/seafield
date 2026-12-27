@@ -447,7 +447,7 @@ func TestDeliveryBlankNetworkCatalogAndLocalFileDefaultsRemainValid(t *testing.T
 	web := c.Services["web"]
 	web.CPUs, web.Memory, web.Sfc.Node = "", "", ""
 	c.Services["web"] = web
-	ctx.DefaultNode = "node-a"
+	ctx.DefaultNode = srvA
 	volume := c.Volumes["mysql-data"]
 	volume.Sfc.Node = ""
 	c.Volumes["mysql-data"] = volume
@@ -461,7 +461,7 @@ func TestDeliveryBlankNetworkCatalogAndLocalFileDefaultsRemainValid(t *testing.T
 	// A blank cluster is valid, but an app must borrow an explicitly prepared
 	// network. Test ordinary file defaults with that actual input contract.
 	f, c, ctx, _ = externalFixture(t)
-	ctx.DefaultNode = "node-a"
+	ctx.DefaultNode = srvA
 	web = c.Services["web"]
 	web.CPUs, web.Memory, web.Sfc.Node = "", "", ""
 	c.Services["web"] = web
@@ -478,7 +478,7 @@ func TestDeliveryBlankNetworkCatalogAndLocalFileDefaultsRemainValid(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	if restored.d.NetworkFloor != ctx.Networks.Revision() || restored.d.Policy.Enabled || restored.d.Policy.Sync.Mode != "manual" || restored.d.Candidate.Plan.Input.Services["web"].Sfc.Node != "node-a" {
+	if restored.d.NetworkFloor != ctx.Networks.Revision() || restored.d.Policy.Enabled || restored.d.Policy.Sync.Mode != "manual" || restored.d.Candidate.Plan.Input.Services["web"].Sfc.Node != srvA {
 		t.Fatal("blank catalog/local delivery defaults changed")
 	}
 	if _, _, err = restored.Fetch(restored.Revision(), f.c, ctx); err == nil {

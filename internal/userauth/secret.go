@@ -16,6 +16,7 @@ import (
 	"github.com/jay94ks/seafield/internal/certstore"
 	"github.com/jay94ks/seafield/internal/cluster"
 	"github.com/jay94ks/seafield/internal/cluster/control"
+	"github.com/jay94ks/seafield/internal/exportbundle"
 	"github.com/jay94ks/seafield/internal/secrets"
 	"github.com/jay94ks/seafield/internal/sfcp"
 	"github.com/jay94ks/seafield/internal/vps"
@@ -44,16 +45,40 @@ type SecretRequest struct {
 	Origin   *control.UserOperation `json:",omitempty"`
 }
 
-// SecretAdopt is the sealed value of one exported secret. The voter opens Sealed
-// against the AAD of (Kind, OldID, Data, BundleID) and the import key's public
-// half, so the box opens only for its own item in its own bundle.
+// SecretAdopt is the sealed value of one exported secret, one box per voter of
+// the import window. The voter that answers opens its own box against the AAD
+// of (Kind, OldID, Data, BundleID, window) and its own seal key's public half,
+// so the box opens only for its own item in its own bundle and window.
 type SecretAdopt struct {
 	Kind, OldID, BundleID string
-	Data, Sealed          []byte
+	// OldRevision is the item's revision in the export, set only for the value of
+	// a replacing export (the second import): the voter's recomputed digest uses
+	// it, and the write's id has to be the one the digest names.
+	OldRevision   uint64 `json:",omitempty"`
+	ImportCluster [32]byte
+	ImportEpoch   uint64
+	Data          []byte
+	Boxes         []exportbundle.Box
+	// Tag is the item's content tag: the boxes open only under it.
+	Tag string `json:",omitempty"`
+}
+
+// validBoxes bounds the boxes of an adoption request: a window and at least
+// one box, each of a size one value can have.
+func validBoxes(cluster [32]byte, epoch uint64, boxes []exportbundle.Box) bool {
+	if cluster == ([32]byte{}) || epoch == 0 || len(boxes) == 0 || len(boxes) > exportbundle.MaxBoxes {
+		return false
+	}
+	for _, b := range boxes {
+		if len(b.Sealed) == 0 || len(b.Sealed) > exportbundle.MaxAdoptBox {
+			return false
+		}
+	}
+	return true
 }
 
 func validSecretAdopt(a SecretAdopt) bool {
-	return a.Kind == "secrets" && a.OldID != "" && len(a.OldID) <= 256 && a.BundleID != "" && len(a.BundleID) <= 128 && len(a.Data) > 0 && len(a.Data) <= 16<<10 && len(a.Sealed) > 0 && len(a.Sealed) <= 32<<10
+	return a.Kind == "secrets" && a.OldID != "" && len(a.OldID) <= 256 && a.BundleID != "" && len(a.BundleID) <= 128 && len(a.Data) > 0 && len(a.Data) <= exportbundle.MaxAdoptData["secrets"] && validBoxes(a.ImportCluster, a.ImportEpoch, a.Boxes)
 }
 
 func validSecretRequest(q SecretRequest) bool {
@@ -110,7 +135,9 @@ func (s Service) secretInput(ctx context.Context, conn *sfcp.Session, stream sfc
 		}
 		clear(q.Password)
 		if q.Adopt != nil {
-			clear(q.Adopt.Sealed)
+			for _, b := range q.Adopt.Boxes {
+				clear(b.Sealed)
+			}
 		}
 		if q.Certificate != nil {
 			clear(q.Certificate.Chain)

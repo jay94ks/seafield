@@ -20,7 +20,7 @@ type nativeGeneratedArchive struct {
 }
 
 func matchesGeneratedArchive(h localUpload, original nativeGeneratedArchive) bool {
-	return h.Scope == original.Scope && h.Generated != nil && *h.Generated == original.Plan && h.Device == original.Device && h.Inode == original.Inode && !h.Invalid && !h.Deleted && !h.Deleting && h.Unpublished == nil
+	return h.Scope == original.Scope && h.Generated != nil && *h.Generated == original.Plan && h.Device == original.Device && h.Inode == original.Inode && !h.Deleted && !h.Deleting && h.Unpublished == nil
 }
 
 func matchesGenerated(h localUpload, original nativeDraftFreeze, plan DraftFreezePlan) bool {
@@ -101,7 +101,7 @@ func (s *Spool) adoptGeneratedArchive(ctx context.Context, original nativeGenera
 	}
 	// A generated archive is already complete. No fabricated per-part receipt
 	// or Raft slot is created; all consumers use the same real sealed bytes.
-	h.Received = scope.Parts()
+	h.Complete = true
 	return s.persistSeal(h, tree, key)
 }
 
@@ -132,7 +132,7 @@ func (s *Spool) placeGeneratedArchive(h localUpload, sourceFD int, sourceName st
 	if unix.Fsync(sourceFD) != nil || unix.Fsync(int(s.dir.Fd())) != nil {
 		return nil, ErrStorage
 	}
-	file, err := s.file(h, false)
+	file, err := s.file(h)
 	if err != nil {
 		return nil, err
 	}

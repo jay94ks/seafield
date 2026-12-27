@@ -7,6 +7,7 @@ import (
 	"crypto/ed25519"
 	"errors"
 	"github.com/jay94ks/seafield/internal/userauth/api"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -212,9 +213,9 @@ func TestTypedCDProbeActualWire(t *testing.T) {
 	f.session.Scopes = []access.Scope{{Tenant: "tenant", Actions: []access.Action{access.Deploy}}}
 	f.session.Signature = ed25519.Sign(f.nodes[0].Private, access.SessionBytes(f.session))
 	probe := deployment.GitProbeRequest{App: "shop", Repository: "https://git.example/repo.git", Branch: "main", Path: "app.yaml", Credential: "installed"}
-	var calls int
+	var calls atomic.Int32 // the prober runs on the server's goroutine
 	f.service.CDProber = func(_ context.Context, read control.CDProbeRead) (deployment.GitProbeResult, error) {
-		calls++
+		calls.Add(1)
 		if read.Tenant != "tenant" || read.Query != probe || read.Session.User != f.session.User {
 			t.Error("probe read", read)
 		}
@@ -231,12 +232,12 @@ func TestTypedCDProbeActualWire(t *testing.T) {
 		time.Sleep(50 * time.Millisecond)
 	}
 	got, err := f.client.ProbeCD(f.ctx, f.peers[0], f.session, "tenant", probe)
-	if err != nil || got.Size != 42 || got.Node != f.peers[0].ID || calls != 1 {
-		t.Fatal("probe", got, err, calls)
+	if err != nil || got.Size != 42 || got.Node != f.peers[0].ID || calls.Load() != 1 {
+		t.Fatal("probe", got, err, calls.Load())
 	}
 	var refused *Error
-	if _, err := f.client.ProbeCD(f.ctx, f.peers[0], f.session, "other", probe); !errors.As(err, &refused) || refused.Code != "denied" || calls != 1 {
-		t.Fatal("other tenant's probe", err, calls)
+	if _, err := f.client.ProbeCD(f.ctx, f.peers[0], f.session, "other", probe); !errors.As(err, &refused) || refused.Code != "denied" || calls.Load() != 1 {
+		t.Fatal("other tenant's probe", err, calls.Load())
 	}
 }
 

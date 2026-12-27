@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/jay94ks/seafield/internal/adopt"
+	"github.com/jay94ks/seafield/internal/identity"
 	"github.com/jay94ks/seafield/internal/logsub"
 	"github.com/jay94ks/seafield/internal/schema"
 	"github.com/jay94ks/seafield/internal/sfcp"
@@ -31,11 +32,17 @@ type adoptCheckRequest struct {
 	// FixedRoot and FixedPath ask about a fixed directory instead.
 	FixedRoot string `json:",omitempty"`
 	FixedPath string `json:",omitempty"`
+	// Images asks which of these references the engine holds.
+	Images []api.ImageWanted `json:",omitempty"`
+	// SystemRange asks which other bridges use this node's system /24.
+	SystemRange bool `json:",omitempty"`
 }
 
 type adoptCheckReply struct {
 	Schema uint8
 	Check  adopt.Check
+	Images []api.ImageHeld `json:",omitempty"`
+	Taken  []string        `json:",omitempty"`
 }
 
 // adoptCheckRefused logs why a question was refused, once per reason: the key
@@ -49,6 +56,9 @@ func adoptCheckRefused(key, format string, args ...any) error {
 // signing what it found with its node key. It creates and changes nothing.
 func (r *Runtime) localAdoptCheck(ctx context.Context, q adoptCheckRequest) adopt.Check {
 	self := r.commandIdentity()
+	if r.standby {
+		return standbyCheck(q, self)
+	}
 	if q.OldRoot != "" {
 		probe := r.adoptProbe
 		if probe == nil {
@@ -106,36 +116,57 @@ func (r *Runtime) adoptSelf() adopt.Self {
 // serveAdoptCheck answers purpose 44 for the voters of the cluster (the leader
 // asks on behalf of an administrator it has already authorized).
 func (r *Runtime) serveAdoptCheck() error {
-	return r.Mesh.OnAdoptCheck(func(ctx context.Context, s *sfcp.Session, body []byte) ([]byte, error) {
-		q, err := schema.Decode[adoptCheckRequest](body)
-		switch {
-		case err != nil || q.Schema != 1:
-			return nil, adoptCheckRefused("request", "the request is not understood")
-		case q.Cluster != r.controlPolicy.Cluster:
-			return nil, adoptCheckRefused("cluster", "the question is for another cluster")
-		case q.FixedPath != "" && (q.OldRoot != "" || q.Native != "" || q.Owner != "" || q.FixedRoot == "" || len(q.FixedRoot) > 256 || len(q.FixedPath) > 4096):
-			return nil, adoptCheckRefused("request", "a fixed directory question names a storage root and a path only")
-		case q.FixedPath == "" && q.FixedRoot != "":
-			return nil, adoptCheckRefused("request", "a storage root without a path")
-		case q.OldRoot != "" && (q.Native != "" || q.Owner != "" || len(q.OldRoot) > 1024 || len(q.OldSockets) > api.MaxOldSockets):
-			return nil, adoptCheckRefused("request", "a stop question names a root and sockets only")
-		case q.OldRoot == "" && q.FixedPath == "" && (q.Native == "" || len(q.Native) > 256 || q.Owner == "" || len(q.Owner) > 256):
-			return nil, adoptCheckRefused("request", "the volume name or owner is empty or too long")
-		}
-		view, err := r.physicalOwners()[0].currentView(ctx)
-		if err != nil || view.Local {
-			return nil, adoptCheckRefused("view", "this node has no current committed view to judge the asker by")
-		}
-		members, err := r.controlPolicy.Members(view.State)
+	return r.Mesh.OnAdoptCheck(r.answerAdoptCheck)
+}
+
+// answerAdoptCheck is serveAdoptCheck's handler, apart for tests.
+func (r *Runtime) answerAdoptCheck(ctx context.Context, s *sfcp.Session, body []byte) ([]byte, error) {
+	q, err := schema.Decode[adoptCheckRequest](body)
+	switch {
+	case err != nil || q.Schema != 1:
+		return nil, adoptCheckRefused("request", "the request is not understood")
+	case q.Cluster != r.controlPolicy.Cluster:
+		return nil, adoptCheckRefused("cluster", "the question is for another cluster")
+	case !api.ImageQuestionFits(q.Images) || len(q.Images) != 0 && (q.Native != "" || q.Owner != "" || q.OldRoot != "" || q.FixedPath != "" || q.FixedRoot != ""):
+		return nil, adoptCheckRefused("request", "an image question lists at most %d references and nothing else", api.MaxImageQuestion)
+	case q.SystemRange && (len(q.Images) != 0 || q.Native != "" || q.Owner != "" || q.OldRoot != "" || q.FixedPath != "" || q.FixedRoot != ""):
+		return nil, adoptCheckRefused("request", "a system range question names nothing else")
+	case q.FixedPath != "" && (q.OldRoot != "" || q.Native != "" || q.Owner != "" || q.FixedRoot == "" || len(q.FixedRoot) > 256 || len(q.FixedPath) > 4096):
+		return nil, adoptCheckRefused("request", "a fixed directory question names a storage root and a path only")
+	case q.FixedPath == "" && q.FixedRoot != "":
+		return nil, adoptCheckRefused("request", "a storage root without a path")
+	case q.OldRoot != "" && (q.Native != "" || q.Owner != "" || len(q.OldRoot) > 1024 || len(q.OldSockets) > api.MaxOldSockets):
+		return nil, adoptCheckRefused("request", "a stop question names a root and sockets only")
+	case !q.SystemRange && len(q.Images) == 0 && q.OldRoot == "" && q.FixedPath == "" && (q.Native == "" || len(q.Native) > 256 || q.Owner == "" || len(q.Owner) > 256):
+		return nil, adoptCheckRefused("request", "the volume name or owner is empty or too long")
+	}
+	view, err := r.physicalOwners()[0].currentView(ctx)
+	if err != nil || view.Local {
+		return nil, adoptCheckRefused("view", "this node has no current committed view to judge the asker by")
+	}
+	members, err := r.controlPolicy.Members(view.State)
+	if err != nil {
+		return nil, adoptCheckRefused("view", "the member list is unreadable")
+	}
+	if !members.VoterKey([32]byte(s.Peer().Key)) {
+		return nil, adoptCheckRefused("asker", "the asking node is not a voter")
+	}
+	logsub.ClearChanged(logsub.Volume, "adopt-check/request")
+	if len(q.Images) != 0 {
+		held, err := r.heldImages(ctx, q.Images)
 		if err != nil {
-			return nil, adoptCheckRefused("view", "the member list is unreadable")
+			return nil, adoptCheckRefused("images", "%v", err)
 		}
-		if !members.VoterKey([32]byte(s.Peer().Key)) {
-			return nil, adoptCheckRefused("asker", "the asking node is not a voter")
+		return json.Marshal(adoptCheckReply{Schema: 1, Images: held})
+	}
+	if q.SystemRange {
+		taken, err := r.takenSystemPools(ctx)
+		if err != nil {
+			return nil, adoptCheckRefused("system-range", "%v", err)
 		}
-		logsub.ClearChanged(logsub.Volume, "adopt-check/request")
-		return json.Marshal(adoptCheckReply{Schema: 1, Check: r.localAdoptCheck(ctx, q)})
-	})
+		return json.Marshal(adoptCheckReply{Schema: 1, Taken: taken})
+	}
+	return json.Marshal(adoptCheckReply{Schema: 1, Check: r.localAdoptCheck(ctx, q)})
 }
 
 // requestAdoptCheck is the answer of the adopt-check user method: the signed
@@ -143,8 +174,16 @@ func (r *Runtime) serveAdoptCheck() error {
 // other node is asked over SFCP. The check comes back exactly as the node
 // signed it.
 func (r *Runtime) requestAdoptCheck(ctx context.Context, q api.AdoptCheckQuery, owner [32]byte) (api.AdoptCheckReply, error) {
-	req := adoptCheckRequest{Schema: 1, Cluster: r.controlPolicy.Cluster, Native: q.Native, Owner: q.Owner, ExportDigest: q.ExportDigest, OldRoot: q.OldRoot, OldSockets: q.OldSockets, FixedRoot: q.FixedRoot, FixedPath: q.FixedPath}
+	req := adoptCheckRequest{Schema: 1, Cluster: r.controlPolicy.Cluster, Native: q.Native, Owner: q.Owner, ExportDigest: q.ExportDigest, OldRoot: q.OldRoot, OldSockets: q.OldSockets, FixedRoot: q.FixedRoot, FixedPath: q.FixedPath, Images: q.Images, SystemRange: q.SystemRange}
 	if owner == r.commandIdentity().Public || owner == r.Identity.Public {
+		if len(req.Images) != 0 {
+			held, err := r.heldImages(ctx, req.Images)
+			return api.AdoptCheckReply{Images: held}, err
+		}
+		if req.SystemRange {
+			taken, err := r.takenSystemPools(ctx)
+			return api.AdoptCheckReply{Taken: taken}, err
+		}
 		return api.AdoptCheckReply{Check: r.localAdoptCheck(ctx, req)}, nil
 	}
 	peer, ok := r.Mesh.Peer(sfcp.Identity(owner))
@@ -168,6 +207,13 @@ func (r *Runtime) requestAdoptCheck(ctx context.Context, q api.AdoptCheckQuery, 
 	switch {
 	case err != nil || reply.Schema != 1:
 		return api.AdoptCheckReply{}, adoptCheckRefused("reply", "node %s sent an answer that is not understood", q.Node)
+	case len(q.Images) != 0:
+		if len(reply.Images) != len(q.Images) {
+			return api.AdoptCheckReply{}, adoptCheckRefused("reply", "node %s did not answer every image", q.Node)
+		}
+		return api.AdoptCheckReply{Images: reply.Images}, nil
+	case q.SystemRange:
+		return api.AdoptCheckReply{Taken: reply.Taken}, nil
 	case adopt.Verify(reply.Check) != nil:
 		return api.AdoptCheckReply{}, adoptCheckRefused("reply", "node %s sent a check whose signature or shape does not verify", q.Node)
 	case reply.Check.Node != owner || reply.Check.Cluster != req.Cluster || reply.Check.ExportDigest != req.ExportDigest:
@@ -175,4 +221,19 @@ func (r *Runtime) requestAdoptCheck(ctx context.Context, q api.AdoptCheckQuery, 
 	}
 	logsub.ClearChanged(logsub.Volume, "adopt-check/reply")
 	return api.AdoptCheckReply{Check: reply.Check}, nil
+}
+
+// standbyCheck is a node in standby's signed answer to a volume or stop
+// question: its engine and volumes belong to the cluster it waits beside.
+func standbyCheck(q adoptCheckRequest, self *identity.Identity) adopt.Check {
+	c := adopt.Check{Kind: adopt.KindVolumeManaged, Subject: q.Native, Cluster: q.Cluster, ExportDigest: q.ExportDigest, At: time.Now().Unix(),
+		Verdict: adopt.VerdictRefused, Reason: adopt.ReasonStandby + ": this node is in standby until the switch"}
+	switch {
+	case q.OldRoot != "":
+		c.Kind, c.Subject = adopt.KindOldClusterStop, q.OldRoot
+	case q.FixedPath != "":
+		c.Kind, c.Subject = adopt.KindVolumeFixed, q.FixedPath
+	}
+	logsub.Changed(logsub.Volume, "adopt-check/standby", "adopt-check refused: this node is in standby: its engine and volumes belong to the cluster it waits beside, until standby is turned off")
+	return adopt.Sign(c, self.Private, self.Public)
 }

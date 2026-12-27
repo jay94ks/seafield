@@ -4,7 +4,6 @@ package control
 
 import (
 	"crypto/ed25519"
-	"crypto/sha256"
 	"testing"
 
 	"github.com/jay94ks/seafield/internal/access"
@@ -16,12 +15,7 @@ import (
 func TestFileContentCursorPinsPathVersionTenantAndCurrentPermission(t *testing.T) {
 	f, spec := imageBuildFixture(t)
 	data := []byte("injected native ZIP")
-	f.apply("manager", "begin-build-zip-upload", 0, ImageBuildUploadBegin{Tenant: "tenant", Context: spec.ID, Upload: "file-read", Length: int64(len(data)), Digest: sha256.Sum256(data), ExpiresAt: 1000}, state.Applied)
-	f.apply("manager", "put-build-zip-part", 1, buildTestPart(t, f, "file-read", 0, data), state.Applied)
-	seal := buildTestSeal(t, f, "file-read")
-	seal.ExpandedBytes = imagebuild.PartBytes + 1
-	seal.Signature = ed25519.Sign(f.node, imagebuild.SealReceiptBytes(seal))
-	f.apply("manager", "upload-build-zip", 2, ImageBuildZIPConsume{Tenant: "tenant", ID: spec.ID, Upload: "file-read", Fact: seal}, state.Applied)
+	seal := publishTestVersion(t, f, spec.ID, "file-read", data, func(fact *imagebuild.SealReceipt) { fact.ExpandedBytes = imagebuild.PartBytes + 1 })
 	q := imagebuild.ContentQuery{Version: imagebuild.VersionID(seal), Part: "file", Path: "composer.json"}
 	read, err := f.p.ImageBuildContentRead(f.s, f.sessions["manager"], 2, "tenant", q, "")
 	if err != nil {

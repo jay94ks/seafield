@@ -40,6 +40,17 @@ func verifyAppPlanStreamRelay(t *testing.T, ctx context.Context, leader, followe
 		t.Fatal(err)
 	}
 	submit("stream-network", "create-tun-network", resources.Networks.Revision(), tenancy.TUNDefinition{Tenant: "tenant", Name: "existing", Members: []tenancy.TUNNode{{Node: "node-a", Pools: []tenancy.Subnet{{ID: "pool", Prefix: netip.MustParsePrefix("10.199.0.0/24"), Gateway: netip.MustParseAddr("10.199.0.1"), MTU: 1280}}}}})
+	// Both nodes publish their seal keys on their own; let those writes land
+	// before the index the relay must not move is read.
+	wait("stream seal keys", func() bool {
+		v, err := leader.Engine().Read(ctx, true)
+		if err != nil {
+			return false
+		}
+		_, first := p.NodeSealKey(v.State, leader.Identity.Public)
+		_, second := p.NodeSealKey(v.State, follower.Identity.Public)
+		return first && second
+	})
 	shared, err = leader.Engine().Read(ctx, true)
 	if err != nil {
 		t.Fatal(err)
@@ -75,7 +86,12 @@ func verifyAppPlanStreamRelay(t *testing.T, ctx context.Context, leader, followe
 	}
 	after, err := leader.Engine().Read(ctx, true)
 	if err != nil || after.State.Index() != shared.State.Index() {
-		t.Fatal("read-only relay wrote durable candidates", err)
+		for key, o := range after.State.SharedObjects() {
+			if o.Revision > shared.State.Index() {
+				t.Log("written during the relay", key, o.Revision, o.Value[:min(len(o.Value), 200)])
+			}
+		}
+		t.Fatal("read-only relay wrote durable candidates", err, shared.State.Index(), after.State.Index())
 	}
 	t.Log("actual dynamically admitted nonvoter receives large signed user input -> one current member relay bound to original caller/challenge/body/digest -> latest leader Compile/diff -> digest-checked result -> original connection; no local compile/temporary shared upload/management writes; no node or legacy user rights")
 }

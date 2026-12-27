@@ -18,10 +18,13 @@ import (
 // (devel/design/yaml-formats.md 3.1). Listeners and the request/connection
 // limits are not in the file: the listeners are the route gateway's shared
 // listeners on the route's node (GatewayListeners, filled when planning) and
-// the limits are DefaultIngressRuntime, lowered to the tenant's ingress
-// limit. The Go fields and their JSON stay as they are.
+// the limits are DefaultIngressRuntime (RaisedIngressRuntime of it under
+// app-ingress-defaults), lowered to the tenant's ingress limit. The Go
+// fields and their JSON stay as they are.
 
-// DefaultIngressRuntime is the limit set of every ingress declared in a file.
+// DefaultIngressRuntime is the limit set of every ingress declared in a file
+// before the raised starting limits (RaisedIngressRuntime) and the tenant's
+// limit apply.
 var DefaultIngressRuntime = IngressRuntime{
 	MaxRequests:             64,
 	MaxConnections:          256,

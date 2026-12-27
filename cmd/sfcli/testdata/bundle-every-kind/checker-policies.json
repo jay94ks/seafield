@@ -1,0 +1,22 @@
+[
+ {
+  "kind": "checker-policies",
+  "oldId": "shop",
+  "oldRevision": 1,
+  "data": {
+   "Tenant": "shop",
+   "Enabled": true,
+   "SourceBytes": 262144,
+   "Execution": {
+    "MaxConcurrent": 1,
+    "TimeoutMS": 30000,
+    "MemoryBytes": 33554432,
+    "OutputBytes": 4096,
+    "ProbeBytes": 4096,
+    "Capabilities": [
+     "file"
+    ]
+   }
+  }
+ }
+]

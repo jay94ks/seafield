@@ -1,0 +1,93 @@
+[
+ {
+  "kind": "registries",
+  "oldId": "external/shop/hub",
+  "oldRevision": 1,
+  "data": {
+   "Type": "external",
+   "Source": {
+    "Tenant": "shop",
+    "ID": "hub",
+    "Authority": "docker.io",
+    "Repository": "**",
+    "Enabled": true,
+    "Auth": "none"
+   }
+  }
+ },
+ {
+  "kind": "registries",
+  "oldId": "hosted/shop/shop-registry",
+  "oldRevision": 1,
+  "data": {
+   "Type": "hosted",
+   "Spec": {
+    "Schema": 1,
+    "Tenant": "shop",
+    "ID": "shop-registry",
+    "Node": "be0d2609f2b59dc2",
+    "Address": "0.0.0.0:5443",
+    "Authority": "reg.shop.test:5443",
+    "Volume": {
+     "Cluster": [
+      202,
+      18,
+      182,
+      215,
+      108,
+      42,
+      209,
+      172,
+      110,
+      203,
+      224,
+      96,
+      69,
+      144,
+      19,
+      246,
+      9,
+      137,
+      40,
+      33,
+      189,
+      179,
+      237,
+      162,
+      50,
+      154,
+      97,
+      143,
+      141,
+      200,
+      132,
+      187
+     ],
+     "Tenant": "shop",
+     "App": "",
+     "ID": "registry-data",
+     "Generation": 1
+    },
+    "Enabled": true,
+    "Metadata": {
+     "ManifestBytes": 4194304,
+     "Records": 4096,
+     "TotalBytes": 67108864
+    },
+    "Blobs": {
+     "BlobBytes": 268435456,
+     "TotalBytes": 268435456,
+     "Records": 16384
+    },
+    "Budget": {
+     "CPU": 1000,
+     "Memory": 268435456
+    },
+    "MaxRequests": 64,
+    "MaxHeaderBytes": 16384,
+    "RequestTimeoutMS": 60000,
+    "TokenSeconds": 300
+   }
+  }
+ }
+]

@@ -14,6 +14,7 @@ import (
 
 	"github.com/jay94ks/seafield/internal/cluster"
 	"github.com/jay94ks/seafield/internal/cluster/control"
+	"github.com/jay94ks/seafield/internal/cluster/state"
 	"github.com/jay94ks/seafield/internal/logsub"
 	"github.com/jay94ks/seafield/internal/nodeseal"
 	"github.com/jay94ks/seafield/internal/sfcp"
@@ -40,7 +41,9 @@ const (
 	dataJournalKind = "data-journal"
 	// journalUnknownRoot marks a journal entry whose write can never be shown
 	// dead by a state revision (a provider account): it stays until committed or
-	// replaced, and is counted.
+	// replaced, or until the ledger knows its request or the provider-accounts
+	// book moved past the revision it was signed at (Actor, Request, At);
+	// otherwise it is only counted.
 	journalUnknownRoot = ^uint64(0)
 )
 
@@ -53,6 +56,23 @@ type dataJournal struct {
 	// Root is the credentials root revision the proposal was signed at, 0 while
 	// nothing was submitted, journalUnknownRoot when no revision can tell.
 	Root uint64
+	// Actor and Request name the user operation that writes the record when
+	// this node cannot see its outcome (a provider account): the ledger then
+	// tells the sweep that it was answered. At is the provider accounts
+	// revision that operation is signed at when AtKnown: the write applies only
+	// while the book is still at At, so a later revision ends it.
+	Actor   string `json:",omitempty"`
+	Request string `json:",omitempty"`
+	At      uint64 `json:",omitempty"`
+	AtKnown bool   `json:",omitempty"`
+}
+
+// dataFence names the user operation that will write the record of a hand-over
+// whose outcome the writer cannot see.
+type dataFence struct {
+	Actor, Request string
+	At             uint64
+	AtKnown        bool
 }
 
 func journalItem(key nodeseal.Item, digest [32]byte) nodeseal.Item {
@@ -82,41 +102,51 @@ func (r *Runtime) journalWrite(key nodeseal.Item, digest [32]byte, j dataJournal
 }
 
 // dataHandOverBegun journals a hand-over before anything is pushed.
-func (r *Runtime) dataHandOverBegun(key nodeseal.Item, digest, keyID [32]byte) error {
+func (r *Runtime) dataHandOverBegun(key nodeseal.Item, digest, keyID [32]byte, fence *dataFence) error {
 	// The caller submits the record where this node cannot see the outcome, so
 	// no revision can show the write dead: the entry stays until the record
 	// commits or a different one does (journalUnknownRoot).
-	return r.journalWrite(key, digest, dataJournal{Kind: key.Kind, ID: key.ID, Digest: hex.EncodeToString(digest[:]), KeyID: hex.EncodeToString(keyID[:]), Root: journalUnknownRoot})
+	j := dataJournal{Kind: key.Kind, ID: key.ID, Digest: hex.EncodeToString(digest[:]), KeyID: hex.EncodeToString(keyID[:]), Root: journalUnknownRoot}
+	if fence != nil {
+		j.Actor, j.Request, j.At, j.AtKnown = fence.Actor, fence.Request, fence.At, fence.AtKnown
+	}
+	return r.journalWrite(key, digest, j)
 }
 
 // wantedData is what the committed state says every voter should hold.
 type wantedData struct {
 	key    nodeseal.Item
 	digest [32]byte
+	keyID  [32]byte
 }
 
 func (r *Runtime) wantedData(view cluster.View) ([]wantedData, error) {
+	return wantedDataOf(r.controlPolicy, view.State)
+}
+
+// wantedDataOf is wantedData for any committed state, such as the one a backup
+// restores.
+func wantedDataOf(policy control.Policy, s state.State) ([]wantedData, error) {
 	var out []wantedData
-	s := view.State
 	for key, o := range s.Objects(control.CredentialsKey + "/") {
 		if !o.Present {
 			continue
 		}
 		id := strings.TrimPrefix(key, control.CredentialsKey+"/")
-		rec, found, err := r.controlPolicy.BuiltinCredential(s, id)
+		rec, found, err := policy.BuiltinCredential(s, id)
 		if err != nil {
 			return nil, err
 		}
 		if found {
-			out = append(out, wantedData{credentialKeyItem(id), rec.Digest})
+			out = append(out, wantedData{credentialKeyItem(id), rec.Digest, rec.KeyID})
 		}
 	}
-	accounts, err := r.controlPolicy.ProviderAccounts(s)
+	accounts, err := policy.ProviderAccounts(s)
 	if err != nil {
 		return nil, err
 	}
 	for _, a := range accounts.Accounts {
-		out = append(out, wantedData{providerKeyItem(a.Credential.KeyID), a.Credential.Digest})
+		out = append(out, wantedData{providerKeyItem(a.Credential.KeyID), a.Credential.Digest, a.Credential.KeyID})
 	}
 	return out, nil
 }
@@ -229,16 +259,50 @@ func (r *Runtime) keyIDOf(w wantedData, view cluster.View) [32]byte {
 // over.
 func (r *Runtime) upkeepJournal(ctx context.Context, view cluster.View, store nodeseal.BoltStore, committed map[nodeseal.Item][32]byte) {
 	root := view.State.Object(control.CredentialsKey).Revision
-	sweepJournal(store, committed, root, func(key nodeseal.Item, digest [32]byte, keyID string) {
+	accounts, ok := r.providerAccountsRevision(view.State)
+	left := sweepJournal(store, committed, root, ledgerEnded(view.State, accounts, ok), func(key nodeseal.Item, digest [32]byte, keyID string) {
 		r.discardData(ctx, key, digest, keyID, store)
 	})
+	if left > 0 {
+		logsub.Changed(logsub.Engine, "data-journal-left", "%d hand-over(s) of this node wait for a write whose result is not known (put the account again, or delete it, to end them)", left)
+	} else {
+		logsub.ClearChanged(logsub.Engine, "data-journal-left")
+	}
+}
+
+// ledgerEnded reports whether the user operation a journal entry names is over
+// without having written its record: the ledger answered it (a refusal, since
+// the record is not committed), or the provider accounts book has moved past the
+// revision it was signed at, so it can no longer apply. A request the ledger no
+// longer holds, with no revision to compare, is not shown and the entry stays.
+// accounts is the book's revision, accountsOK false when it cannot be read.
+func ledgerEnded(s state.State, accounts uint64, accountsOK bool) func(dataJournal) bool {
+	return func(j dataJournal) bool {
+		if j.Actor == "" || j.Request == "" {
+			return false
+		}
+		return journalEnded(j, s.RequestKnown(state.Command{Actor: j.Actor, RequestID: j.Request}), accounts, accountsOK)
+	}
+}
+
+// journalEnded is ledgerEnded for what the state showed: known is whether the
+// ledger holds the request.
+func journalEnded(j dataJournal, known bool, accounts uint64, accountsOK bool) bool {
+	return known || accountsOK && j.AtKnown && accounts > j.At
+}
+
+// providerAccountsRevision is the committed revision of the provider accounts
+// book, the one a put-provider-account is checked against.
+func (r *Runtime) providerAccountsRevision(s state.State) (uint64, bool) {
+	c, err := r.controlPolicy.ProviderAccounts(s)
+	return c.Revision, err == nil
 }
 
 // sweepJournal goes through the hand-overs this node journaled as writer: an
 // entry whose record committed is dropped; one whose write can no longer commit
 // (a different record committed, or the revision its proposal was signed at has
 // passed) is discarded and dropped; the rest stay, whatever their age.
-func sweepJournal(store nodeseal.BoltStore, committed map[nodeseal.Item][32]byte, root uint64, discard func(nodeseal.Item, [32]byte, string)) (left int) {
+func sweepJournal(store nodeseal.BoltStore, committed map[nodeseal.Item][32]byte, root uint64, ended func(dataJournal) bool, discard func(nodeseal.Item, [32]byte, string)) (left int) {
 	for _, it := range store.List(dataJournalKind) {
 		raw, ok := store.Get(it)
 		var j dataJournal
@@ -260,6 +324,9 @@ func sweepJournal(store nodeseal.BoltStore, committed map[nodeseal.Item][32]byte
 			continue
 		}
 		dead := isCommitted // a different record committed
+		if !dead && ended != nil && ended(j) {
+			dead = true // the operation that would write it was answered or can no longer run
+		}
 		if !dead && j.Root != journalUnknownRoot {
 			dead = j.Root != 0 && root > j.Root // the proposal's revision has passed: it can no longer apply
 		}

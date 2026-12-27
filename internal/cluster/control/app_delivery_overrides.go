@@ -133,6 +133,7 @@ func (p Policy) reduceAppOverride(s state.State, a Apps, op UserOperation) (map[
 	if err != nil {
 		return appRefusal("the tenant's planning context does not read", err)
 	}
+	deployment.DeliveryVerdicts(&ctx, a.BoundNeeds(scope.Tenant, scope.App))
 	ctx.Actor, ctx.Project, ctx.Deployment = d.Principal(), scope.App, scope.Deployment
 	if begin, e := appOriginBegin(entry.Origin, scope); e == nil {
 		ctx.DefaultNode = begin.DefaultNode

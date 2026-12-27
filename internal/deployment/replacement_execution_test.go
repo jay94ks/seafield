@@ -58,6 +58,7 @@ func redeployedFixtureIn(t *testing.T, setup func(*fixture, *Compose, *PlanningC
 func redeployedFixtureBegin(t *testing.T, setup func(*fixture, *Compose, *PlanningContext), change func(*Compose), rolling func(*PlanningContext), deploy bool) *inventoryFixture {
 	t.Helper()
 	f, input, ctx := replicaFixture(t)
+	f.exits = true
 	setup(f, &input, &ctx)
 	original, err := CompileApp(input, f.c, ctx)
 	if err != nil {
@@ -127,20 +128,27 @@ func redeployedFixtureBegin(t *testing.T, setup func(*fixture, *Compose, *Planni
 	if err != nil {
 		t.Fatal(err)
 	}
-	x.a = x.a.WithIngressSharedRuntime(ctx.Features[FeatureIngressSharedRuntime])
+	x.a = x.a.WithIngressSharedRuntime(ctx.Features[FeatureIngressSharedRuntime]).WithIngressRouteSet(ctx.Features[FeatureIngressRouteSet]).WithIngressLineClose(ctx.Features[FeatureIngressLineClose]).WithIngressServiceSet(ctx.Features[FeatureIngressServiceSet])
+	x.ctx, x.input = ctx, input
 	begin := x.a.Begin
 	if deploy {
 		begin = x.a.BeginDeploy
 	}
-	x.keep(begin(x.a.Revision(), f.c, ctx, target, "rolling", "submitter", 1, false))
+	next, beginErr := begin(x.a.Revision(), f.c, ctx, target, "rolling", "submitter", 1, ctx.Features["test-prune"])
+	if ctx.Features["test-allow-refusal"] && beginErr != nil {
+		x.beginErr, x.b = beginErr, target
+		return x
+	}
+	x.keep(next, beginErr)
 	x.b = target
+	x.b, x.input, x.ctx = target, input, ctx
 	x.e, _ = x.a.Execution()
 	return x
 }
 
 func TestReplacementWaitsForActualNewIngressBackendEvidence(t *testing.T) {
 	x := runningReplacementFixtureWith(t, func(input *Compose) {
-		i := &IngressDeclaration{Node: "node-a", Host: "app.test", Listeners: []ListenerDeclaration{{Address: "192.0.2.11:8080"}}, Runtime: IngressRuntime{MaxRequests: 2, MaxConnections: 8, MaxHeaderBytes: 4096, MaxBodyBytes: 1 << 20, BufferBytes: 128 << 10, RequestTimeoutMS: 30000, DialTimeoutMS: 1000, ResponseHeaderTimeoutMS: 2000, HealthIntervalMS: 100}}
+		i := &IngressDeclaration{Node: srvA, Host: "app.test", Listeners: []ListenerDeclaration{{Address: "192.0.2.11:8080"}}, Runtime: IngressRuntime{MaxRequests: 2, MaxConnections: 8, MaxHeaderBytes: 4096, MaxBodyBytes: 1 << 20, BufferBytes: 128 << 10, RequestTimeoutMS: 30000, DialTimeoutMS: 1000, ResponseHeaderTimeoutMS: 2000, HealthIntervalMS: 100}}
 		i.Backend.Service, i.Backend.Port, i.Backend.HealthPath = "web", 8080, "/readyz"
 		input.Sfc.Ingress = i
 	})
@@ -149,7 +157,7 @@ func TestReplacementWaitsForActualNewIngressBackendEvidence(t *testing.T) {
 	if !retirement.Preserves(listener) {
 		t.Fatal("rolling update stopped the whole listener")
 	}
-	first := ResourceKey("task", "tenant", "php-mysql", "web/node-a/r1")
+	first := ResourceKey("task", "tenant", "php-mysql", "web/"+srvA+"/r1")
 	if x.a.CanRetire(first) {
 		t.Fatal("Task stop was allowed before listener request-drain acknowledgement")
 	}
@@ -203,6 +211,19 @@ func TestReplacementWaitsForActualNewIngressBackendEvidence(t *testing.T) {
 	}
 	if x.e.Health(x.now) != "Degraded" {
 		t.Fatal("one serving backend represented full backend health")
+	}
+	if _, r := x.e.HealthWithReason(x.now); r == nil || r.Code != HealthIngressNotReady || r.Key != listener {
+		t.Fatalf("degraded reason = %+v", r)
+	}
+	// A refused step made the deploy Failed: it is the reason shown, not the
+	// listener that lacks the backend because of it.
+	refused, err := x.e.clone()
+	if err != nil {
+		t.Fatal(err)
+	}
+	refused.d.Stages[refused.index(first)].Result = &state.Result{Code: state.ConditionFailed, Index: 1, Revision: 1, Reason: "refused"}
+	if health, r := refused.HealthWithReason(x.now); refused.Status() != "Failed" || health != "Degraded" || r == nil || r.Code != HealthStepRejected || r.Key != first || r.Kind != "task" || r.Node == "" {
+		t.Fatalf("failed reason = %s %s %+v", refused.Status(), health, r)
 	}
 	x.keep(x.a.AdvanceReplacement(x.a.Revision(), x.f.c, x.now))
 	retirement, _ = x.a.Retirement()
@@ -268,6 +289,9 @@ func publishReplacementDrains(t *testing.T, x *inventoryFixture) {
 		}
 		stage, _ := x.e.Stage(step.Key)
 		if stage.Command == nil {
+			if stage.Held() && !x.e.ReplacementAllows(step.Key) {
+				continue // a listener replaced by a later wave
+			}
 			x.completeStep(step.Key)
 			x.sync()
 		}
@@ -290,6 +314,7 @@ func publishReplacementDrains(t *testing.T, x *inventoryFixture) {
 				o.IngressBackends = append(o.IngressBackends, ObjectRef{Key: key, Generation: task.Result.Generation, Revision: task.Result.Revision})
 			}
 		}
+		reportLeft(x, step.Key, &o)
 		private := x.f.na
 		if step.Owner == public(x.f.nb) {
 			private = x.f.nb
@@ -325,8 +350,8 @@ func applyReplacementWave(t *testing.T, x *inventoryFixture) {
 
 func TestReplacementOneOperationClosesAndVerifiesOneNodeAtATime(t *testing.T) {
 	x := runningReplacementFixture(t)
-	first := ResourceKey("task", "tenant", "php-mysql", "web/node-a/r1")
-	second := ResourceKey("task", "tenant", "php-mysql", "web/node-b/r1")
+	first := ResourceKey("task", "tenant", "php-mysql", "web/"+srvA+"/r1")
+	second := ResourceKey("task", "tenant", "php-mysql", "web/"+srvB+"/r1")
 	before := x.a.d.Claims[x.a.claim(second)]
 	firstStage, _ := x.e.Stage(first)
 	secondStage, _ := x.e.Stage(second)
@@ -446,13 +471,13 @@ func TestReplacementUnknownAndCheckpointCannotSkipPositiveClosure(t *testing.T) 
 
 func TestHeldExecutionPreservesOriginalRecipeAndActivationWithoutTargetReceipt(t *testing.T) {
 	x := runningReplacementFixture(t)
-	key := ResourceKey("task", "tenant", "php-mysql", "web/node-b/r1")
+	key := ResourceKey("task", "tenant", "php-mysql", "web/"+srvB+"/r1")
 	old, held := x.e.HeldExecution(key)
 	if !held || old.ActiveOperation() != "original" || !old.ActivationReady(key) || !x.e.ActivationReady(key) {
 		t.Fatal("held native lost its exact original activation input")
 	}
-	original, _, err := old.Blueprint().TaskInput("web/node-b/r1")
-	target, _, targetErr := x.e.Blueprint().TaskInput("web/node-b/r1")
+	original, _, err := old.Blueprint().TaskInput("web/" + srvB + "/r1")
+	target, _, targetErr := x.e.Blueprint().TaskInput("web/" + srvB + "/r1")
 	if err != nil || targetErr != nil || original.Image == target.Image {
 		t.Fatal("held recipe became the new target recipe", err, targetErr)
 	}
@@ -483,7 +508,7 @@ func TestHeldExecutionPreservesOriginalRecipeAndActivationWithoutTargetReceipt(t
 
 func TestReplicaHealthDistinguishesPartialFreshnessFromOperationSuccess(t *testing.T) {
 	x := runningReplacementFixture(t)
-	key := ResourceKey("task", "tenant", "php-mysql", "web/node-a/r1")
+	key := ResourceKey("task", "tenant", "php-mysql", "web/"+srvA+"/r1")
 	old, _ := x.e.HeldExecution(key)
 	now := x.now + 51
 	old = expired(old)
@@ -512,7 +537,7 @@ func TestCompletedReplacementAllowsNewPartialRetirementWithoutLosingClosure(t *t
 	}
 	x.save(x.e.Finish(x.e.Revision(), x.now))
 	x.sync()
-	key := ResourceKey("task", "tenant", "php-mysql", "web/node-a/r1")
+	key := ResourceKey("task", "tenant", "php-mysql", "web/"+srvA+"/r1")
 	stage, _ := x.e.Stage(key)
 	if stage.Previous == nil || !stage.Previous.Removed || stage.Result == nil || x.e.d.Replacement.Phase != "complete" {
 		t.Fatal("positive completed rollout required")

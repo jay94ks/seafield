@@ -1,0 +1,37 @@
+[
+ {
+  "kind": "volumes",
+  "oldId": "shop/@tenant/registry-data",
+  "oldRevision": 2,
+  "data": {
+   "Tenant": "shop",
+   "App": "",
+   "ID": "registry-data",
+   "Node": "node-a",
+   "Native": "sfc-fixed-0d197dfcf6f0b2056fcf4fc4500290512073207112fd6fcff0bc19f4bf6d2177",
+   "Fixed": true,
+   "FixedRoot": "data",
+   "FixedPath": "/tmp/cf4253098127/home-old/disk/tenants/shop/registry-data",
+   "Retain": true,
+   "CapacityBytes": 268435456
+  }
+ },
+ {
+  "kind": "volumes",
+  "oldId": "shop/web/data",
+  "oldRevision": 4,
+  "data": {
+   "Tenant": "shop",
+   "App": "web",
+   "ID": "data",
+   "Node": "node-a",
+   "Native": "sfc-volume-3fbdb008213496e1d1de6724",
+   "Retain": true,
+   "CapacityBytes": 67108864,
+   "Owner": "ca12b6d76c2ad1ac6ecbe060459013f609892821bdb3eda2329a618f8dc884bb/0eca5eb29cdd801481f1fff2851a974e335483df9ac9f467a11cf0c564ecb6c3",
+   "UID": 10001,
+   "GID": 10001,
+   "Mode": 488
+  }
+ }
+]

@@ -68,8 +68,13 @@ type VolumeAdopted struct {
 	OldRevision  uint64
 	Native       string
 	Owner        string
-	Check        adopt.Check
-	Stopped      *adopt.Check `json:",omitempty"`
+	// Node is the id, in this cluster, of the node adopted for the name the
+	// bundle gives (the signed original keeps the name). The adoption stores
+	// it once; every later check of the creation against its original reads
+	// it from here.
+	Node    string
+	Check   adopt.Check
+	Stopped *adopt.Check `json:",omitempty"`
 }
 
 // AdoptedNative is the engine volume a native key stands for: the exact
@@ -202,9 +207,22 @@ func (p Policy) reduceVolumeAdopt(s state.State, c access.Catalog, v Volumes, op
 	if _, exists := c.Tenant(q.Scope.Tenant); !exists && !q.Scope.ClusterOwned() {
 		return refuse(AdoptCheckRefused, "adopt volumes: the tenant "+q.Scope.Tenant+" of "+a.OldID+" is not adopted yet")
 	}
-	owner, err := p.workNodeOwner(s, q.Node)
+	// The bundle names the node by its name; the volume is kept under the id of
+	// the node adopted for it.
+	node, named := p.adoptedNodeID(s, q.Node)
+	if !named {
+		return refuse(AdoptCheckRefused, "adopt volumes: the volume "+a.OldID+" names the node "+q.Node+", which was not re-registered")
+	}
+	name := q.Node
+	q.Node = node
+	if !q.Scope.ClusterOwned() {
+		if err := c.AuthorizeSession(op.Session, p.Cluster, p.Issuer(op.Session.Issuer), op.At, q.Scope.Tenant, access.ManageVolumes, node); err != nil {
+			return nil, state.Forbidden
+		}
+	}
+	owner, err := p.workNodeOwner(s, node)
 	if err != nil {
-		return refuse(AdoptCheckRefused, "adopt volumes: the node "+q.Node+" of "+a.OldID+" is not in the cluster")
+		return refuse(AdoptCheckRefused, "adopt volumes: the node "+name+" of "+a.OldID+" is not in the cluster")
 	}
 	if d.Fixed {
 		return p.reduceFixedAdopt(s, c, v, op, w, d, q, owner)
@@ -237,7 +255,7 @@ func (p Policy) reduceVolumeAdopt(s state.State, c access.Catalog, v Volumes, op
 		return nil, state.Invalid
 	}
 	v.creations[creationKey(q.Scope)] = VolumeCreation{Spec: spec, Origin: op, Revision: 1, Capacity: capacity, Phase: "Reserved",
-		Adopted: &VolumeAdopted{ExportDigest: a.Digest, OldID: a.OldID, OldRevision: a.OldRevision, Native: d.Native, Owner: d.Owner, Check: w.Check, Stopped: w.Stopped}}
+		Adopted: &VolumeAdopted{ExportDigest: a.Digest, OldID: a.OldID, OldRevision: a.OldRevision, Native: d.Native, Owner: d.Owner, Node: q.Node, Check: w.Check, Stopped: w.Stopped}}
 	return p.volumeCheckpoint(s, v)
 }
 
@@ -283,11 +301,11 @@ func (p Policy) reduceFixedAdopt(s state.State, c access.Catalog, v Volumes, op 
 	if err != nil {
 		return nil, state.Invalid
 	}
-	root, ok := roots.Root(d.Node, d.FixedRoot)
+	root, ok := roots.Root(q.Node, d.FixedRoot)
 	if !ok {
 		return refuse("the storage " + d.Node + "/" + d.FixedRoot + " is not adopted yet")
 	}
-	if root, err = roots.CanUse(c, op.Session.User, q.Scope.Tenant, d.Node, d.FixedRoot, root.Generation); err != nil {
+	if root, err = roots.CanUse(c, op.Session.User, q.Scope.Tenant, q.Node, d.FixedRoot, root.Generation); err != nil {
 		if errors.Is(err, access.ErrDenied) {
 			return nil, state.Forbidden
 		}
@@ -328,7 +346,7 @@ func (p Policy) reduceFixedAdopt(s state.State, c access.Catalog, v Volumes, op 
 		return nil, state.Forbidden
 	}
 	v.creations[creationKey(q.Scope)] = VolumeCreation{Spec: spec, Origin: op, Revision: 1, Capacity: capacity, Phase: "Reserved", Fixed: &selection,
-		Adopted: &VolumeAdopted{ExportDigest: a.Digest, OldID: a.OldID, OldRevision: a.OldRevision, Native: d.Native, Owner: d.Owner, Check: w.Check, Stopped: w.Stopped}}
+		Adopted: &VolumeAdopted{ExportDigest: a.Digest, OldID: a.OldID, OldRevision: a.OldRevision, Native: d.Native, Owner: d.Owner, Node: q.Node, Check: w.Check, Stopped: w.Stopped}}
 	return p.volumeCheckpoint(s, v)
 }
 
@@ -338,9 +356,12 @@ func (p Policy) reduceFixedAdopt(s state.State, c access.Catalog, v Volumes, op 
 func (p Policy) creationOrigin(j VolumeCreation, q *VolumeCreate) bool {
 	if j.Origin.Change.Action == AdoptVolumeAction {
 		_, d, create, ok := volumeAdoptOf(p.Cluster, j.Origin.Change)
-		if !ok || j.Adopted == nil || j.Adopted.Native != d.Native || j.Adopted.Owner != d.Owner || j.Adopted.Check.Subject != d.Native {
+		if !ok || j.Adopted == nil || j.Adopted.Native != d.Native || j.Adopted.Owner != d.Owner || j.Adopted.Check.Subject != d.Native || j.Adopted.Node == "" {
 			return false
 		}
+		// The original names the node; the creation is for the node adopted
+		// for it.
+		create.Node = j.Adopted.Node
 		*q = create
 		return true
 	}

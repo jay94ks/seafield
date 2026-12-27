@@ -569,3 +569,13 @@ func cleanupMoveSourceFixture(t *testing.T, ctx context.Context, owner **Runtime
 		t.Fatal("owned native fixture cleanup", err)
 	}
 }
+func (r *Runtime) reconcileVolumeMoveTargets(ctx context.Context, view cluster.View) error {
+	if r.volume.backups == nil {
+		return nil
+	}
+	registry, err := r.controlPolicy.Volumes(view.State)
+	if err != nil {
+		return err
+	}
+	return r.reconcileVolumeMoveTargetsInView(ctx, view, registry)
+}

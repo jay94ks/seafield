@@ -10,6 +10,7 @@ import (
 
 	"github.com/jay94ks/seafield/internal/access"
 	"github.com/jay94ks/seafield/internal/cluster/state"
+	"github.com/jay94ks/seafield/internal/exportbundle"
 	"github.com/jay94ks/seafield/internal/reconcile"
 	"github.com/jay94ks/seafield/internal/secrets"
 )
@@ -192,6 +193,17 @@ func vaultRealm(change Change) (string, error) {
 	var realm string
 	switch change.Action {
 	case AdoptGroupAction, AdoptSecretAction:
+		var head exportbundle.Adoption
+		if canonical(change.Payload, &head) == nil && head.Replaces != "" && len(head.Data) == 0 {
+			// The removal of an adopted object carries no data: its realm is the
+			// part of the old ID before the first slash ("realm/id").
+			i := strings.Index(head.OldID, "/")
+			if i < 0 {
+				return "", ErrCatalog
+			}
+			realm = head.OldID[:i]
+			break
+		}
 		_, d, err := vaultAdoptionOf(change)
 		if err != nil {
 			return "", ErrCatalog

@@ -26,6 +26,7 @@ import (
 const taskRestartPrefix = "app/task-restart/"
 
 type taskRestartReceipt struct {
+	Failure        string `json:",omitempty"` // why the canceled start failed
 	Schema         uint8
 	Cluster, Owner [32]byte
 	Control        checker.ContainerControl
@@ -182,6 +183,16 @@ func (r *Runtime) advanceTaskRestarts(ctx context.Context, apps control.Apps) er
 				}
 				return nil
 			})
+			if row.AppPolicy != nil && receipt.Control.Phase == checker.ControlCanceled && receipt.Failure == "" {
+				why := "the container changed or the task is no longer current"
+				if runErr != nil {
+					why = runErr.Error()
+				}
+				receipt.Failure = control.StartFailureText(why)
+				if err := r.saveTaskRestartReceipt(receipt); err != nil {
+					return err
+				}
+			}
 			if row.Control == nil || *row.Control != receipt.Control {
 				current, err := r.Engine().Read(ctx, false)
 				if err != nil {
@@ -197,7 +208,7 @@ func (r *Runtime) advanceTaskRestarts(ctx context.Context, apps control.Apps) er
 					return checker.ErrContract
 				}
 				if saved.Control == nil || *saved.Control != receipt.Control {
-					report := control.TaskRestartReport{Schema: 1, Kind: "task-restart", Cluster: r.controlPolicy.Cluster, Reporter: r.commandIdentity().Public, Tenant: q.Tenant, App: q.App, Operation: q.Operation, Expected: saved.Revision, RootRevision: current.State.Object(control.AppsKey).Revision, Epoch: current.State.ModuleEpoch(), At: uint64(time.Now().Unix()), Control: receipt.Control}
+					report := control.TaskRestartReport{Schema: 1, Kind: "task-restart", Cluster: r.controlPolicy.Cluster, Reporter: r.commandIdentity().Public, Tenant: q.Tenant, App: q.App, Operation: q.Operation, Expected: saved.Revision, RootRevision: current.State.Object(control.AppsKey).Revision, Epoch: current.State.ModuleEpoch(), At: uint64(time.Now().Unix()), Control: receipt.Control, Failure: receipt.Failure}
 					report.Signature = r.sign(control.TaskRestartReportBytes(report))
 					raw, _ := json.Marshal(report)
 					reply, err := r.appCall(ctx, "task-restart-report", raw)
@@ -224,7 +235,10 @@ func (r *Runtime) advanceTaskRestarts(ctx context.Context, apps control.Apps) er
 
 			return nil
 		}(); err != nil {
-			recordErrs = append(recordErrs, fmt.Errorf("%s: %w", taskRestartName(row), err))
+			// Kept with its app and Task, so the report says why this
+			// restart has not ended (userauth task-restart-status).
+			q := restartRequest(row)
+			recordErrs = append(recordErrs, &appFailure{tenant: q.Tenant, app: q.App, kind: "task", task: row.Plan.Container.Instance, err: fmt.Errorf("%s: %w", taskRestartName(row), err)})
 		}
 	}
 	return errors.Join(recordErrs...)

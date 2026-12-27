@@ -132,12 +132,13 @@ var appRowsDecoded formMemo[appRow]
 // permitAppsDecoded: nobody changes a borrowed entry, and Apps.owned copies.
 var appRowsChecked formMemo[appEntry]
 
-// retainAppForms drops every memo's forms of apps that are no longer in the
-// book, called after a book decodes.
+// retainAppForms drops every memo's forms (and the remembered stored refs of the
+// row) of apps that are no longer in the book, called after a book decodes.
 func retainAppForms(live []string) {
 	appRowsDecoded.retain(live)
 	appRowsChecked.retain(live)
 	inventoryMemo.retain(live)
+	storedRefsRead.retainRows(live)
 }
 
 // shadowDecodeApps decodes the book both ways and panics when they differ.

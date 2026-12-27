@@ -48,6 +48,16 @@ type catalogRecord struct {
 	Scripts      map[string]ScriptRecord
 	Policies     map[string][]TenantPolicy
 	Uses         map[string]Use
+	// Adopted remembers the export item a tenant's policy was made from.
+	Adopted map[string]Provenance `json:",omitempty"`
+}
+
+// Provenance is the export item of an older cluster a tenant policy was
+// adopted from. Written is the digest of what the adoption wrote.
+type Provenance struct {
+	ExportDigest, OldID string
+	OldRevision         uint64
+	Written             [32]byte
 }
 
 type Catalog struct{ d catalogRecord }
@@ -89,6 +99,7 @@ func ownUse(u Use) Use {
 func (c Catalog) clone() Catalog {
 	d := c.d
 	d.Publications = maps.Clone(d.Publications)
+	d.Adopted = maps.Clone(d.Adopted)
 	d.Scripts = maps.Clone(d.Scripts)
 	for k, r := range d.Scripts {
 		d.Scripts[k] = ownScript(r)
@@ -123,6 +134,62 @@ func (c Catalog) Policy(tenant string, revision uint64) (TenantPolicy, bool) {
 		}
 	}
 	return TenantPolicy{}, false
+}
+
+// Adoption is the provenance of tenant's policy, if it was adopted.
+func (c Catalog) Adoption(tenant string) (Provenance, bool) {
+	p, ok := c.d.Adopted[tenant]
+	return p, ok
+}
+
+// Adoptions lists the adopted policies by tenant.
+func (c Catalog) Adoptions() map[string]Provenance { return maps.Clone(c.d.Adopted) }
+
+// WithAdoption records where tenant's current policy came from.
+func (c Catalog) WithAdoption(tenant string, p Provenance) (Catalog, error) {
+	n, err := c.advance()
+	if err != nil {
+		return c, err
+	}
+	if n.d.Adopted == nil {
+		n.d.Adopted = map[string]Provenance{}
+	}
+	n.d.Adopted[tenant] = p
+	if n.Validate() != nil {
+		return c, ErrContract
+	}
+	return n, nil
+}
+
+// DropAdopted takes an adopted tenant policy back. It refuses while the tenant
+// has scripts or pins, which need a policy.
+func (c Catalog) DropAdopted(tenant string) (Catalog, error) {
+	if _, ok := c.d.Adopted[tenant]; !ok {
+		return c, ErrReference
+	}
+	for _, r := range c.d.Scripts {
+		if r.Tenant == tenant {
+			return c, ErrPending
+		}
+	}
+	for _, u := range c.d.Uses {
+		if u.Tenant == tenant {
+			return c, ErrPending
+		}
+	}
+	n, err := c.advance()
+	if err != nil {
+		return c, err
+	}
+	delete(n.d.Policies, tenant)
+	delete(n.d.Adopted, tenant)
+	if len(n.d.Adopted) == 0 {
+		n.d.Adopted = nil
+	}
+	if n.Validate() != nil {
+		return c, ErrContract
+	}
+	return n, nil
 }
 
 func (c Catalog) Records(tenant string) []ScriptRecord {
@@ -387,6 +454,11 @@ func (c Catalog) Validate() error {
 	}
 	if count > maxCatalogVersions || c.d.Revision == 0 && count != 0 {
 		return ErrContract
+	}
+	for tenant := range c.d.Adopted {
+		if len(c.d.Policies[tenant]) == 0 {
+			return ErrContract
+		}
 	}
 	for key, u := range c.d.Uses {
 		if !validUse(u) || key != catalogKey(u.Tenant, u.ID) {

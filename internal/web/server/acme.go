@@ -333,6 +333,7 @@ func (s *Server) runOrder(ctx context.Context, c *store.ACMECert, o *store.ACMEO
 		return
 	}
 	info := ca.Info()
+	o.CA = info.ID
 	kt := ""
 	for _, t := range c.KeyTypes {
 		if slices.Contains(info.KeyTypes, acme.KeyType(t)) {
@@ -664,7 +665,7 @@ func (s *Server) startOrder(c *store.ACMECert, id string, ws *webSession) (*stor
 	}
 	s.acme.running[c.Name] = true
 	s.acme.mu.Unlock()
-	o := &store.ACMEOrder{ID: id, Cert: c.Name, At: s.now(), State: "running", Steps: []store.ACMEStep{}, UpdatedAt: s.now(), Auto: ws == nil, By: "자동 갱신"}
+	o := &store.ACMEOrder{ID: id, Cert: c.Name, At: s.now(), State: "running", Steps: []store.ACMEStep{}, UpdatedAt: s.now(), Auto: ws == nil, By: "자동 갱신", Names: certNameSet(c.Names)}
 	if ws != nil {
 		o.By, o.UserID = ws.user.Username, ws.user.ID
 	}
@@ -702,9 +703,23 @@ func (s *Server) acmeTick() {
 		return
 	}
 	now := s.now()
+	lost := s.lostCertNames(cs)
 	for _, c := range cs {
 		if c.NotAfter.IsZero() {
 			continue
+		}
+		if c.AutoRenew && now.Before(c.NextRenew) {
+			// The cluster lost this certificate's key in a force removal:
+			// issue it again now instead of waiting for the renewal date,
+			// once for each lost record.
+			if ids := lost(c.Names, c.LostHandled); len(ids) > 0 {
+				c.NextRenew = now
+				c.LostHandled = append(c.LostHandled, ids...)
+				if n := len(c.LostHandled); n > 8 {
+					c.LostHandled = slices.Clone(c.LostHandled[n-8:])
+				}
+				_ = s.opt.Store.PutACMECert(c)
+			}
 		}
 		left := c.NotAfter.Sub(now)
 		for _, d := range []int{3, 7, 14} {
@@ -738,6 +753,51 @@ func (s *Server) acmeTick() {
 			s.notify(&store.Notification{User: c.OwnerID, Kind: NotifyCertificate, Severity: "warning", Action: true,
 				Text: notice("cert-manual-renew", map[string]string{"name": c.Name}, "cert-manual-renew.body"), Link: "/certificates/" + c.Name})
 		}
+	}
+}
+
+// lostCertNames returns the ids of the lost certificate keys, marked by a force
+// removal, for a certificate with these domain names that were not issued again
+// yet. It asks only when an automatic
+// renewal could act on the answer (an automation account and a certificate
+// that renews by itself and is not due yet); any failure answers no.
+func (s *Server) lostCertNames(certs []*store.ACMECert) func(names, handled []string) []string {
+	none := func([]string, []string) []string { return nil }
+	now, wanted := s.now(), false
+	for _, c := range certs {
+		wanted = wanted || c.AutoRenew && !c.NotAfter.IsZero() && now.Before(c.NextRenew)
+	}
+	if !wanted || s.automationRow() == nil {
+		return none
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	ws, err := s.automationLoginOnce(ctx)
+	if err != nil {
+		return none
+	}
+	defer ws.conn.Close()
+	page, err := ws.conn.NodeSummary(ctx, "", "", "")
+	if err != nil {
+		return none
+	}
+	type mark struct{ id, names string }
+	var marks []mark
+	for _, l := range page.Lost {
+		if l.Kind == control.HolderCertKey && l.ID != "" && len(l.Names) > 0 {
+			marks = append(marks, mark{l.ID, strings.Join(slices.Sorted(slices.Values(l.Names)), "\x00")})
+		}
+	}
+	// The ids of the marks for these names that were not issued again yet.
+	return func(names, handled []string) []string {
+		key := strings.Join(slices.Sorted(slices.Values(names)), "\x00")
+		var out []string
+		for _, m := range marks {
+			if m.names == key && !slices.Contains(handled, m.id) {
+				out = append(out, m.id)
+			}
+		}
+		return out
 	}
 }
 
@@ -809,7 +869,12 @@ func (s *Server) handleACMECerts(w http.ResponseWriter, r *http.Request, ws *web
 		out = append(out, s.certView(c))
 	}
 	// The store is reached through the caller's own sfcd session.
-	writeJSON(w, http.StatusOK, map[string]any{"items": out, "certStore": true})
+	issued, err := s.acmeIssued(cs)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": out, "certStore": true, "issued": issued})
 }
 
 func checkCertNames(names []string) error {

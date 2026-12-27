@@ -1,0 +1,25 @@
+[
+ {
+  "kind": "networks",
+  "oldId": "shop/lan",
+  "oldRevision": 1,
+  "data": {
+   "Tenant": "shop",
+   "Name": "lan",
+   "Members": [
+    {
+     "Node": "be0d2609f2b59dc2",
+     "Pools": [
+      {
+       "ID": "main",
+       "Prefix": "10.199.1.0/24",
+       "Gateway": "10.199.1.1",
+       "MTU": 1500
+      }
+     ]
+    }
+   ],
+   "GatewayMode": "nat-unprotected"
+  }
+ }
+]

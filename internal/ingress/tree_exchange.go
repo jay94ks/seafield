@@ -156,11 +156,13 @@ func (x *treeExchange) Backend(b tree.ToBackend) error {
 	if limits != nil && limits.TimeoutMS > 0 {
 		timeout = time.Duration(limits.TimeoutMS) * time.Millisecond
 	}
-	deadline, cancelDeadline := context.WithTimeout(r.Context(), timeout)
-	defer cancelDeadline()
-	ctx, cancelCause := context.WithCancelCause(deadline)
+	ctx, cancelCause := context.WithCancelCause(r.Context())
 	cancel := func() { cancelCause(nil) }
 	defer cancel()
+	clock := newRouteClock(timeout, cancelCause)
+	defer clock.stop()
+	unblock := func() {}
+	defer func() { unblock() }()
 	// Limits.IdleMS ends the request when no bytes move either way.
 	var idle *idleWatch
 	if limits != nil {
@@ -184,7 +186,8 @@ func (x *treeExchange) Backend(b tree.ToBackend) error {
 	}
 	rest := x.match.Rest
 	reserved := x.routableKind.Family() == tree.KindACME.Family()
-	proxy := &httputil.ReverseProxy{Transport: x.g.manager.routableTransport(name), ErrorLog: log.New(io.Discard, "", 0), FlushInterval: -1,
+	responseCopy := &responseBuffers{large: &routableBuffers}
+	proxy := &httputil.ReverseProxy{BufferPool: responseCopy, Transport: x.g.manager.routableTransport(name), ErrorLog: log.New(io.Discard, "", 0), FlushInterval: -1,
 		Rewrite: func(p *httputil.ProxyRequest) {
 			p.Out.URL.Scheme, p.Out.URL.Host = target.Scheme, target.Host
 			if !b.KeepPath {
@@ -200,7 +203,16 @@ func (x *treeExchange) Backend(b tree.ToBackend) error {
 			if headerWait != nil {
 				headerWait.Stop()
 			}
-			if reserved {
+			responseCopy.realtime = eventStream(resp)
+			if responseCopy.realtime || resp.StatusCode == http.StatusSwitchingProtocols {
+				clock.hold()
+			}
+			if resp.StatusCode != http.StatusSwitchingProtocols {
+				unblock = unblockWrites(ctx, w, nil)
+			}
+			if resp.StatusCode == http.StatusSwitchingProtocols {
+				watchUpgrade(resp, idle)
+			} else if reserved {
 				resp.Body = http.MaxBytesReader(nil, resp.Body, acmeResponseBytes)
 			}
 			return nil
@@ -215,11 +227,14 @@ func (x *treeExchange) Backend(b tree.ToBackend) error {
 	}
 	if limits != nil {
 		r.Body = &metricBody{ReadCloser: http.MaxBytesReader(w, r.Body, limits.BodyBytes), idle: idle}
-		w = &metricResponse{ResponseWriter: w, idle: idle}
 	}
+	w = &metricResponse{ResponseWriter: w, idle: idle, clock: clock}
 	proxy.ServeHTTP(w, r.WithContext(ctx))
 	return nil
 }
+
+// routableBuffers are the copy buffers of Routable backend requests.
+var routableBuffers copyPool
 
 // routableTimeout bounds a Routable backend request without Limits.
 const routableTimeout = 60 * time.Second

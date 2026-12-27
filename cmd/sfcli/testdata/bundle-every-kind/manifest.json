@@ -1,0 +1,212 @@
+{
+ "schema": 2,
+ "id": "d26953d1ad2f9571",
+ "importCluster": "c0595ec21a319a09bb140fb2b81d60ccb8fef155203b8417ee66cab047fdef8f",
+ "importEpoch": 1,
+ "snapshotIndex": 129,
+ "snapshotAt": 1798143504000,
+ "dropped": [
+  "request-ledger",
+  "v1-flags",
+  "tombstones",
+  "workaround-rows"
+ ],
+ "entries": [
+  {
+   "kind": "nodes",
+   "oldId": "edge",
+   "digest": "fb3c357190502ea07171e4f20bab6b5b13550cda89c4b16b15535dbbab14262a"
+  },
+  {
+   "kind": "nodes",
+   "oldId": "node-a",
+   "digest": "10167634c7fbb67ce607efe95552e555c15138033ee088e121d8c6a621836e82"
+  },
+  {
+   "kind": "nodes",
+   "oldId": "node-b",
+   "digest": "d621f3805089cae5b6b7a9b4877f5f985b775ba911b3cfc5bc43cab1e41968aa"
+  },
+  {
+   "kind": "nodes",
+   "oldId": "node-c",
+   "digest": "e5d40ba16019753a2b25302593c9f9441b2db2a73d74a0bb922fc102a882d382"
+  },
+  {
+   "kind": "nodes",
+   "oldId": "node-d",
+   "digest": "cd8b9482bbf1e40b474d269b233abc2d3e540922634eb79f72039dade17ef0bb"
+  },
+  {
+   "kind": "tenants",
+   "oldId": "shop",
+   "digest": "e8a1af42d4c689fac6b4503324b11ae66f6b33cb57dc273be1a472c971aa89c3"
+  },
+  {
+   "kind": "quotas",
+   "oldId": "/node-a",
+   "digest": "4c17b25f37135acfb6a46d1b2fb5c5d5f4e5340c3b7f1490f96643a8566ceeb3"
+  },
+  {
+   "kind": "quotas",
+   "oldId": "shop/node-a",
+   "digest": "2ed86d4264c52ec76341fb59e38d5d8ed336815624d3ec689b6ec8e5c9cde16b"
+  },
+  {
+   "kind": "storage",
+   "oldId": "node-a/data",
+   "digest": "1f057d97d7a085ba51089147746111390bbfb7d7a2afd30ca326ad414065472a"
+  },
+  {
+   "kind": "networks",
+   "oldId": "shop/lan",
+   "digest": "0ba90b8c84cf4acdb5016382e97fae0d3c6c44c60d8c88023dafd72225a1f53f"
+  },
+  {
+   "kind": "network-dns",
+   "oldId": "shop/lan",
+   "digest": "90b7c17d1ba0f62b80c855b5daab0b802e753fee25961830d2d9871091627c8d"
+  },
+  {
+   "kind": "domains",
+   "oldId": "shop.test",
+   "digest": "e8a505da55daa196f5b112173e359c12c9982d81708255a7c55778439d0b6dc1"
+  },
+  {
+   "kind": "dns-records",
+   "oldId": "shop.test",
+   "digest": "c1bcabb8aa29c4daeda7ea738abc409bbbf59a8cec667a7cb66aff0d6f8a4a67"
+  },
+  {
+   "kind": "certs",
+   "oldId": "72d018564a89f280766370b79b421a2534cb6e6c6dce95af34238116aca8ba67",
+   "digest": "337004cfd256e2e75da152bfdb24bc47691e917d8d190326176a6dce7703ff54"
+  },
+  {
+   "kind": "certs",
+   "oldId": "b7e9c44fcf64d33dd2b3d7e3992e93559ca6507690091d75d1393e5b707681e4",
+   "digest": "e80235695ed00997ea90faca86bae17d17f65422894e64daf69e513d28c59034"
+  },
+  {
+   "kind": "users",
+   "oldId": "dev",
+   "digest": "354c537226636f4633b289a9acc5d63af7ea45382a3426d9cebfcddc2cfdc998"
+  },
+  {
+   "kind": "users",
+   "oldId": "u-admin",
+   "digest": "f9f25f3edc5948a03a0eb25fe0d66f56fb0116413a99fecc9a1312a4b5733a05"
+  },
+  {
+   "kind": "user-credentials",
+   "oldId": "vault/builtin/system/credentials/recovery/dev/card-de946367a6cc@1",
+   "digest": "ad82cd3cec4b84d5ff65767ad7a44e5f8c7277e309f130bec537cc036980235a"
+  },
+  {
+   "kind": "volumes",
+   "oldId": "shop/@tenant/registry-data",
+   "digest": "8fc94c43a511be263d9e708a732a75e0baa4d1be1f7108436e8b8313e609c9d1"
+  },
+  {
+   "kind": "volumes",
+   "oldId": "shop/web/data",
+   "digest": "fedfd3d0639bcfdfbe57a5493d784a816e92e61c6d996f6d3792345144a55092"
+  },
+  {
+   "kind": "group",
+   "oldId": "shop/app-secrets",
+   "digest": "9079d248a4934377402427b67869a7c13a7adcf407629016038ab9b759c38c79"
+  },
+  {
+   "kind": "group",
+   "oldId": "shop/root",
+   "digest": "0b502d4665f83f5cc59c68155f445ce894a79bb2fef80440b5bca893d18f5444"
+  },
+  {
+   "kind": "secrets",
+   "oldId": "shop/token",
+   "digest": "cc916af0407798f5a6104c1466cb1fcf79073c75bce259b5c1e631601f12ea13"
+  },
+  {
+   "kind": "registries",
+   "oldId": "external/shop/hub",
+   "digest": "33a5693177fe2bacf26dadf8deb245b7af88f5c12f4d6e76eb1cdce764c5c49c"
+  },
+  {
+   "kind": "registries",
+   "oldId": "hosted/shop/shop-registry",
+   "digest": "c32ed7a1b999b49f36b9b17ce135d999dfb2bdcc6afbee0a8a6ed026989bee7c"
+  },
+  {
+   "kind": "egress",
+   "oldId": "cluster",
+   "digest": "60ed769f11b0c3ccf12a29609d8d4a93df83f3c29103fcdd7a043ae10424c9b6"
+  },
+  {
+   "kind": "dns-upstreams",
+   "oldId": "cluster",
+   "digest": "aadbbfc1edd4bb30c3a5319ed5d5bbe33e206ebf8b8b3a89824a09fd21e551a2"
+  },
+  {
+   "kind": "cluster-firewall",
+   "oldId": "cluster",
+   "digest": "2cb0d8f614ecb9132176bd4ef818e003345836dfeb44bbe954ef4c7615a76788"
+  },
+  {
+   "kind": "backup-stores",
+   "oldId": "node-a/nightly",
+   "digest": "c2f65dad74c99e21015a9f139108669bda68a8fefdbf96378e4f0b52374b518d"
+  },
+  {
+   "kind": "diagnostics-read",
+   "oldId": "dev",
+   "digest": "90bb9436c5811cc4c16f086108c04d20486afaa95fd58f9049cfa0f708295b8e"
+  },
+  {
+   "kind": "image-merge",
+   "oldId": "node-a",
+   "digest": "f580811c007d20c3bfb701a3b0ee563796d2e39c380ca9b8f793933a600fc8a9"
+  },
+  {
+   "kind": "node-shell",
+   "oldId": "policy",
+   "digest": "72181028a8979bc84353ed2a4c4a83ed758e9221da790a653ab33839c914c175"
+  },
+  {
+   "kind": "checker-policies",
+   "oldId": "shop",
+   "digest": "d745505c017051856acc1346a8c30a4730f5cc021d653c50b85ef919a6bed267"
+  },
+  {
+   "kind": "image-build-policies",
+   "oldId": "shop",
+   "digest": "003a007378a8bd095acf088d49a8a32e681eef0f77be17ebb79a6ed1ab4ca9f9"
+  },
+  {
+   "kind": "image-build-contexts",
+   "oldId": "shop/site",
+   "digest": "e741bab21de64dee4a2b02dc7c6af4905f4259e7f20aeddf8811375ad36301c7"
+  },
+  {
+   "kind": "apps",
+   "oldId": "shop/web",
+   "digest": "6156d28172f0170adfd78d795e7357326cda29ff37ef8264262509a3917576d3"
+  },
+  {
+   "kind": "access-settings",
+   "oldId": "tokens",
+   "digest": "3bd4481f5e93cfaf4dd347afe94874edad6279303045ca8f195a66ac76935314"
+  },
+  {
+   "kind": "virtual-apps",
+   "oldId": "shop/home",
+   "digest": "6438993e7fcf296612a826510c73407876e72f3bb3bd6d01b400f4e6b51db658"
+  },
+  {
+   "kind": "vpn-addresses",
+   "oldId": "shop/home/dev/phone",
+   "digest": "1479ed0d7f78d5ac73bffaab06a0e7782971185b5b7088f25c9b15c22112a86d"
+  }
+ ],
+ "digest": "cf316281b5e1ee514d81dfe9772caf36d93d6e3c1ab93491edf44abb3359f5ac"
+}

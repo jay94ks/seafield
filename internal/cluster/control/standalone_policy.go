@@ -140,6 +140,7 @@ func (p Policy) reduceStandalonePolicy(s state.State, cmd state.Command) (map[st
 		allowed := q.Reason == "ttl" && q.At >= m.ExpiresAt || q.Reason == "disconnected" && m.Connections == 0 && m.DisconnectedAt > 0 && q.At-m.DisconnectedAt >= m.GraceSeconds
 		if q.Reason == "exited" {
 			for _, c := range e.Inventory.Claims() {
+				c = e.observed(c)
 				if c.Step.Kind == "task" && c.Step.Owner == q.resourceOwner() && c.Observation != nil && c.Observation.Exit != nil && !c.Observation.Released && q.At >= 0 && c.Observation.Live(uint64(q.At)) {
 					allowed = true
 				}
@@ -230,6 +231,8 @@ func (a Apps) StandaloneWork(owner [32]byte) []StandaloneWork {
 		m.LastExtension = nil
 		w := StandaloneWork{Tenant: e.Inventory.Scope().Tenant, App: e.Inventory.Scope().App, Metadata: m, Registration: appRegistrationDigest(e.Origin), Authorization: appRegistrationDigest(standalonePolicyOrigin(e))}
 		for _, c := range e.Inventory.Claims() {
+			// The newest report may belong to a later deploy that kept the Task.
+			c = e.observed(c)
 			if c.Step.Kind != "task" || c.Step.Owner != owner || c.Removed || c.Observation == nil {
 				continue
 			}
@@ -354,10 +357,6 @@ func (p Policy) beginStandalonePolicyRestart(s state.State, a Apps, e appEntry, 
 	if pendingTaskRestarts(e) {
 		return state.Refuse("a task restart is pending")
 	}
-	var room bool
-	if e, room = makeTaskRestartRoom(e); !room {
-		return state.Refuse("the task restarts are full")
-	}
 	c, err := p.Catalog(s)
 	if err != nil || c.OperationAllowed(standalonePolicyOrigin(e).Session, standalonePolicyOrigin(e).Change.Action) != nil || c.AuthorizeAccepted(standalonePolicyOrigin(e).Session, p.Cluster, standalonePolicyOrigin(e).At, q.Tenant, access.Deploy, e.Standalone.Node) != nil {
 		return nil, state.Forbidden
@@ -373,13 +372,31 @@ func (p Policy) beginStandalonePolicyRestart(s state.State, a Apps, e appEntry, 
 	}
 	t := *selected
 	claim, ok := a.Claim(q.Tenant, q.App, deployment.ObjectRef{Key: t.Instance, Generation: t.Generation, Revision: t.Revision})
+	claim = e.observed(claim)
 	if !ok || claim.Observation == nil || claim.Observation.Exit == nil || claim.Observation.Released || claim.Observation.OwnerBoot == "" || !claim.Observation.Live(uint64(q.At)) || q.Reason == "" && e.Standalone.Restart == "on-failure" && claim.Observation.Exit.Code == 0 {
 		return state.Refuse("the task has not exited, or its exit does not call for a restart")
 	}
-	for _, old := range e.TaskRestarts {
-		if old.Policy != nil && old.Plan.Container.Instance == t.Instance && old.Plan.Container.StartedAt == t.StartedAt {
+	retry := -1
+	for i, old := range e.TaskRestarts {
+		if old.Policy == nil || old.Plan.Container.Instance != t.Instance || old.Plan.Container.StartedAt != t.StartedAt {
+			continue
+		}
+		// A canceled start, which did not start the container, is planned
+		// again after a delay.
+		if old.Control == nil || old.Control.Phase != checker.ControlCanceled || uint64(q.At) < old.At+AppStartDelay(old.Tries) {
 			return state.Refuse("the task was already restarted for that exit")
 		}
+		retry = i
+	}
+	var tries uint8
+	if retry >= 0 {
+		// The new try replaces the failed one.
+		tries = min(e.TaskRestarts[retry].Tries, 254) + 1
+		e.TaskRestarts = slices.Delete(slices.Clone(e.TaskRestarts), retry, retry+1)
+	}
+	var room bool
+	if e, room = makeTaskRestartRoom(e); !room {
+		return state.Refuse("the task restarts are full")
 	}
 	var goal deployment.GoalCommand
 	var service deployment.ComposeService
@@ -396,7 +413,7 @@ func (p Policy) beginStandalonePolicyRestart(s state.State, a Apps, e appEntry, 
 	}
 	plan := TaskRestartPlan{Schema: 1, Tenant: q.Tenant, App: q.App, InventoryRevision: e.Inventory.Revision(), StandaloneRevision: e.Standalone.Revision, Action: checker.StartContainer, Registration: q.Registration, Container: t, OwnerBoot: claim.Observation.OwnerBoot, StopGraceSeconds: grace, PreserveNative: true, PreserveWritableLayer: true, PreserveLogs: true}
 	plan.Target = taskRestartTarget(plan)
-	row := TaskRestartRecord{Origin: standalonePolicyOrigin(e), Policy: &q, Plan: plan, Revision: 1, At: uint64(q.At)}
+	row := TaskRestartRecord{Origin: standalonePolicyOrigin(e), Policy: &q, Plan: plan, Revision: 1, At: uint64(q.At), Tries: tries}
 	if _, err = row.InitialControl(); err != nil {
 		return nil, state.Invalid
 	}
@@ -432,15 +449,16 @@ func pruneStandalonePolicyRestarts(e appEntry) appEntry {
 	needed := map[string]bool{}
 	current := map[string]int64{}
 	for _, claim := range e.Inventory.Claims() {
-		if claim.Observation == nil {
-			continue
-		}
-		o := claim.Observation
-		if o.Restart != nil && o.Restart.User != nil {
-			needed[o.Restart.User.Operation] = true
-		}
-		if !claim.Removed && o.StartedAt > current[claim.Step.Key] {
-			current[claim.Step.Key] = o.StartedAt
+		for _, o := range []*deployment.Observation{claim.Observation, e.observed(claim).Observation} {
+			if o == nil {
+				continue
+			}
+			if o.Restart != nil && o.Restart.User != nil {
+				needed[o.Restart.User.Operation] = true
+			}
+			if !claim.Removed && o.StartedAt > current[claim.Step.Key] {
+				current[claim.Step.Key] = o.StartedAt
+			}
 		}
 	}
 	e.TaskRestarts = slices.DeleteFunc(slices.Clone(e.TaskRestarts), func(r TaskRestartRecord) bool {

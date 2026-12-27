@@ -17,15 +17,24 @@ func TestClusterBackupRecordsAndWork(t *testing.T) {
 	recipient := [32]byte{9}
 	managedDNSChange(t, f, "backup-one", "cluster-backup", 0, ClusterBackupChange{Operation: "backup-one", Recipient: recipient}, state.Applied)
 	managedDNSChange(t, f, "backup-again", "cluster-backup", 0, ClusterBackupChange{Operation: "backup-one", Recipient: recipient}, state.ConditionFailed)
+	// A second backup supersedes the first: its record is the only one served,
+	// so an older recipient is never given the secret items.
+	managedDNSChange(t, f, "backup-newer", "cluster-backup", 0, ClusterBackupChange{Operation: "backup-newer", Recipient: [32]byte{10}}, state.Applied)
+	if _, err := f.p.ClusterBackupWork(f.s, f.session, "backup-one", 2); err == nil {
+		t.Fatal("a superseded backup record was served")
+	}
+	if r, err := f.p.ClusterBackupWork(f.s, f.session, "backup-newer", 2); err != nil || r.Recipient != [32]byte{10} {
+		t.Fatal("the newest backup record was refused", err)
+	}
 	managedDNSChange(t, f, "backup-no-key", "cluster-backup", 0, ClusterBackupChange{Operation: "backup-two"}, state.Invalid)
 	managedDNSChange(t, f, "backup-cas", "cluster-backup", 1, ClusterBackupChange{Operation: "backup-two", Recipient: recipient}, state.Invalid)
 
-	r, err := f.p.ClusterBackupWork(f.s, f.session, "backup-one", 2)
-	if err != nil || r.Recipient != recipient || r.Origin.Session.User != "admin" {
+	r, err := f.p.ClusterBackupWork(f.s, f.session, "backup-newer", 2)
+	if err != nil || r.Recipient != [32]byte{10} || r.Origin.Session.User != "admin" {
 		t.Fatal("recorded backup refused", err)
 	}
 	for name, at := range map[string]int64{"after the window": 2 + ClusterBackupWindow + 1, "before the record": 1} {
-		if _, err := f.p.ClusterBackupWork(f.s, f.session, "backup-one", at); err == nil {
+		if _, err := f.p.ClusterBackupWork(f.s, f.session, "backup-newer", at); err == nil {
 			t.Fatal(name, "accepted")
 		}
 	}

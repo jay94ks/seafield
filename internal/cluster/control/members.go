@@ -346,9 +346,12 @@ func (p Policy) reduceMembers(s state.State, cmd state.Command) (map[string][]by
 		if code := p.CheckNodeForceProbe(s, target, op.Change.Expected, op.At); code != state.Applied {
 			return nil, code
 		}
-		if w, code := p.holderGate(s, d, target.ID, true, target.Holders, op.At); code != state.Applied {
+		lost, w, code := p.holderGateLost(s, d, target.ID, true, target.Holders, op.At)
+		if code != state.Applied {
 			return w, code
 		}
+		// The loss the administrator accepted is marked in this same entry.
+		d = d.MarkLost(lost)
 		origin, _ := json.Marshal(op)
 		d, err = d.BeginForceRemoval(target.ID, target.Operation, op.Change.Expected, target.Epoch, origin, target.Probe)
 	case "isolate-node", "restore-node", "remove-node", "resume-node-operation":
@@ -390,7 +393,7 @@ func (p Policy) reduceMembers(s state.State, cmd state.Command) (map[string][]by
 	if err != nil {
 		return nil, state.ConditionFailed
 	}
-	return p.memberCheckpoint(s, d)
+	return p.memberCheckpoint(s, p.keepLost(s, d))
 }
 func (p Policy) memberCheckpoint(s state.State, d membership.Directory) (map[string][]byte, state.Code) {
 	raw, err := d.Encode()
@@ -398,6 +401,13 @@ func (p Policy) memberCheckpoint(s state.State, d membership.Directory) (map[str
 		return nil, state.Invalid
 	}
 	return writeCheckpoint(s, MembersKey, p.Cluster, p.TrustRoot, d.Revision, raw)
+}
+
+// VoterKey says whether key is a current voter in the committed members: a
+// learner, an invited node and a key the cluster has never heard of are not.
+func (p Policy) VoterKey(s state.State, key [32]byte) bool {
+	members, err := p.Members(s)
+	return err == nil && members.VoterKey(key)
 }
 
 // membersBook is the MembersKey book (books.go).

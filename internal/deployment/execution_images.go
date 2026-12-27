@@ -98,7 +98,7 @@ func stepImage(s Step) (string, bool) {
 func (e Execution) TagImages() []string {
 	var out []string
 	for _, s := range e.d.Plan.Steps {
-		if ref, ok := stepImage(s); ok && !slices.Contains(out, ref) {
+		if ref, ok := stepImage(s); ok && s.Pinned == "" && !slices.Contains(out, ref) {
 			out = append(out, ref)
 		}
 	}
@@ -110,6 +110,9 @@ func (e Execution) TagImages() []string {
 // to; none before resolution or for a tag the deploy could not resolve.
 func (e Execution) StepImageDigests(s Step) []string {
 	var out []string
+	if s.Pinned != "" {
+		return []string{s.Pinned}
+	}
 	if ref, ok := stepImage(s); ok {
 		if r, ok := e.Image(ref); ok && r.Digest != "" {
 			out = append(out, r.Digest)
@@ -167,7 +170,7 @@ func (e Execution) imagesReady(i int) bool {
 		return false
 	}
 	_, image := stepImage(e.d.Plan.Steps[i])
-	return !image || e.d.Images != nil
+	return !image || e.d.Plan.Steps[i].Pinned != "" || e.d.Images != nil
 }
 
 // repository is a normalized tag or digest reference without its tag or

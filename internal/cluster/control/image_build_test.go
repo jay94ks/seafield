@@ -3,11 +3,8 @@
 package control
 
 import (
-	"bytes"
 	"crypto/ed25519"
 	"crypto/sha256"
-	"encoding/hex"
-	"encoding/json"
 	"fmt"
 	"strings"
 	"testing"
@@ -45,141 +42,30 @@ func imageBuildFixture(t *testing.T) (*nodeStorageFixture, imagebuild.ContextSpe
 	f.apply("manager", "put-build-context", 0, ImageBuildContextPut{spec}, state.Applied)
 	return f, spec
 }
-func buildTestPart(t *testing.T, f *nodeStorageFixture, upload string, index uint32, data []byte) ImageBuildUploadPart {
+
+// publishTestVersion makes one version of an upload context from an archive the
+// builder node reports as saved. edit may change what the node found in it.
+func publishTestVersion(t *testing.T, f *nodeStorageFixture, contextID, id string, data []byte, edit func(*imagebuild.SealReceipt)) imagebuild.SealReceipt {
 	t.Helper()
 	b, err := f.p.ImageBuilds(f.s)
 	if err != nil {
 		t.Fatal(err)
 	}
-	u, ok := b.Upload("tenant", upload)
-	if !ok {
-		t.Fatal("missing upload")
+	build, ok := b.Context("tenant", contextID)
+	policy, configured := b.Policy("tenant")
+	if !ok || !configured {
+		t.Fatal("missing build context or policy")
 	}
-	r := imagebuild.PartReceipt{Schema: 1, Scope: u.Scope.Hash(), Index: index, Length: uint32(len(data)), Digest: sha256.Sum256(data)}
-	r.Signature = ed25519.Sign(f.node, imagebuild.PartReceiptBytes(r))
-	return ImageBuildUploadPart{Tenant: "tenant", Upload: upload, Receipt: r}
-}
-func buildTestSeal(t *testing.T, f *nodeStorageFixture, upload string) imagebuild.SealReceipt {
-	t.Helper()
-	b, err := f.p.ImageBuilds(f.s)
-	if err != nil {
-		t.Fatal(err)
+	spec := build.Spec
+	plan := imagebuild.ZIPSavePlan{Schema: 1, Tenant: "tenant", Context: contextID, ID: id, Creator: "manager", Root: spec.Root, ContextRevision: build.Revision, PolicyRevision: policy.Revision, Dockerfile: spec.Dockerfile, ExpandedLimit: policy.Spec.WorkspaceBytes, Length: int64(len(data)), Digest: sha256.Sum256(data), CreatedAt: 1, ExpiresAt: 1000}
+	saved := zipSavedFactFixture(f, plan)
+	if edit != nil {
+		edit(&saved.Fact)
+		saved.Fact.Signature = ed25519.Sign(f.node, imagebuild.SealReceiptBytes(saved.Fact))
+		saved.Signature = ed25519.Sign(f.node, imagebuild.SavedZIPBytes(saved))
 	}
-	u, ok := b.Upload("tenant", upload)
-	if !ok {
-		t.Fatal("missing upload")
-	}
-	r := imagebuild.SealReceipt{Schema: 1, Scope: u.Scope.Hash(), ZIP: u.Scope.Digest, Tree: sha256.Sum256([]byte("injected native tree")), Entries: 1, ExpandedBytes: u.Scope.Length}
-	r.Signature = ed25519.Sign(f.node, imagebuild.SealReceiptBytes(r))
-	return r
-}
-
-// Real signatures/reducer/FSM/restore and the reusable upload core; owner ZIP
-// facts are injected. This is not a native filesystem, transport or build pass.
-func TestImageBuildUploadCASVersionAtomicityAndCreator(t *testing.T) {
-	f, _ := imageBuildFixture(t)
-	data := bytes.Repeat([]byte{9}, imagebuild.PartBytes+5)
-	f.apply("manager", "begin-build-zip-upload", 0, ImageBuildUploadBegin{Tenant: "tenant", Context: "source", Upload: "upload-one", Length: int64(len(data)), Digest: sha256.Sum256(data), ExpiresAt: 1000}, state.Applied)
-	last := buildTestPart(t, f, "upload-one", 1, data[imagebuild.PartBytes:])
-	f.apply("admin", "put-build-zip-part", 1, last, state.NotMet)
-	f.apply("manager", "put-build-zip-part", 1, last, state.Applied)
-	page, err := f.p.ImageBuildPage(f.s, f.sessions["manager"], 2, "tenant", ImageBuildQuery{Part: "missing", Upload: "upload-one"}, "")
-	if err != nil || len(page.Missing) != 1 || page.Missing[0] != 0 || page.UploadRevision != 2 {
-		t.Fatal("missing page", page, err)
-	}
-	if _, err := f.p.ImageBuildPage(f.s, f.sessions["admin"], 2, "tenant", ImageBuildQuery{Part: "missing", Upload: "upload-one"}, ""); err == nil {
-		t.Fatal("another account reads creator-only progress")
-	}
-	seal := buildTestSeal(t, f, "upload-one")
-	f.apply("manager", "upload-build-zip", 2, ImageBuildZIPConsume{Tenant: "tenant", ID: "source", Upload: "upload-one", Fact: seal}, state.NotMet)
-	first := buildTestPart(t, f, "upload-one", 0, data[:imagebuild.PartBytes])
-	f.apply("manager", "put-build-zip-part", 2, first, state.Applied)
-	f.apply("manager", "upload-build-zip", 3, ImageBuildZIPConsume{Tenant: "tenant", ID: "other", Upload: "upload-one", Fact: seal}, state.NotMet)
-	f.apply("manager", "upload-build-zip", 3, ImageBuildZIPConsume{Tenant: "tenant", ID: "source", Upload: "upload-one", Fact: seal}, state.Applied)
-	b, err := f.p.ImageBuilds(f.s)
-	if err != nil {
-		t.Fatal(err)
-	}
-	u, _ := b.Upload("tenant", "upload-one")
-	ctx, _ := b.Context("tenant", "source")
-	if !u.Closed || u.Received != 0 || u.Version != imagebuild.VersionID(seal) || ctx.NextVersion != 1 || len(b.Versions) != 1 {
-		t.Fatal("consume did not atomically create version and close upload")
-	}
-	for _, obj := range f.s.Objects(buildPartPrefix("tenant", "upload-one")) {
-		if obj.Present {
-			t.Fatal("consumed part still live")
-		}
-	}
-	f.apply("manager", "begin-build-zip-upload", 0, ImageBuildUploadBegin{Tenant: "tenant", Context: "source", Upload: "upload-one", Length: 1, Digest: sha256.Sum256([]byte("x")), ExpiresAt: 1000}, state.ConditionFailed)
-	raw, err := state.Encode(f.s)
-	if err != nil {
-		t.Fatal(err)
-	}
-	restored, err := state.Decode(raw)
-	if err != nil || f.p.Validate(state.State{}, restored, state.Command{}) != nil {
-		t.Fatal("restore lost ownership/version", err)
-	}
-	versions, err := f.p.ImageBuildPage(restored, f.sessions["manager"], 2, "tenant", ImageBuildQuery{Part: "versions", ID: "source"}, "")
-	if err != nil || len(versions.Versions) != 1 {
-		t.Fatal(versions, err)
-	}
-	public, _ := json.Marshal(versions)
-	if bytes.Contains(public, []byte("Signature")) || bytes.Contains(public, []byte("Session")) {
-		t.Fatal("public page leaks accepted grant")
-	}
-}
-
-func TestImageBuildPartCASIgnoresUnrelatedRootChangeOnly(t *testing.T) {
-	f, spec := imageBuildFixture(t)
-	data := []byte("original")
-	f.apply("manager", "begin-build-zip-upload", 0, ImageBuildUploadBegin{Tenant: "tenant", Context: spec.ID, Upload: "parallel", Length: int64(len(data)), Digest: sha256.Sum256(data), ExpiresAt: 1000}, state.Applied)
-	part := buildTestPart(t, f, "parallel", 0, data)
-	payload, _ := json.Marshal(part)
-	op := UserOperation{Schema: 1, Session: f.sessions["manager"], At: 2, Epoch: f.s.ModuleEpoch(), RequestID: "parallel-part", RootRevision: f.s.Object(ImageBuildKey).Revision, Change: Change{Schema: 1, Principal: "manager", Action: "put-build-zip-part", Expected: 1, Payload: payload}}
-	op.Signature = ed25519.Sign(f.manager, OperationBytes(op))
-	cmd, err := op.SignedCommand()
-	if err != nil || cmd.Kind != state.ModuleUpload {
-		t.Fatal(err)
-	}
-	spec.ID = "unrelated"
-	f.apply("manager", "put-build-context", 0, ImageBuildContextPut{spec}, state.Applied)
-	next, result, err := state.ApplyAdmitted(f.s, f.s.Index()+1, cmd, f.p.Validate, f.p.Reduce, f.p.AdmitModule)
-	if err != nil || result.Code != state.Applied {
-		t.Fatal("unrelated context invalidates exact upload CAS", result, err)
-	}
-	f.s = next
-	if len(cmd.Value) > 8<<10 || strings.Contains(cmd.Value, "Data") {
-		t.Fatal("raw context bytes entered replicated command")
-	}
-	slot := f.s.Object(buildPartKey("tenant", "parallel", 0))
-	if !slot.Present || slot.Value != hex.EncodeToString(part.Receipt.Digest[:]) {
-		t.Fatal("part slot not independently persisted")
-	}
-	if f.s.Object(buildRecordKey("context", "tenant", spec.ID)).Revision == f.s.Index() {
-		t.Fatal("part rewrote unrelated metadata")
-	}
-}
-
-func TestImageBuildScopeChangesBlockPartButAllowOriginalAbort(t *testing.T) {
-	f, spec := imageBuildFixture(t)
-	data := []byte("original")
-	f.apply("manager", "begin-build-zip-upload", 0, ImageBuildUploadBegin{Tenant: "tenant", Context: spec.ID, Upload: "changed", Length: int64(len(data)), Digest: sha256.Sum256(data), ExpiresAt: 1000}, state.Applied)
-	part := buildTestPart(t, f, "changed", 0, data)
-	spec.Dockerfile = "other/Dockerfile"
-	f.apply("manager", "put-build-context", 1, ImageBuildContextPut{spec}, state.Applied)
-	f.apply("manager", "put-build-zip-part", 1, part, state.NotMet)
-	f.apply("manager", "abort-build-zip-upload", 1, ImageBuildUploadSelection{"tenant", "changed"}, state.Applied)
-	b, err := f.p.ImageBuilds(f.s)
-	if err != nil {
-		t.Fatal(err)
-	}
-	u, _ := b.Upload("tenant", "changed")
-	if !u.Closed || u.Version != ([32]byte{}) || u.Scope.Dockerfile != "Dockerfile" {
-		t.Fatal("abort retargeted original scope")
-	}
-	if b.RootReferences(spec.Root) == 0 {
-		t.Fatal("abort fabricated native reclamation")
-	}
+	f.apply("manager", "publish-build-zip", plan.ContextRevision, ImageBuildZIPPublish{Tenant: "tenant", Context: contextID, Saved: saved}, state.Applied)
+	return saved.Fact
 }
 
 func TestImageBuildPagesAreBoundAndNoForeignTenantOrRawInput(t *testing.T) {
@@ -204,52 +90,5 @@ func TestImageBuildPagesAreBoundAndNoForeignTenantOrRawInput(t *testing.T) {
 	f.apply("manager", "put-build-context", 0, ImageBuildContextPut{spec}, state.Applied)
 	if _, err := f.p.ImageBuildPage(f.s, f.sessions["manager"], 2, "tenant", q, page.Next); err == nil {
 		t.Fatal("changed snapshot accepted")
-	}
-	if _, err := InputChange([]byte(`{"schema":1,"action":"put-build-zip-part","expected":1,"payload":{"Tenant":"tenant","Upload":"source","Index":0,"Data":"c2VjcmV0"}}`), "manager"); err == nil {
-		t.Fatal("raw context bytes accepted as Raft change")
-	}
-}
-
-func TestImageBuildOwnerPermitRequiresExactCreatorProofAndCurrentUploadCAS(t *testing.T) {
-	f, _ := imageBuildFixture(t)
-	data := []byte("original native bytes")
-	f.apply("manager", "begin-build-zip-upload", 0, ImageBuildUploadBegin{Tenant: "tenant", Context: "source", Upload: "io", Length: int64(len(data)), Digest: sha256.Sum256(data), ExpiresAt: 1000}, state.Applied)
-	b, err := f.p.ImageBuilds(f.s)
-	if err != nil {
-		t.Fatal(err)
-	}
-	u, _ := b.Upload("tenant", "io")
-	proof := imagebuild.PartProof{Schema: 1, Scope: u.Scope.Hash(), Index: 0, Length: uint32(len(data)), Digest: sha256.Sum256(data), Expected: 1, At: 2, ExpiresAt: 100, Nonce: [32]byte{1}}
-	proof.Signature = ed25519.Sign(f.manager, imagebuild.PartProofBytes(proof))
-	call := ImageBuildIOCall{Session: f.sessions["manager"], Tenant: "tenant", At: 2, Request: imagebuild.Transfer{Upload: "io", Kind: "part", Expected: 1, Data: data, Proof: &proof}}
-	work, err := f.p.ImageBuildIOPermit(f.s, u.Scope.Root.Key, call)
-	if err != nil || work.Scope != u.Scope || work.Root.Reference(f.p.Cluster) != u.Scope.Root {
-		t.Fatal("original owner permit", work, err)
-	}
-	if _, err := f.p.ImageBuildIOPermit(f.s, [32]byte{3}, call); err == nil {
-		t.Fatal("other installed key serves original root")
-	}
-	changed := call
-	changed.Request.Data = []byte("different raw content")
-	if _, err := f.p.ImageBuildIOPermit(f.s, u.Scope.Root.Key, changed); err == nil {
-		t.Fatal("member changed creator data")
-	}
-	changed = call
-	changed.Session = f.sessions["admin"]
-	if _, err := f.p.ImageBuildIOPermit(f.s, u.Scope.Root.Key, changed); err == nil {
-		t.Fatal("another admin adopts upload")
-	}
-	part := buildTestPart(t, f, "io", 0, data)
-	f.apply("manager", "put-build-zip-part", 1, part, state.Applied)
-	if _, err := f.p.ImageBuildIOPermit(f.s, u.Scope.Root.Key, call); err == nil {
-		t.Fatal("stale upload revision starts native work")
-	}
-	seal := ImageBuildIOCall{Session: f.sessions["manager"], Tenant: "tenant", At: 2, Request: imagebuild.Transfer{Upload: "io", Kind: "seal", Expected: 2}}
-	if _, err := f.p.ImageBuildIOPermit(f.s, u.Scope.Root.Key, seal); err != nil {
-		t.Fatal("complete owner seal denied", err)
-	}
-	f.apply("manager", "abort-build-zip-upload", 2, ImageBuildUploadSelection{"tenant", "io"}, state.Applied)
-	if _, err := f.p.ImageBuildIOPermit(f.s, u.Scope.Root.Key, seal); err == nil {
-		t.Fatal("closed upload resumes native seal")
 	}
 }

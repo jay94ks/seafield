@@ -43,7 +43,8 @@ var aiHidden = []aiHiddenRule{
 	{"* /api/v1/prefs", hideSelf},
 	{"* /api/v1/notify-prefs", hideSelf},
 	{"* /api/v1/notifications*", hideSelf},
-	{"GET /api/v1/ops-alerts", hideSelf}, // the dashboard band of the notifications
+	{"GET /api/v1/ops-alerts", hideSelf},              // the dashboard band of the notifications
+	{"GET /api/v1/t/{t}/apps/{app}/alerts", hideSelf}, // the app page's band of the same alerts
 
 	{"* /api/v1/ai/*", hideAISelf},
 	{"* /api/v1/system/ai*", hideAISelf},
@@ -63,6 +64,7 @@ var aiHidden = []aiHiddenRule{
 	{"POST /api/v1/t/{t}/standalone/{name}/cd/approvers", hideApproval}, // 누가 승인할지 정한다
 	{"DELETE /api/v1/t/{t}/standalone/{name}/cd/approvers", hideApproval},
 	{"POST /api/v1/ops/{id}/result", hideApproval},
+	{"GET /api/v1/ops/{id}/request", hideSecret}, // the request carries sealed values
 
 	{"POST /api/v1/vault*", hideSecret},
 	{"PATCH /api/v1/vault/acl", hideSecret},
@@ -189,6 +191,8 @@ var aiUndecided = []string{
 	"GET /api/v1/raft/compact/plan",
 	"GET /api/v1/raft/compactions/{operation}",
 	"GET /api/v1/node-cli-policy",
+	"GET /api/v1/users/{u}/sessions",
+	"GET /api/v1/tenant-summaries",
 	"GET /api/v1/tenants/{t}",
 	"GET /api/v1/tenants/{t}/members",
 	"GET /api/v1/tenants/{t}/retirement",
@@ -290,6 +294,7 @@ var aiUndecided = []string{
 	"POST /api/v1/t/{t}/bridges/{owner}/{name}/close",
 	"POST /api/v1/t/{t}/volumes",
 	"POST /api/v1/t/{t}/volumes/{name}/backups/{id}/cancel",
+	"POST /api/v1/t/{t}/volumes/{name}/remote",
 	"DELETE /api/v1/t/{t}/volumes/{name}/backups/{id}",
 	"POST /api/v1/t/{t}/volumes/{name}/restore",
 	"POST /api/v1/t/{t}/volumes/{name}/restores/{id}/cancel",

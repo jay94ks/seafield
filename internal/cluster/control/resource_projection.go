@@ -6,11 +6,13 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"maps"
 	"net/netip"
 	"slices"
 	"strconv"
 	"strings"
 
+	"github.com/jay94ks/seafield/internal/buildinfo"
 	"github.com/jay94ks/seafield/internal/cluster/state"
 	"github.com/jay94ks/seafield/internal/deployment"
 	"github.com/jay94ks/seafield/internal/network"
@@ -158,7 +160,7 @@ func (p Policy) projectResourcesWith(s state.State, base Resources, apps Apps, v
 		if g.Network != nil {
 			networks = append(networks, *g.Network)
 		}
-		if g.Reservation != nil {
+		if g.Reservation != nil && (apps.takeover[key] == 0 || apps.takeover[key] != objects[key].Generation) {
 			reservations = append(reservations, *g.Reservation)
 		}
 	}
@@ -377,6 +379,11 @@ func (p Policy) projectResourcesWith(s state.State, base Resources, apps Apps, v
 	}
 	result.ManagedDNSConsumers = managedDNSConsumerDemand(result, apps, sources)
 	result.RunningOriginals = runningOriginals(objects, apps)
+	if takeoverUsed(s) || apps.takeover != nil {
+		if err = holdOriginalAddresses(&result, apps); err != nil {
+			return result, err
+		}
+	}
 	if err = admitMoveConsumers(result); err != nil {
 		return result, err
 	}
@@ -439,4 +446,53 @@ func supersededReservations(objects map[string]state.Object, apps Apps) []tenanc
 		}
 	}
 	return out
+}
+
+// takeoverUsed reports whether an applied entry of s used
+// buildinfo.AppDeploymentTakeoverV1: from then on a plan keeps off the
+// addresses of a running original whose Task object holds a newer generation.
+// Entries before it keep the old verdict, on every node and on replay.
+func takeoverUsed(s state.State) bool {
+	used, ok := s.FeaturesUsed()
+	return ok && used.Has(buildinfo.AppDeploymentTakeoverV1)
+}
+
+// holdOriginalAddresses lists the addresses of the running originals, and of
+// abandoned generations not let go yet, as taken (revision zero: no plan may
+// borrow them).
+func holdOriginalAddresses(r *ResourceProjection, apps Apps) error {
+	for key, original := range r.RunningOriginals {
+		if err := holdGoalAddresses(r, key, original.Generation, original.Value); err != nil {
+			return err
+		}
+	}
+	for _, k := range slices.Sorted(apps.keys()) {
+		open := apps.entry(k).Inventory.OpenAbandoned()
+		for _, key := range slices.Sorted(maps.Keys(open)) {
+			if err := holdGoalAddresses(r, key, open[key].Result.Generation, open[key].Command.Value); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func holdGoalAddresses(r *ResourceProjection, key string, generation uint64, goal string) error {
+	var g deployment.GoalCommand
+	var service deployment.ComposeService
+	if json.Unmarshal([]byte(goal), &g) != nil || json.Unmarshal(g.Config, &service) != nil {
+		return ErrCatalog
+	}
+	for _, a := range service.Networks {
+		for _, address := range []string{a.IPv4, a.IPv6} {
+			ip, err := netip.ParseAddr(address)
+			if err != nil {
+				continue
+			}
+			if _, current := r.AddressSources[ip.String()]; !current {
+				r.AddressSources[ip.String()] = deployment.ObjectRef{Key: key, Generation: generation}
+			}
+		}
+	}
+	return nil
 }

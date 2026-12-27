@@ -403,3 +403,24 @@ func overlaps(a, b Rule) bool {
 	}
 	return false
 }
+
+// Equivalent says that s has the policy and the same rules (what they match
+// and their comments; IDs and order carry no meaning), so a change to them
+// would write nothing new.
+func (s State) Equivalent(policy string, rules []Rule) bool {
+	if s.Policy != policy || len(s.Rules) != len(rules) {
+		return false
+	}
+	count := map[string]int{}
+	for _, r := range s.Rules {
+		count[r.key()+"\x00"+r.Comment]++
+	}
+	for _, r := range rules {
+		k := r.key() + "\x00" + r.Comment
+		if count[k] == 0 {
+			return false
+		}
+		count[k]--
+	}
+	return true
+}

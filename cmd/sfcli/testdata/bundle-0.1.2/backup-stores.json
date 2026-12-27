@@ -1,0 +1,13 @@
+[
+ {
+  "kind": "backup-stores",
+  "oldId": "node-a/nightly",
+  "oldRevision": 1,
+  "data": {
+   "Node": "node-a",
+   "Name": "nightly",
+   "Path": "/tmp/cf1018970950/home-old/backups",
+   "AllTenants": true
+  }
+ }
+]

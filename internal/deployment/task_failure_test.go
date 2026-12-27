@@ -50,6 +50,9 @@ func TestTaskPreparationFailureEndsTheDeployment(t *testing.T) {
 	if got := x.e.Failures(8); len(got) != 1 || !strings.Contains(got[0], db) || !strings.Contains(got[0], "non-zero UID:GID") {
 		t.Fatal("failure text", got)
 	}
+	if _, r := x.e.HealthWithReason(x.now); r == nil || r.Code != HealthTaskFailed || r.Key != db || r.Failure != FailureProcessUser {
+		t.Fatalf("failed reason = %+v", r)
+	}
 	// The failure is final: it cannot turn into a running container.
 	if _, err := x.e.Observe(x.e.Revision(), signCompletion(x, x.observation(db, true, false)), x.now); err == nil {
 		t.Fatal("a failed Task became running")

@@ -169,6 +169,16 @@ func (n *NativeJobs) stage(ctx context.Context, spec JobSpec, controls bool, enc
 	}
 	return n.save(r)
 }
+
+// StageFolder stages the context of a folder job from its completed transfer.
+func (n *NativeJobs) StageFolder(ctx context.Context, spec JobSpec, folder *FolderReceive) error {
+	if spec.Folder == nil || folder == nil {
+		return ErrInvalid
+	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return n.stage(ctx, spec, false, func(w io.Writer) error { return folder.WriteContextTAR(ctx, *spec.Folder, w) })
+}
 func (n *NativeJobs) StageContext(ctx context.Context, spec JobSpec, body io.ReaderAt) error {
 	n.mu.Lock()
 	defer n.mu.Unlock()

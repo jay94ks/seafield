@@ -16,6 +16,8 @@ describe('운영 경보 띠', () => {
   it('링크: 사건이 있으면 사건, 없으면 노드·디스크·인증서, 감시 멈춤은 장애 대응 설정', () => {
     expect(alertLink(A({ node: 'jay4', incident: 'inc-1' }))?.to).toBe('/incidents/inc-1');
     expect(alertLink(A({ node: 'jay4' }))?.to).toBe('/c/nodes/jay4');
+    expect(alertTone(A({ kind: 'start-gave-up' }))).toBe('er');
+    expect(alertLink(A({ kind: 'start-gave-up', tenant: 'shop', app: 'php-shop' }))?.to).toBe('/t/shop/apps/php-shop');
     expect(alertLink(A({ kind: 'disk-low', node: 'jay3', fs: '/var/lib/sfc' }))?.to).toBe('/c/nodes/jay3/disks');
     expect(alertLink(A({ kind: 'certificate-expired', host: 'a.example.com' }))?.to).toBe('/c/domains/certs');
     expect(alertLink(A({ kind: 'alerts-blind', incident: 'inc-2' }))?.to).toBe('/incidents/policy');

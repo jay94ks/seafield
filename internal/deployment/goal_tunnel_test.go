@@ -65,7 +65,9 @@ func TestTunnelGoalExactBridgeSourcesAndNamespace(t *testing.T) {
 	if peers, e := topology.Peers(key); e != nil || len(peers) != 1 {
 		t.Fatal("whole remote pool and host use the same peer", e)
 	}
-	for _, change := range []func(*GoalCommand){func(g *GoalCommand) { g.Dependencies[0].Revision++ }, func(g *GoalCommand) { g.Dependencies = g.Dependencies[:1] }, func(g *GoalCommand) { g.Tenant = "other" }, func(g *GoalCommand) { g.Owner = [32]byte{99} }, func(g *GoalCommand) { g.Config = []byte(`{"node-a":"10.240.10.8/32","node-b":"10.240.30.2/32"}`) }, func(g *GoalCommand) { g.Config = []byte(`{"unregistered":"10.240.30.9/32"}`) }} {
+	for _, change := range []func(*GoalCommand){func(g *GoalCommand) { g.Dependencies[0].Revision++ }, func(g *GoalCommand) { g.Dependencies = g.Dependencies[:1] }, func(g *GoalCommand) { g.Tenant = "other" }, func(g *GoalCommand) { g.Owner = [32]byte{99} }, func(g *GoalCommand) {
+		g.Config = []byte(`{"` + srvA + `":"10.240.10.8/32","` + srvB + `":"10.240.30.2/32"}`)
+	}, func(g *GoalCommand) { g.Config = []byte(`{"unregistered":"10.240.30.9/32"}`) }} {
 		g := original
 		g.Dependencies = slices.Clone(original.Dependencies)
 		change(&g)
@@ -85,7 +87,7 @@ func TestTunnelGoalExactBridgeSourcesAndNamespace(t *testing.T) {
 	if _, e := topology.Peers(key); e == nil {
 		t.Fatal("missing opposite intent accepted")
 	}
-	if slices.Contains(topology.Tunnels[key].Routes, netip.MustParsePrefix("10.240.10.0/24")) && original.Node == "node-a" {
+	if slices.Contains(topology.Tunnels[key].Routes, netip.MustParsePrefix("10.240.10.0/24")) && original.Node == srvA {
 		t.Fatal("routed own local pool")
 	}
 }

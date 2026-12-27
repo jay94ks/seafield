@@ -5,12 +5,14 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 
 	"github.com/jay94ks/seafield/internal/buildinfo"
 	"github.com/jay94ks/seafield/internal/cluster"
 	"github.com/jay94ks/seafield/internal/cluster/control"
 	"github.com/jay94ks/seafield/internal/cluster/state"
+	"github.com/jay94ks/seafield/internal/logsub"
 )
 
 func (r *Runtime) projectManagedDNS(ctx context.Context, v cluster.View) (bool, error) {
@@ -23,7 +25,16 @@ func (r *Runtime) projectManagedDNS(ctx context.Context, v cluster.View) (bool, 
 	}
 	// One whole logical network per original snapshot/root CAS. A subsequent
 	// controller pass re-reads the root before considering another network.
-	return true, r.sendNetworkDNSProgress(ctx, updates[0])
+	// One report a pass; a refused one does not hold the others.
+	id := func(i int) (string, string) {
+		u := updates[i]
+		return fmt.Sprintf("%s/%s/%d", u.Kind, u.Source.Key, u.Source.Generation), fmt.Sprintf("%d/%d/%x", u.Source.Revision, u.Expected, u.Digest)
+	}
+	i := r.dnsUpdateReports.order(len(updates), id)[0]
+	err = r.sendNetworkDNSProgress(ctx, updates[i])
+	key, mark := id(i)
+	r.dnsUpdateReports.sent(key, mark, err)
+	return true, err
 }
 
 func (r *Runtime) sendNetworkDNSProgress(ctx context.Context, report control.NetworkDNSProgress) error {
@@ -40,6 +51,7 @@ func (r *Runtime) sendNetworkDNSProgress(ctx context.Context, report control.Net
 	if reply.Committed == nil {
 		return fmt.Errorf("network DNS progress has no original commit result")
 	}
+	r.noteNetworkDNSReport(report, reply.Committed)
 	switch reply.Committed.Result.Code {
 	case state.Applied, state.ConditionFailed:
 		// This is derived metadata, never a native effect or new Task. A CAS
@@ -51,12 +63,35 @@ func (r *Runtime) sendNetworkDNSProgress(ctx context.Context, report control.Net
 	}
 }
 
+// noteNetworkDNSReport says why the leader refused a report of a network's
+// DNS view: once when the reports of that network start being refused or the
+// reason changes, and once when one is accepted again.
+func (r *Runtime) noteNetworkDNSReport(report control.NetworkDNSProgress, c *cluster.Committed) {
+	key := report.Source.Key
+	if c.Result.Code == state.Applied {
+		if _, was := r.dnsRefused.LoadAndDelete(key); was {
+			logsub.Infof(logsub.Network, "network-dns report of %s accepted again (apps revision %d)", key, report.RootRevision)
+		}
+		return
+	}
+	if old, was := r.dnsRefused.Swap(key, c.Result.Code); was && old == c.Result.Code {
+		return
+	}
+	logsub.Infof(logsub.Network, "network-dns report of %s refused: %s; reporter=%x source revision %d, apps revision %d", key, committedText(c), report.Reporter[:8], report.Source.Revision, report.RootRevision)
+}
+
 // DNS projection joins the same app report/FSM path before workload native
 // activation. It publishes committed configuration, never a socket/Ready fact.
 func (r *Runtime) projectAppDNS(ctx context.Context, v cluster.View, apps control.Apps, projection control.ResourceProjection) (bool, error) {
 	if r.network == nil {
 		return false, nil
 	}
+	type projected struct {
+		app control.AppView
+		key string
+	}
+	var due []projected
+	var failed error
 	for _, app := range apps.Records() {
 		i, found := apps.Inventory(app.Tenant, app.App)
 		if !found {
@@ -79,12 +114,23 @@ func (r *Runtime) projectAppDNS(ctx context.Context, v cluster.View, apps contro
 			}
 			changed, err := apps.DNSProjectionNeeded(v.State, projection, app.Tenant, app.App, step.Key)
 			if err != nil {
-				return false, err
+				failed = errors.Join(failed, fmt.Errorf("app %s/%s dns %s: %w", app.Tenant, app.App, step.Key, err))
+				continue
 			}
 			if changed {
-				return true, r.appProgress(ctx, v, app, "project-dns", step.Key, nil)
+				due = append(due, projected{app, step.Key})
 			}
 		}
 	}
-	return false, nil
+	if len(due) == 0 {
+		return false, failed
+	}
+	id := func(i int) (string, string) {
+		return due[i].app.Tenant + "/" + due[i].app.App + "/" + due[i].key, fmt.Sprint(due[i].app.Revision)
+	}
+	i := r.dnsProjectReports.order(len(due), id)[0]
+	err := r.appProgress(ctx, v, due[i].app, "project-dns", due[i].key, nil)
+	key, mark := id(i)
+	r.dnsProjectReports.sent(key, mark, err)
+	return true, errors.Join(failed, err)
 }

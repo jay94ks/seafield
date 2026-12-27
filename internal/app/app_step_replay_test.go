@@ -5,6 +5,7 @@ package app
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/jay94ks/seafield/internal/cluster"
 	"github.com/jay94ks/seafield/internal/cluster/control"
@@ -17,7 +18,7 @@ import (
 // kernel adapters. The delivery step's send is recorded and then lost, so the
 // deploy is Unknown; only an explicit resume-app-step sends the same command
 // again, and the shared ledger answers it once.
-func verifyRealStepReplay(t *testing.T, ctx context.Context, r *Runtime, read func() state.State, userOp func(string, string, uint64, any, ...state.Code) state.Result, revision func() uint64) {
+func verifyRealStepReplay(t *testing.T, ctx context.Context, r *Runtime, read func() state.State, userOp func(string, string, uint64, any, ...state.Code) state.Result, revision func() uint64, itself bool) {
 	t.Helper()
 	apps := func() control.Apps {
 		a, e := r.controlPolicy.Apps(read())
@@ -64,9 +65,23 @@ func verifyRealStepReplay(t *testing.T, ctx context.Context, r *Runtime, read fu
 	}
 	progress("send") // durable dispatch followed by no transmission
 	progress("unknown")
+	holdResend(r, original)
 	if s := stage(); s.Journal.Pending == nil || s.Journal.Pending.Phase != reconcile.RecoveryRequired || execution().Status() != "Unknown" {
 		t.Fatal("lost send not Unknown")
 	}
+	if itself {
+		for n := 0; n < 4 && stage().Result == nil; n++ {
+			if err := r.advanceCurrentApps(ctx); err != nil {
+				t.Fatal("owner resend pass", err)
+			}
+		}
+		if s := stage(); s.Replay == nil || !s.Replay.Dispatched || s.Result == nil || s.Result.Code != state.Applied || *s.Command != original {
+			t.Fatal("the owner did not resend its command", s.Replay, s.Result)
+		}
+		return
+	}
+	// The owner's own request is still waiting: the operator's path.
+	r.appResends.Store(state.Digest(original), resend{next: time.Now().Add(time.Hour), wait: time.Hour})
 	for n := 0; n < 2; n++ {
 		if err := r.advanceCurrentApps(ctx); err != nil {
 			t.Fatal("unapproved pass", err)

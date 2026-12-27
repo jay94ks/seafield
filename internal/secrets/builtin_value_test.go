@@ -119,3 +119,11 @@ func TestBuiltinStoreHoldsOneValuePerWrite(t *testing.T) {
 		t.Fatal("plain value on disk", err)
 	}
 }
+
+// A value that was lost answers as any provider failure does, word for word;
+// only the log tells it apart.
+func TestLostValueAnswersAsAnyProviderFailure(t *testing.T) {
+	if ErrLost.Error() != ErrProvider.Error() || !errors.Is(ErrLost, ErrProvider) || !errors.Is(ErrLost, ErrLost) || errors.Is(ErrProvider, ErrLost) {
+		t.Fatal("the lost answer differs from the provider failure or cannot be told apart")
+	}
+}

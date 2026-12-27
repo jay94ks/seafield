@@ -24,17 +24,11 @@ CLI는 작업 ID·보호 입력을 받을 노드를 공개 intent로 먼저 저�
 
 Raft의 공개 게시 receipt는 `Schema(2), Cluster, Metadata, Chain, SealedKey, KeyID, Sealer, Request, Signature`를 가진다. `SealedKey`는 인증서 비공개 키의 인증된 ciphertext이다. 원 sealer가 서명하고, 최종 사용자 operation은 그 receipt와 원 request ID를 다시 서명한다. 보호 입력 자체는 UserOperation이나 조회 request에 포함되지 않는다. 보관함 형식은 Schema 2이며 이전 형식은 읽지 않는다.
 
-## 마스터 키와 봉인
+## 데이터 키와 봉인
 
-클러스터 인증서 마스터 키(32바이트)는 cluster init 때 첫 voter가 만든다. 마스터 키는 현재 voter의 로컬 native 저장소에만 있고, 각 voter의 설치 identity seed로 봉인한다. Raft에는 넣지 않는다. 승격이 커밋된 voter는 다른 현재 voter에게 전용 SFCP `CertificateMaterial`로 받는다. 주는 쪽과 받는 쪽은 그 시점의 커밋된 멤버 목록에서 서로 voter인지 확인한다. 강등이 끝나 voter가 아닌 노드와 제거된 노드는 마스터 키를 지운다. 승격·강등이 진행 중이거나 멤버 목록을 읽지 못하면 지우지 않는다. 수동으로 공통 키 파일을 모든 노드에 복사하는 운영 전제는 없다.
+클러스터 전체가 함께 쓰는 키는 없다. 인증서마다 32바이트 데이터 키 `K`를 쓰고, `K`는 그 인증서를 올리는 노드가 무작위로 만든다. 비공개 키 PEM은 `K`로 AES-256-GCM 암호화하고, AAD는 클러스터 ID와 인증서 ID다. 암호문(`SealedKey`, nonce가 앞에 붙음)은 Raft의 인증서 목록에 공개 체인과 함께 있다. receipt의 `KeyID`는 `K`의 SHA-256이다.
 
-인증서마다 키를 유도한다: `K = HKDF-SHA256(마스터 키, salt = 인증서 ID, info = "sfc/certificate/v1")`. 비공개 키 PEM은 `K`로 AES-256-GCM 암호화하고, AAD는 클러스터 ID와 인증서 ID다. 암호문(`SealedKey`, nonce가 앞에 붙음)은 Raft의 인증서 목록에 공개 체인과 함께 있으므로, 올린 노드가 사라져도 인증서를 쓸 수 있다. receipt의 `KeyID`는 `K`의 SHA-256이다.
-
-보호 입력은 현재 WorkKey 멤버 어디서나 받는다. voter면 `K`를 직접 유도한다. voter가 아니면 voter에게 `Seal` 요청을 보낸다. 이 요청에는 leaf와, 인증서 비공개 키로 서명한 소유 증명(클러스터·요청 노드·ID·시각, ECDSA 또는 RSA-PSS)이 들어간다. voter는 leaf의 SHA-256이 ID인지, 증명이 맞는지, 요청 노드가 연결한 WorkKey 멤버인지, 시각이 60초 안인지 확인하고 `K`를 준다. 요청 노드는 이미 비공개 키를 가지고 있으므로 `K`로 새로 알게 되는 것은 없다. 입력 노드는 `K`를 저장하지 않고, 공개 receipt만 복구용으로 native에 둔다.
-
-ingress 노드는 voter면 `K`를 직접 유도한다. 아니면 현재 voter에게 `Read`(`CertificateMaterialRead`)로 요청한다. voter는 그 노드가 지금 서빙하는 확정 ingress의 호스트에 그 인증서가 연결돼 있을 때만 `K`를 준다. 입력·출력 전 현재 멤버십과 연결을 검사하고, 응답 직전에 자기가 아직 voter인지 다시 본다. ingress 노드는 푼 키를 메모리에만 둔다. 사용자 Secret의 grant나 일반 관리 메시지로 이 경계를 우회하지 않는다. voter에게 닿지 못하면 새 적재는 오류가 되고, gateway는 이전의 유효한 인증서를 유지하며 성공이나 Ready를 합성하지 않는다.
-
-마스터 키 교체(새 `info` 판)는 아직 없다.
+`K`는 그것을 가진 노드마다 그 노드의 봉인 키로 봉인한 상자로만 있다. 가진 노드는 모든 voter, 그리고 그 인증서가 덮는 호스트의 TLS를 확정된 배치로 여는 ingress 노드다. `K`가 필요한데 상자가 없는 노드는 가진 노드에게 `CertificateMaterial`(`KeyPull`)로 요청한다. 답하는 노드는 요청한 노드가 `K`를 가질 자격이 있는지 자기가 커밋한 상태에서 확인하고, `K`를 요청한 노드의 공개된 봉인 키로 봉인해 준다. 올리는 노드는 인증서 비공개 키로 서명한 소유 증명(클러스터·요청 노드·ID·시각)과 함께 voter들에게 `K`를 `KeyPush`로 건넨 뒤 레코드를 커밋한다. ingress 노드는 푼 키를 메모리에만 둔다. 사용자 Secret의 grant나 일반 관리 메시지로 이 경계를 우회하지 않는다. 가진 노드에 닿지 못하면 새 적재는 오류가 되고, gateway는 이전의 유효한 인증서를 유지하며 성공이나 Ready를 합성하지 않는다.
 
 ## 참조·만료와 동적 적용
 
@@ -48,9 +42,9 @@ ingress 노드는 voter면 `K`를 직접 유도한다. 아니면 현재 voter에
 
 사용자 `ingresses`의 `Runtime.Certificates`에서도 호스트별 실제 적재 인증서 ID·만료·적재 시각·오류를 읽는다. 공유 listener/host 관측의 권한·cursor는 [ingress 조회 계약](ingress-management.md)을 따른다.
 
-설치 노드 키를 교체해도 기존 인증서의 sealer·digest·봉인 ciphertext·signed receipt와 미정산 입력 request, 그리고 마스터 키 envelope는 원 owner DB에 보존한다. 현재 노드는 설치 이력의 정확한 원 namespace에서 원 sealing identity로만 그 envelope를 연다. 현재 키를 옛 암호문의 sealing key로 사용하거나 원 receipt를 새 ID로 재작성하지 않는다. 원 request의 복구는 현재 사용자 권한과 현재 노드 신원으로 실행하며, 원 request가 없거나 여러 namespace에서 충돌하면 새 입력을 생성하지 않고 실패한다.
+설치 노드 키를 교체해도 기존 인증서의 sealer·digest·봉인 ciphertext·signed receipt와 미정산 입력 request, 그리고 데이터 키 상자는 원 owner DB에 보존한다. 현재 노드는 설치 이력의 정확한 원 namespace에서 원 sealing identity로만 그 상자를 연다. 현재 키를 옛 암호문의 sealing key로 사용하거나 원 receipt를 새 ID로 재작성하지 않는다. 원 request의 복구는 현재 사용자 권한과 현재 노드 신원으로 실행하며, 원 request가 없거나 여러 namespace에서 충돌하면 새 입력을 생성하지 않고 실패한다.
 
-Material 전송과 ingress 소비는 현재 TLS 멤버 키만 인증한다. 기존 ingress의 Source/Consumer가 원 owner를 가리키는 경우 기존 resource-owner 연결과 정확한 source generation/revision을 함께 검사한다. 원 sealer의 경로도 현재 peer로 해석한다. 읽기 전후 현재 권한·원 receipt digest·연결을 재검사하며, 과거 sealer 개인키는 원 native envelope를 여는 데만 쓰고 현재 TLS/issuer/관리 명령의 fallback이 되지 않는다.
+Material 전송과 ingress 소비는 현재 TLS 멤버 키만 인증한다. 기존 ingress의 Source/Consumer가 원 owner를 가리키는 경우 기존 resource-owner 연결과 정확한 source generation/revision을 함께 검사한다. 원 sealer의 경로도 현재 peer로 해석한다. 읽기 전후 현재 권한·원 receipt digest·연결을 재검사하며, 과거 sealer 개인키는 원 native 상자를 여는 데만 쓰고 현재 TLS/issuer/관리 명령의 fallback이 되지 않는다.
 
 ## Records, ids and the list (0.2)
 

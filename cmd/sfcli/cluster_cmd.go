@@ -33,10 +33,10 @@ func clusterCommand(g *globals) *cli.Command {
 			clusterCompactCommand(g),
 			clusterBackupCommand(g),
 			clusterImportCommand(g),
-			clusterImportKeyCommand(g),
 			clusterImportRecipientsCommand(g),
 			clusterCLIPolicyCommand(g),
 			clusterClockSkewCommand(g),
+			clusterVPSCreateWaitCommand(g),
 			clusterAccessPolicyCommand(g),
 			clusterUpgradeCommand(g),
 		},
@@ -117,6 +117,12 @@ own view instead and says so; --writes fails, since only the leader counts.`,
 					fmt.Fprintln(c.Out, unreachable)
 				} else if followerView {
 					fmt.Fprintf(c.Out, "Observed by follower %s: it sees only itself and the leader\n", cli.NodeName(status.ObservedBy))
+				}
+				switch status.Standby {
+				case "waiting":
+					fmt.Fprintln(c.Out, "Standby: waiting. No node of this cluster has started anything yet; a node that starts without standby records the switch first")
+				case "switched":
+					fmt.Fprintln(c.Out, "Standby: switched. The cluster is in service")
 				}
 				if mixed := mixedVersions(status.Nodes); mixed != "" {
 					fmt.Fprintf(c.Out, "Versions are mixed: %s\n", mixed)

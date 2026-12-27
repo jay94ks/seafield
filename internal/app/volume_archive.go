@@ -579,12 +579,10 @@ func (r *Runtime) restoreArchive(ctx context.Context, view cluster.View, j contr
 	if err != nil {
 		return err
 	}
-	key, err := openArchiveKey(node, nodeseal.BoltStore{DB: r.reports}, b)
+	key, err := r.openRestoreKey(node, b)
 	if err != nil {
-		logsub.Changed(logsub.Engine, "archive-key-missing/"+b.ID, "volume archive %s: this node has no data key for the package (rekey it with the administrator key)", b.ID)
 		return err
 	}
-	logsub.ClearChanged(logsub.Engine, "archive-key-missing/"+b.ID)
 	defer clear(key)
 	return r.nativeVolumes.WithCold(ctx, b.Source, b.Consumer, authorize, b.Options(), func(root *os.Root) error {
 		// An interrupted earlier restore may have left part of the tree.
@@ -635,5 +633,21 @@ func (r *Runtime) sweepArchiveKeys(view cluster.View, registry control.Volumes) 
 		d := j.Binding.Digest()
 		phases[hex.EncodeToString(d[:])] = j.Phase
 	}
+	r.archiveWaits.keepRestoring(registry)
 	sweepArchiveKeys(nodeseal.BoltStore{DB: r.reports}, phases, view.State.Object(control.VolumesKey).Revision)
+}
+
+// openRestoreKey opens the data key for a restore. Without it the step waits:
+// the reason is logged once per change and kept as this node's live wait for
+// its host report (never a Raft write); a pass that finds the key clears both.
+func (r *Runtime) openRestoreKey(node *nodeseal.Node, b control.VolumeArchiveBinding) ([]byte, error) {
+	key, err := openArchiveKey(node, nodeseal.BoltStore{DB: r.reports}, b)
+	if err != nil {
+		logsub.Changed(logsub.Engine, "archive-key-missing/"+b.ID, "volume archive %s: this node has no data key for the package (rekey it with the administrator key)", b.ID)
+		r.archiveWaits.set(b.Scope.Tenant, b.ID, archiveKeyMissingCode)
+		return nil, err
+	}
+	logsub.ClearChanged(logsub.Engine, "archive-key-missing/"+b.ID)
+	r.archiveWaits.set(b.Scope.Tenant, b.ID, "")
+	return key, nil
 }

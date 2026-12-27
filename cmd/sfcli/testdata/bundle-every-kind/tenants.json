@@ -1,0 +1,20 @@
+[
+ {
+  "kind": "tenants",
+  "oldId": "shop",
+  "oldRevision": 3,
+  "data": {
+   "ID": "shop",
+   "AllowedNodes": [
+    "609280d2a9afa6d2",
+    "be0d2609f2b59dc2"
+   ],
+   "ImageSources": [
+    {
+     "Registry": "docker.io",
+     "Repository": "**"
+    }
+   ]
+  }
+ }
+]

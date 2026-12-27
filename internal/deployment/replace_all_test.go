@@ -73,7 +73,7 @@ func TestReplaceAllPlanValidityIsExplicit(t *testing.T) {
 		t.Fatal("a whole replacement of one wave is valid")
 	}
 	for name, mutate := range map[string]func(*ReplacementPlan){
-		"a node":          func(p *ReplacementPlan) { p.Waves[0].Node = "node-a" },
+		"a node":          func(p *ReplacementPlan) { p.Waves[0].Node = srvA },
 		"surge":           func(p *ReplacementPlan) { p.Waves[0].Surge = true },
 		"two waves":       func(p *ReplacementPlan) { p.Waves = append(p.Waves, p.Waves[0]) },
 		"no targets":      func(p *ReplacementPlan) { p.Waves[0].Targets = nil },
@@ -114,7 +114,7 @@ func TestReplaceAllStopsEverythingThenStartsInDependencyOrder(t *testing.T) {
 		t.Fatalf("the retirement spans one node only: %v", nodes)
 	}
 	db := ResourceKey("task", "tenant", "php-mysql", "db")
-	web := ResourceKey("task", "tenant", "php-mysql", "web/node-a/r1")
+	web := ResourceKey("task", "tenant", "php-mysql", "web/"+srvA+"/r1")
 	if stage, _ := x.e.Stage(db); !stage.Held() || x.e.ReplacementAllows(db) {
 		t.Fatal("a new generation may not start before every old owner is closed")
 	}
@@ -140,7 +140,7 @@ func TestReplaceAllStopsEverythingThenStartsInDependencyOrder(t *testing.T) {
 	// Healthy new generations complete the one wave and the operation.
 	x.observe(db, true, false)
 	x.observe(web, true, false)
-	x.observe(ResourceKey("task", "tenant", "php-mysql", "web/node-b/r1"), true, false)
+	x.observe(ResourceKey("task", "tenant", "php-mysql", "web/"+srvB+"/r1"), true, false)
 	x.sync()
 	x.keep(x.a.AdvanceReplacement(x.a.Revision(), x.f.c, x.now))
 	x.e, _ = x.a.Execution()
@@ -184,7 +184,7 @@ func TestPlansWithoutReplaceAllEncodeAsBefore(t *testing.T) {
 func TestReplaceAllConsumersWaitForTheNewProducerHealth(t *testing.T) {
 	x := redeployedFixtureBegin(t, func(*fixture, *Compose, *PlanningContext) {}, func(input *Compose) { changeAllImages(*input) }, func(ctx *PlanningContext) { ctx.Features[FeatureReplaceAll] = true }, true)
 	db := ResourceKey("task", "tenant", "php-mysql", "db")
-	webs := []string{ResourceKey("task", "tenant", "php-mysql", "web/node-a/r1"), ResourceKey("task", "tenant", "php-mysql", "web/node-b/r1")}
+	webs := []string{ResourceKey("task", "tenant", "php-mysql", "web/"+srvA+"/r1"), ResourceKey("task", "tenant", "php-mysql", "web/"+srvB+"/r1")}
 	retirement, _ := x.a.Retirement()
 	retired := map[string]bool{}
 	for _, target := range retirement.Targets {
@@ -229,7 +229,7 @@ func TestReplaceAllConsumersWaitForTheNewProducerHealth(t *testing.T) {
 // listener published IngressDrained for them, and then runs to completion.
 func TestReplaceAllWithAListenerWaitsForTheDrainAcknowledgement(t *testing.T) {
 	setup := func(_ *fixture, input *Compose, _ *PlanningContext) {
-		i := &IngressDeclaration{Node: "node-a", Host: "app.test", Listeners: []ListenerDeclaration{{Address: "192.0.2.11:8080"}}, Runtime: IngressRuntime{MaxRequests: 2, MaxConnections: 8, MaxHeaderBytes: 4096, MaxBodyBytes: 1 << 20, BufferBytes: 128 << 10, RequestTimeoutMS: 30000, DialTimeoutMS: 1000, ResponseHeaderTimeoutMS: 2000, HealthIntervalMS: 100}}
+		i := &IngressDeclaration{Node: srvA, Host: "app.test", Listeners: []ListenerDeclaration{{Address: "192.0.2.11:8080"}}, Runtime: IngressRuntime{MaxRequests: 2, MaxConnections: 8, MaxHeaderBytes: 4096, MaxBodyBytes: 1 << 20, BufferBytes: 128 << 10, RequestTimeoutMS: 30000, DialTimeoutMS: 1000, ResponseHeaderTimeoutMS: 2000, HealthIntervalMS: 100}}
 		i.Backend.Service, i.Backend.Port, i.Backend.HealthPath = "web", 8080, "/readyz"
 		input.Sfc.Ingress = i
 	}
@@ -242,7 +242,7 @@ func TestReplaceAllWithAListenerWaitsForTheDrainAcknowledgement(t *testing.T) {
 	if !retirement.Preserves(listener) {
 		t.Fatal("the unchanged listener is stopped by the wave")
 	}
-	web := ResourceKey("task", "tenant", "php-mysql", "web/node-a/r1")
+	web := ResourceKey("task", "tenant", "php-mysql", "web/"+srvA+"/r1")
 	if x.a.CanRetire(web) {
 		t.Fatal("a followed task may stop before the listener acknowledged its drain")
 	}

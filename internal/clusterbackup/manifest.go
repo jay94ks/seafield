@@ -5,7 +5,6 @@ package clusterbackup
 import (
 	"bytes"
 	"crypto/ed25519"
-	"crypto/sha256"
 	"encoding/json"
 	"unicode/utf8"
 
@@ -16,6 +15,17 @@ const maxManifest = 64 << 10
 
 // MaxCertificatesSize bounds the certificate section of a backup.
 const MaxCertificatesSize = 16 << 20
+
+// MaxSecretsSize bounds the secret-items section of a backup.
+const MaxSecretsSize = 32 << 20
+
+// SecretsMissing counts the items of one kind that no holder could give to the
+// backup. A backup is made anyway; the count tells the administrator before a
+// restore finds out.
+type SecretsMissing struct {
+	Kind  string
+	Count uint32
+}
 
 // Member is one cluster member as the backed-up state lists it.
 type Member struct {
@@ -40,8 +50,8 @@ type Manifest struct {
 
 	// Certificates is the sealed live certificate bodies the voter held
 	// when it made the backup, written after the snapshot: its size (0 when
-	// there are none) and SHA-256. The keys in them stay sealed under the
-	// master key; the backup never holds one unsealed.
+	// there are none) and SHA-256. The keys of the certificates are
+	// separate secret items sealed to the recipient; the backup holds none unsealed.
 	CertificatesSize   uint64
 	CertificatesDigest [32]byte
 	// CertificatesMissing counts the certificate records whose body the voter
@@ -49,12 +59,17 @@ type Manifest struct {
 	// those are not in this backup.
 	CertificatesMissing uint32
 
+	// Secrets is the section of secret items (certificate keys, vault values,
+	// ...), each sealed to the backup's one-time recipient by the node that
+	// holds it, written after the certificate section: its size (0 when there
+	// are none) and SHA-256. SecretsMissing names the items nobody gave.
+	SecretsSize    uint64
+	SecretsDigest  [32]byte
+	SecretsMissing []SecretsMissing
+
 	Members  []Member
 	Voter    string   // member that made the backup
 	VoterKey [32]byte // its identity key, which signs the manifest
-
-	// MasterCheck commits to the master key without revealing it.
-	MasterCheck [32]byte
 
 	// The cluster's fixed policy, which `sfcd restore` needs to rebuild a
 	// server from this file: the bootstrap administrator key, the trust root
@@ -65,7 +80,7 @@ type Manifest struct {
 
 // Valid checks the manifest's own shape.
 func (m Manifest) Valid() bool {
-	if m.Schema != 1 || m.Cluster == ([32]byte{}) || !text(m.Version, 64) || !text(m.Operation, 64) || !text(m.User, 128) || m.CreatedAt <= 0 || m.RaftIndex == 0 || m.Index == 0 || m.SnapshotSize == 0 || m.SnapshotDigest == ([32]byte{}) || m.StateDigest == ([32]byte{}) || (m.CertificatesSize == 0) != (m.CertificatesDigest == [32]byte{}) || m.CertificatesSize > MaxCertificatesSize || len(m.Members) == 0 || len(m.Members) > 512 || !text(m.Voter, 128) || m.VoterKey == ([32]byte{}) || m.MasterCheck == ([32]byte{}) || m.Admin == ([32]byte{}) || m.TrustRoot == ([32]byte{}) || !text(m.Genesis.ID, 128) || !text(m.Genesis.Key, 128) || !text(m.Genesis.Endpoint, 255) || !m.Genesis.Voter {
+	if m.Schema != 1 || m.Cluster == ([32]byte{}) || !text(m.Version, 64) || !text(m.Operation, 64) || !text(m.User, 128) || m.CreatedAt <= 0 || m.RaftIndex == 0 || m.Index == 0 || m.SnapshotSize == 0 || m.SnapshotDigest == ([32]byte{}) || m.StateDigest == ([32]byte{}) || (m.CertificatesSize == 0) != (m.CertificatesDigest == [32]byte{}) || m.CertificatesSize > MaxCertificatesSize || (m.SecretsSize == 0) != (m.SecretsDigest == [32]byte{}) || m.SecretsSize > MaxSecretsSize || !validMissing(m.SecretsMissing) || len(m.Members) == 0 || len(m.Members) > 512 || !text(m.Voter, 128) || m.VoterKey == ([32]byte{}) || m.Admin == ([32]byte{}) || m.TrustRoot == ([32]byte{}) || !text(m.Genesis.ID, 128) || !text(m.Genesis.Key, 128) || !text(m.Genesis.Endpoint, 255) || !m.Genesis.Voter {
 		return false
 	}
 	seen := map[string]bool{}
@@ -80,6 +95,20 @@ func (m Manifest) Valid() bool {
 		}
 	}
 	return voter
+}
+
+func validMissing(list []SecretsMissing) bool {
+	if len(list) > 16 {
+		return false
+	}
+	seen := map[string]bool{}
+	for _, m := range list {
+		if !text(m.Kind, 32) || m.Count == 0 || seen[m.Kind] {
+			return false
+		}
+		seen[m.Kind] = true
+	}
+	return true
 }
 
 func text(s string, max int) bool { return s != "" && len(s) <= max && utf8.ValidString(s) }
@@ -136,15 +165,4 @@ func VerifySignature(m Manifest, signature []byte) error {
 		return ErrBackup
 	}
 	return nil
-}
-
-// MasterCheck is the manifest's commitment to a master key.
-func MasterCheck(cluster [32]byte, master []byte) [32]byte {
-	h := sha256.New()
-	h.Write([]byte("sfc-cluster-backup-master-1\x00"))
-	h.Write(cluster[:])
-	h.Write(master)
-	var out [32]byte
-	copy(out[:], h.Sum(nil))
-	return out
 }

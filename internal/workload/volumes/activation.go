@@ -11,6 +11,7 @@ import (
 	"errors"
 	"strings"
 	"sync"
+	"time"
 
 	cerrdefs "github.com/containerd/errdefs"
 	"github.com/jay94ks/seafield/internal/engine"
@@ -97,6 +98,12 @@ type Activations struct {
 	authority           PermitAuthority
 	entries             map[string]*activationEntry
 	closed              bool
+	// now is the clock of the stop timing (tests replace it); opened is when
+	// this process opened the store, and stopSentAt when it last sent a stop,
+	// per native container ID.
+	now        func() time.Time
+	opened     time.Time
+	stopSentAt sync.Map
 	// engineSource replaces the fixed-volume source opener in tests only.
 	engineSource func(context.Context, NativeLease) (*nodestorage.DirectoryHandle, error)
 }
@@ -129,7 +136,7 @@ func OpenActivations(path string, native *NativeManager, c *engine.Client, clust
 	if err != nil {
 		return nil, err
 	}
-	s := &Activations{db: db, native: native, client: c, cluster: cluster, node: node, authority: authority, entries: map[string]*activationEntry{}}
+	s := &Activations{db: db, native: native, client: c, cluster: cluster, node: node, authority: authority, entries: map[string]*activationEntry{}, now: time.Now, opened: time.Now()}
 	ok := false
 	defer func() {
 		if !ok {

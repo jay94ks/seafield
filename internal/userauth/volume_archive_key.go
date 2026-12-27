@@ -31,6 +31,17 @@ func archiveKeyCode(err error) string {
 	return "unavailable"
 }
 
+// archiveKeyRefusals are every code archiveKeyCode can return besides "ok".
+var archiveKeyRefusals = []error{access.ErrDenied, control.ErrArchiveKeyEnded, control.ErrArchiveKeyNoSeal, errors.New("unavailable")}
+
+// clearArchiveKeyUserLogs lets a refusal that came back be logged again: the
+// handler passed, so every code it can log under is cleared.
+func clearArchiveKeyUserLogs() {
+	for _, err := range archiveKeyRefusals {
+		logsub.ClearChanged(logsub.Vault, "archive-key/user-"+archiveKeyCode(err))
+	}
+}
+
 func validArchiveKeySelection(scope control.VolumeArchiveSelection) bool {
 	return volumearchive.ValidID(scope.ID) && scope.Scope.Tenant != ""
 }
@@ -60,7 +71,7 @@ var _ = define(api.VolumeArchiveKeyMethod, false, func(ctx context.Context, s Se
 		logsub.Changed(logsub.Vault, "archive-key/user-unavailable", "volume archive key: the owner node %s could not be asked: %v", row.Archive.Binding.Source.Owner.Node, err)
 		return api.VolumeArchiveKeyReply{}, "unavailable"
 	}
-	logsub.ClearChanged(logsub.Vault, "archive-key/user-unavailable")
+	clearArchiveKeyUserLogs()
 	return api.VolumeArchiveKeyReply{Archive: row.Archive, Revision: row.Revision, SealKey: row.SealKey, OtherScopes: row.OtherScopes, Boxes: read.Boxes, Seal: read.Seal, Keys: row.Keys}, "ok"
 })
 
@@ -91,7 +102,7 @@ var _ = define(api.VolumeArchiveKeyPutMethod, false, func(ctx context.Context, s
 		logsub.Changed(logsub.Vault, "archive-key/user-unavailable", "volume archive key: the owner node %s could not be asked: %v", row.Archive.Binding.Source.Owner.Node, err)
 		return api.VolumeArchiveKeyDone{}, "unavailable"
 	}
-	logsub.ClearChanged(logsub.Vault, "archive-key/user-unavailable")
+	clearArchiveKeyUserLogs()
 	return done, "ok"
 })
 

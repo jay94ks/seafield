@@ -1,0 +1,13 @@
+[
+ {
+  "kind": "egress",
+  "oldId": "cluster",
+  "oldRevision": 1,
+  "data": {
+   "Scope": "cluster",
+   "Allow": [
+    "mirror.shop.test"
+   ]
+  }
+ }
+]

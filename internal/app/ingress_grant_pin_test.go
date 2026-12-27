@@ -85,9 +85,10 @@ func TestPinPlacedGatewayIsRefusedAtTheNextRefreshWhenPlacementEnds(t *testing.T
 	}
 }
 
-// The node that runs an entry's listener reaches its backends while the slot
-// and the entry are on; switching either off, or deleting the line, refuses it
-// at the next refresh, like the end of a Placement does.
+// The node that runs an entry's listener reaches the backends it lists while
+// the slot and the entry are on, and keeps reaching them for their health
+// check while either is switched off; deleting the line refuses it at the next
+// refresh, like the end of a Placement does.
 func TestListenerNodeIsRefusedAtTheNextRefreshWhenTheLineEnds(t *testing.T) {
 	self, gateway := [32]byte{1}, [32]byte(vpsKey)
 	p := grantProjection(self, [32]byte{2}, false)
@@ -116,10 +117,13 @@ func TestListenerNodeIsRefusedAtTheNextRefreshWhenTheLineEnds(t *testing.T) {
 		}
 		entryOff.Slots[id] = sl
 	}
-	for name, tr := range map[string]tree.Tree{"slot off": slotOff, "entry off": entryOff, "line deleted": {}} {
-		if allowed(tr) {
-			t.Errorf("%s: still allowed", name)
+	for name, tr := range map[string]tree.Tree{"slot off": slotOff, "entry off": entryOff} {
+		if !allowed(tr) {
+			t.Errorf("%s: the listener node cannot check its backends", name)
 		}
+	}
+	if allowed(tree.Tree{}) {
+		t.Error("line deleted: still allowed")
 	}
 }
 

@@ -239,14 +239,16 @@ func (n Networks) ClusterAppHosts() map[string][]netip.Addr {
 	return out
 }
 
-// NextSystemMember picks a new member's pool: the first /24 between the
-// cluster block and the server block that no network reserves. Its tunnel address is
+// NextSystemMember picks a new member's pool: the highest /24 between the
+// cluster block and the server block that no network reserves. An 0.1.2.x
+// cluster takes them from the lowest up, so the two can share a server while
+// one replaces the other. Its tunnel address is
 // the server's own, filled in when it joins. owner is the node's key.
 func (n Networks) NextSystemMember(node string, owner [32]byte) (TUNNode, error) {
 	if _, ok := n.NodeAddress(node); !ok {
 		return TUNNode{}, ErrPolicy
 	}
-	for p := nextBlock(network.ClusterBlock); p.IsValid() && !p.Overlaps(network.ServerBlock); p = nextBlock(p) {
+	for p := previousBlock(network.ServerBlock); p.IsValid() && !p.Overlaps(network.ClusterBlock) && network.SystemRange.Contains(p.Addr()); p = previousBlock(p) {
 		// Docker hands out only the upper half; the lower half holds the
 		// gateway and the cluster apps' fixed addresses.
 		a := p.Addr().As4()
@@ -260,14 +262,44 @@ func (n Networks) NextSystemMember(node string, owner [32]byte) (TUNNode, error)
 	return TUNNode{}, ErrPolicy
 }
 
-// nextBlock is the /24 after p (invalid past the end of IPv4).
-func nextBlock(p netip.Prefix) netip.Prefix {
+// SystemPoolsAhead are the /24s node's system member has, or can be given: a
+// server without a member gets one of the next free ones, in the order the
+// servers join, so there is one candidate for each such server.
+func (n Networks) SystemPoolsAhead(node string) []netip.Prefix {
+	var out []netip.Prefix
+	members := n.SystemMembers()
+	for _, m := range members {
+		if m.Node != node {
+			continue
+		}
+		for _, p := range m.Pools {
+			out = append(out, p.Prefix)
+		}
+		return out
+	}
+	waiting := len(n.servers)
+	for _, m := range members {
+		if _, ok := n.servers[m.Node]; ok {
+			waiting--
+		}
+	}
+	for p := previousBlock(network.ServerBlock); len(out) < waiting && p.IsValid() && !p.Overlaps(network.ClusterBlock) && network.SystemRange.Contains(p.Addr()); p = previousBlock(p) {
+		if !n.reservedOverlap(Network{System: true, Pools: []Subnet{{Prefix: p}}}, "") {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// previousBlock is the /24 before p's first address (invalid before the
+// start of IPv4).
+func previousBlock(p netip.Prefix) netip.Prefix {
 	a := p.Addr().As4()
-	if a[0] == 255 && a[1] == 255 && a[2] == 255 {
+	v := uint32(a[0])<<24 | uint32(a[1])<<16 | uint32(a[2])<<8
+	if v == 0 {
 		return netip.Prefix{}
 	}
-	v := uint32(a[0])<<24 | uint32(a[1])<<16 | uint32(a[2])<<8
-	v += 1 << 8
+	v -= 1 << 8
 	return netip.PrefixFrom(netip.AddrFrom4([4]byte{byte(v >> 24), byte(v >> 16), byte(v >> 8), 0}), 24)
 }
 

@@ -30,9 +30,15 @@ type backupCoreFixture struct {
 
 func newBackupCore(t *testing.T) *backupCoreFixture {
 	t.Helper()
+	return newBackupCoreOn(t, "node-a")
+}
+
+// newBackupCoreOn is the fixture on a server with the given id.
+func newBackupCoreOn(t *testing.T, node string) *backupCoreFixture {
+	t.Helper()
 	f := &backupCoreFixture{t: t, admin: ed25519.NewKeyFromSeed(bytes.Repeat([]byte{121}, 32)), node: ed25519.NewKeyFromSeed(bytes.Repeat([]byte{122}, 32))}
 	a, n := [32]byte(f.admin.Public().(ed25519.PublicKey)), [32]byte(f.node.Public().(ed25519.PublicKey))
-	f.p = Policy{Cluster: [32]byte{123}, BootstrapKey: a, TrustRoot: n, Genesis: config.Peer{ID: "node-a", Name: "node-a", Key: hex.EncodeToString(n[:]), Endpoint: "127.0.0.1:8001", Voter: true}}
+	f.p = Policy{Cluster: [32]byte{123}, BootstrapKey: a, TrustRoot: n, Genesis: config.Peer{ID: node, Name: "node-a", Key: hex.EncodeToString(n[:]), Endpoint: "127.0.0.1:8001", Voter: true}}
 	c, _ := access.New(a)
 	var err error
 	c, err = c.Enroll(a, access.User{ID: "admin", Username: "admin", Enabled: true, SystemAdmin: true, Credentials: []access.Credential{{ID: "key", Method: access.PrivateKey, PublicKey: a, Enabled: true}}})
@@ -44,7 +50,7 @@ func newBackupCore(t *testing.T) *backupCoreFixture {
 		t.Fatal(err)
 	}
 	tenant, _ := c.Tenant("tenant")
-	c, err = c.SetNodes("admin", "tenant", tenant.Revision, []string{"node-a"})
+	c, err = c.SetNodes("admin", "tenant", tenant.Revision, []string{node})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -61,7 +67,7 @@ func newBackupCore(t *testing.T) *backupCoreFixture {
 	f.session = access.Session{Schema: 1, ID: "session", Cluster: f.p.Cluster, User: "admin", Credential: "key", AccountRevision: u.Revision, Key: a, Issuer: n, IssuerEpoch: 1, IssuedAt: 1, ExpiresAt: 1001, Scopes: []access.Scope{{Tenant: "*", Actions: []access.Action{access.Read, access.ManageVolumes, access.ManageCluster}}}}
 	f.session.Signature = ed25519.Sign(f.node, access.SessionBytes(f.session))
 	f.scope = volumes.Scope{Cluster: f.p.Cluster, Tenant: "tenant", App: "app", ID: "data", Generation: 1}
-	f.apply("create", "create-volume", 0, volumeFact(t, f.scope, "node-a", f.node), state.Applied)
+	f.apply("create", "create-volume", 0, volumeFact(t, f.scope, node, f.node), state.Applied)
 	return f
 }
 func (f *backupCoreFixture) view() Volumes {

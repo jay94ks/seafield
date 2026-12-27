@@ -38,6 +38,9 @@ type InputError struct {
 	// never a value from the file.
 	Resource     string
 	Needed, Free uint64
+	// Budget is a memory budget refusal for the requester: it names a server
+	// and numbers only.
+	Budget string
 }
 
 // Is makes a PLAN_CONFLICT (the state moved after the plan was made from
@@ -86,7 +89,12 @@ func netPolicyError(field string, err error) error {
 // Error stays "CODE: path" on purpose: a parse refusal inside a reducer can
 // become a committed refusal reason, and its text must not change. Detail is
 // read apart, by the CLI showing the result of its own local parse.
-func (e *InputError) Error() string   { return e.Code + ": " + e.Path }
+func (e *InputError) Error() string {
+	if e.Budget != "" {
+		return e.Code + ": " + e.Path + ": " + e.Budget
+	}
+	return e.Code + ": " + e.Path
+}
 func inputError(code, p string) error { return &InputError{Code: code, Path: p} }
 
 // documentError is a refusal of the YAML document itself, with the line it

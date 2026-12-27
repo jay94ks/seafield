@@ -63,6 +63,9 @@ func TestRealBoundaryTunnelKernelJournal(t *testing.T) {
 	if owner == "" {
 		t.Fatal("explicit test owner required")
 	}
+	if _, err := os.Stat("/proc/net/if_inet6"); err != nil {
+		t.Skip("this kernel has no IPv6 (no /proc/net/if_inet6): the dual-stack TUN cannot be made here")
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
 	t.Cleanup(cancel)
 	// First activation initializes permanent loopback qdisc/local routes in

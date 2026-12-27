@@ -43,6 +43,9 @@ func (r *Runtime) nodeJobKinds() []nodeJobKind {
 // first operation v says this node should run.
 func (r *Runtime) startJobs(v cluster.View) (pending bool) {
 	for _, kind := range r.nodeJobKinds() {
+		if r.holdsOff("job:" + kind.name) {
+			continue
+		}
 		if ops := kind.pending(v); len(ops) > 0 {
 			pending = true
 			r.startJob(kind.job, ops[0], kind.run)

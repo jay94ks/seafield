@@ -102,7 +102,7 @@ func (p Policy) credentialStoreReport(s state.State, cmd state.Command) (Credent
 	if err != nil || want != cmd || pe != nil {
 		return r, ErrCatalog
 	}
-	// Only a voter holds the master key, so only a voter can seal or open.
+	// Only a voter holds the data keys, so only a voter can seal or open.
 	members, err := current.Members(s)
 	if err != nil || !members.VoterKey(r.Reporter) {
 		return r, ErrCatalog

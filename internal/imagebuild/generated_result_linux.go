@@ -22,14 +22,14 @@ func storedGeneratedFact(parent *bolt.Bucket, a GeneratedArtifact, original nati
 	}
 	var h localUpload
 	raw := bucket.Get(spoolHeader)
-	if len(raw) > 16<<10 || json.Unmarshal(raw, &h) != nil || !generatedIdentity(h, original) || h.Invalid || h.Deleted && h.Deleting || h.Received > a.Scope.Parts() || h.Unpublished != nil && (!h.Unpublished.valid(h) || h.Unpublished.Artifact != a.Digest()) {
+	if len(raw) > 16<<10 || json.Unmarshal(raw, &h) != nil || !generatedIdentity(h, original) || h.Deleted && h.Deleting || h.Unpublished != nil && (!h.Unpublished.valid(h) || h.Unpublished.Artifact != a.Digest()) {
 		return nil, false, false, ErrStorage
 	}
 	discarded := h.Deleting || h.Deleted || h.Unpublished != nil
 	if h.Seal == nil {
 		return nil, false, discarded, nil
 	}
-	if !signingKey(a.Scope, key) || len(h.Seal.Signature) != 0 || h.Received != a.Scope.Parts() {
+	if !signingKey(a.Scope, key) || len(h.Seal.Signature) != 0 || !h.Complete {
 		return nil, false, false, ErrStorage
 	}
 	fact := *h.Seal

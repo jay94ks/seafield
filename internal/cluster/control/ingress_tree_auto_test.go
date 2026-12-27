@@ -109,7 +109,7 @@ func (f *backupCoreFixture) autoReportWith(t *testing.T, tenant, app string, app
 // slots and its status. A standalone (progressive app) targets itself.
 func TestIngressTreeAutoFollowsTheSettledIngressStep(t *testing.T) {
 	for _, standalone := range []bool{false, true} {
-		decl := deployment.IngressDeclaration{Host: "shop.example.com", Routes: []deployment.IngressRouteDeclaration{{Host: "shop.example.com", Service: "web", Port: 80}, {Host: "shop.example.com", Path: "/api", Service: "web", Port: 8080}}}
+		decl := deployment.IngressDeclaration{Host: "shop.example.com", Routes: []deployment.IngressRouteDeclaration{{Host: "shop.example.com", Service: "web", Port: 80}, {Host: "shop.example.com", Path: "/api", Service: "web", Port: 8080, Gateway: "local", Limits: &ingress.RouteLimits{TimeoutMS: 86_400_000, IdleMS: 90_000, ResponseMS: 10_000, BodyBytes: 1024, Requests: 64}}}}
 		f, scope := acceptedIngressApp(t, standalone, decl)
 		by, kind := "app/held", tree.TargetApp
 		if standalone {
@@ -117,6 +117,23 @@ func TestIngressTreeAutoFollowsTheSettledIngressStep(t *testing.T) {
 		}
 		root := tree.SlotID(tree.Address{Host: "shop.example.com", Path: "/"}, false, "")
 		api := tree.SlotID(tree.Address{Host: "shop.example.com", Path: "/api"}, false, "")
+		// The line's limits are read back for the slot of its address.
+		limits, err := f.p.IngressRouteLimits(f.s)
+		if err != nil || len(limits) != 1 || limits[ingress.AppSlot{Tenant: "tenant", App: scope, Slot: api}].TimeoutMS != 86_400_000 {
+			t.Fatal("route limits", limits, err)
+		}
+		// So is the gateway each line is served on.
+		gateways, err := f.p.IngressLineGateways(f.s)
+		kinds := map[string]string{}
+		for key, kind := range gateways {
+			if key.Tenant != "tenant" || key.App != scope || key.Entry == "" {
+				t.Fatal("line gateway", key)
+			}
+			kinds[key.Slot] = kind
+		}
+		if err != nil || len(kinds) != 2 || kinds[root] != "both" || kinds[api] != "local" {
+			t.Fatal("line gateways", gateways, err)
+		}
 
 		// A manual slot sits at /api: the sync is refused and only its status is written.
 		lb := tree.SlotValue{Kind: tree.SlotBalance, Entries: []tree.Entry{{Target: tree.Target{Kind: tree.TargetApp, Tenant: "tenant", Name: "else", Service: "web", Port: 80}}}}

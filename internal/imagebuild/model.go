@@ -25,7 +25,6 @@ const (
 	MaxZIPBytes        int64 = 500_000_000 // decimal MB, including ZIP metadata
 	MaxExpandedBytes   int64 = 1 << 40
 	PartBytes                = 24 << 10
-	UploadPartBytes          = 32 << 10
 	MaxTreeEntries           = 16_384
 	MaxDockerfileBytes       = 1 << 20
 	MaxUploadLifetime        = 24 * 60 * 60

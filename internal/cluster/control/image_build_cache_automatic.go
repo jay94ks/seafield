@@ -46,14 +46,14 @@ func (r ImageBuildCacheAutomaticReport) Change() ImageBuildCachePruneChange {
 func cacheAutomaticDefinition(op UserOperation) [32]byte { return sha256.Sum256(OperationBytes(op)) }
 
 func (r ImageBuildCacheAutomaticReport) valid(origin UserOperation, source imagebuild.JobSpec, signature bool) bool {
-	if r.Schema != 1 || r.Kind != "cache-automatic" || r.Cluster != source.Cluster || r.Owner != source.Scope.Root.Key || r.Tenant != source.Tenant || r.Node != source.Scope.Root.Node || r.Source != source.ID || r.SourceDigest != source.Digest() || r.Cache != imagebuild.CacheIdentity(source) || r.Definition != cacheAutomaticDefinition(origin) || r.Sequence == 0 || r.PolicyRevision == 0 || r.RootRevision <= origin.RootRevision || r.Epoch < origin.Epoch || r.At == 0 || r.At > math.MaxInt64 || origin.At <= 0 || r.At < uint64(origin.At) || origin.Change.Action != "set-image-build-policy" || origin.Change.Expected == math.MaxUint64 || origin.Change.Expected+1 != r.PolicyRevision {
+	if r.Schema != 1 || r.Kind != "cache-automatic" || r.Cluster != source.Cluster || r.Owner != source.Scope.Root.Key || r.Tenant != source.Tenant || r.Node != source.Scope.Root.Node || r.Source != source.ID || r.SourceDigest != source.Digest() || r.Cache != imagebuild.CacheIdentity(source) || r.Definition != cacheAutomaticDefinition(origin) || r.Sequence == 0 || r.PolicyRevision == 0 || r.RootRevision <= origin.RootRevision || r.Epoch < origin.Epoch || r.At == 0 || r.At > math.MaxInt64 || origin.At <= 0 || r.At < uint64(origin.At) {
 		return false
 	}
-	var put ImageBuildPolicyPut
-	if canonical(origin.Change.Payload, &put) != nil {
+	put, ok := policyOrigin(origin.Change)
+	if !ok || put.deleted || !put.adopted && (origin.Change.Expected == math.MaxUint64 || origin.Change.Expected+1 != r.PolicyRevision) {
 		return false
 	}
-	spec := imagebuild.NativeCachePruneSpec{Schema: 1, Intent: [32]byte{1}, ID: r.ID(), At: r.At, Source: source, Filter: r.Change().Filter, Automatic: &put.Spec}
+	spec := imagebuild.NativeCachePruneSpec{Schema: 1, Intent: [32]byte{1}, ID: r.ID(), At: r.At, Source: source, Filter: r.Change().Filter, Automatic: &put.policy}
 	return spec.Valid() && (!signature || ed25519.Verify(r.Owner[:], ImageBuildCacheAutomaticBytes(r), r.Signature))
 }
 
@@ -131,15 +131,15 @@ func (p Policy) currentCacheAutomaticAuthority(s state.State, b ImageBuildCatalo
 	if !ok || policy.Deleted || !buildJSONEqual(policy.Definition, origin) || origin.VerifyOriginal(p.Cluster) != nil {
 		return access.ErrDenied
 	}
-	var put ImageBuildPolicyPut
-	if canonical(origin.Change.Payload, &put) != nil || !buildJSONEqual(put.Spec, policy.Spec) || origin.Change.Action != "set-image-build-policy" || origin.Change.Expected+1 != policy.Revision {
+	put, ok := policyOrigin(origin.Change)
+	if !ok || put.deleted || !buildJSONEqual(put.policy, policy.Spec) || !put.adopted && origin.Change.Expected+1 != policy.Revision {
 		return access.ErrDenied
 	}
 	c, err := p.Catalog(s)
 	if err != nil {
 		return err
 	}
-	if c.OperationAllowed(origin.Session, "set-image-build-policy") != nil || p.buildRootAccepted(s, c, origin.Session, origin.At, source.Tenant, source.Scope.Root) != nil {
+	if c.OperationAllowed(origin.Session, origin.Change.Action) != nil || p.buildRootAccepted(s, c, origin.Session, origin.At, source.Tenant, source.Scope.Root) != nil {
 		return access.ErrDenied
 	}
 	owner, err := p.workNodeOwner(s, source.Scope.Root.Node)

@@ -336,14 +336,14 @@ var purposes = map[Purpose]purposeSpec{
 		KindRequest:  {fields: []int{-1, 32}, budget: vpnLiveBudget, allow: byMember},
 		KindResponse: {fields: []int{1, 32}, budget: 256, allow: byMember},
 	}, limit: 16, perPeer: 8, needs: []buildinfo.Range{buildinfo.From(buildinfo.IngressVPNV1)}},
-	// IngressConnect: a placed gateway's ingress asks the node running a task
-	// for one backend connection (kind 1 asks, kind 2 answers; raw bytes
-	// follow an accepted answer on the same stream). Needs the feature so no
-	// node is asked that cannot judge the request.
+	// IngressConnect: a placed gateway's ingress reaches the backends of the
+	// node running them over a few shared streams (kind 1 opens one, kind 2
+	// answers; forward records follow). Needs the feature so no node is asked
+	// that cannot judge the requests.
 	IngressConnect: {name: "ingress-connect", shape: ShapeDuplex, kinds: map[uint8]kindSpec{
-		KindRequest:  envelope(ingressConnectBudget, byMember),
-		KindResponse: envelope(ingressConnectBudget, byMember),
-	}, limit: 2048, perPeer: 1024, longLived: true, needs: []buildinfo.Range{buildinfo.From(buildinfo.MemberIngressBackendGrantV1)}},
+		KindRequest:  {fields: []int{1, 8, 8, 16}, budget: ingressConnectBudget, allow: byMember},
+		KindResponse: {fields: []int{4, 8, 16, 1}, budget: ingressConnectBudget, allow: byMember},
+	}, limit: 1024, perPeer: 32, longLived: true, needs: []buildinfo.Range{buildinfo.From(buildinfo.MemberIngressBackendGrantV1)}},
 	// Subscribe/publish (devel/design/sfcp-topics.md): one long-lived stream
 	// per subscription, with no stream limit (Jay 2026-11-28 10:27 KST); the
 	// handler bounds queues, patterns and held messages per stream. Messages ride tag 1 of kind 16 (optional extension

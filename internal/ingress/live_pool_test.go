@@ -447,3 +447,39 @@ func TestOfferSupersedesOlderGenerationsAndParksNewerOnes(t *testing.T) {
 		t.Fatalf("another service's order moved on: %s", v)
 	}
 }
+
+// A gateway that is behind its owner in applying Raft ranks an older order, or
+// none, after the owner's report of the next generation arrived. When the
+// order reaches that generation the pool either still holds the report or asks
+// its owner for it again, and the generation serves.
+func TestLivePoolServesAReportAheadOfTheOrder(t *testing.T) {
+	const key, service, task = "ingress/app/t/a/http", "admin:3000", "workload/task/t/a/admin"
+	owner := [32]byte{1}
+	report := BackendReport{Key: key, Service: service, Task: task, Generation: 6, Owner: owner, Epoch: 1, Seq: 2, Backend: BackendSpec{ID: service + "/admin", Task: task, Generation: 6}}
+	order := func(generation uint64) []Ordered {
+		return []Ordered{{Task: task, Generation: generation, Owner: owner}}
+	}
+	for name, behind := range map[string][]Ordered{"older generation": order(5), "nothing": nil, "another task": {{Task: task + "-b", Generation: 9, Owner: owner}}} {
+		t.Run(name, func(t *testing.T) {
+			var p LivePool
+			p.SetOrder(key, service, behind)
+			p.TakeLost()
+			if !p.Accept(report) {
+				t.Fatal("the report was not accepted")
+			}
+			p.SetOrder(key, service, behind)
+			p.SetOrder(key, service, order(6))
+			if len(p.Rank(key, service, order(6), nil)) == 0 {
+				if !slices.Contains(p.TakeLost(), owner) {
+					t.Fatal("the report is gone and its owner is not asked again")
+				}
+				if !p.Accept(report) {
+					t.Fatal("the report sent again was refused")
+				}
+			}
+			if got := p.Rank(key, service, order(6), nil); len(got) != 1 || got[0].Generation != 6 {
+				t.Fatalf("the current generation does not serve: %+v", got)
+			}
+		})
+	}
+}

@@ -30,7 +30,7 @@ func SelectCacheCleanup(spec JobSpec, u CacheUsage, kind string) (CacheCleanupSe
 }
 
 func cachePolicyMatchesSource(spec JobSpec, policy Policy) bool {
-	return policy.Validate(spec.Cluster) == nil && policy.Tenant == spec.Tenant && policy.BuilderImage == spec.Policy.BuilderImage && slices.Contains(policy.Nodes, NodeRoot{Node: spec.Scope.Root.Node, Root: spec.Scope.Root})
+	return policy.Validate(spec.Cluster) == nil && policy.Tenant == spec.Tenant && policy.BuilderImage == spec.Policy.BuilderImage && slices.Contains(policy.Nodes, NodeRoot{Node: spec.Root().Node, Root: spec.Root()})
 }
 
 // A periodic pass uses today's accepted cleanup policy while retaining the

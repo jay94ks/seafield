@@ -281,8 +281,9 @@ func (h *healthHub) down(key string, node string, now time.Time) (healthResult, 
 }
 
 // stale drops a healthy verdict that predates the target's owner coming back:
-// the next round checks the target again, as for a target never checked. A
-// check in flight is left to finish.
+// the next round checks the target again, as for a target never checked, and a
+// failed check retries at the interval while the owner is starting. A check in
+// flight is left to finish.
 func (h *healthHub) stale(key string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -290,7 +291,7 @@ func (h *healthHub) stale(key string) {
 	if t == nil || t.inflight || !t.result.healthy {
 		return
 	}
-	t.probed, t.startUntil = false, time.Time{}
+	t.probed, t.seenHealthy, t.startUntil = false, false, time.Time{}
 }
 
 // forget drops what an instance named once it stops.
@@ -340,6 +341,20 @@ func (h *healthHub) checkNow(key string, now time.Time, restart bool) bool {
 	}
 	t.awaitSince, t.recheckAt = time.Time{}, now
 	return true
+}
+
+// restarting counts a target as starting for one wait from now: a failure
+// within it retries at the check interval.
+func (h *healthHub) restarting(key string, now time.Time) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	t := h.targets[key]
+	if t == nil {
+		return
+	}
+	if wait, _ := t.shortest(now); wait > 0 {
+		t.seenHealthy, t.startUntil = false, now.Add(wait)
+	}
 }
 
 // state is a target's schedule for reads: when it was last found down,

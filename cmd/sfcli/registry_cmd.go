@@ -334,7 +334,7 @@ on its node with 'sfcli volume register' before this command.`,
 				spec.Address = "0.0.0.0:" + authorityPort(authority)
 			}
 			if err = spec.Validate(s.Client.Cluster); err != nil {
-				return cli.Usagef("the registry is not valid: --authority host[:port], --address IP:port and a size the Volume can hold")
+				return cli.Usagef("the registry is not valid: %v (--authority host[:port], --address IP:port and a size the Volume can hold)", err)
 			}
 			if short := registryConsumersShort(ctx, s, tenant, spec.Node, spec.MaxRequests); short != "" {
 				return errors.New(short)

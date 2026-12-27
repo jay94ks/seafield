@@ -4,7 +4,6 @@ package control
 
 import (
 	"cmp"
-	"encoding/json"
 	"fmt"
 	"net/netip"
 	"slices"
@@ -78,6 +77,7 @@ type VPNAddresses struct {
 	Revision  uint64
 	Pools     []VPNPool
 	Addresses []VPNAddress
+	Adopted   []settingProvenance `json:",omitempty"`
 }
 
 type vpnAddressesCheckpoint struct {
@@ -86,7 +86,9 @@ type vpnAddressesCheckpoint struct {
 	Revision  uint64
 	Pools     []VPNPool
 	Addresses []VPNAddress
-	Last      VPNAddressChange
+	// Adopted are the reservations that came from an export.
+	Adopted []settingProvenance `json:",omitempty"`
+	Last    VPNAddressChange
 }
 
 // VPNAddressChange is the last committed change, kept for its record.
@@ -198,13 +200,17 @@ func (p Policy) vpnAddresses(s state.State) (VPNAddresses, VPNAddressChange, err
 		return VPNAddresses{Pools: []VPNPool{}, Addresses: []VPNAddress{}}, VPNAddressChange{}, nil
 	}
 	var disk vpnAddressesCheckpoint
-	if canonical(raw, &disk) != nil || disk.Schema != 1 || disk.Cluster != p.Cluster || disk.Revision != revision || disk.Last.To != revision || disk.Last.From+1 != revision || disk.Last.Origin.VerifyOriginal(p.Cluster) != nil || disk.Last.Origin.Change.Expected != disk.Last.From {
+	if canonical(raw, &disk) != nil || disk.Schema != 1 || disk.Cluster != p.Cluster || disk.Revision != revision || disk.Last.To != revision || disk.Last.From+1 != revision || disk.Last.Origin.VerifyOriginal(p.Cluster) != nil {
 		return VPNAddresses{}, VPNAddressChange{}, ErrCatalog
 	}
-	if a := disk.Last.Origin.Change.Action; a != ReserveVPNAddressAction && a != ReleaseVPNAddressAction {
+	if a := disk.Last.Origin.Change.Action; a == ReserveVPNAddressAction || a == ReleaseVPNAddressAction {
+		if disk.Last.Origin.Change.Expected != disk.Last.From {
+			return VPNAddresses{}, VPNAddressChange{}, ErrCatalog
+		}
+	} else if a != AdoptVPNAddressAction && !vpnRowsCleanup(a) {
 		return VPNAddresses{}, VPNAddressChange{}, ErrCatalog
 	}
-	b := VPNAddresses{Revision: disk.Revision, Pools: disk.Pools, Addresses: disk.Addresses}
+	b := VPNAddresses{Revision: disk.Revision, Pools: disk.Pools, Addresses: disk.Addresses, Adopted: disk.Adopted}
 	if !b.valid(p.Cluster, revision) {
 		return VPNAddresses{}, VPNAddressChange{}, ErrCatalog
 	}
@@ -299,9 +305,12 @@ func (p Policy) reduceVPNAddresses(s state.State, cmd state.Command) (map[string
 		p.note("the signed operation does not verify: " + err.Error())
 		return nil, state.Forbidden
 	}
-	if err := p.authorizeVPNAddress(users, op); err != nil {
+	if err := authorizeVPNAddressBook(p, s, users, op); err != nil {
 		p.note("the session may not reserve or release this VPN address (the key's account needs credential management and, to reserve, call-service in the tenant; anyone else needs the cluster's): " + err.Error())
 		return nil, state.Forbidden
+	}
+	if op.Change.Action == AdoptVPNAddressAction {
+		return p.adoptVPNAddress(s, users, op)
 	}
 	b, err := p.VPNAddresses(s)
 	if err != nil {
@@ -395,18 +404,22 @@ func (p Policy) reduceVPNAddresses(s state.State, cmd state.Command) (map[string
 		p.note("the action " + op.Change.Action + " is not a VPN address action")
 		return nil, state.Invalid
 	}
-	raw, err := json.Marshal(vpnAddressesCheckpoint{Schema: 1, Cluster: p.Cluster, Revision: next, Pools: b.Pools, Addresses: b.Addresses, Last: VPNAddressChange{Origin: op, From: b.Revision, To: next}})
-	if err != nil || len(raw) > 4<<20 {
-		p.note("the book does not encode or is too large")
-		return nil, state.Invalid
+	return p.writeVPNAddresses(s, next, b, VPNAddressChange{Origin: op, From: b.Revision, To: next})
+}
+
+// authorizeVPNAddressBook: an import's adoption is the system
+// administrator's.
+func authorizeVPNAddressBook(p Policy, s state.State, c access.Catalog, op UserOperation) error {
+	if op.Change.Action == AdoptVPNAddressAction {
+		return authorizeSystemCluster(p, s, c, op)
 	}
-	return writeCheckpoint(s, VPNAddressesKey, p.Cluster, p.TrustRoot, next, raw)
+	return p.authorizeVPNAddress(c, op)
 }
 
 // vpnAddressesBook is the VPNAddressesKey book (books.go).
 var vpnAddressesBook = Book{
 	Key:       VPNAddressesKey,
-	Actions:   []string{ReserveVPNAddressAction, ReleaseVPNAddressAction},
-	Authorize: catalogScope(Policy.authorizeVPNAddress),
+	Actions:   []string{ReserveVPNAddressAction, ReleaseVPNAddressAction, AdoptVPNAddressAction},
+	Authorize: authorizeVPNAddressBook,
 	Reduce:    Policy.reduceVPNAddresses,
 }

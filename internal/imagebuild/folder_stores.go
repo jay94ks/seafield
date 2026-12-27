@@ -68,12 +68,20 @@ func (s *FolderStores) RemoveStore(root, base, tenant, repository string) error 
 	if err != nil {
 		return err
 	}
+	key := storeKey(root, dir)
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	if _, busy := s.active[storeKey(root, dir)]; busy {
+	if _, busy := s.active[key]; busy {
+		s.mu.Unlock()
 		return ErrFolderBusy
 	}
-	if err := os.RemoveAll(dir); err != nil {
+	// The store is held, not the lock, while its files are deleted.
+	s.active[key] = 0
+	s.mu.Unlock()
+	err = os.RemoveAll(dir)
+	s.mu.Lock()
+	delete(s.active, key)
+	s.mu.Unlock()
+	if err != nil {
 		return ErrStorage
 	}
 	return nil

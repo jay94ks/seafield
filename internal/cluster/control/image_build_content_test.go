@@ -16,12 +16,7 @@ import (
 func TestBuildContentReadPinsTenantVersionEpochAndRefusesDeletedVersion(t *testing.T) {
 	f, _ := imageBuildFixture(t)
 	data := []byte("injected native artifact")
-	f.apply("manager", "begin-build-zip-upload", 0, ImageBuildUploadBegin{Tenant: "tenant", Context: "source", Upload: "retained", Length: int64(len(data)), Digest: sha256.Sum256(data), ExpiresAt: 1000}, state.Applied)
-	f.apply("manager", "put-build-zip-part", 1, buildTestPart(t, f, "retained", 0, data), state.Applied)
-	seal := buildTestSeal(t, f, "retained")
-	seal.Entries = 9
-	seal.Signature = ed25519.Sign(f.node, imagebuild.SealReceiptBytes(seal))
-	f.apply("manager", "upload-build-zip", 2, ImageBuildZIPConsume{Tenant: "tenant", ID: "source", Upload: "retained", Fact: seal}, state.Applied)
+	seal := publishTestVersion(t, f, "source", "retained", data, func(fact *imagebuild.SealReceipt) { fact.Entries = 9 })
 	q := imagebuild.ContentQuery{Version: imagebuild.VersionID(seal), Part: "tree"}
 	read, err := f.p.ImageBuildContentRead(f.s, f.sessions["manager"], 2, "tenant", q, "")
 	if err != nil {

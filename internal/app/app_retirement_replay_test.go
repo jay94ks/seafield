@@ -48,6 +48,7 @@ func verifyRealRetirementReplay(t *testing.T, ctx context.Context, r *Runtime, r
 	}
 	progress("retire-send") // durable dispatch followed by no transmission
 	progress("retire-unknown")
+	holdResend(r, original.Command)
 	a = apps()
 	i, _ = a.Inventory("tenant", "app")
 	m, _ := i.Removal(key, "delete")

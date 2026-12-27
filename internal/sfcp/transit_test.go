@@ -1273,3 +1273,45 @@ func TestAViaPathFollowsTheOuterPath(t *testing.T) {
 		t.Fatal("the inner session did not come back with the outer path")
 	}
 }
+
+// A dial that asks for the direct path is neither cut short nor answered by a
+// session the peer opens through a relay meanwhile.
+func TestDirectOnlyDialIgnoresASessionThroughARelay(t *testing.T) {
+	n := newThreeNodes(t)
+	for _, tr := range []*Transport{n.a, n.v, n.b} {
+		tr.SetTransitPolicy(allowAll())
+	}
+	n.waitUsable(t, n.a)
+	// Where b dials a, nothing answers.
+	silent, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = silent.Close() })
+	n.setEndpoint(n.pa.Key, silent.LocalAddr().String())
+	pa := n.pa
+	pa.Endpoint = silent.LocalAddr().String()
+	type result struct {
+		s   *Session
+		err error
+	}
+	dialed := make(chan result, 1)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	go func() {
+		s, err := n.b.Dial(context.WithValue(ctx, directOnlyKey{}, true), pa)
+		dialed <- result{s, err}
+	}()
+	// The packet shows the dial is on its way.
+	if _, _, err = silent.ReadFrom(make([]byte, 2048)); err != nil {
+		t.Fatal(err)
+	}
+	through, done := context.WithTimeout(context.Background(), 10*time.Second)
+	defer done()
+	if _, err = n.a.DialVia(through, n.pb, n.pv); err != nil {
+		t.Fatal(err)
+	}
+	if got := <-dialed; got.err == nil {
+		t.Fatalf("a direct dial gave a session through %q", got.s.via)
+	}
+}

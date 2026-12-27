@@ -10,12 +10,12 @@ import (
 func TestClusterAppIngressSpecRoutesToTheEndpoint(t *testing.T) {
 	d := IngressDeclaration{Runtime: DefaultIngressRuntime, Listeners: []ListenerDeclaration{{Shared: "internal-https"}}}
 	addr := netip.MustParseAddr("10.254.0.2")
-	s, err := ClusterAppIngressSpec("owner", "web", d, &ClusterAppBackend{Node: "node-b", Address: addr}, 7)
+	s, err := ClusterAppIngressSpec("owner", "web", d, &ClusterAppBackend{Node: srvB, Address: addr}, 7)
 	if err != nil {
 		t.Fatal(err)
 	}
 	b := s.Services[0].Backends[0]
-	if s.Tenant != ClusterAppTenant || s.App != "cluster-app/web" || !s.DynamicBackends || s.BindingRevision != 7 || b.Address != addr || b.Port != 8080 || b.HealthPath != "/healthz" || b.Network != "sfc-system" || b.Node != "node-b" {
+	if s.Tenant != ClusterAppTenant || s.App != "cluster-app/web" || !s.DynamicBackends || s.BindingRevision != 7 || b.Address != addr || b.Port != 8080 || b.HealthPath != "/healthz" || b.Network != "sfc-system" || b.Node != srvB {
 		t.Fatalf("spec: %+v", s)
 	}
 	// no endpoint yet: no backend, the listeners still stand

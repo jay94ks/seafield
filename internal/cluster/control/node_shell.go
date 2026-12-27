@@ -93,6 +93,8 @@ type NodeShellBook struct {
 	Readiness []NodeShellReport       `json:",omitempty"`
 	Records   []NodeShellRecord       `json:",omitempty"`
 	NodeKeys  []NodeKeyRecord         `json:",omitempty"` // node-key.md, one per node
+	// Adopted is the export item the policy was made from.
+	Adopted *settingProvenance `json:",omitempty"`
 }
 
 func cloneNodeShell[T any](value T) T {
@@ -118,7 +120,7 @@ func (b NodeShellBook) Quiescent() bool {
 	return true
 }
 func nodeShellAction(action string) bool {
-	return slices.Contains([]string{"set-node-shell-policy", "set-node-shell-node", "set-node-shell-grant", "open-node-shell", "close-node-shell"}, action) || nodeKeyAction(action)
+	return slices.Contains([]string{"set-node-shell-policy", "set-node-shell-node", "set-node-shell-grant", "open-node-shell", "close-node-shell", AdoptNodeShellAction}, action) || nodeKeyAction(action)
 }
 func nodeShellPolicyChange(policy access.NodeShellPolicy, change Change) (access.NodeShellPolicy, error) {
 	switch change.Action {
@@ -559,6 +561,12 @@ func (p Policy) reduceNodeShell(s state.State, cmd state.Command) (map[string][]
 			if !found {
 				return state.Refuse("no node shell session of that ID")
 			}
+		} else if op.Change.Action == AdoptNodeShellAction {
+			prior := b.Policy
+			if w, code := p.adoptNodeShell(s, c, &b, op.Change); code != state.Applied {
+				return w, code
+			}
+			closeRevokedNodeShells(&b, c, prior, op, actor)
 		} else {
 			switch op.Change.Action {
 			case "set-node-shell-node":
@@ -593,21 +601,28 @@ func (p Policy) reduceNodeShell(s state.State, cmd state.Command) (map[string][]
 			}
 			b.Base, b.Changes = foldNodeShellChanges(b.Base, b.Changes)
 			b.Changes = append(b.Changes, op)
-			for i := range b.Records {
-				r := &b.Records[i]
-				if r.Session.State == "closed" || r.Session.State == "closing" {
-					continue
-				}
-				old, _ := prior.Node(r.Session.Node)
-				next, enabled := b.Policy.Node(r.Session.Node)
-				if !enabled || !b.Policy.Allows(c, r.Session.User, r.Session.Node) || old.Sudo != next.Sudo {
-					requestNodeShellClose(r, op, actor, "policy")
-				}
-			}
+			closeRevokedNodeShells(&b, c, prior, op, actor)
 		}
 	}
 	return p.nodeShellCheckpoint(s, b)
 }
+
+// closeRevokedNodeShells asks to close the sessions the new policy no longer
+// allows as they are.
+func closeRevokedNodeShells(b *NodeShellBook, c access.Catalog, prior access.NodeShellPolicy, op UserOperation, actor access.User) {
+	for i := range b.Records {
+		r := &b.Records[i]
+		if r.Session.State == "closed" || r.Session.State == "closing" {
+			continue
+		}
+		old, _ := prior.Node(r.Session.Node)
+		next, enabled := b.Policy.Node(r.Session.Node)
+		if !enabled || !b.Policy.Allows(c, r.Session.User, r.Session.Node) || old.Sudo != next.Sudo {
+			requestNodeShellClose(r, op, actor, "policy")
+		}
+	}
+}
+
 func requestNodeShellClose(r *NodeShellRecord, op UserOperation, actor access.User, reason string) {
 	r.Session.State = "closing"
 	r.Session.End = &NodeShellEnd{Reason: reason, ClosedBy: &NodeShellUser{User: actor.ID, Username: actor.Username}}
@@ -705,7 +720,7 @@ func (p Policy) reduceNodeShellReport(s state.State, b NodeShellBook, cmd state.
 // nodeShellBook is the NodeShellKey Raft book (see book.go).
 var nodeShellBook = Book{
 	Key:     NodeShellKey,
-	Actions: append([]string{"set-node-shell-policy", "set-node-shell-node", "set-node-shell-grant", "open-node-shell", "close-node-shell"}, nodeKeyActions...),
+	Actions: append([]string{"set-node-shell-policy", "set-node-shell-node", "set-node-shell-grant", "open-node-shell", "close-node-shell", AdoptNodeShellAction}, nodeKeyActions...),
 	Reduce:  Policy.reduceNodeShell,
 	Authorize: func(p Policy, s state.State, c access.Catalog, op UserOperation) error {
 		return p.authorizeNodeShell(s, c, op)

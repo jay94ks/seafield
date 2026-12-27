@@ -10,6 +10,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"hash"
 	"io"
 	"time"
@@ -21,12 +22,13 @@ import (
 	"github.com/jay94ks/seafield/internal/cluster/membership"
 	"github.com/jay94ks/seafield/internal/clusterbackup"
 	"github.com/jay94ks/seafield/internal/identity"
+	"github.com/jay94ks/seafield/internal/logsub"
 	"github.com/jay94ks/seafield/internal/schema"
 	"github.com/jay94ks/seafield/internal/sfcp"
 )
 
 // ClusterBackupRequest asks for the backup of one recorded cluster-backup
-// operation. It carries no secret; the master key goes only to the
+// operation. It carries no secret; the secret items go only to the
 // operation's own one-time recipient key.
 type ClusterBackupRequest struct {
 	Schema    uint8
@@ -39,16 +41,14 @@ func (q ClusterBackupRequest) valid(now int64) bool {
 	return q.Schema == 1 && q.Operation != "" && len(q.Operation) <= 64 && q.Nonce != ([32]byte{}) && q.ExpiresAt > now && q.ExpiresAt-now <= control.ClusterBackupWindow
 }
 
-// ClusterBackupReply is "ready" (with the signed manifest and the sealed
-// master key) before the snapshot chunks, then "ok" after them; any other
-// Code ends the stream.
+// ClusterBackupReply is "ready" (with the signed manifest) before the snapshot
+// chunks, then "ok" after them; any other Code ends the stream.
 type ClusterBackupReply struct {
 	Schema    uint8
 	Operation string
 	Code      string
-	Manifest  *clusterbackup.Manifest     `json:",omitempty"`
-	Signature []byte                      `json:",omitempty"`
-	Master    *clusterbackup.SealedMaster `json:",omitempty"`
+	Manifest  *clusterbackup.Manifest `json:",omitempty"`
+	Signature []byte                  `json:",omitempty"`
 }
 
 func writeClusterBackupReply(stream sfcp.Stream, id uint64, header [32]byte, r ClusterBackupReply) error {
@@ -153,14 +153,14 @@ func (s Service) handleClusterBackup(base context.Context, conn *sfcp.Session, s
 		return reply("denied")
 	}
 	if !members.VoterKey(s.Self.Public) {
-		// Only voters hold the master key. A relayed request must already be
+		// Only voters hold the secret items. A relayed request must already be
 		// at a voter; a non-voter hands the user's own request to the leader.
 		if envelope.Relay != nil {
 			return reply("target-changed")
 		}
 		return s.forwardClusterBackup(ctx, stream, frame, header, envelope, binding, q, members)
 	}
-	if s.ClusterBackupMaster == nil {
+	if s.ClusterBackupSecrets == nil {
 		return reply("unavailable")
 	}
 	// Re-check the record and this voter's standing during the transfer, so a
@@ -191,11 +191,6 @@ func (s Service) handleClusterBackup(base context.Context, conn *sfcp.Session, s
 		return reply("unavailable")
 	}
 	defer export.Release()
-	master, err := s.ClusterBackupMaster()
-	if err != nil {
-		return reply("unavailable")
-	}
-	defer clear(master)
 	self := ""
 	for _, e := range members.Entries {
 		if key, err := identity.ParseKey(e.CurrentPeer().Key); err == nil && key == s.Self.Public {
@@ -209,29 +204,39 @@ func (s Service) handleClusterBackup(base context.Context, conn *sfcp.Session, s
 			return reply("unavailable")
 		}
 	}
+	var secrets []byte
+	var secretsMissing []clusterbackup.SecretsMissing
+	if s.ClusterBackupSecrets != nil {
+		if secrets, secretsMissing, err = s.ClusterBackupSecrets(ctx, view.State, record.Recipient, record.Operation); err != nil {
+			return reply("unavailable")
+		}
+		if len(secrets) > clusterbackup.MaxSecretsSize {
+			logsub.Warnf(logsub.Engine, "cluster backup: the secret items take %d bytes, more than the %d a backup carries; the backup is refused", len(secrets), clusterbackup.MaxSecretsSize)
+			return reply(fmt.Sprintf("secrets-too-large(%d>%d)", len(secrets), clusterbackup.MaxSecretsSize))
+		}
+	}
 	point := export.Point
 	m := clusterbackup.Manifest{Schema: 1, Cluster: policy.Cluster, Version: backupVersion(), Operation: record.Operation, User: record.Origin.Session.User, CreatedAt: time.Now().Unix(),
 		RaftIndex: point.RaftIndex, Term: point.Term, Index: point.Index, SnapshotSize: point.Size, SnapshotDigest: point.Digest, StateDigest: point.StateDigest,
 		CertificatesSize: uint64(len(certificates)), CertificatesMissing: uint32(missing),
-		Members: backupMembers(members), Voter: self, VoterKey: s.Self.Public, MasterCheck: clusterbackup.MasterCheck(policy.Cluster, master),
+		Members: backupMembers(members), Voter: self, VoterKey: s.Self.Public,
 		Admin: policy.BootstrapKey, TrustRoot: policy.TrustRoot, Genesis: policy.Genesis}
 	if len(certificates) != 0 {
 		m.CertificatesDigest = sha256.Sum256(certificates)
+	}
+	m.SecretsSize, m.SecretsMissing = uint64(len(secrets)), secretsMissing
+	if len(secrets) != 0 {
+		m.SecretsDigest = sha256.Sum256(secrets)
 	}
 	signature, err := clusterbackup.Sign(m, s.Self.Private)
 	if err != nil {
 		return reply("unavailable")
 	}
-	sealed, err := clusterbackup.SealMaster(record.Recipient, policy.Cluster, record.Operation, master)
-	if err != nil {
-		return reply("unavailable")
-	}
-	clear(master)
 	checked = time.Time{}
 	if err := check(); err != nil {
 		return reply("denied")
 	}
-	if err := writeClusterBackupReply(stream, frame.Request, header, ClusterBackupReply{Operation: q.Operation, Code: "ready", Manifest: &m, Signature: signature, Master: &sealed}); err != nil {
+	if err := writeClusterBackupReply(stream, frame.Request, header, ClusterBackupReply{Operation: q.Operation, Code: "ready", Manifest: &m, Signature: signature}); err != nil {
 		return err
 	}
 	w := &sfcp.ChunkWriter{Stream: stream, Purpose: sfcp.ClusterBackup, Request: frame.Request, Header: header, Check: check}
@@ -245,6 +250,12 @@ func (s Service) handleClusterBackup(base context.Context, conn *sfcp.Session, s
 		return err
 	}
 	if w.Offset != point.Size+uint64(len(certificates)) {
+		return sfcp.ErrFrame
+	}
+	if _, err := w.Write(secrets); err != nil {
+		return err
+	}
+	if w.Offset != point.Size+uint64(len(certificates))+uint64(len(secrets)) {
 		return sfcp.ErrFrame
 	}
 	return reply("ok")
@@ -290,7 +301,7 @@ func clusterBackupAdmits(self [32]byte, members membership.Directory, envelope E
 }
 
 // ClusterBackup fetches the backup of a recorded cluster-backup operation.
-// ready gets the signed manifest and the sealed master key before any
+// ready gets the signed manifest before any
 // snapshot byte; the snapshot then goes to to. The returned manifest's
 // digest and size are already checked against the bytes received.
 func (c Client) ClusterBackup(ctx context.Context, peer sfcp.Peer, session access.Session, operation string, ready func(ClusterBackupReply) error, to io.Writer) (ClusterBackupReply, error) {
@@ -339,7 +350,7 @@ func (c Client) clusterBackupExchange(base context.Context, peer sfcp.Peer, q Cl
 		return ClusterBackupReply{}, err
 	}
 	var first ClusterBackupReply
-	var digest, certDigest hash.Hash
+	var digest, certDigest, secretDigest hash.Hash
 	var offset uint64
 	for {
 		f, e := sfcp.ReadFrame(stream, 128<<10)
@@ -353,17 +364,29 @@ func (c Client) clusterBackupExchange(base context.Context, peer sfcp.Peer, q Cl
 			if digest == nil {
 				return first, sfcp.ErrFrame
 			}
-			data, e := sfcp.Chunk(f, header, offset, first.Manifest.SnapshotSize+first.Manifest.CertificatesSize-offset)
+			data, e := sfcp.Chunk(f, header, offset, first.Manifest.SnapshotSize+first.Manifest.CertificatesSize+first.Manifest.SecretsSize-offset)
 			if e != nil {
 				return first, e
 			}
 			// The snapshot's digest covers the snapshot bytes; the certificate
-			// section that follows has its own.
-			if inSnapshot := first.Manifest.SnapshotSize - min(offset, first.Manifest.SnapshotSize); inSnapshot >= uint64(len(data)) {
-				_, _ = digest.Write(data)
-			} else {
-				_, _ = digest.Write(data[:inSnapshot])
-				_, _ = certDigest.Write(data[inSnapshot:])
+			// section and the secret-items section that follow have their own.
+			for at, rest := offset, data; len(rest) != 0; {
+				var h hash.Hash
+				var left uint64
+				switch snap, certs := first.Manifest.SnapshotSize, first.Manifest.CertificatesSize; {
+				case at < snap:
+					h, left = digest, snap-at
+				case at < snap+certs:
+					h, left = certDigest, snap+certs-at
+				default:
+					h, left = secretDigest, ^uint64(0)
+				}
+				n := len(rest)
+				if uint64(n) > left {
+					n = int(left)
+				}
+				_, _ = h.Write(rest[:n])
+				at, rest = at+uint64(n), rest[n:]
 			}
 			if _, e := to.Write(data); e != nil {
 				return first, e
@@ -379,16 +402,16 @@ func (c Client) clusterBackupExchange(base context.Context, peer sfcp.Peer, q Cl
 			return first, sfcp.ErrFrame
 		}
 		if digest == nil && r.Code == "ready" {
-			if r.Manifest == nil || r.Master == nil || r.Manifest.Operation != q.Operation || r.Manifest.Cluster != c.Cluster || clusterbackup.VerifySignature(*r.Manifest, r.Signature) != nil {
+			if r.Manifest == nil || r.Manifest.Operation != q.Operation || r.Manifest.Cluster != c.Cluster || clusterbackup.VerifySignature(*r.Manifest, r.Signature) != nil {
 				return first, sfcp.ErrFrame
 			}
-			first, digest, certDigest = r, sha256.New(), sha256.New()
+			first, digest, certDigest, secretDigest = r, sha256.New(), sha256.New(), sha256.New()
 			if e := ready(r); e != nil {
 				return first, e
 			}
 			continue
 		}
-		if r.Manifest != nil || r.Master != nil || r.Signature != nil {
+		if r.Manifest != nil || r.Signature != nil {
 			return first, sfcp.ErrFrame
 		}
 		if err := streamEOF(stream); err != nil {
@@ -400,12 +423,15 @@ func (c Client) clusterBackupExchange(base context.Context, peer sfcp.Peer, q Cl
 		if digest == nil {
 			return first, sfcp.ErrFrame
 		}
-		var got, certs [32]byte
+		var got, certs, secrets [32]byte
 		copy(got[:], digest.Sum(nil))
 		if first.Manifest.CertificatesSize != 0 {
 			copy(certs[:], certDigest.Sum(nil))
 		}
-		if offset != first.Manifest.SnapshotSize+first.Manifest.CertificatesSize || got != first.Manifest.SnapshotDigest || certs != first.Manifest.CertificatesDigest {
+		if first.Manifest.SecretsSize != 0 {
+			copy(secrets[:], secretDigest.Sum(nil))
+		}
+		if offset != first.Manifest.SnapshotSize+first.Manifest.CertificatesSize+first.Manifest.SecretsSize || got != first.Manifest.SnapshotDigest || certs != first.Manifest.CertificatesDigest || secrets != first.Manifest.SecretsDigest {
 			return first, sfcp.ErrFrame
 		}
 		return first, nil

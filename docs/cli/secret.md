@@ -4,7 +4,7 @@
 
 secret 값과 그룹 비밀번호 검증 값을 두는 곳은 두 가지다.
 
-- **내장 vault(`builtin`)**: 따로 설정하지 않아도 된다. 값은 클러스터 마스터 키로 봉인되어 voter들의 로컬 저장소(`<state>/vault/builtin.db`)에 놓이고, voter 과반이 보관해야 쓰기가 끝난다. Raft에는 값이 아니라 digest와 보관한 voter만 남는다. 한 secret revision의 값 합계는 64KB까지다.
+- **내장 vault(`builtin`)**: 따로 설정하지 않아도 된다. 값은 값마다 다른 데이터 키로 봉인되어 voter들의 로컬 저장소(`<state>/vault/builtin.db`)에 놓이고, voter 과반이 보관해야 쓰기가 끝난다. Raft에는 값이 아니라 digest와 보관한 voter만 남는다. 한 secret revision의 값 합계는 64KB까지다.
 - **바깥 Vault**: secret이 바깥 Vault의 객체 하나를 가리키고, 쓰기 노드가 그 객체에 써 넣는다. 쓰기 프로필(`secret profile set`)과 쓰기 노드의 node.yaml `vaults` 설정이 있어야 한다.
 
 `--profile`을 적지 않으면 트리에 켜진 바깥 프로필이 하나일 때 그것을, 없을 때 `builtin`을 쓴다. 둘 이상이면 `--profile`을 적어야 한다.

@@ -3,6 +3,7 @@
 package control
 
 import (
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"slices"
@@ -176,10 +177,12 @@ type ProviderPublicAccount struct {
 	TokenExpires int64             `json:",omitempty"`
 	ACME         *ProviderACMEInfo `json:",omitempty"`
 	Uses         []ProviderUse     `json:",omitempty"` // the web's marks on it
-	AddedBy      string
-	AddedAt      int64
-	UpdatedBy    string
-	UpdatedAt    int64
+	// KeyLost: a force removal accepted losing this account's key; replace it.
+	KeyLost   bool `json:",omitempty"`
+	AddedBy   string
+	AddedAt   int64
+	UpdatedBy string
+	UpdatedAt int64
 }
 
 // ProviderAccountsPage is the provider-accounts read.
@@ -314,7 +317,9 @@ func (p Policy) ProviderAccountsPage(s state.State, session access.Session, at i
 	out := ProviderAccountsPage{Revision: c.Revision, Accounts: []ProviderPublicAccount{}}
 	for _, a := range c.Accounts {
 		if q.Feature == "" || a.Has(q.Feature) {
-			out.Accounts = append(out.Accounts, a.Public(c.Uses))
+			v := a.Public(c.Uses)
+			v.KeyLost = p.LostSecret(s, HolderProvider, hex.EncodeToString(a.Credential.KeyID[:]), a.Credential.Digest)
+			out.Accounts = append(out.Accounts, v)
 		}
 	}
 	return out, nil

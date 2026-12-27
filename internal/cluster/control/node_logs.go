@@ -3,6 +3,7 @@
 package control
 
 import (
+	"fmt"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -92,26 +93,44 @@ type NodeLogsPage struct {
 	More      bool `json:",omitempty"`
 }
 
-func (p NodeLogsPage) Valid(q NodeLogsQuery) bool {
-	if p.Schema != 1 || p.Node != q.Node || len(p.Lines) > 100000 {
-		return false
+func (p NodeLogsPage) Valid(q NodeLogsQuery) bool { return p.Check(q) == nil }
+
+// Check says what makes p unusable as the answer to q, without quoting
+// any log text.
+func (p NodeLogsPage) Check(q NodeLogsQuery) error {
+	switch {
+	case p.Schema != 1:
+		return fmt.Errorf("page format %d is not 1", p.Schema)
+	case p.Node != q.Node:
+		return fmt.Errorf("the page is of node %q, not %q", p.Node, q.Node)
+	case len(p.Lines) > 100000:
+		return fmt.Errorf("%d lines in one page", len(p.Lines))
 	}
 	switch p.Code {
 	case "ok":
 	case "not-found", "ambiguous":
-		return len(p.Lines) == 0
+		if len(p.Lines) != 0 {
+			return fmt.Errorf("lines in a %s page", p.Code)
+		}
+		return nil
 	default:
-		return false
+		return fmt.Errorf("unknown page code %q", p.Code)
 	}
 	size, last := 0, q.After
-	for _, line := range p.Lines {
+	for i, line := range p.Lines {
 		if line.Seq <= last {
-			return false
+			return fmt.Errorf("line %d has number %d after %d", i, line.Seq, last)
 		}
 		if _, err := time.Parse(time.RFC3339Nano, line.Time); err != nil {
-			return false
+			return fmt.Errorf("line %d (number %d) has a time that does not parse", i, line.Seq)
 		}
 		last, size = line.Seq, size+len(line.Data)
 	}
-	return size <= NodeLogsMaxBytes && p.Next >= last
+	if size > NodeLogsMaxBytes {
+		return fmt.Errorf("%d bytes of log text, over the %d of one page", size, NodeLogsMaxBytes)
+	}
+	if p.Next < last {
+		return fmt.Errorf("next cursor %d is before the last line %d", p.Next, last)
+	}
+	return nil
 }

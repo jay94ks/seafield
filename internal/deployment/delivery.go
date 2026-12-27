@@ -112,6 +112,37 @@ func (d Delivery) Candidate() ([32]byte, bool) {
 	}
 	return d.d.Candidate.ID, true
 }
+
+// DeliveryVerdicts gives the planning of a CD app the app features a deploy of
+// the same file gets. A CD command names no features, and this line never
+// shares a cluster with a build that plans without them. Replacing at once and
+// a takeover are asked for by a deploy only.
+func DeliveryVerdicts(ctx *PlanningContext, bound func(task string) (Needs, bool)) {
+	ctx.BoundNeeds = bound
+	for _, name := range []string{
+		FeatureIngressSharedRuntime, FeatureIngressRouteSet, FeatureIngressServiceSet, FeatureIngressLineClose,
+		FeatureFailedBase, FeatureIngressDomainPermit, FeatureMemoryBudget,
+		FeatureIngressGatewayGrant, FeatureGatewayStepNode, FeatureGatewayApproval,
+		FeatureGatewayBackendGrant, FeatureIngressDefaults, FeatureSurgeInputs,
+		FeatureNetworkRefOwnShare, FeatureImageFirst,
+	} {
+		ctx.Features[name] = true
+	}
+}
+
+// UnderVerdicts returns a comparing plans under the app features of ctx.
+func (a Inventory) UnderVerdicts(ctx PlanningContext) Inventory {
+	return a.WithIngressSharedRuntime(ctx.Features[FeatureIngressSharedRuntime]).
+		WithIngressRouteSet(ctx.Features[FeatureIngressRouteSet]).
+		WithIngressServiceSet(ctx.Features[FeatureIngressServiceSet]).
+		WithIngressLineClose(ctx.Features[FeatureIngressLineClose]).WithBoundNeeds(ctx.BoundNeeds)
+}
+
+// planningInventory is the accepted inventory planned under ctx's verdicts.
+func (d Delivery) planningInventory(ctx PlanningContext) Inventory {
+	return d.Inventory().UnderVerdicts(ctx)
+}
+
 func (d Delivery) Inventory() Inventory {
 	raw, _ := json.Marshal(d.d.Inventory)
 	var i inventoryRecord
@@ -488,7 +519,7 @@ func (d Delivery) Start(expected uint64, c access.Catalog, ctx PlanningContext, 
 	if d.d.LastFailure != nil && bytes.Equal(goal(d.d.LastFailure.Candidate.Plan.Input), goal(candidate.Plan.Input)) {
 		return d, inputError("CD_FAILED_REVISION", "candidate")
 	}
-	a := d.Inventory()
+	a := d.planningInventory(ctx)
 	b := Blueprint{candidate.Plan}
 	replacement, err := a.ReplacementPlan(b, d.d.Policy.Sync.Prune)
 	if err != nil {
@@ -499,6 +530,15 @@ func (d Delivery) Start(expected uint64, c access.Catalog, ctx PlanningContext, 
 			if !deliveryDesiredMatches(step, b, ctx) && d.d.Policy.Sync.Drift != "reconcile" && !approved {
 				return d, inputError("CD_DRIFT_REPORT_ONLY", step.Key)
 			}
+		}
+		// A container recreated for a changed binding restarts the app: under
+		// drift report only that needs an approval too.
+		changes, err := a.Changes(b, d.d.Policy.Sync.Prune)
+		if err != nil {
+			return d, err
+		}
+		if key, drift := bindingDrift(changes); drift && d.d.Policy.Sync.Drift != "reconcile" && !approved {
+			return d, inputError("CD_DRIFT_REPORT_ONLY", key)
 		}
 	}
 	// Missing Desired metadata is not evidence that an original native object
@@ -513,11 +553,11 @@ func (d Delivery) Start(expected uint64, c access.Catalog, ctx PlanningContext, 
 	}
 	for _, step := range b.Steps() {
 		if index := a.claim(step.Key); replacement == nil && index >= 0 && !a.d.Claims[index].Removed && !deliveryDesiredMatches(step, b, ctx) {
-			if IngressRuntimeUpdateWith(a.d.Claims[index], step, ctx.Features[FeatureIngressSharedRuntime]) || TaskAliasRuntimeUpdate(a.d.Claims[index], step) || TaskNetworkRuntimeUpdate(a.d.Claims[index], step) || TaskSecretSocketRuntimeUpdate(a.d.Claims[index], step) || TaskSettingsRuntimeUpdate(a.d.Claims[index], step) {
+			if IngressRuntimeUpdateSet(a.d.Claims[index], step, ctx.Features[FeatureIngressSharedRuntime], ctx.Features[FeatureIngressRouteSet], ctx.Features[FeatureIngressServiceSet] && ctx.Features[FeatureIngressRouteSet]) || TaskAliasRuntimeUpdate(a.d.Claims[index], step) || TaskNetworkRuntimeUpdate(a.d.Claims[index], step) || TaskSecretSocketRuntimeUpdate(a.d.Claims[index], step) || TaskSettingsRuntimeUpdate(a.d.Claims[index], step) {
 				continue
 			}
 			switch step.Kind {
-			case "dns", "namespace", "delivery", "volume":
+			case "dns", "namespace", "delivery", "volume", stopOldKind, fetchImagesKind:
 			default:
 				return d, inputError("TRANSITION_REQUIRED", step.Key)
 			}

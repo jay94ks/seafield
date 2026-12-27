@@ -101,7 +101,10 @@ func pruneSettledBefore(r *os.Root, c Client, current access.Session, epoch uint
 // request IDs of this epoch whose results the journal has recorded, once the
 // journal holds releaseThreshold records. The next operation names them
 // (control.UserOperation.Release) when every voter has state-ledger-release.
-// Unsettled records are never listed.
+// Unsettled records are never listed. An operation that itself carried a
+// release is listed once settled like any other: leaving those out kept about
+// one record in 32 for good and the journal filled again after some thousands
+// of operations.
 func ReleasableOperations(home string, c Client, current access.Session, epoch uint64) []string {
 	r, err := operationRoot(home, c, current.User, false)
 	if err != nil {
@@ -119,7 +122,7 @@ func ReleasableOperations(home string, c Client, current access.Session, epoch u
 	}
 	var settled []operationRecord
 	for _, rec := range records {
-		if rec.Result != nil && rec.Operation.Epoch == epoch && !rec.Operation.SelfLogout() && len(rec.Operation.Release) == 0 {
+		if rec.Result != nil && rec.Operation.Epoch == epoch && !rec.Operation.SelfLogout() {
 			settled = append(settled, rec)
 		}
 	}

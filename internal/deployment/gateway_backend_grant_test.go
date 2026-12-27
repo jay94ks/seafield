@@ -46,7 +46,7 @@ func TestGatewayBackendGrantMarksOnlyTheGatewayOnlyIngressStep(t *testing.T) {
 		if s.Kind != "ingress" || json.Unmarshal(s.Goal, &i) != nil {
 			continue
 		}
-		if i.ViaGrant != (s.Node == "node-b") {
+		if i.ViaGrant != (s.Node == srvB) {
 			t.Fatalf("ingress step on %s: ViaGrant %v", s.Node, i.ViaGrant)
 		}
 		if i.ViaGrant {

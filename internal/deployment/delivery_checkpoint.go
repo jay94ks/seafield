@@ -190,7 +190,7 @@ func (d Delivery) validate() error {
 func (d Delivery) recordedSelection(s deliverySelection, status string) bool {
 	plan := (Blueprint{s.Candidate.Plan}).Digest()
 	if active := d.d.Inventory.Active; active != nil && active.Operation == s.Operation && active.Submitter == s.Submitter && active.Epoch == s.Epoch && (Blueprint{active.Plan}).Digest() == plan {
-		e := Execution{*active}
+		e := Execution{d: *active}
 		if e.Status() == status || status == "Succeeded" && e.d.CompletedAt != 0 {
 			return true
 		}

@@ -92,12 +92,15 @@ type incidentRule struct {
 }
 
 var incidentRules = map[string]incidentRule{
-	"task-restarted":    {"task-restarted", "app", 3, 10 * time.Minute, "10분 안에 3번 재시작", "컨테이너 재시작 반복", []string{"cd-rollback", "restart-task", "pause-cd", "rollback-previous"}},
-	"probe-failed":      {"probe-failed", "app", 5, 10 * time.Minute, "10분 안에 상태 검사 5번 실패", "상태 검사 연속 실패", []string{"cd-rollback", "restart-task", "pause-cd", "rollback-previous"}},
-	"task-exited":       {"task-exited", "app", 2, 10 * time.Minute, "10분 안에 2번 종료", "컨테이너 시작 직후 종료", []string{"cd-rollback", "pause-cd", "restart-task", "rollback-previous"}},
-	"node-unreachable":  {"node-unreachable", "cluster", 1, incidentRecentKeep, "노드 연결 끊김", "노드 연결 끊김", []string{"cordon-node"}},
-	"node-resource-low": {"node-resource-low", "cluster", 1, incidentRecentKeep, "노드 자원 부족", "노드 자원 부족", []string{"prune-images"}},
-	"tunnel-down":       {"tunnel-down", "cluster", 1, incidentRecentKeep, "노드 간 망 끊김", "노드 간 망 끊김", []string{"reconnect-tunnel"}},
+	"task-restarted": {"task-restarted", "app", 3, 10 * time.Minute, "10분 안에 3번 재시작", "컨테이너 재시작 반복", []string{"cd-rollback", "restart-task", "pause-cd", "rollback-previous"}},
+	"probe-failed":   {"probe-failed", "app", 5, 10 * time.Minute, "10분 안에 상태 검사 5번 실패", "상태 검사 연속 실패", []string{"cd-rollback", "restart-task", "pause-cd", "rollback-previous"}},
+	"task-exited":    {"task-exited", "app", 2, 10 * time.Minute, "10분 안에 2번 종료", "컨테이너 시작 직후 종료", []string{"cd-rollback", "pause-cd", "restart-task", "rollback-previous"}},
+	// The containers of a restarted server that stay stopped after three
+	// tries (the first action starts it once more).
+	"task-start-gave-up": {"task-start-gave-up", "app", 1, incidentRecentKeep, "서버 재부팅 뒤 3번 시작해도 멈춤", "컨테이너 시작 포기", []string{"restart-task", "cd-rollback", "pause-cd", "rollback-previous"}},
+	"node-unreachable":   {"node-unreachable", "cluster", 1, incidentRecentKeep, "노드 연결 끊김", "노드 연결 끊김", []string{"cordon-node"}},
+	"node-resource-low":  {"node-resource-low", "cluster", 1, incidentRecentKeep, "노드 자원 부족", "노드 자원 부족", []string{"prune-images"}},
+	"tunnel-down":        {"tunnel-down", "cluster", 1, incidentRecentKeep, "노드 간 망 끊김", "노드 간 망 끊김", []string{"reconnect-tunnel"}},
 	// Raised by a failed post-sync webhook check, not by a sfcd event.
 	"cd-post-check-failed": {"cd-post-check-failed", "app", 1, incidentRecentKeep, "배포 후 확인 실패", "배포 후 확인 실패", []string{"rollback-previous"}},
 }
@@ -124,6 +127,7 @@ func (s *Server) watchOnce(ctx context.Context) {
 	save := func(state, msg string) {
 		if state != "running" && !(state == "stopped" && read) {
 			st.Since = nil
+			s.startTriesRead = false
 			if st.State != state || st.Error != msg {
 				s.log.Warn("incident watcher", "state", state, "error", msg)
 			}
@@ -227,7 +231,10 @@ func (s *Server) watchOnce(ctx context.Context) {
 			}
 			continue
 		}
-		if incidentsOff || e.Kind == "cd-post-check-failed" {
+		// The exits of the start tries are the server's own: it hands over
+		// with task-start-gave-up, and a restart from here would run
+		// beside its tries.
+		if incidentsOff || e.Kind == "cd-post-check-failed" || e.StartRetry {
 			continue
 		}
 		sig := store.IncidentSignal{At: time.Unix(e.Time, 0), Kind: e.Kind, Scope: e.Scope, Tenant: e.Tenant, App: e.App, Node: e.Node, Network: e.Network, Target: e.Target, Detail: e.Detail}
@@ -249,6 +256,32 @@ func (s *Server) watchOnce(ctx context.Context) {
 		}
 		if n >= rule.Count {
 			s.incidentSignal(ctx, ws, rule, sig, n, cluster, st.Recent)
+		}
+	}
+	// The present state is read after a start, after a break in the reading
+	// and when incident response is switched on.
+	// Switching on is remembered until the state has been read.
+	switchedOn := s.incidentsWereOff && !incidentsOff
+	if incidentsOff {
+		s.incidentsWereOff = true
+	}
+	if !s.startTriesRead || switchedOn {
+		present, err := s.gaveUpNow(ctx, ws, now.Unix())
+		if err != nil {
+			s.log.Warn("incident watcher: start tries", "err", err)
+		}
+		s.startTriesRead = err == nil
+		if err == nil {
+			s.incidentsWereOff = incidentsOff
+		}
+		for _, e := range present {
+			opened := s.opsAlertGaveUp(ctx, ws, e, now)
+			if incidentsOff || !opened && !switchedOn {
+				continue
+			}
+			sig := store.IncidentSignal{At: now, Kind: e.Kind, Scope: e.Scope, Tenant: e.Tenant, App: e.App, Node: e.Node, Target: e.Target}
+			st.Recent = append(st.Recent, sig)
+			s.incidentSignal(ctx, ws, incidentRules[e.Kind], sig, 1, cluster, st.Recent)
 		}
 	}
 	s.ingressPoll(ctx, ws)

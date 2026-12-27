@@ -50,6 +50,16 @@ func exactDelegatedMutationKeepsRightsCASReceiptAndEpoch(t *testing.T, actor str
 	if got, ok := invalid.LookupResult(command); !ok || got != r {
 		t.Fatal("rejection not retained")
 	}
+	// A request is known once the ledger holds it, whatever it carried, and
+	// only then (LookupResult finds nothing for an unknown one).
+	other := command
+	other.RequestID = "other"
+	if !invalid.RequestKnown(command) || s.RequestKnown(command) || invalid.RequestKnown(other) {
+		t.Fatal("RequestKnown does not follow the ledger")
+	}
+	if _, ok := invalid.LookupResult(other); ok {
+		t.Fatal("an unknown request has a result")
+	}
 	n, original, e := ApplyDelegated(s, 2, command, nil, reduce, admit, delegate)
 	rights, epoch, _, known := n.Principal(command.Actor)
 	if e != nil || original.Code != Applied || !known || rights != 0 || epoch != 1 || !n.Object(command.Key).Present {

@@ -136,7 +136,7 @@ func managedDNSTaskCoreSubmit(t *testing.T, f *backupCoreFixture, app, key strin
 			apps, appsErr := f.p.readOnlyApps(after)
 			t.Log("original mutation validation", validationErr, "goal", goalErr, "projection", projectionErr, "apps", appsErr)
 			if projectionErr == nil && appsErr == nil {
-				t.Log("original mutation references", "commands", f.p.validateAppCommands(after, apps, command), "DNS", f.p.validateManagedTaskDNS(after, projection, command))
+				t.Log("original mutation references", "commands", f.p.validateAppCommands(after, apps), "DNS", f.p.validateManagedTaskDNS(after, projection, command))
 			}
 		}
 		return validationErr

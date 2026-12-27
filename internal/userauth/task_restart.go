@@ -39,7 +39,7 @@ var (
 	})
 
 	// TaskRestartStatusMethod needs Read in the tenant.
-	_ = define(api.TaskRestartStatusMethod, false, func(_ context.Context, s Service, view cluster.View, session access.Session, q api.TaskRestartStatusQuery) (control.TaskRestartStatus, string) {
+	_ = define(api.TaskRestartStatusMethod, false, func(ctx context.Context, s Service, view cluster.View, session access.Session, q api.TaskRestartStatusQuery) (control.TaskRestartStatus, string) {
 		apps, err := s.Policy.ReadApps(view.State)
 		if err != nil {
 			return control.TaskRestartStatus{}, "unavailable"
@@ -54,6 +54,9 @@ var (
 		status := apps.TaskRestartStatus(q.Tenant, scope, q.Operation)
 		if status == nil {
 			return control.TaskRestartStatus{}, "unavailable"
+		}
+		if status.Control == nil || !status.Control.Terminal() {
+			status.Waiting = s.restartWaiting(ctx, view, q.Tenant, scope, status.Plan.Container.Instance)
 		}
 		return *status, "ok"
 	})

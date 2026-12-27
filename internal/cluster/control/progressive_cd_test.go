@@ -4,6 +4,7 @@ package control
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"testing"
 
@@ -84,5 +85,17 @@ func TestProgressiveAppCDOnlyWhenFixed(t *testing.T) {
 		if id, ok := replanned.Candidate(); !ok || id == ([32]byte{}) {
 			t.Fatal("no replanned candidate")
 		}
+	}
+}
+
+// A file with x-sfc.cd decides what happens to the services that left it: a
+// request that says otherwise is refused with its own reason.
+func TestPlanPruneFollowsTheGitPolicy(t *testing.T) {
+	f := managedDNSTaskCoreFixture(t)
+	q := AppPlanRequest{Document: []byte(progressiveCDDoc()), Project: "gitapp", Deployment: "deploy", Node: "node-a", Prune: true}
+	_, err := f.p.AppPlanArtifactWith(f.s, f.session, 10, "tenant", q, AppPlanOptions{})
+	var input *deployment.InputError
+	if !errors.As(err, &input) || input.Code != "PRUNE_SET_BY_GIT_POLICY" {
+		t.Fatal("prune against the file's sync.prune", err)
 	}
 }

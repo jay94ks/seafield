@@ -1,6 +1,8 @@
 {
- "schema": 1,
+ "schema": 2,
  "id": "cross-line-fixture",
+ "importCluster": "0900000000000000000000000000000000000000000000000000000000000000",
+ "importEpoch": 1,
  "snapshotIndex": 77,
  "snapshotAt": 1700000000000,
  "dropped": [
@@ -13,68 +15,148 @@
   {
    "kind": "nodes",
    "oldId": "nodes-1",
-   "digest": "5b57796e5acd1d5a56c7137dab30ba7475b2044717d92c0fc6d2e3d4a455e5da"
+   "digest": "bf36693997db9899b265d44f8cfdc6394c63f7e573923c916e81612558a8c93d"
   },
   {
    "kind": "tenants",
    "oldId": "tenants-1",
-   "digest": "69c01a716ac79ebca80c50e7bf55c9eaff2a552af1b5be37f25e5bdbbabc6ede"
+   "digest": "488ad17e10c1f4c59c33f354bc0de6ed1d1764cf37ddc3be4e31d027e2156539"
+  },
+  {
+   "kind": "quotas",
+   "oldId": "/node-a",
+   "digest": "8acd5427bd36afd0bec2b31c531da5cc88b0b5b7554336d78fc5af7a85df7b44"
   },
   {
    "kind": "storage",
    "oldId": "storage-1",
-   "digest": "d87b9a48b196647a953683d0050dfc2fa62e735d6f253a21d68db79135e8f007"
+   "digest": "8a6778106374c46811a4b7a432a961b40f241964144dcd2ed7b4532e0f96f217"
   },
   {
    "kind": "networks",
    "oldId": "networks-1",
-   "digest": "a322f2ec7d10d963bebc2c99de31454ad65e5affe25c9cb4c345d319684ff389"
+   "digest": "968ef7fbdfc22d816e83443239c67448a9045bb280c123a3f97c07b07246a68a"
+  },
+  {
+   "kind": "network-dns",
+   "oldId": "network-dns-1",
+   "digest": "71e2c23e06a6442cb0ff4845bf5cd525d57b9c4a0b19db32a3cedfd14c443239"
   },
   {
    "kind": "domains",
    "oldId": "domains-1",
-   "digest": "ad572b6e9b5b5c010a20bea675191d2f7a2da128fc808c0a5fbb2232221c4cd2"
+   "digest": "8f00b1faba0188170c7d3e989e705b3ff1db3a16b77f0036f0195164a205d3a4"
+  },
+  {
+   "kind": "dns-records",
+   "oldId": "domains-1",
+   "digest": "cf94cd8ded13b6644257b917f0dbb9075b72a78190b440628d33c9d7202633e3"
   },
   {
    "kind": "certs",
    "oldId": "certs-1",
-   "digest": "818793409ca061779a01f2511365204884335aa2bcee5b506ea9d1db0228d6fa"
+   "digest": "6d5d0cb0cc872f437b0def277baf3c26812ae89595a2db8d86077a41290eb7ea"
   },
   {
    "kind": "users",
    "oldId": "users-1",
-   "digest": "d3b3d38b36e8a6268cf8d49b3a3674ed1cdd57079075ea9d0d0a53640a332889"
+   "digest": "fb072db17395051a52314d412b410e363112aba3e03c3e2c674169a88e25b6d8"
   },
   {
    "kind": "user-credentials",
    "oldId": "user-credentials-1",
-   "digest": "92b02d69790f7fc8c0174e08045894e8aeeb6e4226a56d59bc062eedf2e757db"
+   "digest": "d51783625a3fe269b32950362601a12029a2199da44762ac04b3ad4e2c552326"
   },
   {
    "kind": "volumes",
    "oldId": "volumes-1",
-   "digest": "4161b4577bbdf40ea6d91ca3cd4bd740f0d6aabc1e1e6d3c2eb942f698fee86f"
+   "digest": "622571ebd831052fe5b932e55e1a7b459f90ea725f7025a2417c29c24c9cb5b6"
   },
   {
    "kind": "group",
    "oldId": "group-1",
-   "digest": "8eca717e625c1ec09e18488137f9f570efd99c418b368a039a934b6b6e44efb8"
+   "digest": "9f0d7a8e97757346e4180abd99ff05b78db4bc795376df61032d4a32d1064391"
   },
   {
    "kind": "secrets",
    "oldId": "secrets-1",
-   "digest": "0a2d41b246819c41e56fe84490101b07bd93afe074c342d213d39108d9b1a249"
+   "digest": "93c052bbcd76ddee20f1e255158ecbdc517be74356ce740a2c02f0ce29ad0563"
   },
   {
    "kind": "registries",
    "oldId": "hosted/shop/r1",
-   "digest": "4a42779449e93c62001ed128d0650e7d7188734049ac3497693d830f67cf0712"
+   "digest": "7def51759d60240997879edb2531907379a50b46779375a6ea6b6718a3323dd5"
+  },
+  {
+   "kind": "egress",
+   "oldId": "cluster",
+   "digest": "6b4d9f8af08d32da247393f14212e10b0f3e634221386285b7b0ec0f45a0a739"
+  },
+  {
+   "kind": "dns-upstreams",
+   "oldId": "cluster",
+   "digest": "dcd055d5fe83db4823d83a780d3a7a7095be1a71a4aaf35c61424ebbb0bb88f6"
+  },
+  {
+   "kind": "cluster-firewall",
+   "oldId": "cluster-firewall-1",
+   "digest": "7f39a5bc3728bdfb079a459265ab11364cf5211c3fc78cdb68c8fd6f24374c32"
+  },
+  {
+   "kind": "backup-stores",
+   "oldId": "node-a/nightly",
+   "digest": "ba9a58c76efc8825188cc6ab1d26be1758729cea8906bf38135d0ab02622db57"
+  },
+  {
+   "kind": "diagnostics-read",
+   "oldId": "dev",
+   "digest": "90bb9436c5811cc4c16f086108c04d20486afaa95fd58f9049cfa0f708295b8e"
+  },
+  {
+   "kind": "image-merge",
+   "oldId": "node-a",
+   "digest": "f580811c007d20c3bfb701a3b0ee563796d2e39c380ca9b8f793933a600fc8a9"
+  },
+  {
+   "kind": "node-shell",
+   "oldId": "policy",
+   "digest": "72181028a8979bc84353ed2a4c4a83ed758e9221da790a653ab33839c914c175"
+  },
+  {
+   "kind": "checker-policies",
+   "oldId": "shop",
+   "digest": "d745505c017051856acc1346a8c30a4730f5cc021d653c50b85ef919a6bed267"
+  },
+  {
+   "kind": "image-build-policies",
+   "oldId": "shop",
+   "digest": "003a007378a8bd095acf088d49a8a32e681eef0f77be17ebb79a6ed1ab4ca9f9"
+  },
+  {
+   "kind": "image-build-contexts",
+   "oldId": "shop/site",
+   "digest": "e741bab21de64dee4a2b02dc7c6af4905f4259e7f20aeddf8811375ad36301c7"
   },
   {
    "kind": "apps",
    "oldId": "shop/web",
-   "digest": "c5c7a45648eb424795fe441b4f257849000ed880b948f9ff70771bd0ceb7dd99"
+   "digest": "da9fdcbf470f74868ef27b5ef34fa71dfe780692a6eb6fe9e0ea9fc95a4cb6e8"
+  },
+  {
+   "kind": "access-settings",
+   "oldId": "tokens",
+   "digest": "5636dc021e139696e10063397e3eb33e2dafd46e19106399a6c9d7d61f2442aa"
+  },
+  {
+   "kind": "virtual-apps",
+   "oldId": "tenants-1/home",
+   "digest": "4e1271ffe531ebba5cb4915086858cc047caf5dd480534982f69ae97bde359e3"
+  },
+  {
+   "kind": "vpn-addresses",
+   "oldId": "tenants-1/home/users-1/phone",
+   "digest": "25905ce0808b5521f4e585128bff0f68902a637deb87fe9aa815755f44f62418"
   }
  ],
- "digest": "861fd1638c9adf4421ede85a1e1018a6c69d8ddfd90ee3118a725e216899e74d"
+ "digest": "dedb74479b7a3c9494457a7ea03c35582a727468a37d824f3973c46bf79266ea"
 }

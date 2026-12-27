@@ -12,8 +12,8 @@ import (
 	"strconv"
 )
 
-// BuiltinInfo separates builtin Secret keys from certificate and credential
-// keys derived from the same cluster master key.
+// BuiltinInfo separates the keys of builtin Secret values from the other
+// per-item data keys of the voters (certificate and credential keys).
 const BuiltinInfo = "sfc/secret/v1"
 
 // BuiltinMaxBytes bounds the raw values of one builtin write, the same
@@ -49,6 +49,18 @@ type BuiltinValue struct {
 	KeyID    [32]byte
 	Sealed   []byte
 }
+
+// ErrLost: a force removal accepted losing this value (no live node held it).
+// To a caller it is the plain provider failure, word for word (a password check
+// that cannot open its verifier must answer as a wrong password does); only
+// errors.Is(err, ErrLost) tells the node's log apart.
+var ErrLost error = lostValue{}
+
+type lostValue struct{}
+
+func (lostValue) Error() string        { return ErrProvider.Error() }
+func (lostValue) Unwrap() error        { return ErrProvider }
+func (lostValue) Is(target error) bool { _, ok := target.(lostValue); return ok }
 
 // ErrBuiltinKey is a data key that is not a builtin value's key.
 var ErrBuiltinKey = ErrBuiltin

@@ -5,6 +5,7 @@ package state
 import (
 	"bytes"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/jay94ks/seafield/internal/buildinfo"
@@ -48,6 +49,14 @@ func TestCommandFeatures(t *testing.T) {
 	}
 	if _, err := EncodeCommand(Command{Features: buildinfo.MustFeatures(many...)}); !errors.Is(err, ErrCommand) {
 		t.Fatal("too many features")
+	}
+	full := Command{Features: buildinfo.MustFeatures(many[:MaxCommandFeatures]...)}
+	raw, err := EncodeCommand(full)
+	if err != nil {
+		t.Fatal("an entry at the bound:", err)
+	}
+	if back, err := DecodeCommand(raw); err != nil || back != full {
+		t.Fatal("an entry at the bound does not read back:", err)
 	}
 	if commandDigest(used) == commandDigest(plain) {
 		t.Fatal("a retry with other features would replay the first result")
@@ -104,5 +113,23 @@ func TestStateRecordsFeaturesUsed(t *testing.T) {
 	}
 	if used, _ := s.FeaturesUsed(); used != both {
 		t.Fatal("record changed", used)
+	}
+}
+
+// The largest set, every postfix at its longest, is kept in features-used and
+// read back.
+func TestStateRecordsTheLargestFeatureSet(t *testing.T) {
+	full := make([]buildinfo.Feature, buildinfo.MaxFeatures)
+	for i := range full {
+		full[i] = buildinfo.Feature{Group: buildinfo.GroupIngress, Set: 250, Version: uint16(i + 1), Postfix: strings.Repeat("p", buildinfo.MaxPostfix)}
+	}
+	s := initial()
+	c := command("1", "a", "x", 0)
+	c.Features = buildinfo.MustFeatures(full...)
+	if r := mustApply(t, &s, c); r.Code != Applied {
+		t.Fatal(r)
+	}
+	if used, ok := s.FeaturesUsed(); !ok || used != c.Features {
+		t.Fatal("after an applied entry", ok, len(used.List()))
 	}
 }

@@ -230,20 +230,4 @@ var (
 		}
 		return out, "ok"
 	})
-
-	// BuildZIPTransferMethod needs the tenant's ManageRegistry; parts carry
-	// the user's signed proof.
-	_ = define(api.BuildZIPTransferMethod, false, func(ctx context.Context, s Service, view cluster.View, session access.Session, q api.BuildZIPTransferQuery) (control.ImageBuildIOResult, string) {
-		if !s.mayRegistry(view, session, q.Tenant) {
-			return control.ImageBuildIOResult{}, "denied"
-		}
-		if s.ImageBuildTransfer == nil {
-			return control.ImageBuildIOResult{}, "unavailable"
-		}
-		out, err := s.ImageBuildTransfer(ctx, view, control.ImageBuildIOCall{Session: session, Tenant: q.Tenant, Request: q.Request, At: time.Now().Unix()})
-		if err != nil {
-			return control.ImageBuildIOResult{}, imageBuildCode(err)
-		}
-		return out, "ok"
-	})
 )

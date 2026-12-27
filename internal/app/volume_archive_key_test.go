@@ -9,6 +9,7 @@ import (
 
 	"github.com/jay94ks/seafield/internal/cluster/control"
 	"github.com/jay94ks/seafield/internal/nodeseal"
+	"github.com/jay94ks/seafield/internal/observability"
 	"github.com/jay94ks/seafield/internal/workload/volumes"
 )
 
@@ -99,5 +100,45 @@ func TestArchiveKeysAreSweptWhenTheirArchiveEnds(t *testing.T) {
 	// A later view that has seen revision 50 and lost that row deletes it.
 	if n := sweepArchiveKeys(store, phases, 60); n != 1 || has(store, goneNew) {
 		t.Fatal("a row gone from a newer view kept its key", n)
+	}
+}
+
+// A restore that finds no data key waits and says why in this node's live wait
+// list (with the archive's tenant and id, no key or error text); the pass that
+// finds the key clears it, and so does the sweep once the archive is no longer
+// Restoring.
+func TestRestoreWithoutTheDataKeyIsAWaitTheHostReportCarries(t *testing.T) {
+	store := pruneStore(t)
+	owner := archiveNode(t, store, 1)
+	r := &Runtime{reports: store.DB}
+	b := archiveBinding("a-1")
+	if _, err := r.openRestoreKey(owner, b); !errors.Is(err, errArchiveKeyMissing) {
+		t.Fatal("a node with no key opened one", err)
+	}
+	got := r.archiveWaits.list()
+	if len(got) != 1 || got[0] != (observability.ArchiveWait{Tenant: "t", ID: "a-1", Code: "ARCHIVE_KEY_MISSING"}) {
+		t.Fatalf("waits %+v", got)
+	}
+	if err := keepArchiveKey(owner, store, b, 12, bytes.Repeat([]byte{7}, 32)); err != nil {
+		t.Fatal(err)
+	}
+	key, err := r.openRestoreKey(owner, b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	clear(key)
+	if r.archiveWaits.list() != nil {
+		t.Fatal("the wait outlived the pass that found the key")
+	}
+	// The key goes again; the sweep drops the wait when no committed archive is Restoring.
+	if err := store.Delete(archiveKeyItem(b, 12)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.openRestoreKey(owner, b); err == nil {
+		t.Fatal("a deleted key opened")
+	}
+	r.archiveWaits.keepRestoring(control.Volumes{})
+	if r.archiveWaits.list() != nil {
+		t.Fatal("a wait stayed for an archive that is not Restoring")
 	}
 }

@@ -35,6 +35,5 @@ func (r *Runtime) ingressEvent(e ingress.Event) {
 		r.mu.Lock()
 		r.setModuleErrorLocked(errors.Join(r.moduleError, passStep("event-log", err)), time.Now())
 		r.mu.Unlock()
-		r.wakeReport()
 	}
 }

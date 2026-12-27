@@ -34,6 +34,7 @@ type catalogMeta struct {
 	NodeCLI  *NodeCLIPolicy `json:",omitempty"`
 	Clock    *ClockPolicy   `json:",omitempty"`
 	Access   *AccessPolicy  `json:",omitempty"`
+	VPS      *VPSPolicy     `json:",omitempty"`
 	// CredentialRevisions: per-credential revisions are on.
 	CredentialRevisions bool `json:",omitempty"`
 	// RecoveryCards: recovery cards are on.
@@ -73,6 +74,10 @@ func (c Catalog) meta() catalogMeta {
 		policy := c.access
 		m.Access = &policy
 	}
+	if c.vps.Revision != 0 {
+		policy := c.vps
+		m.VPS = &policy
+	}
 	return m
 }
 
@@ -96,6 +101,9 @@ func (c Catalog) records() map[string]any {
 	}
 	for _, d := range c.deletedRecords() {
 		out[deletedRow(d.ID)] = d
+	}
+	for _, a := range c.adoptedSettings {
+		out[adoptedRow(a.Target)] = a
 	}
 	return out
 }
@@ -147,7 +155,7 @@ func DecodeRows(meta []byte, rows map[string][]byte) (Catalog, error) {
 	if strictJSON(meta, &m) != nil {
 		return Catalog{}, ErrInvalid
 	}
-	r := catalogRecord{Schema: m.Schema, Revision: m.Revision, Anchor: m.Anchor, NodeCLI: m.NodeCLI, Clock: m.Clock, Access: m.Access, CredentialRevisions: m.CredentialRevisions, RecoveryCards: m.RecoveryCards}
+	r := catalogRecord{Schema: m.Schema, Revision: m.Revision, Anchor: m.Anchor, NodeCLI: m.NodeCLI, Clock: m.Clock, Access: m.Access, VPS: m.VPS, CredentialRevisions: m.CredentialRevisions, RecoveryCards: m.RecoveryCards}
 	for key, raw := range rows {
 		kind, _, _ := strings.Cut(key, "/")
 		var want string
@@ -188,6 +196,12 @@ func DecodeRows(meta []byte, rows map[string][]byte) (Catalog, error) {
 				return Catalog{}, ErrInvalid
 			}
 			r.DeletedUsers, want = append(r.DeletedUsers, v), deletedRow(v.ID)
+		case "a":
+			var v AdoptedSetting
+			if strictJSON(raw, &v) != nil {
+				return Catalog{}, ErrInvalid
+			}
+			r.AdoptedSettings, want = append(r.AdoptedSettings, v), adoptedRow(v.Target)
 		}
 		if key != want {
 			return Catalog{}, ErrInvalid
@@ -195,6 +209,7 @@ func DecodeRows(meta []byte, rows map[string][]byte) (Catalog, error) {
 	}
 	slices.SortFunc(r.VolumeFiles, func(a, b VolumeFileFolderGrant) int { return strings.Compare(a.key(), b.key()) })
 	slices.SortFunc(r.DeletedUsers, func(a, b DeletedUser) int { return strings.Compare(a.ID, b.ID) })
+	slices.SortFunc(r.AdoptedSettings, compareAdopted)
 	c, err := fromRecord(r)
 	if err != nil {
 		return Catalog{}, err
@@ -275,6 +290,13 @@ func (old Catalog) ApplyRows(meta []byte, rows map[string][]byte) (Catalog, erro
 			if err != nil {
 				return Catalog{}, ErrInvalid
 			}
+		case "a":
+			var x AdoptedSetting
+			err := strictJSON(raw, &x)
+			v, want = x, adoptedRow(x.Target)
+			if err != nil {
+				return Catalog{}, ErrInvalid
+			}
 		}
 		if key != want {
 			return Catalog{}, ErrInvalid
@@ -284,7 +306,7 @@ func (old Catalog) ApplyRows(meta []byte, rows map[string][]byte) (Catalog, erro
 		}
 		current[key] = v
 	}
-	r := catalogRecord{Schema: m.Schema, Revision: m.Revision, Anchor: m.Anchor, NodeCLI: m.NodeCLI, Clock: m.Clock, Access: m.Access, CredentialRevisions: m.CredentialRevisions, RecoveryCards: m.RecoveryCards}
+	r := catalogRecord{Schema: m.Schema, Revision: m.Revision, Anchor: m.Anchor, NodeCLI: m.NodeCLI, Clock: m.Clock, Access: m.Access, VPS: m.VPS, CredentialRevisions: m.CredentialRevisions, RecoveryCards: m.RecoveryCards}
 	for _, v := range current {
 		switch x := v.(type) {
 		case User:
@@ -299,10 +321,13 @@ func (old Catalog) ApplyRows(meta []byte, rows map[string][]byte) (Catalog, erro
 			r.VolumeFiles = append(r.VolumeFiles, x)
 		case DeletedUser:
 			r.DeletedUsers = append(r.DeletedUsers, x)
+		case AdoptedSetting:
+			r.AdoptedSettings = append(r.AdoptedSettings, x)
 		}
 	}
 	slices.SortFunc(r.VolumeFiles, func(a, b VolumeFileFolderGrant) int { return strings.Compare(a.key(), b.key()) })
 	slices.SortFunc(r.DeletedUsers, func(a, b DeletedUser) int { return strings.Compare(a.ID, b.ID) })
+	slices.SortFunc(r.AdoptedSettings, compareAdopted)
 	c, err := fromRecord(r)
 	if err != nil {
 		return Catalog{}, err

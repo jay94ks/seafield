@@ -121,13 +121,13 @@ func TestDNSUpstreamsTenantRecord(t *testing.T) {
 // dns-upstreams-changed event attributed to the last user change.
 func TestDNSUpstreamsLastTenantGone(t *testing.T) {
 	var cluster [32]byte
-	if !(DNSUpstreamsLast{TenantGone: true, From: 1, To: 2}).valid(cluster) {
+	if !(DNSUpstreamsLast{TenantGone: true, From: 1, To: 2}).valid(cluster, nil) {
 		t.Fatal("tenant-gone last refused")
 	}
-	if (DNSUpstreamsLast{TenantGone: true, Origin: &UserOperation{}, From: 1, To: 2}).valid(cluster) {
+	if (DNSUpstreamsLast{TenantGone: true, Origin: &UserOperation{}, From: 1, To: 2}).valid(cluster, nil) {
 		t.Fatal("tenant-gone last with an operator accepted")
 	}
-	if (DNSUpstreamsLast{From: 1, To: 2}).valid(cluster) {
+	if (DNSUpstreamsLast{From: 1, To: 2}).valid(cluster, nil) {
 		t.Fatal("user change without an operator accepted")
 	}
 }

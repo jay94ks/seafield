@@ -1,0 +1,14 @@
+[
+ {
+  "kind": "storage",
+  "oldId": "node-a/data",
+  "oldRevision": 2,
+  "data": {
+   "Node": "node-a",
+   "ID": "data",
+   "Path": "/tmp/cf4253098127/home-old/disk",
+   "Tenants": null,
+   "AllTenants": true
+  }
+ }
+]

@@ -19,6 +19,7 @@ import (
 	"github.com/jay94ks/seafield/internal/cluster/lifecycle"
 	"github.com/jay94ks/seafield/internal/desired"
 	"github.com/jay94ks/seafield/internal/network"
+	"github.com/jay94ks/seafield/internal/nodearchive"
 	"github.com/jay94ks/seafield/internal/observability"
 	"github.com/jay94ks/seafield/internal/reconcile"
 	"github.com/jay94ks/seafield/internal/schema"
@@ -428,6 +429,18 @@ func (t *tunnelRuntime) acceptPathLocal(v cluster.View, s *sfcp.Session, p sfcp.
 	return nil
 }
 
+// peerReturned checks at once the backends this server's ingress holds down
+// on node, when a connection with node starts: its sfcd may have restarted
+// while its containers and the paths to them did not change.
+func (r *Runtime) peerReturned(node string) {
+	if r.ingress == nil || node == "" {
+		return
+	}
+	if n := r.ingress.Returned(node); n > 0 {
+		logsub.Infof(logsub.Network, "node %s connected again: checking %d down ingress backend(s) there now", node, n)
+	}
+}
+
 // pathOpened checks at once the backends this server's ingress holds down
 // on node: the TUN path to node just opened (it restarted), so they need
 // not wait out their recheck (Jay 2026-12-03). One still down follows the
@@ -726,24 +739,10 @@ func (r *Runtime) warnForeignBridges() {
 	logsub.Infof(logsub.Network, "this server has sfc bridges that this node's journal did not make: %s. If they are left from an earlier cluster, remove them with ip link del (a bridge with the same subnet as one of this cluster takes its traffic)", strings.Join(notes, ", "))
 }
 
-// sweepForeignDevices removes once, in the current owner's first owner pass,
-// the idle sfc TUN and bridge devices that no journal of this sfcd names
-// (network.RemoveIdleForeignDevices). By then every earlier key this sfcd
-// retains is open, so their devices are named and kept: a key rotation keeps
-// its old TUNs and bridges, a removed node's earlier identity does not. A
-// device still in use is only logged, with the command that removes it.
-func (r *Runtime) sweepForeignDevices() {
-	if r.historicalOwner || r.foreignDevicesSwept {
-		return
-	}
-	owners := r.physicalOwners()
-	for _, o := range owners {
-		if o.tunnel == nil || o.tunnel.manager == nil || o.network == nil {
-			return // Without every journal a device cannot be judged foreign.
-		}
-	}
-	r.sweepStaleEngineNetworks()
-	removed, kept, err := network.RemoveIdleForeignDevices(func() map[string]bool {
+// ownDeviceNames names the TUN and bridge devices of every owner's journals,
+// read when it is called.
+func ownDeviceNames(owners []*Runtime) func() map[string]bool {
+	return func() map[string]bool {
 		own := map[string]bool{}
 		for _, o := range owners {
 			for _, name := range o.tunnel.manager.OwnDevices() {
@@ -754,7 +753,68 @@ func (r *Runtime) sweepForeignDevices() {
 			}
 		}
 		return own
+	}
+}
+
+// removeOldTunnels runs while the cutover is switched and not closed: it
+// removes the idle sfc TUN devices no journal of this sfcd names, which are
+// the old cluster's. Their addresses and routes would stop this cluster's
+// TUNs from being made. It runs ahead of the managed TUNs in each pass until
+// none is left; a TUN the old sfcd still holds is kept and looked at again.
+// What each removed device held is recorded in the state folder first.
+func (r *Runtime) removeOldTunnels() {
+	if r.oldTunnelsRemoved {
+		return
+	}
+	owners := r.physicalOwners()
+	for _, o := range owners {
+		if o.tunnel == nil || o.tunnel.manager == nil || o.network == nil {
+			logsub.Changed(logsub.Network, "cutover/old-tunnels", "no TUN of the old cluster is removed: a network journal of this sfcd is not open")
+			return
+		}
+	}
+	removed, kept, err := network.RemoveIdleForeignDevices(ownDeviceNames(owners), true, func(d network.RemovedDevice) error {
+		return nodearchive.RecordCutoverTunnel(r.stateDir, nodearchive.CutoverTunnel(d))
 	})
+	if len(removed) != 0 {
+		logsub.Infof(logsub.Network, "removed the old cluster's TUNs %s", strings.Join(removed, ", "))
+	}
+	switch {
+	case err != nil:
+		logsub.Changed(logsub.Network, "cutover/old-tunnels", "the old cluster's TUNs cannot be removed: %v", err)
+	case len(kept) != 0:
+		logsub.Changed(logsub.Network, "cutover/old-tunnels", "the old sfcd still holds %s: stop it", strings.Join(kept, ", "))
+	default:
+		r.oldTunnelsRemoved = true
+		logsub.Infof(logsub.Network, "no TUN of the old cluster is left")
+		logsub.ClearChanged(logsub.Network, "cutover/old-tunnels")
+	}
+}
+
+// sweepForeignDevices removes once, in the current owner's first owner pass,
+// the idle sfc TUN and bridge devices that no journal of this sfcd names
+// (network.RemoveIdleForeignDevices). By then every earlier key this sfcd
+// retains is open, so their devices are named and kept: a key rotation keeps
+// its old TUNs and bridges, a removed node's earlier identity does not. A
+// device still in use is only logged, with the command that removes it.
+func (r *Runtime) sweepForeignDevices() {
+	if r.historicalOwner || r.foreignDevicesSwept {
+		return
+	}
+	if cutoverOpen(r.stateDir) {
+		r.removeOldTunnels()
+		logsub.Changed(logsub.Network, "sweep/cutover", "the sweep of idle sfc devices and engine networks waits: this node's cutover is not closed (sfcd cutover close removes the marker after the old cluster's networks, volumes and apps are adopted)")
+		return
+	}
+	logsub.ClearChanged(logsub.Network, "sweep/cutover")
+	owners := r.physicalOwners()
+	for _, o := range owners {
+		if o.tunnel == nil || o.tunnel.manager == nil || o.network == nil {
+			return // Without every journal a device cannot be judged foreign.
+		}
+	}
+	r.sweepStaleEngineNetworks()
+	removed, kept, err := network.RemoveIdleForeignDevices(ownDeviceNames(owners), false, nil)
 	if len(removed) != 0 {
 		logsub.Warnf(logsub.Network, "removed idle sfc devices that no journal of this server names (left by an earlier identity of this server or an earlier cluster): %s", strings.Join(removed, ", "))
 	}
@@ -818,31 +878,26 @@ func (r *Runtime) sweepStaleEngineNetworks() {
 		logsub.Warnf(logsub.Network, "engine network sweep: %v", err)
 		return
 	}
-	// The networks this server's own journals name; nil when a journal is
-	// missing or a record cannot be read, and then no network of this
-	// server's owners is judged.
-	var own map[string]bool
-	if owners := r.physicalOwners(); len(owners) != 0 {
-		own = map[string]bool{}
-		for _, o := range owners {
-			names, err := (map[string]bool)(nil), error(nil)
-			if o.network != nil {
-				names, err = o.network.OwnEngineNetworks()
-			}
-			if o.network == nil || err != nil {
-				if err != nil {
-					logsub.Warnf(logsub.Network, "engine network sweep: this server's own networks are not judged: %v", err)
-				}
-				own = nil
-				break
-			}
-			maps.Copy(own, names)
+	// The networks this server's own journals and taken-over records name.
+	// Without all of them no network is judged: a taken-over one carries
+	// another owner and only those records say that it is in use.
+	own := map[string]bool{}
+	for _, o := range r.physicalOwners() {
+		if o.network == nil {
+			logsub.Warnf(logsub.Network, "engine network sweep: no network is judged: an identity of this server has no network journal open")
+			return
 		}
+		names, err := o.network.OwnEngineNetworks()
+		if err != nil {
+			logsub.Warnf(logsub.Network, "engine network sweep: no network is judged: %v", err)
+			return
+		}
+		maps.Copy(own, names)
 	}
 	var removed, kept []string
 	for _, n := range listed.Items {
 		owner := n.Labels["org.sfc.owner"]
-		if owner == "" || r.localEngineOwner(owner) && (own == nil || own[n.Name]) {
+		if owner == "" || own[n.Name] {
 			continue
 		}
 		got, err := r.docker.NetworkInspect(ctx, n.ID)

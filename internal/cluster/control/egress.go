@@ -15,6 +15,7 @@ import (
 	"github.com/jay94ks/seafield/internal/cluster/state"
 	"github.com/jay94ks/seafield/internal/deployment"
 	"github.com/jay94ks/seafield/internal/eventlog"
+	"github.com/jay94ks/seafield/internal/exportbundle"
 	"github.com/jay94ks/seafield/internal/netpolicy"
 )
 
@@ -85,7 +86,10 @@ type egressCheckpoint struct {
 	// a changed record takes it as its own revision.
 	Revision uint64
 	Records  map[string]netpolicy.LevelRecord `json:",omitempty"`
-	Last     *EgressLast                      `json:",omitempty"`
+	// Adopted is what an export's item made of a record, by record name; it
+	// outlives an emptied record.
+	Adopted map[string]PolicyAdopted `json:",omitempty"`
+	Last    *EgressLast              `json:",omitempty"`
 }
 
 // EgressBook is the committed records; before the first change, revision 0
@@ -270,9 +274,22 @@ func (p Policy) egress(s state.State) (egressCheckpoint, error) {
 			return egressCheckpoint{}, ErrCatalog
 		}
 	}
+	for k := range disk.Adopted {
+		if _, ok := egressRecordScope(k); !ok {
+			return egressCheckpoint{}, ErrCatalog
+		}
+	}
 	if last := disk.Last; last != nil {
-		var c EgressChange
-		if last.To == 0 || last.To > revision || last.From >= last.To || last.Origin.VerifyOriginal(p.Cluster) != nil || last.Origin.Change.Action != EgressAction || last.Origin.Change.Expected != last.From || canonical(last.Origin.Change.Payload, &c) != nil || egressRecord(c.Scope) != last.Record {
+		c, ok := egressLastChange(last)
+		adopt := last.Origin.Change.Action == AdoptEgressAction
+		if last.To == 0 || last.To > revision || last.From >= last.To || last.Origin.VerifyOriginal(p.Cluster) != nil || !ok || egressRecord(c.Scope) != last.Record {
+			return egressCheckpoint{}, ErrCatalog
+		}
+		if adopt {
+			if !egressAdoptOrigin(last, disk.Adopted) {
+				return egressCheckpoint{}, ErrCatalog
+			}
+		} else if last.Origin.Change.Action != EgressAction || last.Origin.Change.Expected != last.From {
 			return egressCheckpoint{}, ErrCatalog
 		}
 	}
@@ -378,8 +395,11 @@ func (p Policy) reduceEgress(s state.State, cmd state.Command) (map[string][]byt
 		return nil, state.Invalid
 	}
 	op, err := p.Operation(users, cmd, false)
-	if err != nil || op.Change.Action != EgressAction || p.authorizeChange(s, users, op) != nil {
+	if err != nil || op.Change.Action != EgressAction && op.Change.Action != AdoptEgressAction || p.authorizeChange(s, users, op) != nil {
 		return nil, state.Forbidden
+	}
+	if op.Change.Action == AdoptEgressAction {
+		return p.adoptEgress(s, users, op)
 	}
 	var c EgressChange
 	if canonical(op.Change.Payload, &c) != nil {
@@ -438,17 +458,29 @@ func egressTenantGone(p Policy, s state.State, c access.Catalog) (map[string][]b
 	if err != nil {
 		return nil, state.Invalid
 	}
-	records := maps.Clone(disk.Records)
+	records, adopted := maps.Clone(disk.Records), maps.Clone(disk.Adopted)
+	gone := func(k string) bool {
+		t, ok := strings.CutPrefix(k, "tenant/")
+		if !ok {
+			return false
+		}
+		row, exists := c.Tenant(t)
+		return !exists || row.Phase == access.TenantDeleted
+	}
 	for k := range disk.Records {
-		if t, ok := strings.CutPrefix(k, "tenant/"); ok {
-			if row, exists := c.Tenant(t); !exists || row.Phase == access.TenantDeleted {
-				delete(records, k)
-			}
+		if gone(k) {
+			delete(records, k)
 		}
 	}
-	if len(records) == len(disk.Records) {
+	for k := range disk.Adopted {
+		if gone(k) {
+			delete(adopted, k)
+		}
+	}
+	if len(records) == len(disk.Records) && len(adopted) == len(disk.Adopted) {
 		return nil, state.Applied
 	}
+	disk.Adopted = adopted
 	// Last stays the last user change: a cleanup is no user's change, so
 	// egressEvents emits nothing for it (Last.To no longer matches).
 	disk.Records, disk.Revision = records, disk.Revision+1
@@ -459,7 +491,17 @@ func egressTenantGone(p Policy, s state.State, c access.Catalog) (map[string][]b
 // record that workspace's network permission (Jay 2026-11-28 23:24 KST).
 func authorizeEgress(p Policy, _ state.State, c access.Catalog, op UserOperation) error {
 	var v EgressChange
-	if canonical(op.Change.Payload, &v) != nil {
+	if op.Change.Action == AdoptEgressAction {
+		var a exportbundle.Adoption
+		scope, ok := egressRecordScope("")
+		if canonical(op.Change.Payload, &a) == nil {
+			scope, ok = egressRecordScope(a.OldID)
+		}
+		if !ok {
+			return access.ErrInvalid
+		}
+		v.Scope = scope
+	} else if canonical(op.Change.Payload, &v) != nil {
 		return access.ErrInvalid
 	}
 	return c.AuthorizeSession(op.Session, p.Cluster, p.Issuer(op.Session.Issuer), op.At, v.Scope.Tenant, egressEditAction(v.Scope), "")
@@ -475,7 +517,7 @@ func egressEditAction(scope netpolicy.Scope) access.Action {
 // egressBook is the EgressKey Raft book (see book.go).
 var egressBook = Book{
 	Key:        EgressKey,
-	Actions:    []string{EgressAction},
+	Actions:    []string{EgressAction, AdoptEgressAction},
 	Reduce:     Policy.reduceEgress,
 	Authorize:  authorizeEgress,
 	Events:     rootEvents(egressEvents),
@@ -512,8 +554,7 @@ func egressEvents(p Policy, before, after state.State, emit eventEmitter) error 
 		return err
 	}
 	last := next.Last
-	var c EgressChange
-	_ = canonical(last.Origin.Change.Payload, &c)
+	c, _ := egressLastChange(last)
 	detail := eventlog.Detail{Operation: last.Origin.RequestID, FromVersion: last.From, ToVersion: last.To}
 	eventReason(&detail, last.Origin)
 	detail.OperatorReason, detail.Reason = detail.Reason, EgressSummary(c.Change)

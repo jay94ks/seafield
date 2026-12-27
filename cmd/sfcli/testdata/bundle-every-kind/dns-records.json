@@ -1,0 +1,25 @@
+[
+ {
+  "kind": "dns-records",
+  "oldId": "shop.test",
+  "oldRevision": 1,
+  "data": {
+   "Domain": "shop.test",
+   "Records": [
+    {
+     "ID": "www",
+     "Name": "www",
+     "Kind": "host-v4",
+     "TTL": 300,
+     "Slots": [
+      {
+       "ID": "a",
+       "Manual": true,
+       "SourceText": "203.0.113.9"
+      }
+     ]
+    }
+   ]
+  }
+ }
+]

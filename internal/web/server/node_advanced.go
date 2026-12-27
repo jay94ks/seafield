@@ -141,10 +141,6 @@ func removePlanShape(p control.NodeRemovePlan) map[string]any {
 	if p.PendingOperation != "" {
 		out["pendingOperation"] = p.PendingOperation
 	}
-	if p.Holders != nil && len(p.Holders.Unchecked) > 0 {
-		// The kinds of per-node secrets whose holders this removal does not check.
-		out["holdersUnchecked"] = p.Holders.Unchecked
-	}
 	return out
 }
 

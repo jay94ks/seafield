@@ -210,7 +210,7 @@ func (r *Runtime) reconcileNodeStorage(ctx context.Context, view cluster.View) e
 		}
 		settled, e := r.nodeRoots.Settled(ctx, root)
 		if e != nil {
-			failed = errors.Join(failed, fmt.Errorf("node storage %s original observation: %w", key, e))
+			failed = errors.Join(failed, rootError(root, fmt.Errorf("node storage %s original observation: %w", key, e)))
 			continue
 		}
 		if settled {
@@ -228,7 +228,7 @@ func (r *Runtime) reconcileNodeStorage(ctx context.Context, view cluster.View) e
 			}
 		}
 		if e != nil {
-			failed = errors.Join(failed, fmt.Errorf("node storage %s: %w", key, e))
+			failed = errors.Join(failed, rootError(root, fmt.Errorf("node storage %s: %w", key, e)))
 			continue
 		}
 		if !work.Root.Draining && work.Root.Attestation != nil || work.Root.Closed != nil {
@@ -281,4 +281,12 @@ func (r *Runtime) reconcileNodeStorage(ctx context.Context, view cluster.View) e
 		}
 	}
 	return failed
+}
+
+// rootError names root in err when its disk is what is missing.
+func rootError(root nodestorage.Root, err error) error {
+	if root.Attestation == nil || nodestorage.DiskThere(root.Definition.Path, root.Attestation.Directory) {
+		return err
+	}
+	return &rootFailure{root: root.Definition.ID, err: err}
 }

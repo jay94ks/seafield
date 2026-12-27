@@ -269,19 +269,14 @@ func (p Policy) planningResources(s state.State, actor, tenant string, projectio
 			// The node's own reserve and workload swap (its committed row) and
 			// the quota merge exactly as the node merges them.
 			b := membudget.Derive(host, membudget.Merge(hardware.OverridesFor(e.Peer.ID, key), MemoryOverrides(global)))
-			// The sum of memory limits on the node, all tenants, stays within
-			// the RAM budget; the others' share is charged before this
-			// tenant's feasible capacity is published.
-			// Never below what this tenant already reserves: a node over its
-			// budget keeps what runs and takes no new reservation.
-			nb := deployment.NodeBudget{RAM: max(b.RAM-min(b.RAM, all.Memory-own.Memory), own.Memory), Swap: b.Swap}
+			nb := deployment.NodeBudget{Total: b.RAM, Held: all.Memory, Swap: b.Swap}
 			for _, v := range r.Quotas.Reservations() {
 				if v.Node == e.Peer.ID {
 					nb.SwapUsed += membudget.Allowance(v.Need.Memory, b.Swap)
 				}
 			}
-			// Applied only by a plan whose entry names the feature
-			// (deployment.PlanningContext.WithBudgets).
+			// Judged only by a plan whose entry names the feature
+			// (deployment.FeatureMemoryBudget), apart from the capacity.
 			result.Budgets[e.Peer.ID] = nb
 		}
 		result.IngressLimits[e.Peer.ID] = deployment.IngressRuntime{MaxRequests: min(scoped.MaxIngressRequests, global.MaxIngressRequests), MaxConnections: min(scoped.MaxIngressConnections, global.MaxIngressConnections), BufferBytes: min(scoped.IngressBufferBytes, global.IngressBufferBytes)}

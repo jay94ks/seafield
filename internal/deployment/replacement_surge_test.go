@@ -64,8 +64,8 @@ func TestSurgeStartsNewBeforeStoppingOriginal(t *testing.T) {
 	if _, retiring := x.a.Retirement(); retiring {
 		t.Fatal("surge wave stopped the original first")
 	}
-	first := ResourceKey("task", "tenant", "php-mysql", "web/node-a/r1")
-	second := ResourceKey("task", "tenant", "php-mysql", "web/node-b/r1")
+	first := ResourceKey("task", "tenant", "php-mysql", "web/"+srvA+"/r1")
+	second := ResourceKey("task", "tenant", "php-mysql", "web/"+srvB+"/r1")
 	if !x.e.ReplacementAllows(first) || x.e.ReplacementAllows(second) {
 		t.Fatal("surge wave allowed the wrong Task")
 	}
@@ -84,10 +84,11 @@ func TestSurgeStartsNewBeforeStoppingOriginal(t *testing.T) {
 	if o, ok := x.a.RunningOriginals()[first]; !ok || o.Generation != stage.Previous.Result.Generation || o.Value != stage.Previous.Command.Value {
 		t.Fatal("the running original is not listed", o, ok)
 	}
-	if o, ok := x.e.surgeOriginal(first); !ok || !o.Present || o.Generation != previous.Generation || o.Revision != previous.Revision || o.Value != stage.Previous.Command.Value {
-		t.Fatal("surge original object", o, ok)
+	listener := ResourceKey("ingress", "tenant", "php-mysql", "http")
+	if b, ok := x.e.surgeOriginal(listener, first); !ok || !b.Window || b.Serving || !b.Object.Present || b.Object.Generation != previous.Generation || b.Object.Revision != previous.Revision || b.Object.Value != stage.Previous.Command.Value {
+		t.Fatal("surge original object", b, ok)
 	}
-	if _, ok := x.e.surgeOriginal(second); ok {
+	if _, ok := x.e.surgeOriginal(listener, second); ok {
 		t.Fatal("surge original outside the wave")
 	}
 	if old, held := x.e.HeldExecutionAt(first, previous.Generation); !held || old.d.Operation != "original" {
@@ -96,16 +97,25 @@ func TestSurgeStartsNewBeforeStoppingOriginal(t *testing.T) {
 	if _, held := x.e.HeldExecutionAt(first, stage.Result.Generation); held {
 		t.Fatal("new generation resolved to the original recipe")
 	}
-	// An unhealthy new generation keeps the original running.
+	// An unhealthy new generation keeps the original running and serving.
 	x.observe(first, false, false)
 	x.sync()
+	if b, ok := x.e.surgeOriginal(listener, first); !ok || b.Window || !b.Serving {
+		t.Fatal("the original must serve while the new generation is unhealthy", b, ok)
+	}
 	if x.a.ReplacementReady(x.now) {
 		t.Fatal("unhealthy new generation stopped the original")
+	}
+	if w := x.e.SurgeWaiting(x.now); len(w) != 1 || !strings.Contains(w[0], first) || !strings.Contains(w[0], "not healthy") {
+		t.Fatal("the unhealthy new Task is not named", w)
 	}
 	x.observe(first, true, false)
 	x.sync()
 	if !x.a.ReplacementReady(x.now) {
 		t.Fatal("healthy new generation did not release the original")
+	}
+	if w := x.e.SurgeWaiting(x.now); len(w) != 0 {
+		t.Fatal("waits although the wave is ready", w)
 	}
 	x.keep(x.a.AdvanceReplacement(x.a.Revision(), x.f.c, x.now))
 	x.e, _ = x.a.Execution()
@@ -114,7 +124,7 @@ func TestSurgeStartsNewBeforeStoppingOriginal(t *testing.T) {
 		t.Fatal("originals not stopped after the new generation served")
 	}
 	for _, target := range retirement.Targets {
-		if target.Original.Step.Node != "node-a" {
+		if target.Original.Step.Node != srvA {
 			t.Fatal("surge stopped another server's original")
 		}
 	}
@@ -125,7 +135,7 @@ func TestSurgeStartsNewBeforeStoppingOriginal(t *testing.T) {
 		t.Fatal("a stopping original left the running list before it was gone")
 	}
 	held := x.a.SupersededReservations()
-	if len(held) != 1 || held[0].Key != workload.ParkedKey(first, previous.Generation) || held[0].Generation != previous.Generation || held[0].Node != "node-a" || held[0].Need.CPU == 0 || held[0].Need.Memory == 0 {
+	if len(held) != 1 || held[0].Key != workload.ParkedKey(first, previous.Generation) || held[0].Generation != previous.Generation || held[0].Node != srvA || held[0].Need.CPU == 0 || held[0].Need.Memory == 0 {
 		t.Fatalf("running original not held against the quota: %+v", held)
 	}
 	closeSurgeWave(t, x)
@@ -222,9 +232,9 @@ func closeSurgeWave(t *testing.T, x *inventoryFixture) {
 func TestSingletonBackendSurgesWithoutStoppingTheListener(t *testing.T) {
 	x := redeployedFixtureBegin(t, func(_ *fixture, input *Compose, _ *PlanningContext) {
 		web := input.Services["web"]
-		web.Sfc.Node, web.Sfc.Nodes, web.Sfc.PerNode = "node-a", nil, 0
+		web.Sfc.Node, web.Sfc.Nodes, web.Sfc.PerNode = srvA, nil, 0
 		input.Services["web"] = web
-		input.Sfc.Ingress = &IngressDeclaration{Node: "node-a", Listeners: []ListenerDeclaration{{Shared: "https"}}, Runtime: IngressRuntime{MaxRequests: 2, MaxConnections: 8, MaxHeaderBytes: 4096, MaxBodyBytes: 1 << 20, BufferBytes: 128 << 10, RequestTimeoutMS: 30000, DialTimeoutMS: 1000, ResponseHeaderTimeoutMS: 2000, HealthIntervalMS: 100}, Routes: []IngressRouteDeclaration{{ID: "web", Host: "app.test", Path: "/", Service: "web", Network: "app", Port: 8080, HealthPath: "/readyz"}}}
+		input.Sfc.Ingress = &IngressDeclaration{Node: srvA, Listeners: []ListenerDeclaration{{Shared: "https"}}, Runtime: IngressRuntime{MaxRequests: 2, MaxConnections: 8, MaxHeaderBytes: 4096, MaxBodyBytes: 1 << 20, BufferBytes: 128 << 10, RequestTimeoutMS: 30000, DialTimeoutMS: 1000, ResponseHeaderTimeoutMS: 2000, HealthIntervalMS: 100}, Routes: []IngressRouteDeclaration{{ID: "web", Host: "app.test", Path: "/", Service: "web", Network: "app", Port: 8080, HealthPath: "/readyz"}}}
 	}, func(input *Compose) {
 		web := input.Services["web"]
 		web.Image = strings.ReplaceAll(web.Image, strings.Repeat("a", 64), strings.Repeat("b", 64))
@@ -258,9 +268,9 @@ func TestSingletonBackendSurgesWithoutStoppingTheListener(t *testing.T) {
 func TestListenerReportsHeldSurgeOriginal(t *testing.T) {
 	x := redeployedFixtureBegin(t, func(_ *fixture, input *Compose, _ *PlanningContext) {
 		web := input.Services["web"]
-		web.Sfc.Node, web.Sfc.Nodes, web.Sfc.PerNode = "node-a", nil, 0
+		web.Sfc.Node, web.Sfc.Nodes, web.Sfc.PerNode = srvA, nil, 0
 		input.Services["web"] = web
-		input.Sfc.Ingress = &IngressDeclaration{Node: "node-a", Listeners: []ListenerDeclaration{{Shared: "https"}}, Runtime: IngressRuntime{MaxRequests: 2, MaxConnections: 8, MaxHeaderBytes: 4096, MaxBodyBytes: 1 << 20, BufferBytes: 128 << 10, RequestTimeoutMS: 30000, DialTimeoutMS: 1000, ResponseHeaderTimeoutMS: 2000, HealthIntervalMS: 100}, Routes: []IngressRouteDeclaration{{ID: "web", Host: "app.test", Path: "/", Service: "web", Network: "app", Port: 8080, HealthPath: "/readyz"}}}
+		input.Sfc.Ingress = &IngressDeclaration{Node: srvA, Listeners: []ListenerDeclaration{{Shared: "https"}}, Runtime: IngressRuntime{MaxRequests: 2, MaxConnections: 8, MaxHeaderBytes: 4096, MaxBodyBytes: 1 << 20, BufferBytes: 128 << 10, RequestTimeoutMS: 30000, DialTimeoutMS: 1000, ResponseHeaderTimeoutMS: 2000, HealthIntervalMS: 100}, Routes: []IngressRouteDeclaration{{ID: "web", Host: "app.test", Path: "/", Service: "web", Network: "app", Port: 8080, HealthPath: "/readyz"}}}
 	}, func(input *Compose) {
 		web := input.Services["web"]
 		web.Image = strings.ReplaceAll(web.Image, strings.Repeat("a", 64), strings.Repeat("b", 64))
@@ -313,6 +323,7 @@ func reportListeners(t *testing.T, x *inventoryFixture) {
 				o.IngressDrained = append(o.IngressDrained, original)
 			}
 		}
+		reportLeft(x, step.Key, &o)
 		private := x.f.na
 		if step.Owner == public(x.f.nb) {
 			private = x.f.nb
@@ -329,16 +340,16 @@ func reportListeners(t *testing.T, x *inventoryFixture) {
 func TestTwoServerListenersKeepServingThroughSurge(t *testing.T) {
 	x := redeployedFixtureBegin(t, func(_ *fixture, input *Compose, _ *PlanningContext) {
 		runtime := IngressRuntime{MaxRequests: 2, MaxConnections: 8, MaxHeaderBytes: 4096, MaxBodyBytes: 1 << 20, BufferBytes: 128 << 10, RequestTimeoutMS: 30000, DialTimeoutMS: 1000, ResponseHeaderTimeoutMS: 2000, HealthIntervalMS: 100}
-		input.Sfc.Ingress = &IngressDeclaration{Node: "node-a", Listeners: []ListenerDeclaration{{Shared: "https"}}, Runtime: runtime, Routes: []IngressRouteDeclaration{
-			{ID: "a", Host: "a.test", Path: "/", Service: "web", Network: "app", Port: 8080, HealthPath: "/readyz", Node: "node-a"},
-			{ID: "b", Host: "b.test", Path: "/", Service: "web", Network: "app", Port: 8080, HealthPath: "/readyz", Node: "node-b"},
+		input.Sfc.Ingress = &IngressDeclaration{Node: srvA, Listeners: []ListenerDeclaration{{Shared: "https"}}, Runtime: runtime, Routes: []IngressRouteDeclaration{
+			{ID: "a", Host: "a.test", Path: "/", Service: "web", Network: "app", Port: 8080, HealthPath: "/readyz", Node: srvA},
+			{ID: "b", Host: "b.test", Path: "/", Service: "web", Network: "app", Port: 8080, HealthPath: "/readyz", Node: srvB},
 		}}
 	}, func(input *Compose) {
 		web := input.Services["web"]
 		web.Image = strings.ReplaceAll(web.Image, strings.Repeat("a", 64), strings.Repeat("b", 64))
 		input.Services["web"] = web
 	}, func(ctx *PlanningContext) { ctx.Features[FeatureTaskSurge] = true }, true)
-	listeners := []string{ResourceKey("ingress", "tenant", "php-mysql", "http"), ResourceKey("ingress", "tenant", "php-mysql", "http/node-b")}
+	listeners := []string{ResourceKey("ingress", "tenant", "php-mysql", "http"), ResourceKey("ingress", "tenant", "php-mysql", "http/"+srvB)}
 	r := x.e.d.Replacement
 	if r == nil || len(r.Plan.Waves) == 0 {
 		t.Fatalf("no replacement: %+v", r)
@@ -360,6 +371,18 @@ func TestTwoServerListenersKeepServingThroughSurge(t *testing.T) {
 		if !x.a.ReplacementReady(x.now) {
 			t.Fatal("serving new generations did not release the wave", wave)
 		}
+		if w := x.e.SurgeWaiting(x.now); len(w) != 0 {
+			t.Fatal("waits although the wave is ready", w)
+		}
+		undrained := x.e
+		undrained.d.Stages = slices.Clone(x.e.d.Stages)
+		at := x.e.index(listeners[0])
+		report := *undrained.d.Stages[at].Observation
+		report.IngressDrained = nil
+		undrained.d.Stages[at].Observation = &report
+		if w := undrained.SurgeWaiting(x.now); len(w) == 0 || !strings.Contains(w[0], "ingress "+listeners[0]+" on "+srvA+" still has requests on the old container") {
+			t.Fatal("the listener that keeps the original is not named", w)
+		}
 		x.keep(x.a.AdvanceReplacement(x.a.Revision(), x.f.c, x.now))
 		x.e, _ = x.a.Execution()
 		drainsOnlyOriginals(t, x)
@@ -379,7 +402,7 @@ func TestTwoServerListenersKeepServingThroughSurge(t *testing.T) {
 			t.Fatal("a listener was replaced", key)
 		}
 		claim := x.a.d.Claims[x.a.claim(key)]
-		if claim.Removed || claim.Step.Node != map[string]string{listeners[0]: "node-a", listeners[1]: "node-b"}[key] {
+		if claim.Removed || claim.Step.Node != map[string]string{listeners[0]: srvA, listeners[1]: srvB}[key] {
 			t.Fatal("a listener left its server", key)
 		}
 	}
@@ -422,9 +445,9 @@ func drainsOnlyOriginals(t *testing.T, x *inventoryFixture) {
 func TestListenerLeavesOutBackendWhoseStepIsPending(t *testing.T) {
 	x := redeployedFixtureBegin(t, func(_ *fixture, input *Compose, _ *PlanningContext) {
 		web := input.Services["web"]
-		web.Sfc.Node, web.Sfc.Nodes, web.Sfc.PerNode = "node-a", nil, 0
+		web.Sfc.Node, web.Sfc.Nodes, web.Sfc.PerNode = srvA, nil, 0
 		input.Services["web"] = web
-		input.Sfc.Ingress = &IngressDeclaration{Node: "node-a", Listeners: []ListenerDeclaration{{Shared: "https"}}, Runtime: IngressRuntime{MaxRequests: 2, MaxConnections: 8, MaxHeaderBytes: 4096, MaxBodyBytes: 1 << 20, BufferBytes: 128 << 10, RequestTimeoutMS: 30000, DialTimeoutMS: 1000, ResponseHeaderTimeoutMS: 2000, HealthIntervalMS: 100}, Routes: []IngressRouteDeclaration{{ID: "web", Host: "app.test", Path: "/", Service: "web", Network: "app", Port: 8080, HealthPath: "/readyz"}}}
+		input.Sfc.Ingress = &IngressDeclaration{Node: srvA, Listeners: []ListenerDeclaration{{Shared: "https"}}, Runtime: IngressRuntime{MaxRequests: 2, MaxConnections: 8, MaxHeaderBytes: 4096, MaxBodyBytes: 1 << 20, BufferBytes: 128 << 10, RequestTimeoutMS: 30000, DialTimeoutMS: 1000, ResponseHeaderTimeoutMS: 2000, HealthIntervalMS: 100}, Routes: []IngressRouteDeclaration{{ID: "web", Host: "app.test", Path: "/", Service: "web", Network: "app", Port: 8080, HealthPath: "/readyz"}}}
 	}, func(input *Compose) {
 		// Only the line changes; web stays as it was (E4: a service was
 		// added next to it).
@@ -459,9 +482,9 @@ func TestListenerLeavesOutBackendWhoseStepIsPending(t *testing.T) {
 func TestListenerFindsSurgeOriginalCommand(t *testing.T) {
 	x := redeployedFixtureBegin(t, func(_ *fixture, input *Compose, _ *PlanningContext) {
 		web := input.Services["web"]
-		web.Sfc.Node, web.Sfc.Nodes, web.Sfc.PerNode = "node-a", nil, 0
+		web.Sfc.Node, web.Sfc.Nodes, web.Sfc.PerNode = srvA, nil, 0
 		input.Services["web"] = web
-		input.Sfc.Ingress = &IngressDeclaration{Node: "node-a", Listeners: []ListenerDeclaration{{Shared: "https"}}, Runtime: IngressRuntime{MaxRequests: 2, MaxConnections: 8, MaxHeaderBytes: 4096, MaxBodyBytes: 1 << 20, BufferBytes: 128 << 10, RequestTimeoutMS: 30000, DialTimeoutMS: 1000, ResponseHeaderTimeoutMS: 2000, HealthIntervalMS: 100}, Routes: []IngressRouteDeclaration{{ID: "web", Host: "app.test", Path: "/", Service: "web", Network: "app", Port: 8080, HealthPath: "/readyz"}}}
+		input.Sfc.Ingress = &IngressDeclaration{Node: srvA, Listeners: []ListenerDeclaration{{Shared: "https"}}, Runtime: IngressRuntime{MaxRequests: 2, MaxConnections: 8, MaxHeaderBytes: 4096, MaxBodyBytes: 1 << 20, BufferBytes: 128 << 10, RequestTimeoutMS: 30000, DialTimeoutMS: 1000, ResponseHeaderTimeoutMS: 2000, HealthIntervalMS: 100}, Routes: []IngressRouteDeclaration{{ID: "web", Host: "app.test", Path: "/", Service: "web", Network: "app", Port: 8080, HealthPath: "/readyz"}}}
 	}, func(input *Compose) {
 		web := input.Services["web"]
 		web.Image = strings.ReplaceAll(web.Image, strings.Repeat("a", 64), strings.Repeat("b", 64))
@@ -483,5 +506,65 @@ func TestListenerFindsSurgeOriginalCommand(t *testing.T) {
 	}
 	if _, ok = x.e.IngressBackendCommand(ObjectRef{Key: task, Generation: original.Generation, Revision: original.Revision + 1}); ok {
 		t.Fatal("another revision of the original was found")
+	}
+}
+
+// The new generation reports again after its original is gone and before the
+// retirement finishes (the original's addresses are still being released).
+func TestSurgeFinishesAfterALateReportOfTheNewGeneration(t *testing.T) {
+	x := surgeFixture(t)
+	first := ResourceKey("task", "tenant", "php-mysql", "web/"+srvA+"/r1")
+	applyReplacementWave(t, x)
+	x.keep(x.a.AdvanceReplacement(x.a.Revision(), x.f.c, x.now))
+	x.e, _ = x.a.Execution()
+	generation := x.a.d.Retirement.Targets[x.a.target(first)].Original.Result.Generation
+	for open := true; open; {
+		open = false
+		retirement, _ := x.a.Retirement()
+		for _, target := range retirement.Targets {
+			key := target.Original.Step.Key
+			if target.Closed {
+				continue
+			}
+			open = true
+			if !x.a.CanRetire(key) {
+				continue
+			}
+			value, _ := x.a.SupersededDrain(key)
+			x.keep(x.a.SupersededGone(x.a.Revision(), key, ed25519.Sign(x.f.na, schema.GoneBytes(x.f.cluster, key, target.Original.Result.Generation, value))))
+		}
+	}
+	// With no report in between, the finish applies.
+	if _, err := x.a.FinishRetirement(x.a.Revision()); err != nil {
+		t.Fatal("the closed originals do not finish", err)
+	}
+	x.e, _ = x.a.Execution()
+	x.observe(first, true, false)
+	x.sync()
+	if x.a.d.Claims[x.a.claim(first)].Removed {
+		t.Fatal("the late report did not claim the new generation")
+	}
+	x.keep(x.a.FinishRetirement(x.a.Revision()))
+	x.e, _ = x.a.Execution()
+	stage, _ := x.e.Stage(first)
+	if !stage.Previous.Removed || stage.Previous.Result.Generation != generation || stage.Observation == nil {
+		t.Fatal("the closed original or the new generation's fact was lost")
+	}
+	if claim := x.a.d.Claims[x.a.claim(first)]; claim.Removed || claim.Result != *stage.Result {
+		t.Fatal("the new generation is not claimed")
+	}
+	// The next wave goes on and the deploy completes.
+	x.keep(x.a.AdvanceReplacement(x.a.Revision(), x.f.c, x.now))
+	x.e, _ = x.a.Execution()
+	applyReplacementWave(t, x)
+	x.keep(x.a.AdvanceReplacement(x.a.Revision(), x.f.c, x.now))
+	x.e, _ = x.a.Execution()
+	closeSurgeWave(t, x)
+	x.keep(x.a.AdvanceReplacement(x.a.Revision(), x.f.c, x.now))
+	x.e, _ = x.a.Execution()
+	x.save(x.e.Finish(x.e.Revision(), x.now))
+	x.sync()
+	if x.e.Status() != "Succeeded" {
+		t.Fatalf("status %s", x.e.Status())
 	}
 }

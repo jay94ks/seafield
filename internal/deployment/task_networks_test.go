@@ -15,15 +15,15 @@ import (
 func twoNetworkTask(t *testing.T) (Blueprint, TaskMaterial) {
 	t.Helper()
 	_, b, material := taskMaterialFixtureWith(t, func(c *Compose) {
-		c.Networks["back"] = ComposeNetwork{Sfc: NetworkExtension{MTU: 1280, Pools: map[string]PoolDeclaration{"node-b": {CIDR: "10.241.20.0/24", Gateway: "10.241.20.1"}}}}
+		c.Networks["back"] = ComposeNetwork{Sfc: NetworkExtension{MTU: 1280, Pools: map[string]PoolDeclaration{srvB: {CIDR: "10.241.20.0/24", Gateway: "10.241.20.1"}}}}
 		s := c.Services["db"]
 		s.Networks = map[string]Attachment{"app": s.Networks["app"], "back": {IPv4: "10.241.20.10"}}
 		c.Services["db"] = s
 	})
-	netID := PoolID("tenant", "php-mysql", "back", "node-b")
+	netID := PoolID("tenant", "php-mysql", "back", srvB)
 	owner := material.Bridge.Owner
 	bridge := network.BridgeSpec{Schema: 1, Network: netID, Owner: owner, MTU: 1280, Internal: true, Pools: []network.Pool{{ID: "pool", Network: netID, Owner: owner, Prefix: netip.MustParsePrefix("10.241.20.0/24"), Gateway: netip.MustParseAddr("10.241.20.1"), MTU: 1280}}}
-	material.Extra = []TaskNetworkBinding{{Alias: "back", Network: ObjectRef{ResourceKey("bridge", "tenant", "php-mysql", "back/node-b"), 11, 11}, Bridge: bridge}}
+	material.Extra = []TaskNetworkBinding{{Alias: "back", Network: ObjectRef{ResourceKey("bridge", "tenant", "php-mysql", "back/"+srvB), 11, 11}, Bridge: bridge}}
 	return b, material
 }
 
@@ -48,7 +48,7 @@ func TestTaskRecipeBindsEveryNetworkInAliasOrder(t *testing.T) {
 		"missing":     func(m *TaskMaterial) { m.Extra = nil },
 		"wrong alias": func(m *TaskMaterial) { m.Extra[0].Alias = "front" },
 		"wrong source": func(m *TaskMaterial) {
-			m.Extra[0].Network.Key = ResourceKey("bridge", "tenant", "php-mysql", "app/node-b")
+			m.Extra[0].Network.Key = ResourceKey("bridge", "tenant", "php-mysql", "app/"+srvB)
 		},
 		"draining":      func(m *TaskMaterial) { m.Extra[0].Bridge.Lifecycle.Drain = true },
 		"other gateway": func(m *TaskMaterial) { m.Extra[0].Bridge.Pools[0].Gateway = netip.MustParseAddr("10.241.20.2") },

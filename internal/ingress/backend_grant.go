@@ -26,6 +26,13 @@ type GrantDialer interface {
 	DialGrant(ctx context.Context, b BackendSpec) (net.Conn, error)
 }
 
+// Codes of an owner's answer that are the cluster's decision, not a node going
+// away.
+const (
+	grantDenied = "denied"
+	grantOff    = "grant-off"
+)
+
 // GrantError is a refusal or failure of one granted dial; Code is the
 // owner's reason (denied, grant-off, dial-failed) or "unreachable".
 type GrantError struct {

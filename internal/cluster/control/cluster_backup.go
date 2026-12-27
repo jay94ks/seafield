@@ -11,7 +11,7 @@ import (
 )
 
 // ClusterBackupKey records who took a cluster backup and when. The backup
-// itself (snapshot and master key) never enters Raft; a voter streams it to
+// itself (snapshot and secret items) never enters Raft; a voter streams it to
 // the CLI only for an operation recorded here.
 const ClusterBackupKey = "control/cluster-backups"
 
@@ -24,7 +24,7 @@ const (
 
 // ClusterBackupChange is the signed cluster-backup payload. Recipient is the
 // one-time X25519 key the CLI made for this backup; the voter seals the
-// master key to it and to nothing else.
+// secret items to it and to nothing else.
 type ClusterBackupChange struct {
 	Operation string
 	Recipient [32]byte
@@ -140,8 +140,12 @@ func (p Policy) ClusterBackupWork(s state.State, session access.Session, operati
 	if err != nil {
 		return ClusterBackupRecord{}, err
 	}
+	// Only the newest record is served: a holder seals the secret items to the
+	// recipient the newest record names, so an older record whose window is
+	// still open must not be able to ask for a backup (a newer backup was
+	// started since).
 	r, ok := b.Record(operation)
-	if !ok || r.Origin.Session.User != session.User || r.At > uint64(now) || uint64(now)-r.At > ClusterBackupWindow {
+	if !ok || b.Records[len(b.Records)-1].Operation != operation || r.Origin.Session.User != session.User || r.At > uint64(now) || uint64(now)-r.At > ClusterBackupWindow {
 		return ClusterBackupRecord{}, access.ErrDenied
 	}
 	return r, nil

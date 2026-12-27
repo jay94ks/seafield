@@ -53,7 +53,7 @@ var ingressActions = []string{
 	"down-app", "resume-app-retirement", "resume-app-step", "pause-app-cd", "abandon-app-sync", "rotate-app-history",
 	"drain-network", "leave-tun-network", "fence-network-change", "cancel-network-change", "withdraw-route", "drain-reservation", "release-reservation",
 	"cancel-volume-create", "unregister-fixed-volume", "delete-volume", "delete-retained-volume", "cancel-volume-backup", "delete-volume-backup", "cancel-volume-restore", "cancel-volume-move", "release-volume",
-	"cancel-image-build", "delete-image-build-job", "delete-build-version", "abort-build-zip-upload", "delete-build-context", "delete-image-build-policy", "stop-registry", "delete-registry", "drain-node-storage", "remove-node-storage",
+	"cancel-image-build", "delete-image-build-job", "delete-build-version", "delete-build-context", "delete-image-build-policy", "stop-registry", "delete-registry", "drain-node-storage", "remove-node-storage",
 	"vault-observe-write", "vault-publish-write", "vault-abandon-write", "vault-revoke", "vault-retire", "vault-revoke-approval", "vault-rotate-writes",
 	"retire-lifecycle-script", "delete-lifecycle-script", "disable-credential", control.DeleteCompatCredentialAction, "revoke-session", "rotate-ledger", "cluster-backup",
 	// Explicit evacuation uses the same signed move, owner fence and active

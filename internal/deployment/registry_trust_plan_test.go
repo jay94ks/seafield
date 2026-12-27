@@ -136,4 +136,11 @@ func TestKeptTaskWithOtherBindingNeedsIsReplaced(t *testing.T) {
 	if got[key("task", "web")].Action != "Replace" {
 		t.Fatal("web depends on db and follows its replacement")
 	}
+	// A CD sync reads them too.
+	planning := PlanningContext{Features: map[string]bool{}}
+	DeliveryVerdicts(&planning, other)
+	cd := Delivery{deliveryRecord{Inventory: x.a.d}}.planningInventory(planning)
+	if c := actions(cd)[key("task", "db")]; c.Action != "Replace" {
+		t.Fatalf("a CD sync keeps db with other binding needs: %+v", c)
+	}
 }

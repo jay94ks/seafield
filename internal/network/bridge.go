@@ -5,6 +5,7 @@ package network
 import (
 	"context"
 	"errors"
+	"fmt"
 	"maps"
 	"sort"
 
@@ -59,10 +60,22 @@ type BridgeDriver struct {
 	// Hooks answers the engine's sfc network driver. Execute registers each
 	// create with it before sending; without it nothing is created.
 	Hooks *EngineHooks
+	// Old takes over the old cluster's networks (nil: there are none).
+	Old *OldNetworks
 }
 
 func (d *BridgeDriver) Recover(ctx context.Context, key string, op reconcile.Operation) (reconcile.Outcome, error) {
-	return d.Inspect(ctx, key, op)
+	outcome, err := d.Inspect(ctx, key, op)
+	if op.Kind != reconcile.Apply || err != nil || outcome != reconcile.EffectUnknown {
+		return outcome, err
+	}
+	// Inspect found no network of this name for an Apply. The create that was
+	// sent before cannot still make one: its engine hook is answered not-owner
+	// once its Execute is over (and after a restart nothing is expected), so a
+	// late create is refused. The same create goes again through Execute, which
+	// asks the hooks anew and settles by what the engine reached. Without this
+	// an Apply whose create failed once stayed unknown for ever.
+	return d.Execute(ctx, key, op)
 }
 
 func bridgeOptions(s BridgeSpec, id engine.Identity) client.NetworkCreateOptions {
@@ -95,6 +108,10 @@ const EngineDriver = "sfc"
 
 func bridgeDeviceName(id engine.Identity) string { return "md" + id.Name[len(id.Name)-12:] }
 
+// The device name BridgeDeviceName gives is computed from the identity alone
+// and is what goes into committed and validated records. A node that runs a
+// Bridge on a taken-over network writes LocalDevice of it into its kernel.
+//
 // BridgeDeviceName reuses the Engine's exact original identity, without SDK
 // effects or a second naming algorithm for policy routing dependencies.
 func BridgeDeviceName(owner, key string, generation uint64, digest [32]byte) (string, error) {
@@ -147,13 +164,31 @@ func (d *BridgeDriver) parameters(key string, op reconcile.Operation) (BridgeSpe
 		return s, engine.Identity{}, engine.ErrOwnership
 	}
 	id, err := d.Engine.Identity("bridge", key, op.Target)
+	if err == nil && d.Old != nil {
+		if old, ok := d.Old.identity(key); ok {
+			id = old
+		}
+	}
 	return s, id, err
 }
 
 func (d *BridgeDriver) Execute(ctx context.Context, key string, op reconcile.Operation) (reconcile.Outcome, error) {
+	if err := d.takeOver(ctx, key, op); err != nil {
+		return reconcile.EffectNotApplied, err // nothing was sent to the engine.
+	}
 	s, id, err := d.parameters(key, op)
 	if err != nil {
 		return reconcile.EffectUnknown, err
+	}
+	if op.Kind == reconcile.Apply {
+		// A taken-over network the Bridge no longer matches is replaced.
+		if replaced, err := d.replaceOld(ctx, key, s); err != nil {
+			return reconcile.EffectNotApplied, err
+		} else if replaced {
+			if s, id, err = d.parameters(key, op); err != nil {
+				return reconcile.EffectUnknown, err
+			}
+		}
 	}
 	api := d.Engine
 	got, err := api.NetworkInspect(ctx, id.Name)
@@ -162,6 +197,9 @@ func (d *BridgeDriver) Execute(ctx context.Context, key string, op reconcile.Ope
 	}
 	if err == nil && !matchBridge(got.Network, s, id) {
 		return reconcile.EffectUnknown, engine.ErrOwnership
+	}
+	if op.Kind == reconcile.Remove && d.Old.held(key) {
+		return reconcile.EffectNotApplied, fmt.Errorf("network %s was taken over from the old cluster and is not removed while the cutover is open (sfcd cutover close)", id.Name)
 	}
 	if op.Kind == reconcile.Remove {
 		if cerrdefs.IsNotFound(err) {
@@ -178,6 +216,9 @@ func (d *BridgeDriver) Execute(ctx context.Context, key string, op reconcile.Ope
 			err = api.NetworkRemove(ctx, got.Network.ID)
 		}
 		if err != nil {
+			return reconcile.EffectUnknown, err
+		}
+		if err = d.Old.forget(key); err != nil {
 			return reconcile.EffectUnknown, err
 		}
 	} else if op.Kind == reconcile.Apply {
@@ -220,6 +261,9 @@ func (d *BridgeDriver) Execute(ctx context.Context, key string, op reconcile.Ope
 }
 
 func (d *BridgeDriver) Inspect(ctx context.Context, key string, op reconcile.Operation) (reconcile.Outcome, error) {
+	if err := d.takeOver(ctx, key, op); err != nil {
+		return reconcile.EffectUnknown, err
+	}
 	s, id, err := d.parameters(key, op)
 	if err != nil {
 		return reconcile.EffectUnknown, err
@@ -241,6 +285,9 @@ func (d *BridgeDriver) Inspect(ctx context.Context, key string, op reconcile.Ope
 		return reconcile.EffectUnknown, engine.ErrOwnership
 	}
 	if op.Kind == reconcile.Apply {
+		if err := d.checkOld(ctx, key, s, op); err != nil {
+			return reconcile.EffectUnknown, err
+		}
 		// The created hook checked the device when it was made; after a
 		// restart the engine's record is what the joins are matched to.
 		if d.Hooks != nil {

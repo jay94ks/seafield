@@ -130,10 +130,13 @@ func (p Policy) Registries(s state.State) (Registries, error) {
 	last := ""
 	for _, entry := range disk.Entries {
 		key := entry.Spec.Key()
-		if key <= last || entry.Spec.Validate(p.Cluster) != nil || entry.Revision == 0 || entry.DataOwner == ([32]byte{}) || entry.Initial.VerifyOriginal(p.Cluster) != nil || !p.registryDefinition(entry.Spec, entry.Revision, entry.Definition, entry.Origin) {
+		if key <= last || entry.Spec.Validate(p.Cluster) != nil || entry.Revision == 0 || entry.DataOwner == ([32]byte{}) || entry.Initial.VerifyOriginal(p.Cluster) != nil || !p.registryDefinition(entry.Spec, entry.Revision, entry.Definition, entry.Origin, entry.Adopted) {
 			return result, ErrCatalog
 		}
 		initialSpec, initialOK := p.registrySpecOf(entry.Initial.Change)
+		if entry.Adopted != nil && initialOK {
+			initialSpec.Node = entry.Adopted.Node
+		}
 		if !initialOK || entry.Initial.Change.Action != "put-registry" && entry.Initial.Change.Action != AdoptRegistryAction || (entry.Initial.Change.Action == AdoptRegistryAction) != (entry.Adopted != nil) || entry.Initial.Change.Expected != 0 || initialSpec.Key() != key || initialSpec.Volume != entry.Spec.Volume {
 			return result, ErrCatalog
 		}
@@ -184,7 +187,7 @@ func (p Policy) validRegistryRun(run RegistryRun, entry RegistryEntry) bool {
 	if run.Generation == 0 || run.SpecRevision == 0 || run.SpecRevision > entry.Revision || run.Spec.Validate(p.Cluster) != nil || run.Spec.Key() != entry.Spec.Key() || run.Spec.Volume != entry.Spec.Volume || !run.Spec.Enabled || run.Owner == ([32]byte{}) {
 		return false
 	}
-	if !p.registryDefinition(run.Spec, run.SpecRevision, run.Definition, run.Origin) || run.Principal != run.Origin.Session.User {
+	if !p.registryDefinition(run.Spec, run.SpecRevision, run.Definition, run.Origin, entry.Adopted) || run.Principal != run.Origin.Session.User {
 		return false
 	}
 	consumer := run.Consumer
@@ -201,13 +204,21 @@ func (p Policy) validRegistryRun(run RegistryRun, entry RegistryEntry) bool {
 // The last definition and the accepted start grant remain distinct. An enabled
 // bit can change through start/stop; no other field can be rewritten without
 // retaining the original signed put. Old runs keep their own accepted pair.
-func (p Policy) registryDefinition(spec registry.Specification, revision uint64, definition, origin UserOperation) bool {
+func (p Policy) registryDefinition(spec registry.Specification, revision uint64, definition, origin UserOperation, adopted *RegistryAdopted) bool {
 	if revision == 0 || definition.VerifyOriginal(p.Cluster) != nil || origin.VerifyOriginal(p.Cluster) != nil || definition.Change.Action != "put-registry" && definition.Change.Action != AdoptRegistryAction || definition.Change.Expected >= revision || origin.Change.Expected >= revision {
 		return false
 	}
 	defined, ok := p.registrySpecOf(definition.Change)
 	if !ok {
 		return false
+	}
+	if definition.Change.Action == AdoptRegistryAction {
+		// The original names the node by the old cluster's id; the entry
+		// keeps the id of the node adopted for it.
+		if adopted == nil {
+			return false
+		}
+		defined.Node = adopted.Node
 	}
 	defined.Enabled = spec.Enabled
 	if defined != spec {
@@ -372,6 +383,13 @@ func (p Policy) authorizeRegistryChange(c access.Catalog, session access.Session
 		}
 		selection = RegistrySelection{spec.Tenant, spec.ID}
 		node = spec.Node
+		if change.Action == AdoptRegistryAction {
+			// An adoption names the node by its old id: the permission here is
+			// the tenant's; the reduction checks it again on the node adopted
+			// for that id (reduceRegistryAdopt). Whoever may not do either is
+			// refused before anything of the cluster is told.
+			return p.authorizeRegistryOn(c, session, at, spec.Tenant, "")
+		}
 	} else {
 		if canonical(change.Payload, &selection) != nil || !validRegistryOwner(selection.Tenant) || selection.ID == "" {
 			return access.ErrInvalid
@@ -380,10 +398,16 @@ func (p Policy) authorizeRegistryChange(c access.Catalog, session access.Session
 	if cleanup {
 		return p.authorizeRegistryOwner(c, session, at, selection.Tenant, access.ManageRegistry, "", true)
 	}
-	if err := p.authorizeRegistryOwner(c, session, at, selection.Tenant, access.ManageRegistry, node, false); err != nil {
+	return p.authorizeRegistryOn(c, session, at, selection.Tenant, node)
+}
+
+// authorizeRegistryOn is the permission to run a registry of tenant on node:
+// managing registries and managing volumes there.
+func (p Policy) authorizeRegistryOn(c access.Catalog, session access.Session, at int64, tenant, node string) error {
+	if err := p.authorizeRegistryOwner(c, session, at, tenant, access.ManageRegistry, node, false); err != nil {
 		return err
 	}
-	return p.authorizeRegistryOwner(c, session, at, selection.Tenant, access.ManageVolumes, node, false)
+	return p.authorizeRegistryOwner(c, session, at, tenant, access.ManageVolumes, node, false)
 }
 
 // validRegistryOwner is a workspace ID, or "" for a cluster built-in

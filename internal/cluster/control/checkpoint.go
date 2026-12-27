@@ -360,6 +360,29 @@ func (m *refsMemo) put(mark state.ObjectsMark, key string, refs map[string]bool)
 	m.entries[key] = refsMemoEntry{mark, maps.Clone(refs)}
 }
 
+// retainRows drops the entries of app rows whose app is no longer in live (app
+// keys, as appKey makes them). A row that left the book is never read again, so
+// nothing else would remove its entry; the other books keep theirs, one each.
+func (m *refsMemo) retainRows(live []string) {
+	keep := make(map[string]bool, len(live))
+	for _, k := range live {
+		keep[appRowKey(k)] = true
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for key := range m.entries {
+		if strings.HasPrefix(key, appRowPrefix) && !keep[key] {
+			delete(m.entries, key)
+		}
+	}
+}
+
+func (m *refsMemo) count() int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return len(m.entries)
+}
+
 func storedRefsUncached(s state.State, key string) (map[string]bool, error) {
 	var header checkpointRoot
 	root := s.Object(key)

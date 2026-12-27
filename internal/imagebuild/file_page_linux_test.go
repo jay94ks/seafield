@@ -16,18 +16,12 @@ func TestRetainedZIPFilePagesUseOriginalSealAndStreamingDigest(t *testing.T) {
 	data := bytes.Repeat([]byte("{\"require\":\"library\"}\n"), 3000)
 	raw := makeZIP(t, zipInput{name: "Dockerfile", body: "FROM scratch\n"}, zipInput{name: "composer.json", body: string(data)})
 	spool, scope, _, _ := openTestSpool(t, raw)
-	_, key := testScope(int64(len(raw)), sha256.Sum256(raw))
 	ctx := context.Background()
-	if err := spool.Begin(ctx, scope); err != nil {
+	seal, err := adoptTestArchive(spool, scope, raw)
+	if err != nil {
 		t.Fatal(err)
 	}
-	for index := uint32(0); index < scope.Parts(); index++ {
-		start := int(index) * PartBytes
-		if _, err := spool.Put(ctx, scope, index, raw[start:start+scope.PartLength(index)], key); err != nil {
-			t.Fatal(err)
-		}
-	}
-	seal, tree, err := spool.Seal(ctx, scope, key)
+	tree, err := spool.Inspect(ctx, scope, seal)
 	if err != nil {
 		t.Fatal(err)
 	}

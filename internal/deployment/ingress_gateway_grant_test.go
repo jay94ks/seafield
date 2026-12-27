@@ -17,12 +17,12 @@ func gatewayGrantPlan(t *testing.T, grant bool) (Inventory, Blueprint, error) {
 	inventory, _, f, ctx := replacementEditFixtureWith(t, nil, func(input Compose) { captured = input }, func(i *IngressDeclaration) {
 		i.Host, i.Gateway = "", ""
 		i.Backend.Service, i.Backend.Port, i.Backend.HealthPath = "", 0, ""
-		i.Routes = []IngressRouteDeclaration{route("app.test", "node-a", "local")}
+		i.Routes = []IngressRouteDeclaration{route("app.test", srvA, "local")}
 	})
 	// A server the app only gateways on: no Task, Volume or Registry, and
 	// not a member of the app's network.
-	ctx.Nodes["node-g"] = ctx.Nodes["node-b"]
-	ctx.Gateways["node-g"] = ctx.Gateways["node-b"]
+	ctx.Nodes["node-g"] = ctx.Nodes[srvB]
+	ctx.Gateways["node-g"] = ctx.Gateways[srvB]
 	tenant, _ := f.c.Tenant("tenant")
 	var err error
 	f.c, err = f.c.SetNodes("admin", "tenant", tenant.Revision, append(slices.Clone(tenant.AllowedNodes), "node-g"))

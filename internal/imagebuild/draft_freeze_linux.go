@@ -180,7 +180,7 @@ func (d *DraftStore) PrepareFreeze(ctx context.Context, plan DraftFreezePlan) (U
 			if cause != nil || !matchesGenerated(imported, h, plan) {
 				return UploadScope{}, ErrStorage
 			}
-			file, err = d.spool.file(imported, false)
+			file, err = d.spool.file(imported)
 		}
 		if err != nil {
 			return UploadScope{}, errors.Join(reconcile.ErrPending, err)

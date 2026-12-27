@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { Link, Navigate, useLocation, useNavigate } from 'react-router-dom';
 import { useAuth } from '../auth/session';
-import { ed25519Supported, importKey, listKeys, shortKey, type StoredKey } from '../auth/keystore';
+import { ed25519Supported, importKey, isLockedPem, listKeys, shortKey, type StoredKey } from '../auth/keystore';
 import { errorText } from '../components/states';
 import { Dialog } from '../components/Dialog';
 import { Field } from '../components/ui';
@@ -183,19 +183,21 @@ export function ImportKeyDialog({ fixedUser, onClose, onDone }: { fixedUser?: st
   const [username, setUsername] = useState(fixedUser ?? '');
   const [label, setLabel] = useState('');
   const [pem, setPem] = useState('');
+  const [pemPass, setPemPass] = useState('');
   const [p1, setP1] = useState('');
   const [p2, setP2] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
   const fileRef = useRef<HTMLInputElement>(null);
-  const valid = username.trim() !== '' && pem.trim() !== '' && p1.length >= 8 && p1 === p2;
-  const close = () => (setPem(''), onClose());
+  const valid = username.trim() !== '' && pem.trim() !== '' && p1.length >= 8 && p1 === p2 && (!isLockedPem(pem) || pemPass !== '');
+  const close = () => (setPem(''), setPemPass(''), onClose());
   const run = async () => {
     setError(undefined);
     setBusy(true);
     try {
-      const k = await importKey(username.trim(), label.trim() || 'imported', pem, p1);
+      const k = await importKey(username.trim(), label.trim() || 'imported', pem, p1, undefined, pemPass);
       setPem('');
+      setPemPass('');
       onDone(k);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -223,7 +225,7 @@ export function ImportKeyDialog({ fixedUser, onClose, onDone }: { fixedUser?: st
       }
     >
       <p className="small">
-        {tr('계정에 이미 등록된 Ed25519 개인키를 이 브라우저에서 쓰게 합니다.')}{' '}<code>sfcli key import</code>{tr('가 받는 것과 같은 PKCS#8 PEM(')}<code>-----BEGIN PRIVATE KEY-----</code>{tr(')을 넣으세요. 키는 웹 서버로 보내지 않고, 입력한 암호 문구로 암호화해 이 브라우저에만 저장합니다.')}</p>
+        {tr('계정에 이미 등록된 Ed25519 개인키를 이 브라우저에서 쓰게 합니다.')}{' '}<code>sfcli key import</code>{tr('가 받는 것과 같은 PKCS#8 PEM(')}<code>-----BEGIN PRIVATE KEY-----</code>{tr('). 암호로 잠근 PEM(ENCRYPTED PRIVATE KEY)도 됩니다.')}{' '}{tr('키는 웹 서버로 보내지 않고, 입력한 암호 문구로 암호화해 이 브라우저에만 저장합니다.')}</p>
       {!window.isSecureContext && (
         <div className="note er small" role="alert">
           {tr('이 연결은 암호화되지 않았습니다(평문 HTTP). 중간에서 페이지를 바꾸면 붙여 넣은 개인키를 가로챌 수 있습니다. 믿을 수 있는 네트워크에서만 가져오고, 가능하면 HTTPS로 접속하세요.')}</div>
@@ -249,6 +251,11 @@ export function ImportKeyDialog({ fixedUser, onClose, onDone }: { fixedUser?: st
         <textarea value={pem} onChange={(e) => setPem(e.target.value)} rows={4} spellCheck={false} autoComplete="off" placeholder="-----BEGIN PRIVATE KEY-----" style={{ fontFamily: 'var(--mono, monospace)', fontSize: 12 }} />
       </Field>
       <input ref={fileRef} type="file" accept=".pem,.key,text/plain" hidden onChange={(e) => (void readFile(e.target.files?.[0]), (e.target.value = ''))} />
+      {isLockedPem(pem) && (
+        <Field label={tr('PEM 암호 문구')} hint={tr('파일을 잠글 때 쓴 암호 문구')}>
+          <input type="password" value={pemPass} onChange={(e) => setPemPass(e.target.value)} autoComplete="off" />
+        </Field>
+      )}
       <div className="row2">
         <Field label={tr('이 브라우저에서 쓸 암호 문구')} hint={tr('8자 이상')}>
           <input type="password" value={p1} onChange={(e) => setP1(e.target.value)} autoComplete="new-password" />

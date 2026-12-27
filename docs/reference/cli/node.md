@@ -12,6 +12,8 @@ List and run the nodes of the cluster
 Commands:
   list          List nodes
   show          Show one node (system administrator)
+  ledger        Show how many logins the request ledger holds (system administrator)
+  lost          List the secrets lost in a force removal
   add           Register a new node so it can join (system administrator)
   invite        Print the signed invitation a registered node joins with
   promote       Make a joined node a voter (system administrator)
@@ -71,6 +73,27 @@ Options:
 Usage: sfcli node show NODE [options]
 
 Show one node (system administrator)
+```
+
+## sfcli node ledger
+
+```text
+Usage: sfcli node ledger [options]
+
+Every login that signs one change stays in the cluster's request ledger until
+the ledger epoch rotates. At the limit no change of a new login is admitted.
+```
+
+## sfcli node lost
+
+```text
+Usage: sfcli node lost [options]
+
+Lists the secrets that no live node held when a force removal accepted
+losing them (--accept-loss), by kind and id; the values are never shown. A
+lost value cannot be opened by any node: set it again (a vault value or a
+password), and the entry goes away at the next change of the node list.
+A system administrator only.
 ```
 
 ## sfcli node add

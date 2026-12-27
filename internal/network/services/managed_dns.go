@@ -32,6 +32,23 @@ type ManagedDNSSource struct {
 	Cluster    [32]byte
 	Principal  string
 	Definition ManagedDNSDefinition
+	// Adopted says which export item made this policy, and the digest of the
+	// definition it wrote, so a second import can tell that nobody changed it.
+	Adopted *ManagedDNSAdopted `json:",omitempty"`
+}
+
+// ManagedDNSAdopted is the provenance of a policy registered from an export.
+type ManagedDNSAdopted struct {
+	ExportDigest string
+	OldID        string
+	OldRevision  uint64
+	// Written is the SHA-256 of the definition the adoption stored.
+	Written [32]byte
+	// TakenBack says a later import took the adoption back (the policy was
+	// disabled). The record is then no longer an adoption: it is not listed,
+	// and the next item for it is a first adoption while nobody changed the
+	// policy since (Written still matches).
+	TakenBack bool `json:",omitempty"`
 }
 
 type ManagedDNSPolicy struct {
@@ -224,7 +241,7 @@ func (d ManagedDNSDefinition) registrationNames(zone string, registrations []DNS
 		task := "workload/task/" + r.Tenant + "/" + r.App + "/" + r.Service
 		if r.Task != "" {
 			parts := strings.Split(strings.TrimPrefix(r.Task, task+"/"), "/")
-			if !strings.HasPrefix(r.Task, task+"/") || len(parts) != 2 || !id(parts[0]) || !strings.HasPrefix(parts[1], "r") {
+			if !strings.HasPrefix(r.Task, task+"/") || len(parts) != 2 || !node(parts[0]) || !strings.HasPrefix(parts[1], "r") {
 				return nil, ErrProtocol
 			}
 			ordinal, err := strconv.ParseUint(strings.TrimPrefix(parts[1], "r"), 10, 32)

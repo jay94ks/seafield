@@ -46,6 +46,22 @@ func (r *Runtime) parkSurgedOriginal(stage deployment.StageRecord) error {
 	return r.workload.Park(key, generation)
 }
 
+// parkRunningOriginal parks generation of key when the main record still runs
+// it, and reports whether it did.
+func (r *Runtime) parkRunningOriginal(key string, generation uint64) (bool, error) {
+	row, err := r.workload.View(key)
+	if errors.Is(err, storage.ErrMissing) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if !row.State.Applied.Present || row.State.Applied.Generation != generation {
+		return false, nil
+	}
+	return true, r.workload.Park(key, generation)
+}
+
 // parkedOriginal reports whether this server holds the parked original
 // generation of key.
 func (r *Runtime) parkedOriginal(key string, generation uint64) (bool, error) {
@@ -77,6 +93,13 @@ func (r *Runtime) retireSuperseded(ctx context.Context, v cluster.View, apps con
 		parked, err := r.parkedOriginal(key, generation)
 		if err != nil {
 			return false, err
+		}
+		if !parked {
+			// A down can come before this server parked the original: it is
+			// parked now, so that it is stopped before Gone is signed.
+			if parked, err = r.parkRunningOriginal(key, generation); err != nil {
+				return false, fmt.Errorf("superseded %s generation %d: parking the original: %w", key, generation, err)
+			}
 		}
 		if parked {
 			if err = r.workload.RetireParked(ctx, key, v.State.Object(key).Revision, generation); err != nil {

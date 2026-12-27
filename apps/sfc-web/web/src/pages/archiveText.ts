@@ -40,6 +40,18 @@ export function archiveFailure(code: string | undefined): { title: string; text:
   return f ? { title: f[0], text: f[1] } : { title: tr('처리하지 못함'), text: tr('노드가 이 단계를 끝내지 못했습니다. 작업 기록에서 자세한 내용을 보세요.') };
 }
 
+/** 되살리는 중인 보관을 노드가 왜 기다리는지(관측값, 커밋된 상태가 아님). 모르는 코드와 빈 값은 보이지 않는다 */
+export function archiveWaiting(code: string | undefined): string | undefined {
+  switch (code) {
+    case 'ARCHIVE_KEY_MISSING':
+      return tr('보관 위치 서버에 이 보관본의 데이터 키가 없습니다. 관리자 키로 키를 다시 만들어 주세요(rekey).');
+    case 'OWNER_NOT_REPORTED':
+      return tr('보관 위치 서버가 최근에 상태를 알려 오지 않았습니다.');
+    default:
+      return undefined;
+  }
+}
+
 /** 저장소를 잡고 있는 보관(archiveID), 없으면 마지막 기록. sfcd는 저장소마다 끝난 기록을 하나만 남긴다 */
 export function currentArchive(archiveId: string | undefined, rows: DVolumeArchive[]): DVolumeArchive | undefined {
   if (archiveId) {

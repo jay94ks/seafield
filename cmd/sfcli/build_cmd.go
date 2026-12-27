@@ -32,9 +32,17 @@ import (
 // of files is a numbered version; a build runs one version.
 
 func buildCommand(g *globals) *cli.Command {
+	var folder buildFolderOptions
 	return &cli.Command{
-		Name:  "build",
-		Short: "Image builds: contexts, drafts, runs, logs, cache and policy",
+		Name:     "build",
+		Args:     "FOLDER -t REPOSITORY[:TAG]",
+		Short:    "Build images: a folder, or contexts with their runs, logs, cache and policy",
+		Long:     buildFolderHelp,
+		Flags:    folder.register,
+		OwnFlags: true,
+		Run: g.withSession(func(c *cli.Context, s *session, args []string) error {
+			return g.buildFolder(c, s, folder, args)
+		}),
 		Sub: []*cli.Command{
 			buildContextCommand(g),
 			buildDraftCommand(g),

@@ -151,6 +151,13 @@ func (e Execution) Failures(limit int) []string {
 	return out
 }
 
+// openSend reports a stage whose command is sent or waiting to be sent: a
+// pending journal entry, a resend not yet sent, or a command without a result.
+// A resend that went out is history once the stage has its result.
+func (s StageRecord) openSend() bool {
+	return s.Journal.Pending != nil || s.Replay != nil && !s.Replay.Dispatched || s.Command != nil && !s.Noop && s.Result == nil
+}
+
 // settledFailure reports a Failed execution that nothing is still sending
 // or holding: no submission without its result, no explicit resend, no
 // original kept for a replacement. A new deploy of the same app may replace
@@ -163,7 +170,7 @@ func (e Execution) settledFailure() bool {
 		return false
 	}
 	for _, s := range e.d.Stages {
-		if s.Journal.Pending != nil || s.Replay != nil || s.Previous != nil || s.Command != nil && !s.Noop && s.Result == nil {
+		if s.openSend() || s.Previous != nil {
 			return false
 		}
 	}
@@ -192,7 +199,7 @@ func (e Execution) crashed() bool {
 // replaces. A settled Failed one is kept as Closed with Failed set, the
 // shape history already has for a failed deploy that ended.
 func replacedStatus(e Execution) string {
-	if e.settledFailure() {
+	if e.replaceable() {
 		return "Closed"
 	}
 	return e.Status()

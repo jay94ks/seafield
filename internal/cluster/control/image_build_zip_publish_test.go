@@ -3,7 +3,9 @@
 package control
 
 import (
+	"bytes"
 	"crypto/ed25519"
+	"encoding/json"
 	"errors"
 	"testing"
 
@@ -45,7 +47,7 @@ func TestZIPPublicationMakesOneVersion(t *testing.T) {
 	}
 	u, ok := b.Upload(q.Tenant, q.Saved.Scope.Upload)
 	v, found := b.Version(q.Tenant, imagebuild.VersionID(q.Saved.Fact))
-	if !ok || !u.Closed || !found || v.Number != 1 || v.Commit != "" || !b.ArtifactReferenced(u) || !validBuildVersionOrigin(v, u, f.p.Cluster) {
+	if !ok || !found || v.Number != 1 || v.Commit != "" || !b.ArtifactReferenced(u) || !validBuildVersionOrigin(v, u, f.p.Cluster) {
 		t.Fatal("saved ZIP did not become a version", ok, found)
 	}
 	raw, err := state.Encode(f.s)
@@ -55,6 +57,14 @@ func TestZIPPublicationMakesOneVersion(t *testing.T) {
 	restored, err := state.Decode(raw)
 	if err != nil || f.p.Validate(state.State{}, restored, state.Command{}) != nil {
 		t.Fatal("ZIP publication restore", err)
+	}
+	versions, err := f.p.ImageBuildPage(restored, f.sessions["manager"], 2, "tenant", ImageBuildQuery{Part: "versions", ID: q.Context}, "")
+	if err != nil || len(versions.Versions) != 1 {
+		t.Fatal(versions, err)
+	}
+	public, _ := json.Marshal(versions)
+	if bytes.Contains(public, []byte("Signature")) || bytes.Contains(public, []byte("Session")) {
+		t.Fatal("public page leaks accepted grant")
 	}
 	f.apply("manager", "publish-build-zip", q.Saved.Plan.ContextRevision, q, state.ConditionFailed)
 	b, err = f.p.ImageBuilds(f.s)

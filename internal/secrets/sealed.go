@@ -2,8 +2,8 @@
 
 package secrets
 
-// Sealed records: this file encrypts small private records with a key derived from the
-// cluster master key that only current voters hold. Every record kind uses
+// Sealed records: this file encrypts small private records with a key derived from a
+// 32-byte data key that only the voters holding the item keep. Every record kind uses
 // its own HKDF info, so keys of different kinds are independent.
 
 import (
@@ -42,7 +42,7 @@ func sealAEAD(master, salt []byte, info string) (cipher.AEAD, error) {
 }
 
 // Seal returns nonce ‖ AES-256-GCM(K, plain, aad), where
-// K = HKDF-SHA256(master, salt, info).
+// K = HKDF-SHA256(data key, salt, info).
 func SealRecord(master, salt []byte, info string, plain, aad []byte) ([]byte, error) {
 	if len(plain) == 0 {
 		return nil, ErrSealed

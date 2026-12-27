@@ -119,6 +119,61 @@ func (e Execution) surgeCreated(i int) bool {
 	return false
 }
 
+// surgeNeed reports a step this rollout adds that a Task of the current Surge
+// wave depends on or activates with, directly or through other steps. The new
+// generation cannot start before it, so it runs while the originals are still
+// live. An inputs stage a Task of the wave activates with itself is
+// surgeCreated's.
+func (e Execution) surgeNeed(i int) bool {
+	r := e.d.Replacement
+	step := e.d.Plan.Steps[i]
+	if r == nil || !r.is(phaseSurging) || !r.surgeWave() || e.d.Stages[i].Previous != nil || step.BasePresent {
+		return false
+	}
+	own := step.Kind == "inputs"
+	seen := make([]bool, len(e.d.Stages))
+	var queue []int
+	for at := range e.d.Stages {
+		if !e.surgeTask(at) {
+			continue
+		}
+		if own && slices.ContainsFunc(e.d.Plan.Steps[at].Activation, func(d Dependency) bool { return d.Key == step.Key }) {
+			return false
+		}
+		queue = append(queue, at)
+	}
+	for len(queue) != 0 {
+		at := queue[0]
+		queue = queue[1:]
+		for _, dependency := range slices.Concat(e.d.Plan.Steps[at].Dependencies, e.d.Plan.Steps[at].Activation) {
+			next := e.index(dependency.Key)
+			if next == i {
+				return true
+			}
+			if next >= 0 && !seen[next] {
+				seen[next] = true
+				queue = append(queue, next)
+			}
+		}
+	}
+	return false
+}
+
+// addedBySurge reports a claim that this surge wave's rollout added: it runs
+// on the new generations, so it does not keep an original from stopping.
+func (a Inventory) addedBySurge(key string) bool {
+	e, ok := a.Execution()
+	if !ok {
+		return false
+	}
+	r := e.d.Replacement
+	if r == nil || !r.surgeWave() || !r.originalsLive() {
+		return false
+	}
+	i := e.index(key)
+	return i >= 0 && e.d.Stages[i].Previous == nil && !e.d.Plan.Steps[i].BasePresent
+}
+
 // WavePendingWhy says why a replacement wave does not release stage key yet
 // (the REPLACEMENT_WAVE_PENDING refusal carries no reason): a log line only.
 func (e Execution) WavePendingWhy(key string) string {
@@ -176,7 +231,7 @@ func (e Execution) HeldExecutionAt(key string, generation uint64) (Execution, bo
 	if !e.d.Stages[i].Held() && !e.surgeTask(i) {
 		return Execution{}, false
 	}
-	old := Execution{*e.d.Replacement.Previous}
+	old := e.originalSource(i)
 	if old.index(key) < 0 {
 		return Execution{}, false
 	}
@@ -188,15 +243,36 @@ func (e Execution) HeldExecutionAt(key string, generation uint64) (Execution, bo
 	return owned, err == nil
 }
 
+// waveTaskReady reports whether Task step i is ready for its wave to go on:
+// a Task others wait to complete once it exited with 0, any other while it is
+// healthy.
+func (a Inventory) waveTaskReady(e Execution, i int, now uint64) bool {
+	if e.d.Plan.Steps[i].Completion == Completed {
+		return e.satisfies(i, Completed, now)
+	}
+	return e.satisfies(i, Healthy, now)
+}
+
 // surgeReady reports whether a surging wave may stop its originals: every
 // new Task is healthy now and every listener that serves it already sends
 // to the new generation and has drained the original.
 func (a Inventory) surgeReady(e Execution, now uint64) bool {
+	if len(e.AbandonedOpen()) != 0 {
+		return false
+	}
 	wave := e.d.Replacement.Plan.Waves[e.d.Replacement.Wave]
 	for _, key := range wave.Tasks {
 		i := e.index(key)
 		if i < 0 {
 			return false
+		}
+		if e.d.Plan.Steps[i].Completion == Completed {
+			// No listener serves a Task that ran and exited.
+			stage := e.d.Stages[i]
+			if stage.Previous == nil || stage.Result == nil || stage.Result.Generation <= stage.Previous.Result.Generation || !a.waveTaskReady(e, i, now) {
+				return false
+			}
+			continue
 		}
 		previous, ok := e.SurgeWindow(key)
 		if !ok || !e.satisfies(i, Healthy, now) {
@@ -205,7 +281,7 @@ func (a Inventory) surgeReady(e Execution, now uint64) bool {
 		result := e.d.Stages[i].Result
 		current := ObjectRef{Key: key, Generation: result.Generation, Revision: result.Revision}
 		for index, step := range e.d.Plan.Steps {
-			if step.Kind != "ingress" || len(step.Identity) == 0 || !slices.Contains(step.Identity, key) {
+			if step.Kind != "ingress" || !slices.Contains(e.servedTasks(index), key) {
 				continue
 			}
 			o := e.d.Stages[index].Observation
@@ -217,12 +293,60 @@ func (a Inventory) surgeReady(e Execution, now uint64) bool {
 	return true
 }
 
+// SurgeWaiting names what the current Surge wave still waits for before its
+// originals stop: a new Task that is not healthy, or a listener that does not
+// serve it yet or still has requests on the original. Empty outside that wait.
+func (e Execution) SurgeWaiting(now uint64) []string {
+	r := e.d.Replacement
+	if !r.surgeWave() || !r.is(phaseSurging) || r.closeWave() {
+		return nil
+	}
+	var out []string
+	for i, step := range e.d.Plan.Steps {
+		// One without a result is still to be sent; Waiting names its step.
+		if step.Kind != "task" || !e.surgeTask(i) || e.d.Stages[i].Result == nil {
+			continue
+		}
+		if step.Completion == Completed {
+			if !e.satisfies(i, Completed, now) {
+				out = append(out, step.Key+" on "+step.Node+": it has not finished")
+			}
+			continue
+		}
+		previous, ok := e.SurgeWindow(step.Key)
+		if !ok || !e.satisfies(i, Healthy, now) {
+			out = append(out, step.Key+" on "+step.Node+": the new container is not healthy yet")
+			continue
+		}
+		result := e.d.Stages[i].Result
+		current := ObjectRef{Key: step.Key, Generation: result.Generation, Revision: result.Revision}
+		for index, listener := range e.d.Plan.Steps {
+			if listener.Kind != "ingress" || !slices.Contains(e.servedTasks(index), step.Key) {
+				continue
+			}
+			why := ""
+			switch o := e.d.Stages[index].Observation; {
+			case o == nil || !o.AvailableAt(now):
+				why = "has no current report"
+			case !slices.Contains(o.IngressBackends, current):
+				why = "does not serve the new container yet"
+			case !slices.Contains(o.IngressDrained, previous):
+				why = "still has requests on the old container"
+			default:
+				continue
+			}
+			out = append(out, fmt.Sprintf("%s on %s: ingress %s on %s %s", step.Key, step.Node, listener.Key, listener.Node, why))
+		}
+	}
+	return out
+}
+
 // supersededTarget reports whether claim c is the original of a target of
 // the current Surge wave whose new generation already holds the object:
 // stopping it touches only its native, never the object.
 func (a Inventory) supersededTarget(c Claim) bool {
 	e, ok := a.Execution()
-	if !ok || a.d.Retirement == nil || !a.d.Retirement.KeepExecution {
+	if !ok || a.d.Retirement == nil || !a.d.Retirement.KeepExecution && !a.d.Retirement.Surge {
 		return false
 	}
 	i := e.index(c.Step.Key)
@@ -230,6 +354,9 @@ func (a Inventory) supersededTarget(c Claim) bool {
 		return false
 	}
 	stage := e.d.Stages[i]
+	if stage.unreplaced() {
+		return stage.Abandoned.Result.Generation > c.Result.Generation && stage.Previous.Result == c.Result
+	}
 	return stage.Command != nil && stage.Command.Renew && stage.Result != nil && stage.Result.Code == state.Applied && stage.Result.Generation > c.Result.Generation && stage.Previous.Result == c.Result
 }
 
@@ -275,7 +402,7 @@ func (a Inventory) SupersededGone(expected uint64, key string, signature []byte)
 	i := n.claim(key)
 	n.d.Claims[i].Removed = true
 	n.d.Claims[i].Removal = &RemovalProof{ID: n.d.Retirement.ID, Revision: n.d.Retirement.Revision, Gone: bytes.Clone(signature), Superseded: true}
-	return n, nil
+	return n.promoteSurged(key)
 }
 
 // SupersededReservations are the reservations of the surged originals that
@@ -315,12 +442,15 @@ func surgeFreshAddresses(b Blueprint, ctx PlanningContext) map[string]bool {
 	out := map[string]bool{}
 	for _, step := range b.d.Steps {
 		current := ctx.Current[step.Key]
+		// A generation a takeover keeps as the original runs beside the new
+		// one even when the goal is the same.
+		promoted := ctx.Promoted[step.Key]
 		var g GoalCommand
 		var service ComposeService
-		if step.Kind != "task" || !current.Present || json.Unmarshal([]byte(current.Value), &g) != nil || g.Kind != "task" || g.Lifecycle != nil || g.Node != step.Node || g.Owner != step.Owner || bytes.Equal(g.Config, step.Goal) || json.Unmarshal(step.Goal, &service) != nil || len(service.Volumes) != 0 {
+		if step.Kind != "task" || !current.Present || json.Unmarshal([]byte(current.Value), &g) != nil || g.Kind != "task" || g.Lifecycle != nil || g.Node != step.Node || g.Owner != step.Owner || !promoted && bytes.Equal(g.Config, step.Goal) || json.Unmarshal(step.Goal, &service) != nil || len(service.Volumes) != 0 {
 			continue
 		}
-		if taskAliasOnly(g, step) || taskSocketOnly(g, step) || taskSettingsOnly(g, step) {
+		if !promoted && (taskAliasOnly(g, step) || taskSocketOnly(g, step) || taskSettingsOnly(g, step)) {
 			continue
 		}
 		if _, ok := taskNetworkGoalChange(g, step); ok {
@@ -358,6 +488,13 @@ func (a Inventory) RunningOriginals() map[string]state.Object {
 		for _, stage := range e.d.Stages {
 			if stage.Previous != nil {
 				add(*stage.Previous)
+			}
+		}
+		// Behind a promoted original the object holds that original, and the
+		// generation still running beside it is the older abandoned one.
+		for i, stage := range e.d.Stages {
+			if left, ok := e.older(i); ok && left.Step.Kind == "task" {
+				out[stage.Key] = state.Object{Present: true, Value: left.Command.Value, Generation: left.Result.Generation, Revision: max(left.Result.Revision, left.Result.Generation)}
 			}
 		}
 	}

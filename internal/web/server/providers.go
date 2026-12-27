@@ -210,6 +210,7 @@ func (s *Server) handleProviderAdd(w http.ResponseWriter, r *http.Request, ws *w
 		if len(reply.Page.Accounts) >= control.MaxProviderAccounts {
 			return "", nil, 0, "", &httpErr{http.StatusConflict, "limit", "at most 32 provider accounts"}
 		}
+		in.Revision, in.RevisionKnown = reply.Page.Revision, true
 		sealed, err := c.SealProviderCredential(ctx, in)
 		if err != nil {
 			return "", nil, 0, "", err
@@ -267,6 +268,7 @@ func (s *Server) handleProviderRotate(w http.ResponseWriter, r *http.Request, ws
 			v.AccountURL, v.EAB = "", req.AccessKey != ""
 			put.ACME = &v
 		}
+		in.Revision, in.RevisionKnown = expectedOr(req.Expected, reply.Page.Revision), true
 		sealed, err := c.SealProviderCredential(ctx, in)
 		if err != nil {
 			return "", nil, 0, "", err

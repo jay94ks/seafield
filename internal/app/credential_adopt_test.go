@@ -10,16 +10,16 @@ import (
 
 	"github.com/jay94ks/seafield/internal/access"
 	"github.com/jay94ks/seafield/internal/cluster/control"
+	"github.com/jay94ks/seafield/internal/clusterbackup"
 	"github.com/jay94ks/seafield/internal/credentials"
 	"github.com/jay94ks/seafield/internal/exportbundle"
-	"github.com/jay94ks/seafield/internal/exportseal"
 	"github.com/jay94ks/seafield/internal/identity"
 	"github.com/jay94ks/seafield/internal/nodeseal"
 	"github.com/jay94ks/seafield/internal/userauth/api"
 )
 
-// An adopted account's verifier is stored from its sealed export under this
-// cluster's master key: only while the import key is open, only for an adopted
+// An adopted account's verifier is stored from its sealed export under a data
+// key the voters hold: only while the import key is open, only for an adopted
 // account that names the reference on that credential, only from a box that
 // opens for its own item and bundle; again it is a no-op that says so.
 func TestAdoptCredential(t *testing.T) {
@@ -30,14 +30,6 @@ func TestAdoptCredential(t *testing.T) {
 		t.Fatal(err)
 	}
 	m := newManagedMembers(t, ctx, t.TempDir(), admin, 3, 2)
-	for _, r := range m.Nodes[:2] {
-		for !r.certificateNative().HasMaster() {
-			if ctx.Err() != nil {
-				t.Fatal("voter never received the master key")
-			}
-			time.Sleep(50 * time.Millisecond)
-		}
-	}
 	const ref = "vault/builtin/system/credentials/initial/old/aa@1"
 	data, err := json.Marshal(access.UserAdoption{ID: "alice", Username: "alice", Enabled: true, Credentials: []access.Credential{{ID: "pw", Method: access.Password, VerifierRef: ref, Enabled: true}}})
 	if err != nil {
@@ -47,24 +39,18 @@ func TestAdoptCredential(t *testing.T) {
 	a.Digest = exportbundle.AdoptionDigest(a)
 	credData := []byte(`{"UserID":"alice","CredentialID":"pw","Method":"password"}`)
 
+	var epoch uint64
 	query := func(public [32]byte, bundle, oldID string, material []byte, data []byte) api.AdoptCredentialQuery {
 		item := exportbundle.Item{Kind: "user-credentials", OldID: oldID, Data: data}
-		box, err := exportseal.Seal(public, exportbundle.AAD(item, bundle, public), material)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return api.AdoptCredentialQuery{OldID: oldID, BundleID: bundle, Data: data, Sealed: box}
+		cluster, boxes := boxFor(t, m.Nodes[0], epoch, bundle, item, public, material)
+		return api.AdoptCredentialQuery{OldID: oldID, BundleID: bundle, ImportCluster: cluster, ImportEpoch: epoch, Data: data, Boxes: boxes}
 	}
 	send := func(q api.AdoptCredentialQuery) (api.AdoptCredentialReply, error) {
 		return m.client.AdoptCredential(ctx, m.Peer(0), m.session, q)
 	}
 
-	m.Change(0, "open-1", control.OpenImportKeyAction, 0, control.ImportKeyChange{})
-	key, err := m.client.ImportKey(ctx, m.Peer(0), m.session)
-	if err != nil || !key.Open {
-		t.Fatal("import key did not open", err)
-	}
-	good := query(key.Public, "b1", ref, []byte("verifier-material"), credData)
+	epoch = openImportWindow(t, ctx, m, "open-1")
+	good := query(sealKeyOf(t, m.Nodes[0]), "b1", ref, []byte("verifier-material"), credData)
 
 	// The account is not adopted yet: refused, nothing stored.
 	if _, err := send(good); err == nil {
@@ -75,9 +61,9 @@ func TestAdoptCredential(t *testing.T) {
 	// Another bundle, another reference, another credential: refused.
 	for name, q := range map[string]api.AdoptCredentialQuery{
 		"another bundle":     func() api.AdoptCredentialQuery { q := good; q.BundleID = "b2"; return q }(),
-		"another reference":  query(key.Public, "b1", "vault/builtin/system/credentials/initial/old/bb@1", []byte("x"), credData),
-		"another credential": query(key.Public, "b1", ref, []byte("x"), []byte(`{"UserID":"alice","CredentialID":"other","Method":"password"}`)),
-		"not a box":          {OldID: ref, BundleID: "b1", Data: credData, Sealed: []byte("plain")},
+		"another reference":  query(sealKeyOf(t, m.Nodes[0]), "b1", "vault/builtin/system/credentials/initial/old/bb@1", []byte("x"), credData),
+		"another credential": query(sealKeyOf(t, m.Nodes[0]), "b1", ref, []byte("x"), []byte(`{"UserID":"alice","CredentialID":"other","Method":"password"}`)),
+		"not a box":          {OldID: ref, BundleID: "b1", Data: credData, ImportCluster: m.Nodes[0].controlPolicy.Cluster, ImportEpoch: epoch, Boxes: []exportbundle.Box{{Voter: m.Nodes[0].Identity.Public, Sealed: []byte("plain")}}},
 	} {
 		if _, err := send(q); err == nil {
 			t.Fatalf("%s: stored", name)
@@ -131,6 +117,56 @@ func TestAdoptCredential(t *testing.T) {
 		clear(got)
 	}
 
+	// A backup carries the record's data key and sealed payload, sealed to the
+	// backup's recipient; a restore puts them into a new server's own stores, and
+	// only for a record of the restored state that names this payload and key.
+	{
+		view, err := m.Nodes[0].physicalOwners()[0].currentView(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		recipient, err := clusterbackup.NewRecipient()
+		if err != nil {
+			t.Fatal(err)
+		}
+		section, missing, err := m.Nodes[0].backupSecrets(ctx, view.State, recipient.Public(), "backup-9")
+		if err != nil || len(missing) != 0 {
+			t.Fatal("the credential was not collected", missing, err)
+		}
+		items, err := clusterbackup.DecodeSecrets(section)
+		p := m.Nodes[0].controlPolicy
+		rb := &RestoreBackup{Manifest: clusterbackup.Manifest{Cluster: p.Cluster, Admin: p.BootstrapKey, TrustRoot: p.TrustRoot, Genesis: p.Genesis, Operation: "backup-9"}, state: view.State, items: items}
+		rb.recipient = recipient.Private()
+		if err != nil || len(items) != 1 || items[0].Kind != credentialKeyKind || items[0].ID != credentialKeyItem(rec.ID).ID {
+			t.Fatal("the section does not hold the credential's item", len(items), err)
+		}
+		target := m.Nodes[2]
+		reports := nodeseal.BoltStore{DB: target.reports}
+		_ = reports.Delete(credentialKeyItem(rec.ID))
+		_ = reports.Delete(payloadItem(credentialKeyItem(rec.ID), rec.Digest))
+		moved := items[0]
+		moved.ID = "00" + moved.ID[2:]
+		rb.items = []clusterbackup.SecretItem{moved}
+		if counts, err := target.restoreSecretItems(rb); err != nil || len(counts) != 1 || counts[0].Kept != 0 || counts[0].Skipped != 1 {
+			t.Fatal("an item that names no record was kept", counts, err)
+		}
+		rb.items = items
+		if counts, err := target.restoreSecretItems(rb); err != nil || len(counts) != 1 || counts[0].Kind != credentialKeyKind || counts[0].Kept != 1 {
+			t.Fatal("the credential item was not kept", counts, err)
+		}
+		key, err := target.openDataKey(ctx, credentialKeyItem(rec.ID), rec.KeyID)
+		payload, ok := reports.Get(payloadItem(credentialKeyItem(rec.ID), rec.Digest))
+		if err != nil || !ok {
+			t.Fatal("the restored server does not hold the key and payload", err)
+		}
+		rec.Sealed = payload
+		if got, err := credentials.OpenBuiltin(key, rec); err != nil || string(got) != "verifier-material" {
+			t.Fatal("the restored credential does not open to the verifier", err)
+		}
+		clear(key)
+		rb.Clear()
+	}
+
 	// Holder receipts: taking voter 1 away leaves voter 0 as the only candidate
 	// (floor 1). Its receipt counts while it holds the record's key box and
 	// sealed payload, and says so when the payload is gone.
@@ -182,4 +218,47 @@ func TestAdoptCredential(t *testing.T) {
 	if err != nil || !again.Already {
 		t.Fatalf("again: %+v %v", again, err)
 	}
+}
+
+// adoptedFixtureCredential adopts a user and stores one exported verifier for it
+// through the first node, and returns the record every voter then holds. The
+// verifier material is "verifier-material".
+func adoptedFixtureCredential(t *testing.T, ctx context.Context, m *managedVoters) credentials.BuiltinRecord {
+	t.Helper()
+	const ref = "vault/builtin/system/credentials/initial/old/zz@1"
+	data, err := json.Marshal(access.UserAdoption{ID: "carol", Username: "carol", Enabled: true, Credentials: []access.Credential{{ID: "pw", Method: access.Password, VerifierRef: ref, Enabled: true}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := exportbundle.Adoption{Kind: "users", OldID: "carol", OldRevision: 3, BundleID: "b9", Data: data}
+	a.Digest = exportbundle.AdoptionDigest(a)
+	credData := []byte(`{"UserID":"carol","CredentialID":"pw","Method":"password"}`)
+	// The certificate fixture before this one may have opened the window already.
+	var epoch uint64
+	if view, err := m.Nodes[0].physicalOwners()[0].currentView(ctx); err == nil {
+		if k, err := m.Nodes[0].controlPolicy.ImportKey(view.State); err == nil && k.Open {
+			epoch = k.Epoch
+		}
+	}
+	if epoch == 0 {
+		epoch = openImportWindow(t, ctx, m, "open-cred")
+	}
+	m.Change(0, "adopt-carol", control.AdoptUserAction, 0, a)
+	item := exportbundle.Item{Kind: "user-credentials", OldID: ref, Data: credData}
+	cluster, boxes := boxFor(t, m.Nodes[0], epoch, "b9", item, sealKeyOf(t, m.Nodes[0]), []byte("verifier-material"))
+	q := api.AdoptCredentialQuery{OldID: ref, BundleID: "b9", ImportCluster: cluster, ImportEpoch: epoch, Data: credData, Boxes: boxes}
+	if _, err = m.client.AdoptCredential(ctx, m.Peer(0), m.session, q); err != nil {
+		t.Fatal("the verifier was not stored", err)
+	}
+	var rec credentials.BuiltinRecord
+	m.wait("the credential record reaches the voters", func() bool {
+		var found bool
+		rec, found, _ = (builtinLedger{m.Nodes[0]}).Record(ctx, credentials.BuiltinID(ref))
+		if !found {
+			return false
+		}
+		_, found, _ = (builtinLedger{m.Nodes[1]}).Record(ctx, credentials.BuiltinID(ref))
+		return found
+	})
+	return rec
 }

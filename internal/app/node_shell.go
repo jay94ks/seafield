@@ -64,6 +64,9 @@ type nodeShellRuntime struct {
 // Account/key provisioning remains deferred until the own-node policy enables
 // it. Historical native owners never create their own SSH account/worker.
 func (r *Runtime) openNodeShell(node, stateRoot string, shell config.NodeShell) error {
+	if r.holdsOff("worker:node-shell") {
+		return nil
+	}
 	if r.historicalOwner {
 		return nil
 	}
@@ -299,6 +302,9 @@ func (r *Runtime) OpenNodeShell(ctx context.Context, id string) (*NodeShellStrea
 	m := r.nodeShell
 	if m == nil || r.historicalOwner || r.ctx.Err() != nil {
 		return nil, control.ErrNodeShellNotReady
+	}
+	if err := r.refuseInStandby("node-shell"); err != nil {
+		return nil, err
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()

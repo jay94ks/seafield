@@ -336,6 +336,11 @@ export function ServersPage() {
                         </span>
                       )}
                       {n.phase === 'problem' && <FailureCauses causes={n.failureCauses} stop />}
+                      {n.appStepFailed && (
+                        <span className="small" style={{ textAlign: 'left' }}>
+                          <Badge tone="un">{tr('앱 단계 실패 {n}개', { n: n.failureCauses?.length ?? 0 })}</Badge> <FailureCauses causes={n.failureCauses} stop />
+                        </span>
+                      )}
                       <UsageBar label="CPU" used={n.cpuPercent} total={n.cpuPercent === undefined ? undefined : 100} text={n.cpuPercent === undefined ? '—' : `${Math.round(n.cpuPercent)}%`} sub={cpuStealText(n.cpuStealPercent)} subTitle={CPU_STEAL_TIP} />
                       <UsageBar label={tr('메모리')} used={n.memory?.used} total={n.memory?.total} text={n.memory ? `${fmtBytes(n.memory.used)}/${fmtBytes(n.memory.total)}` : n.memUsed !== undefined ? tr('{p0} 사용', { p0: fmtBytes(n.memUsed) }) : '—'} />
                       <UsageBar label={tr('디스크')} used={n.disk?.used} total={n.disk?.total} text={n.disk ? `${pct(n.disk.used, n.disk.total)}%` : '—'} />

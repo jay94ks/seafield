@@ -111,7 +111,7 @@ func (p Policy) recoveryReportCommand(s state.State, caller [32]byte, raw []byte
 	default:
 		return state.Command{}, r, access.ErrDenied
 	}
-	// Only a voter holds the master key that seals and opens cards, and
+	// Only a voter holds the keys that seal and open cards, and
 	// only voters' root shells may approve.
 	members, err := p.Members(s)
 	if err != nil || !members.VoterKey(r.Reporter) {

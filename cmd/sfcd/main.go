@@ -56,7 +56,7 @@ func run(args []string, out, diagnostic io.Writer) int {
 	f.BoolVar(&version, "version", false, "print version")
 	f.BoolVar(&check, "check-config", false, "validate without opening node runtime resources")
 	f.Usage = func() {
-		fmt.Fprintln(diagnostic, "sfcd --config NODE.yaml run|check|engine-config [--output FILE|-]|engine-stop [--timeout 30s]|init [options]|join [options]|recover [options]|db compact|restore [options]|set-listen|upgrade-dry-run [--scratch DIR]|identity create|show DIR|diskfs serve SPEC|diskfs check CHUNK|adopt --plan FILE (offline source preparation)")
+		fmt.Fprintln(diagnostic, "sfcd --config NODE.yaml run|check|engine-config [--output FILE|-]|engine-stop [--timeout 30s]|archive --debs DIR|rollback [--archive DIR]|init [options]|join [options]|recover [options]|db compact|restore [options]|set-listen|upgrade-dry-run [--scratch DIR]|identity create|show DIR|diskfs serve SPEC|diskfs check CHUNK|adopt --plan FILE (offline source preparation)")
 		f.PrintDefaults()
 	}
 	if err := f.Parse(args); err != nil {
@@ -162,6 +162,27 @@ func run(args []string, out, diagnostic io.Writer) int {
 		}
 		return runUpgradeDryRun(args[1:], file.value, out, diagnostic)
 	}
+	if len(args) > 0 && (args[0] == "archive" || args[0] == "rollback") {
+		if check {
+			return fail(diagnostic, errors.New(args[0]+" cannot be combined with check-config"), 2)
+		}
+		if args[0] == "archive" {
+			return runArchive(args[1:], file.value, out, diagnostic)
+		}
+		return runRollback(args[1:], file.value, out, diagnostic)
+	}
+	if len(args) > 0 && args[0] == "standby" {
+		if check {
+			return fail(diagnostic, errors.New("standby cannot be combined with check-config"), 2)
+		}
+		return runStandby(args[1:], file.value, out, diagnostic)
+	}
+	if len(args) > 0 && args[0] == "cutover" {
+		if check {
+			return fail(diagnostic, errors.New("cutover cannot be combined with check-config"), 2)
+		}
+		return runCutover(args[1:], file.value, out, diagnostic)
+	}
 	if len(args) > 0 && args[0] == "engine-stop" {
 		if check {
 			return fail(diagnostic, errors.New("engine-stop cannot be combined with check-config"), 2)
@@ -210,6 +231,15 @@ func run(args []string, out, diagnostic io.Writer) int {
 	errorpage.SetAssetDir(errorpage.InstalledAssetDir())
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	// A node that leaves standby records the switch in the cluster before
+	// anything of it starts (see app.LeaveStandby).
+	if err = app.LeaveStandby(ctx, c); err != nil {
+		if ctx.Err() != nil {
+			fmt.Fprintf(diagnostic, "sfcd stopped while leaving standby: %v\n", err)
+			return 0
+		}
+		return fail(diagnostic, err, 1)
+	}
 	runtime, err := app.OpenContext(ctx, c)
 	if err != nil {
 		if ctx.Err() != nil {

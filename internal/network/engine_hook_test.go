@@ -243,3 +243,39 @@ func TestEngineDeleteWithoutLabelsOfOurOwnRemove(t *testing.T) {
 		t.Fatal("answered after the remove ended", a)
 	}
 }
+
+// A create that failed after the engine asked us (unknown) and left no network
+// is sent again by Recover, and settled by what the engine reaches this time.
+// A network that is there is carried on without another create. Before, such
+// an Apply stayed unknown for ever.
+func TestBridgeRecoverSendsTheCreateAgainWhenNoNetworkIsThere(t *testing.T) {
+	h, s, op, id := hookFixture(t)
+	creates, asked := 0, true
+	api, err := client.New(client.WithHost("http://fixture.invalid"), client.WithAPIVersion("1.56"), client.WithHTTPClient(&http.Client{Transport: bridgeSDKRoundTrip(func(r *http.Request) (*http.Response, error) {
+		status, body := http.StatusNotFound, `{"message":"absent"}`
+		switch {
+		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/networks"):
+			status, body = http.StatusOK, `[]`
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/networks/create"):
+			creates++
+			if asked {
+				h.Create(hookCreateRequest(id, s, "op1"))
+			}
+			return nil, errors.New("simulated lost reply")
+		}
+		return &http.Response{StatusCode: status, Header: http.Header{"Content-Type": []string{"application/json"}}, Body: io.NopCloser(strings.NewReader(body)), Request: r}, nil
+	})}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer api.Close()
+	driver := &BridgeDriver{Engine: &engine.Client{API: api, Owner: s.Owner}, Hooks: h}
+	if outcome, err := driver.Execute(context.Background(), "bridge/system", op); err == nil || outcome != reconcile.EffectUnknown || creates != 1 {
+		t.Fatal(outcome, err, creates)
+	}
+	// The next pass is a Recover: no network is there, so the create goes again.
+	asked = false
+	if outcome, err := driver.Recover(context.Background(), "bridge/system", op); err == nil || outcome != reconcile.EffectNotApplied || creates != 2 {
+		t.Fatal("Recover did not send the create again", outcome, err, creates)
+	}
+}

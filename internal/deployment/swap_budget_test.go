@@ -19,7 +19,7 @@ func withFeature(ctx PlanningContext) PlanningContext {
 func budgetFor(ctx PlanningContext, ram, swap, used uint64) PlanningContext {
 	ctx.Budgets = map[string]NodeBudget{}
 	for n := range ctx.Nodes {
-		ctx.Budgets[n] = NodeBudget{RAM: ram, Swap: swap, SwapUsed: used}
+		ctx.Budgets[n] = NodeBudget{Total: ram, Swap: swap, SwapUsed: used}
 	}
 	return ctx
 }

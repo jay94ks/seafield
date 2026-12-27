@@ -52,14 +52,34 @@ import (
 )
 
 type Runtime struct {
+	// holdPrepare is set by HoldPrepare, in tests only.
+	holdPrepare atomic.Pointer[func(deployment.Execution, deployment.Step) bool]
+	startWake   atomic.Uint64 // the next wakeAt that is set
+	// archiveWaits are the archives this node waits on, for its host report.
+	archiveWaits archiveWaits
+	// standby is node.yaml standby: see standby.go.
+	standby bool
+	// openWorkLogged: the first pass after standby has said what volume work waits.
+	openWorkLogged atomic.Bool
 	// afterSeq is a test hook: called in deliverBackend once its Seq is taken.
 	afterSeq func(k liveSentKey)
+	// views is nil outside tests: what the teardown waits read.
+	views teardownViews
+	// ingressListSilent is why ingress-list last missed a node, for logging
+	// changes only (ingress_list.go).
+	ingressListSilent sync.Map
+	dnsRefused        sync.Map // network DNS sources whose last report was refused, to the code
+	// refuseProgress is nil outside tests: it answers an app progress
+	// report with a refusal instead of sending it.
+	refuseProgress func(control.AppProgress) error
 	// profileDir is <state>/profiles: the automatic memory profiles and the
 	// heap profile of each diagnostics read (memory_profiles.go).
 	profileDir string
 	// daemonMemory is the last sync of the daemon slice's bound (daemon_memory.go).
 	daemonMemory atomic.Pointer[DaemonMemory]
-	vps          vpsState // vps_state.go
+	// sliceBudget is the last log line about the workloads slice's budget.
+	sliceBudget atomic.Pointer[string]
+	vps         vpsState // vps_state.go
 	// engineImages holds the pull tickets purpose 37 answers from.
 	engineImages     *engine.ImageTickets
 	serviceCallLimit servicecall.Limiter
@@ -79,7 +99,9 @@ type Runtime struct {
 	historicalOwner  bool
 	// foreignDevicesSwept: this process removed the idle sfc devices of
 	// earlier identities once (sweepForeignDevices).
-	foreignDevicesSwept    bool
+	foreignDevicesSwept bool
+	// oldTunnelsRemoved: see removeOldTunnels.
+	oldTunnelsRemoved      bool
 	nativeOwnerMu          sync.RWMutex
 	nativeOwners           []*Runtime
 	identityRestart        chan struct{}
@@ -101,6 +123,7 @@ type Runtime struct {
 	engineFollowMu         sync.Mutex
 	engineStoppedMu        sync.Mutex
 	engineStopped          *engineStoppedLog // containers the engine stopped (engine_stopped.go)
+	exitedStays            map[string]string // why each exited app Task stays stopped, as last logged (app_task_policy.go)
 	engineStopListDir      string            // node state dir where sfcd engine-stop leaves its list
 	logPages               containerops.ReadPages
 	observationMu          sync.Mutex
@@ -124,8 +147,12 @@ type Runtime struct {
 	policy                 desired.Policy
 	controlPolicy          control.Policy
 	owner                  string
+	identityLive           atomic.Bool // the engine event feed is connected (engine_identity.go)
+	identityMu             sync.Mutex  // orders the feed state against managers opening
 	docker                 *engine.Client
+	engineSilent           bool     // the engine did not answer the last observation round; under observationMu
 	prefetched             sync.Map // Z3 images tried before a stop (prefetchPlannedImage)
+	imageWaves             imageWaves
 	network                *network.Manager
 	vpnHubOnce             sync.Once
 	vpnHub                 *vpnHub
@@ -152,6 +179,7 @@ type Runtime struct {
 	externalReaderMu       sync.Mutex
 	externalReaders        map[string]*externalReaderSlot
 	reports                *storage.DB
+	receipts               *live.Receipts // this node's live receipts, on reports
 	events                 *eventlog.Store
 	logins                 *loginlog.Store
 	upstreamLog            *upstreamlog.Store
@@ -169,13 +197,14 @@ type Runtime struct {
 	isolationMu            sync.Mutex
 	isolationFailed        bool
 	isolationFaults        []network.IsolationFault
+	isolation              isolationGate
 	checkers               checkerState // checker_state.go
 	reportMu               sync.Mutex
 	bus                    *eventbus.Bus // report/alarm notices, see Events
-	reportWake             chan struct{}
 	moduleWake             chan struct{}
 	moduleError            error
-	moduleErrorSince       time.Time // start of the current failing stretch
+	missingFolders         []observability.VolumeWait // registrations whose folder this server does not have (r.mu)
+	moduleErrorSince       time.Time                  // start of the current failing stretch
 	appWaitMu              sync.Mutex
 	appWaits               map[string]string // app step -> last logged wait reason
 	renewMu                sync.Mutex
@@ -204,7 +233,6 @@ type Runtime struct {
 	shellLive              map[string]control.NodeShellLive // leader: open session -> last live report admitted
 	shellLiveSent          map[string]shellLiveSent         // owner: open session -> last live report sent
 	reportError            error
-	deliveryErrors         map[string]string
 	gitFetcher             *deployment.GitFetcher
 	deliverySourceActive   atomic.Int64
 	gitCredentials         map[string]config.GitCredential
@@ -232,6 +260,9 @@ type Runtime struct {
 	sharedServer    *volumeshare.Server
 	remoteJournal   *storage.DB
 	appRefused      sync.Map // report stream -> appRefusedReport (applications.go)
+	appRefusals     sync.Map // command digest -> state.Code (app_refusals.go)
+	commandsAgain   sync.Map // request -> commandAgain (app_command_again.go)
+	appResends      sync.Map // command digest -> resend (app_refusals.go)
 	reportHold      sync.Map // report stream -> moveReportBackoff after a rejection
 	// ownerWaits: collect reports held after a rejection, and managed TUN
 	// sources that only wait for an unreachable peer, in the current
@@ -267,6 +298,9 @@ type Runtime struct {
 	egress             func([]network.EgressSource) error // network.SetEgress on a real server
 	egressDomains      *egressDomains                     // domain cache in front of egress on a real server
 	networkLeaves      networkLeaveProblem                // last refused workspace network leave, logged once
+	ingressAutoReports reportOrder                        // refused ingress tree Auto reports
+	dnsUpdateReports   reportOrder                        // refused managed DNS reports
+	dnsProjectReports  reportOrder                        // refused app DNS projections
 	systemNetwork      systemNetworkProblem               // why this server is not on the system network yet, for the log and host report
 	lookupCaches       []*peerLookupCache
 	recovery           recoveryState // `sfcd recover` result the cluster has not recorded yet
@@ -288,6 +322,9 @@ func OpenContext(stop context.Context, c config.Node) (*Runtime, error) {
 	c, installation, err = bootstrap.Effective(c)
 	if err != nil {
 		return nil, err
+	}
+	if c.Standby {
+		c = standbyConfig(c)
 	}
 	self, err := identity.Load(c.Node.IdentityDir)
 	if err != nil {
@@ -320,6 +357,7 @@ func OpenContext(stop context.Context, c config.Node) (*Runtime, error) {
 	r := &Runtime{bus: eventbus.New(), waits: wait.NewHub(), Identity: self, controlIdentity: self, identityRestart: make(chan struct{}), networkEnabled: c.Modules["network"].Enabled, vps: vpsState{watcher: newVPSWatch(), tx: newVPSTXRecorder(c.Node.StateDir)}, imageTags: newImageTagCopies(c.Node.StateDir), engineImages: engine.NewImageTickets()}
 
 	r.installation = &managedInstallation{config: original, record: installation}
+	r.standby = c.Standby
 
 	r.ctx, r.cancel = context.WithCancel(context.Background())
 	unwatch := context.AfterFunc(stop, r.cancel)
@@ -447,6 +485,11 @@ func OpenContext(stop context.Context, c config.Node) (*Runtime, error) {
 	if err = r.startLoginTopics(c.Node.ID); err != nil {
 		return nil, err
 	}
+	if h, ok := hostMemory(); ok {
+		if high, _, err := c.Memory.DaemonsBytes(h.RAM); err == nil {
+			r.Mesh.SetMemoryBound(high)
+		}
+	}
 	r.Mesh.SetStarting(true)
 	r.Mesh.SetInboundOnly(c.Node.InboundOnly)
 	if err = r.Mesh.EnableDiscovery(c.Node.ID); err != nil {
@@ -562,6 +605,15 @@ func OpenContext(stop context.Context, c config.Node) (*Runtime, error) {
 	r.waits.Notify(wait.Leader)
 	r.Mesh.OnPeerConnected(func(p sfcp.Peer) { r.waits.Notify(wait.Contact, p.ID) })
 	r.Mesh.OnPeerLost(func(p sfcp.Peer) { r.waits.Notify(wait.Contact, p.ID) })
+	// A node that says it shuts down is back within seconds: the ingress holds
+	// new requests to its backends for a while instead of answering 503.
+	r.Mesh.OnPeerShutdown(func(p sfcp.Peer) {
+		if r.ingress != nil {
+			r.ingress.NodeShutdown(p.ID)
+		}
+	})
+
+	r.Mesh.OnMemberSession(func(p sfcp.Peer) { r.peerReturned(p.ID) })
 
 	if err = r.serveAppInputFetch(); err != nil {
 		return nil, err
@@ -582,14 +634,26 @@ func OpenContext(stop context.Context, c config.Node) (*Runtime, error) {
 	r.defaultStorage, r.defaultStorageNode = defaultStoragePath(original.Node.StateDir), c.Node.ID
 	r.clusterApps.stateDir = original.Node.StateDir
 	r.rootPolicy, r.rootNode = c.Containers, c.Node.ID
+	if r.standby {
+		if err = OpenCutover(original.Node.StateDir); err != nil {
+			return nil, err
+		}
+		r.logStandby()
+	} else if err = SwitchCutover(original.Node.StateDir); err != nil {
+		return nil, err
+	}
 	// Before openModules: its loops read r.nodeDisks without a lock.
 	if err = r.openNodeDisks(original.Node.StateDir); err != nil {
 		return nil, err
 	}
 	r.installDiskNames()
 	// Before the modules: the saved rules are back before anything listens.
-	if err = r.openNodeFirewall(r.ctx, original.Node.StateDir, c.Node.ID, c.BindAddress(), c.Firewall); err != nil {
-		return nil, err
+	// Not opened in standby at all: a firewall that is "not managed" removes the
+	// SFC-INPUT chain, and that chain is the old cluster's on this server.
+	if !r.holdsOff("worker:node-firewall") {
+		if err = r.openNodeFirewall(r.ctx, original.Node.StateDir, c.Node.ID, c.BindAddress(), c.Firewall); err != nil {
+			return nil, err
+		}
 	}
 	if err = r.openModules(nativeConfig, peers); err != nil {
 		return nil, err
@@ -632,7 +696,7 @@ func OpenContext(stop context.Context, c config.Node) (*Runtime, error) {
 			external.Close()
 			return nil, err
 		}
-		service := userauth.Service{Engine: engine, Mesh: r.Mesh, Self: self, Policy: catalog, Credentials: r.credentials, Enabled: engine.ModuleEnabledAt, RecoveryReporter: r.recoveryReport}
+		service := userauth.Service{Engine: engine, Mesh: r.Mesh, Self: self, Policy: catalog, Credentials: r.credentials, Receipts: r.receipts, Enabled: engine.ModuleEnabledAt, RecoveryReporter: r.recoveryReport}
 
 		changes := &userauth.ChangeFeed{Engine: engine, Policy: catalog}
 		go changes.Run(r.ctx)
@@ -664,6 +728,7 @@ func OpenContext(stop context.Context, c config.Node) (*Runtime, error) {
 		service.IngressSlotHold = r.ingressSlotHold
 		service.IngressSlotHoldPeer = r.ingressSlotHoldPeer
 		service.IngressHealth = r.ingressHealth
+		service.IngressHealthLister = r.readIngressHealthList
 		service.VaultWriter = r.writeVault
 		service.VaultApprover = r.approveVault
 		service.CertificateWriter = r.writeCertificate
@@ -671,7 +736,6 @@ func OpenContext(stop context.Context, c config.Node) (*Runtime, error) {
 		service.ProviderKeyLender = r.lendProviderKey
 		service.VPSOfferReader = r.readVPSOffer
 		service.VPSStatusReader = r.readVPSStatus
-		service.ImportKeyDeriver = r.deriveImportKey
 		service.CredentialAdopter = r.adoptCredential
 		service.CertificateAdopter = r.adoptCertificate
 		service.NodeShellLiveReader = r.readNodeShellLive
@@ -680,9 +744,10 @@ func OpenContext(stop context.Context, c config.Node) (*Runtime, error) {
 		service.VPSJoinRetrier = r.retryVPSJoin
 		service.OwnedVPSStatusReader = r.readOwnedVPSStatus
 		service.OwnedVPSInstancesReader = r.readOwnedVPSInstances
-		service.ClusterBackupMaster = r.certificateMaster
 		service.ClusterBackupCertificates = r.backupCertificates
+		service.ClusterBackupSecrets = r.backupSecrets
 		service.IngressObserver = r.readIngresses
+		service.IngressLister = r.readIngressList
 		service.ServiceCaller = r.callService
 		service.LifecycleTrial = r.trialLifecycle
 		service.ServiceCallLimiter = &r.serviceCallLimit
@@ -694,7 +759,6 @@ func OpenContext(stop context.Context, c config.Node) (*Runtime, error) {
 		service.RegistryPrune = r.registryPrune
 		service.ImageBuildDraft = r.imageBuildDraft
 		service.ImageBuildGit = r.saveImageBuildGit
-		service.ImageBuildTransfer = r.imageBuildTransfer
 		service.FolderBuilds = r.folderTarget
 		service.ImageBuildSource = r.checkImageBuildSource
 		service.ImageBuildContent = r.imageBuildContent
@@ -720,6 +784,8 @@ func OpenContext(stop context.Context, c config.Node) (*Runtime, error) {
 		service.VolumeMoveObserver = r.volumeMoveRecipe
 		service.NodeStorageObserver = r.nodeStorageSpace
 		service.NodeObservations = r.nodeObservations
+		service.StoredObservations = r.storedObservationsNow
+		service.ListenerWaits = r.listenerWaits
 		if r.obsTopics != nil {
 			service.WantObservations = func() func() { return r.obsTopics.want(true) }
 		}
@@ -772,8 +838,10 @@ func OpenContext(stop context.Context, c config.Node) (*Runtime, error) {
 	r.wg.Add(1)
 	go r.memberLoop()
 	r.meshLinkLoop()
-	r.wg.Add(1)
-	go r.deliverySourceLoop()
+	if !r.holdsOff("worker:delivery-source") {
+		r.wg.Add(1)
+		go r.deliverySourceLoop()
+	}
 	r.vpsLoop()
 	r.vpsTrafficLoop()
 	r.logPruneLoop()
@@ -782,6 +850,7 @@ func OpenContext(stop context.Context, c config.Node) (*Runtime, error) {
 	r.liveHoldsLoop()
 	r.profileDir = filepath.Join(c.Node.StateDir, "profiles")
 	r.memoryProfileLoop(r.profileDir)
+	r.nodeMemoryLoop()
 
 	if !unwatch() {
 		return nil, stop.Err()

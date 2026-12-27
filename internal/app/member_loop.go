@@ -137,11 +137,6 @@ func (r *Runtime) memberStepLoop() *wait.Loop {
 		{name: "compaction-skips", run: func(ctx context.Context, view cluster.View, _ membership.Directory) (wait.Result, error) {
 			return follow(r.skipUnreachableCompactions(ctx, view)), nil
 		}},
-		{name: "certificate-master", run: func(ctx context.Context, view cluster.View, d membership.Directory) (wait.Result, error) {
-			ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-			defer cancel()
-			return wait.Result{}, r.advanceCertificateMaster(ctx, view, d)
-		}},
 		{name: "builtin-vault", drift: vaultUpkeepDrift, run: func(ctx context.Context, _ cluster.View, _ membership.Directory) (wait.Result, error) {
 			ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 			defer cancel()
@@ -163,6 +158,9 @@ func (r *Runtime) memberStepLoop() *wait.Loop {
 	on := []wait.Source{wait.On(wait.Wake, wakeRaftObjects, wakeRaftConfiguration), wait.On(wait.Leader), wait.On(wait.Contact)}
 	for _, s := range steps {
 		s := s
+		if r.holdsOff("member:" + s.name) {
+			continue
+		}
 		// failures counts this step's errors in a row: the next look is
 		// memberFollow doubled per failure up to memberRetryMax, and back to
 		// memberFollow after a success (tech lead 2026-11-30).

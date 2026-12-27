@@ -44,8 +44,6 @@ func (q ImageBuildQuery) Valid() bool {
 		return validID(q.ID) && q.Upload == ""
 	case "uploads":
 		return q.ID == "" && (q.Upload == "" || validID(q.Upload))
-	case "missing":
-		return q.ID == "" && validID(q.Upload)
 	}
 	return false
 }
@@ -65,10 +63,7 @@ type ImageBuildContextView struct {
 type ImageBuildUploadView struct {
 	Scope       imagebuild.UploadScope
 	Revision    uint64
-	Received    uint32
-	Closed      bool
 	Version     [32]byte
-	ExpiredAt   uint64 `json:",omitempty"`
 	ReclaimedAt uint64 `json:",omitempty"`
 }
 type ImageBuildVersionView struct {
@@ -94,8 +89,6 @@ type ImageBuildPage struct {
 	Caches              []ImageBuildCacheInventoryRow `json:",omitempty"`
 	CachePrunes         []ImageBuildCachePruneView    `json:",omitempty"`
 	InventoryRoot       *[32]byte                     `json:",omitempty"`
-	Missing             []uint32                      `json:",omitempty"`
-	UploadRevision      uint64                        `json:",omitempty"`
 	Next                string                        `json:",omitempty"`
 }
 
@@ -203,40 +196,13 @@ func (p Policy) ImageBuildPage(s state.State, session access.Session, at int64, 
 	case "uploads":
 		for _, r := range b.Uploads {
 			if r.Scope.Tenant == tenant && r.Scope.Creator == session.User && (q.Upload == "" || r.Scope.Upload == q.Upload) {
-				view := ImageBuildUploadView{Scope: r.Scope, Revision: r.Revision, Received: r.Received, Closed: r.Closed, Version: r.Version}
-				if r.Expiry != nil {
-					view.ExpiredAt = r.Expiry.At
-				}
+				view := ImageBuildUploadView{Scope: r.Scope, Revision: r.Revision, Version: r.Version}
 				if r.Reclaimed != nil {
 					view.ReclaimedAt = r.Reclaimed.At
 				}
 				rows = append(rows, row{r.Scope.Upload, view})
 			}
 		}
-	case "missing":
-		r, ok := b.Upload(tenant, q.Upload)
-		if !ok || r.Scope.Creator != session.User {
-			return out, access.ErrDenied
-		}
-		u, err := hydrateBuildUpload(s, r)
-		if err != nil {
-			return out, err
-		}
-		var offset uint32
-		if key != "" {
-			if _, err := fmt.Sscanf(key, "%08d", &offset); err != nil || fmt.Sprintf("%08d", offset) != key {
-				return out, access.ErrInvalid
-			}
-		}
-		missing, next, err := u.Missing(session.User, uint64(at), offset, 256)
-		if err != nil {
-			return out, err
-		}
-		out.Missing, out.UploadRevision = missing, u.Revision
-		if next < u.Scope.Parts() {
-			out.Next = buildPageNext(snapshot, fmt.Sprintf("%08d", next))
-		}
-		return out, nil
 	}
 	slices.SortFunc(rows, func(a, b row) int { return strings.Compare(a.key, b.key) })
 	last := ""

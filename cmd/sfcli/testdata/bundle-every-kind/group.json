@@ -1,0 +1,45 @@
+[
+ {
+  "kind": "group",
+  "oldId": "shop/app-secrets",
+  "oldRevision": 3,
+  "data": {
+   "Realm": "shop",
+   "ID": "app-secrets",
+   "Parent": "root",
+   "Kind": "group",
+   "ACL": {
+    "Users": null,
+    "Services": null,
+    "DenyUsers": null,
+    "DenyServices": null,
+    "TenantGrants": null
+   },
+   "Order": [
+    "token"
+   ]
+  },
+  "depth": 1
+ },
+ {
+  "kind": "group",
+  "oldId": "shop/root",
+  "oldRevision": 2,
+  "data": {
+   "Realm": "shop",
+   "ID": "root",
+   "Parent": "",
+   "Kind": "group",
+   "ACL": {
+    "Users": null,
+    "Services": null,
+    "DenyUsers": null,
+    "DenyServices": null,
+    "TenantGrants": null
+   },
+   "Order": [
+    "app-secrets"
+   ]
+  }
+ }
+]

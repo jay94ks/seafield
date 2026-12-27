@@ -29,6 +29,10 @@ type vpsState struct {
 	ssh     *vpsSSHMemory
 	// retries are the servers an admin asked to retry now (vps_manual.go).
 	retries vpsRetries
+	// engineNotes: why a server this leader set up got sfcd without the
+	// container engine (vps_engine.go). Memory only.
+	engineMu    sync.Mutex
+	engineNotes map[string]string
 }
 
 // sshMemory is the leader's SSH host keys and setup keys.

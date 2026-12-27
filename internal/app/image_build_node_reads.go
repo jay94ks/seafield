@@ -5,7 +5,6 @@ package app
 import (
 	"context"
 	"encoding/json"
-	"github.com/jay94ks/seafield/internal/access"
 	"github.com/jay94ks/seafield/internal/cluster"
 	"github.com/jay94ks/seafield/internal/cluster/control"
 	"github.com/jay94ks/seafield/internal/identity"
@@ -33,9 +32,6 @@ func init() {
 	defineNodeRead((*Runtime).nodeReadImageBuildDraftOwner, false, "image-build-draft-owner")
 	defineNodeRead((*Runtime).nodeReadImageBuildSourceOwner, false, "image-build-source-owner")
 	defineNodeRead((*Runtime).nodeReadImageBuildArtifactWork, false, "image-build-artifact-work")
-	defineNodeRead((*Runtime).nodeReadImageBuildPartPermit, false, "image-build-part-permit")
-	defineNodeRead((*Runtime).nodeReadImageBuildIoPermit, false, "image-build-io-permit")
-	defineNodeRead((*Runtime).nodeReadImageBuildOwner, false, "image-build-owner")
 }
 
 func (r *Runtime) nodeReadImageBuildPublicationOwner(ctx context.Context, method, key string, input []byte, v cluster.View) (json.RawMessage, error) {
@@ -325,49 +321,4 @@ func (r *Runtime) nodeReadImageBuildArtifactWork(ctx context.Context, method, ke
 		return nil, err
 	}
 	return json.Marshal(work)
-}
-
-func (r *Runtime) nodeReadImageBuildPartPermit(ctx context.Context, method, key string, input []byte, v cluster.View) (json.RawMessage, error) {
-	caller, err := identity.ParseKey(key)
-	q, decodeErr := schema.Decode[control.ImageBuildPartPermitCall](input)
-	now := time.Now().Unix()
-	if err != nil || decodeErr != nil || v.Local || !access.Recent(q.At, now, 30) {
-		return nil, sfcp.ErrAdmission
-	}
-	work, err := r.controlPolicy.ImageBuildPartPermit(v.State, caller, q)
-	if err != nil {
-		return nil, err
-	}
-	return json.Marshal(work)
-}
-
-func (r *Runtime) nodeReadImageBuildIoPermit(ctx context.Context, method, key string, input []byte, v cluster.View) (json.RawMessage, error) {
-	caller, err := identity.ParseKey(key)
-	q, decodeErr := schema.Decode[control.ImageBuildIOCall](input)
-	now := time.Now().Unix()
-	if err != nil || decodeErr != nil || v.Local || !access.Recent(q.At, now, 30) {
-		return nil, sfcp.ErrAdmission
-	}
-	work, err := r.controlPolicy.ImageBuildIOPermit(v.State, caller, q)
-	if err != nil {
-		return nil, err
-	}
-	return json.Marshal(work)
-}
-
-func (r *Runtime) nodeReadImageBuildOwner(ctx context.Context, method, key string, input []byte, v cluster.View) (json.RawMessage, error) {
-	caller, err := identity.ParseKey(key)
-	peer, known := r.Mesh.Peer(sfcp.Identity(caller))
-	if err != nil || !known || !peer.Member {
-		return nil, sfcp.ErrAdmission
-	}
-	q, err := schema.Decode[control.ImageBuildIOCall](input)
-	if err != nil {
-		return nil, sfcp.ErrAdmission
-	}
-	out, err := r.imageBuildTransferOwner(ctx, q)
-	if err != nil {
-		return nil, err
-	}
-	return json.Marshal(out)
 }

@@ -135,6 +135,15 @@ type Report struct {
 	// Lost counts the items no valid holder holds at all (while some node
 	// should).
 	Lost map[string]int
+	// LostItems names the lost items (counted in Lost), in kind and id order.
+	LostItems []LostItem
+}
+
+// LostItem is one item no valid holder holds: what a force removal that accepts
+// the loss marks as lost.
+type LostItem struct {
+	Kind, ID string
+	Digest   [32]byte
 }
 
 // Planned is true when nothing is under the floor: a planned removal or
@@ -175,11 +184,16 @@ func Evaluate(cluster [32]byte, target string, at int64, items []Needed, receipt
 		}
 		if have == 0 && len(it.Candidates) > 0 {
 			rep.Lost[it.Kind]++
+			rep.LostItems = append(rep.LostItems, LostItem{Kind: it.Kind, ID: it.Entry.ID, Digest: it.Entry.Digest})
 		}
 		if have < Floor(len(it.Candidates)) {
 			rep.Under[it.Kind]++
 		}
 	}
+	sort.Slice(rep.LostItems, func(i, j int) bool {
+		a, b := rep.LostItems[i], rep.LostItems[j]
+		return a.Kind < b.Kind || a.Kind == b.Kind && a.ID < b.ID
+	})
 	for k, n := range rep.Under {
 		if n == 0 {
 			delete(rep.Under, k)

@@ -211,36 +211,32 @@ func vpnKeyRevokeCommand(g *globals) *cli.Command {
 			if err = g.Prompter(c).Confirm("Revoke VPN key " + args[0] + " of " + target.Username + "?"); err != nil {
 				return err
 			}
+			held := heldAddresses(g, c, s, target, args[0])
 			if _, err = g.send(c, s, change{Summary: summary, ID: id.Get(), Action: control.DeleteVPNKeyAction, Expected: rev, Payload: access.VPNKeyDelete{User: target.ID, Credential: args[0]}}); err != nil {
 				return err
 			}
 			fmt.Fprintf(c.Out, "VPN key %s of %s revoked\n", args[0], target.Username)
-			return releaseRevokedKeyAddresses(g, c, s, target, args[0])
+			for _, line := range held {
+				fmt.Fprintln(c.Out, line)
+			}
+			return nil
 		}),
 	}
 }
 
-// releaseRevokedKeyAddresses gives back the client addresses a revoked key
-// held (in the tenant named by --tenant; a system administrator without it
-// reads every tenant). It is a mechanical second step of the revoke: the
-// revoke is already committed, so a failure here is reported, not undone, and
-// `vpn address release` finishes it.
-func releaseRevokedKeyAddresses(g *globals, c *cli.Context, s *session, target access.PublicUser, key string) error {
+// heldAddresses is the client addresses a key holds (in the tenant named by
+// --tenant; a system administrator without it reads every tenant). The cluster
+// frees them with the change that revokes the key; this only says which.
+func heldAddresses(g *globals, c *cli.Context, s *session, target access.PublicUser, key string) []string {
 	page, err := g.vpnPage(c, s, g.tenant)
 	if err != nil {
-		fmt.Fprintf(c.Out, "the key's client addresses stay reserved (%v); free them with `sfcli --tenant T vpn address release APP %s`\n", err, key)
 		return nil
 	}
-	expected := page.AddressRevision
+	var out []string
 	for _, a := range page.Addresses {
-		if a.User != target.ID || a.Credential != key {
-			continue
+		if a.User == target.ID && a.Credential == key {
+			out = append(out, fmt.Sprintf("address %s of %s/%s released", a.Address, a.Tenant, a.App))
 		}
-		if _, err := g.send(c, s, change{ID: cli.NewID(), Summary: "vpn address release " + a.App + " " + key, Action: control.ReleaseVPNAddressAction, Expected: expected, Payload: control.VPNAddressRelease{Tenant: a.Tenant, App: a.App, User: a.User, Credential: a.Credential}}); err != nil {
-			return fmt.Errorf("the key is revoked, but releasing its address in %s/%s failed: %w", a.Tenant, a.App, err)
-		}
-		expected++
-		fmt.Fprintf(c.Out, "address %s of %s/%s released\n", a.Address, a.Tenant, a.App)
 	}
-	return nil
+	return out
 }

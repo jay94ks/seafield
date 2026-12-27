@@ -37,7 +37,7 @@ func (r *Runtime) openImageBuildRoot(ctx context.Context, native *imagebuild.Nat
 	if hold.Returning || hold.Returned {
 		return nodestorage.RootPin{}, imagebuild.ErrUsed
 	}
-	ref := spec.Scope.Root
+	ref := spec.Root()
 	pin, held, err := r.nodeRoots.RecordedPin(ref, consumer)
 	if err != nil {
 		return nodestorage.RootPin{}, err
@@ -116,7 +116,7 @@ func (r *Runtime) returnImageBuildRoot(native *imagebuild.NativeJobs, spec image
 	if err != nil {
 		return err
 	}
-	pin, held, err := r.nodeRoots.RecordedPin(spec.Scope.Root, consumer)
+	pin, held, err := r.nodeRoots.RecordedPin(spec.Root(), consumer)
 	if err != nil {
 		return err
 	}
@@ -147,4 +147,27 @@ func (r *Runtime) returnImageBuildRoot(native *imagebuild.NativeJobs, spec image
 		}
 	}
 	return native.FinishRootReturn(spec, imagebuild.JobRoot)
+}
+
+func buildArtifactConsumer(scope imagebuild.UploadScope) string {
+	return imagebuild.ArtifactRootConsumer(scope)
+}
+
+// retainBuildRoot shares the existing original-pin behavior for uploaded and
+// locally generated immutable archives. Closing FD never returns this lease.
+func (r *Runtime) retainBuildRoot(ctx context.Context, ref nodestorage.Reference, root nodestorage.Root, consumer string) (nodestorage.RootPin, error) {
+	if root.Reference(r.controlPolicy.Cluster) != ref {
+		return nodestorage.RootPin{}, imagebuild.ErrConflict
+	}
+	_, recorded, err := r.nodeRoots.RecordedPin(ref, consumer)
+	if err != nil {
+		return nodestorage.RootPin{}, err
+	}
+	if recorded {
+		return r.nodeRoots.OpenRecordedPin(ref, consumer)
+	}
+	if err = r.nodeRoots.Desired(root); err != nil {
+		return nodestorage.RootPin{}, err
+	}
+	return r.nodeRoots.Pin(ctx, root, consumer)
 }

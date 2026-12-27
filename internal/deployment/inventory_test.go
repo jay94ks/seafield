@@ -16,6 +16,13 @@ import (
 type inventoryFixture struct {
 	*executionFixture
 	a Inventory
+	// beginErr is the refusal of the deploy under test when the fixture was
+	// asked to allow one (PlanningContext feature "test-allow-refusal").
+	beginErr error
+	// ctx and input are those of the running rollout, or of the second
+	// deploy a test made (redeployedFixture).
+	ctx   PlanningContext
+	input Compose
 }
 
 func inventoryFor(t *testing.T, x *executionFixture, ctx PlanningContext) *inventoryFixture {
@@ -29,7 +36,7 @@ func inventoryFor(t *testing.T, x *executionFixture, ctx PlanningContext) *inven
 		t.Fatal(err)
 	}
 	x.e, _ = a.Execution()
-	return &inventoryFixture{x, a}
+	return &inventoryFixture{executionFixture: x, a: a}
 }
 func newInventoryFixture(t *testing.T) *inventoryFixture {
 	x := runFixture(t)
@@ -205,8 +212,14 @@ func TestInventoryNoopAndOrphanUnionAcrossOperations(t *testing.T) {
 			t.Fatal("implicit prune")
 		}
 	}
-	_, err = x.a.Begin(x.a.Revision(), x.f.c, ctx, b, "pruned", "submitter", 1, true)
-	deny(t, err)
+	// A prune that is the only change is a stop of its own, in the last wave.
+	pruned, err := x.a.Begin(x.a.Revision(), x.f.c, ctx, b, "pruned", "submitter", 1, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e, ok := pruned.Execution(); !ok || e.d.Replacement == nil || !e.d.Replacement.Plan.Prune {
+		t.Fatal("pruned without a stop set")
+	}
 	x.keep(x.a.Begin(x.a.Revision(), x.f.c, ctx, b, "next", "submitter", 1, false))
 	x.b = b
 	x.e, _ = x.a.Execution()
@@ -610,4 +623,54 @@ func TestInventorySecondDownAfterSelectingRestoredVolume(t *testing.T) {
 	x.e, _ = x.a.Execution()
 	x.all()
 	closeAll("restored-down")
+}
+
+// A refused removal command writes nothing, so it settles only from the code
+// its owner reports, and never for a command that did apply.
+func TestRefusedRemovalSettlesFromTheReportedCode(t *testing.T) {
+	x := newInventoryFixture(t)
+	key := x.b.Steps()[0].Key
+	cmd := x.prepare(key)
+	x.send(key)
+	x.save(x.e.Commit(x.e.Revision(), key, cmd, x.apply(cmd)))
+	x.sync()
+	x.keep(x.a.Retire(x.a.Revision(), x.f.c, "alice", "down", "submitter", 1, nil, true))
+	m, ok := x.a.Removal(key, "drain")
+	if !ok {
+		t.Fatal("no drain prepared")
+	}
+	x.keep(x.a.SendRemoval(x.a.Revision(), x.f.c, "alice", key, "drain"))
+	_, err := x.a.SettleRemoval(x.a.Revision(), key, "drain", x.shared)
+	deny(t, err) // nothing was written and no code was reported
+	_, err = x.a.RefuseRemoval(x.a.Revision(), key, "drain", x.shared, state.Applied)
+	deny(t, err)
+	// The first refusal makes the command again; the same code twice stops.
+	x.keep(x.a.RefuseRemoval(x.a.Revision(), key, "drain", x.shared, state.ConditionFailed))
+	again, _ := x.a.Removal(key, "drain")
+	if again.Result != nil || again.Command.RequestID == m.Command.RequestID || again.Attempt != 1 {
+		t.Fatalf("not made again: %+v", again)
+	}
+	x.keep(x.a.SendRemoval(x.a.Revision(), x.f.c, "alice", key, "drain"))
+	refused, err := x.a.RefuseRemoval(x.a.Revision(), key, "drain", x.shared, state.ConditionFailed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := refused.Removal(key, "drain"); got.Result == nil || got.Result.Code != state.ConditionFailed || !refused.Refused() {
+		t.Fatalf("settled as %+v", got.Result)
+	}
+	// Another down arms it again, and the new command completes the phase.
+	x.keep(refused, nil)
+	x.keep(x.a.RetryRefused(x.a.Revision(), x.f.c, "alice"))
+	m, _ = x.a.Removal(key, "drain")
+	if x.a.Refused() || m.Attempt != 2 {
+		t.Fatalf("not armed: %+v", m)
+	}
+	x.keep(x.a.SendRemoval(x.a.Revision(), x.f.c, "alice", key, "drain"))
+	x.apply(m.Command)
+	_, err = x.a.RefuseRemoval(x.a.Revision(), key, "drain", x.shared, state.ConditionFailed)
+	deny(t, err) // applied, so it was not refused
+	x.keep(x.a.SettleRemoval(x.a.Revision(), key, "drain", x.shared))
+	if why := x.a.ValidateRefusal(); why != "" {
+		t.Fatal(why) // a command made again still is the removal's command
+	}
 }

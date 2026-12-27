@@ -112,3 +112,62 @@ func TestAppTaskPolicyRefusesARunningTask(t *testing.T) {
 	}
 	applyRestartCore(t, f, appTaskPolicyCommand(t, f, work[0], 20), state.TaskIdentityChanged)
 }
+
+// A canceled start of a stop is planned again after 10 s,
+// then 20 s, replacing the failed row. All of it is in the Raft row, so another
+// leader decides the same.
+func TestAppTaskStartThatFailedIsPlannedAgain(t *testing.T) {
+	f, o, w := exitedAppTaskFixture(t)
+	report := func(at int64) state.Command {
+		q := AppTaskPolicyReport{Schema: 1, Kind: "app-task-policy", Action: "restart", Reason: "engine-stopped", Tenant: w.Tenant, App: w.App, Cluster: f.p.Cluster, Reporter: w.Target.Owner, Registration: w.Registration, Target: w.Target, RootRevision: f.s.Object(AppsKey).Revision, Expected: f.s.Object(AppsKey).Revision, Epoch: f.s.ModuleEpoch(), At: at}
+		q.Signature = ed25519.Sign(f.node, AppTaskPolicyBytes(q))
+		cmd, err := q.Command()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return cmd
+	}
+	row := func() TaskRestartRecord {
+		apps, err := f.p.ReadApps(f.s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out []TaskRestartRecord
+		for _, e := range apps.each() {
+			out = append(out, e.TaskRestarts...)
+		}
+		if len(out) != 1 {
+			t.Fatal("rows", len(out))
+		}
+		return out[0]
+	}
+	cancel := func(at uint64) {
+		r := row()
+		control, err := r.InitialControl()
+		if err != nil {
+			t.Fatal(err)
+		}
+		control.Phase = checker.ControlCanceled
+		q := TaskRestartReport{Schema: 1, Kind: "task-restart", Cluster: f.p.Cluster, Reporter: o.Owner, Tenant: w.Tenant, App: w.App, Operation: r.Operation(), Expected: r.Revision, RootRevision: f.s.Object(AppsKey).Revision, Epoch: f.s.ModuleEpoch(), At: at, Control: control, Failure: "start refused"}
+		q.Signature = ed25519.Sign(f.node, TaskRestartReportBytes(q))
+		cmd, err := q.Command()
+		if err != nil {
+			t.Fatal(err)
+		}
+		applyRestartCore(t, f, cmd, state.Applied)
+	}
+	applyRestartCore(t, f, report(20), state.Applied)
+	applyRestartCore(t, f, report(21), state.TaskRestartPending) // still running
+	cancel(30)
+	applyRestartCore(t, f, report(39), state.TaskRestartPending)
+	applyRestartCore(t, f, report(40), state.Applied)
+	if r := row(); r.Tries != 1 || r.Failure != "start refused" || r.Control != nil {
+		t.Fatal("the second try", r.Tries, r.Failure, r.Control)
+	}
+	cancel(50)
+	applyRestartCore(t, f, report(69), state.TaskRestartPending)
+	applyRestartCore(t, f, report(70), state.Applied)
+	if AppStartDelay(0) != 10 || AppStartDelay(4) != 160 || AppStartDelay(5) != 300 || AppStartDelay(255) != 300 {
+		t.Fatal("delays")
+	}
+}

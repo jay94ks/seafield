@@ -180,7 +180,7 @@ func (s vpndSource) Occupy(tenant, app, user, credential, address string, up boo
 // startVPNService opens the socket sfvd asks on and answers it until the
 // runtime ends. A node without ingress has none.
 func (r *Runtime) startVPNService(managementSocket string) error {
-	if r.ingress == nil {
+	if r.ingress == nil || r.holdsOff("worker:vpn") {
 		return nil
 	}
 	if managementSocket == "" {

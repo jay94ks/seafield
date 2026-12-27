@@ -125,8 +125,14 @@ func TestBackendGrantRefusesADrainedGeneration(t *testing.T) {
 	spec.Services = []ingress.Service{{ID: "web", Backends: []ingress.BackendSpec{{Task: "web-1", Generation: 7, Draining: true, Address: netip.MustParseAddr("10.1.0.5"), Port: 8080}}}}
 	g.Ingress = &spec
 	drained.Goals["ingress/hsim/web"] = g
-	if _, ok := buildGrantTable(placed, keys, drained, self, grantNow).allows("vps-1", vpsKey, q, grantNow); ok {
-		t.Fatal("a draining generation was granted")
+	if to, ok := buildGrantTable(placed, keys, drained, self, grantNow).allows("vps-1", vpsKey, q, grantNow); !ok || to != netip.MustParseAddrPort("10.1.0.5:8080") {
+		t.Fatal("a draining generation a gateway may not have heard of was refused", to, ok)
+	}
+	// beside its successor it still runs until the change is over
+	spec.Services = []ingress.Service{{ID: "web", Backends: []ingress.BackendSpec{
+		{Task: "web-1", Generation: 8, Address: netip.MustParseAddr("10.1.0.6"), Port: 8080}, spec.Services[0].Backends[0]}}}
+	if to, ok := buildGrantTable(placed, keys, drained, self, grantNow).allows("vps-1", vpsKey, q, grantNow); !ok || to != netip.MustParseAddrPort("10.1.0.5:8080") {
+		t.Fatal("an original beside its successor was refused", to, ok)
 	}
 	// the generation left the order: the next pass has no row for it
 	gone := grantProjection(self, other, false)
@@ -176,11 +182,11 @@ func TestBackendGrantAndReportShareOneBackendSet(t *testing.T) {
 	for _, o := range ownedBackends(p, self) {
 		k := id{o.Key, o.Service, o.Backend.Task, o.Backend.Generation}
 		reported[k] = true
-		if !o.Backend.Suspended && !o.Backend.Draining {
+		if !o.Backend.Suspended {
 			live[k] = true
 		}
 	}
-	if len(reported) != 3 || len(live) != 1 {
+	if len(reported) != 3 || len(live) != 2 {
 		t.Fatalf("owned set: reported %v live %v", reported, live)
 	}
 	placed := grantPlacement(grantTree(t, []tree.Place{{Node: "vps-1"}}))
@@ -295,3 +301,23 @@ func (everyPort) Allows(string, string, uint16) bool { return true }
 func (everyPort) Checked(string, string) string      { return "" }
 
 func grantPlacement(t tree.Tree) grantReach { return grantPlacementFor(t, everyPort{}) }
+
+// A peer's contact wakes the grant step: the member features the table depends
+// on are learned from it.
+func TestPeerContactWakesGrantStep(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	r := &Runtime{ctx: ctx, waits: wait.NewHub()}
+	var on []wait.Source
+	for _, s := range r.moduleStepLoop().Steps {
+		if s.Name == "ingress-grants" {
+			on = s.On
+		}
+	}
+	sub := r.waits.Watch("ingress-grants", on...)
+	defer sub.Close()
+	r.waits.Notify(wait.Contact, "peer")
+	if why := sub.Reasons(); len(why) != 1 {
+		t.Fatalf("contact did not wake the grant step: %v", why)
+	}
+}

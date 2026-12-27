@@ -61,7 +61,6 @@ func (r *Runtime) queueAppCheckers(ctx context.Context, v cluster.View, b deploy
 		work.err = err
 		close(work.done)
 		r.checkers.preparationMu.Unlock()
-		r.wakeReport()
 	}()
 	return reconcile.ErrPending
 }

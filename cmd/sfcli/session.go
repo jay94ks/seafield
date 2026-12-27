@@ -47,7 +47,7 @@ type session struct {
 // fresh renews s's session when it expires within a minute and returns the
 // login to send next. A command that runs longer than its session (a
 // follow, a wait, a registry transfer) calls it before each request, so it
-// outlives a 5-minute CLI session as a run of short commands would. A
+// outlives a 30-minute CLI session as a run of short commands would. A
 // refused renewal keeps the session; it works until it expires, and the
 // next request then says so.
 func (s *session) fresh(ctx context.Context) userauth.Stored {

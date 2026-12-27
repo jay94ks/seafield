@@ -32,7 +32,7 @@ func TestVolumeIntakeNamesMissingKeyAndLimit(t *testing.T) {
 	v.Sfc.UID, v.Sfc.GID, v.Sfc.Mode = 999, 999, "0770"
 	c.Volumes["mysql-data"] = v
 	_, e = Compile(c, f.c, ctx)
-	if e == nil || !strings.Contains(e.Error(), "VOLUME_SIZE_REQUIRED") || !strings.Contains(e.Error(), "node node-b") || asked != "node-b" {
+	if e == nil || !strings.Contains(e.Error(), "VOLUME_SIZE_REQUIRED") || !strings.Contains(e.Error(), "node "+srvB) || asked != srvB {
 		t.Fatal("limit refusal lost its code or node", e)
 	}
 	v.Sfc.Capacity = 1 << 20

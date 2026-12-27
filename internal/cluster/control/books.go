@@ -39,6 +39,7 @@ var books = []Book{
 	ingressAppliedBook,
 	appFactsBook,
 	tombstonePurgeBook,
+	standbyBook,
 	imageBuildBook,
 	registryMaintenanceBook,
 	externalRegistriesBook,

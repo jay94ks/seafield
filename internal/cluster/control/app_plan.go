@@ -30,7 +30,10 @@ type AppPlanRequest struct {
 	Diff                      bool                                            `json:",omitempty"`
 	// ReplaceAll asks the plan to replace everything at once when the change
 	// cannot be rolled node by node (needs the cluster's app-replace-all).
-	ReplaceAll     bool                          `json:",omitempty"`
+	ReplaceAll bool `json:",omitempty"`
+	// Prune asks the diff to remove what left the file; a deploy asks the
+	// same in its begin-app.
+	Prune          bool                          `json:",omitempty"`
 	CheckerSources map[string]checker.SourceFact `json:",omitempty"`
 }
 type AppPlanPart struct {
@@ -61,6 +64,9 @@ type AppDiff struct {
 	// IngressSlots are the ingress tree slots the deploy adds, changes or
 	// removes (its Auto sync); unchanged slots are left out.
 	IngressSlots []AppIngressSlotChange `json:",omitempty"`
+	// FollowsGit: the file has an enabled x-sfc.cd, so its sync.prune, not
+	// the request, says whether what left the file is removed.
+	FollowsGit bool `json:",omitempty"`
 }
 
 func DecodeAppDiff(raw []byte) (AppDiff, error) {
@@ -85,6 +91,14 @@ type AppPlanOptions struct {
 	// (buildinfo.AppIngressSharedRuntimeV1): the diff gives the verdict a
 	// begin-app entry using it gives.
 	IngressSharedRuntime bool
+	// IngressRouteSet is the cluster's app-ingress-route-set feature
+	// (buildinfo.AppIngressRouteSetV1): the diff gives the verdict a
+	// begin-app entry using it gives.
+	IngressRouteSet bool
+	// IngressLineClose is the cluster's app-ingress-line-close feature
+	// (buildinfo.AppIngressLineCloseV1): the diff removes an ingress that
+	// left the file.
+	IngressLineClose bool
 	// IngressDomainPermit is the cluster's ingress-domain-permit feature
 	// (buildinfo.AppIngressDomainPermitV1): the diff gives the verdict a
 	// begin-app entry using it gives.
@@ -107,6 +121,9 @@ type AppPlanOptions struct {
 	ReplaceAll bool
 	// IngressDefaults is the cluster's app-ingress-defaults feature.
 	IngressDefaults bool
+	// Takeover is the cluster's app-deploy-takeover feature: the plan keeps
+	// off the addresses a taken over rollout's originals still use.
+	Takeover bool
 	// SurgeInputs is the cluster's app-surge-inputs feature.
 	SurgeInputs bool
 	// BindingNeeds is the cluster's app-binding-needs feature: a Task whose
@@ -162,7 +179,12 @@ func (p Policy) AppPlanArtifactWith(s state.State, session access.Session, at in
 	if err != nil {
 		return nil, err
 	}
-	ctx, err := p.AppPlanning(s, session.User, tenant)
+	takeoverApp := ""
+	if opt.Takeover {
+		// The app the file names, as the compile below takes it.
+		takeoverApp = cmp.Or(input.Name, r.Project)
+	}
+	ctx, err := p.appPlanningWith(s, session.User, tenant, takeoverApp)
 	if err != nil {
 		return nil, err
 	}
@@ -177,6 +199,9 @@ func (p Policy) AppPlanArtifactWith(s state.State, session access.Session, at in
 	ctx.Features[deployment.FeatureGatewayBackendGrant] = opt.GatewayBackendGrant
 	ctx.Features[deployment.FeatureIngressDefaults] = opt.IngressDefaults
 	ctx.Features[deployment.FeatureSurgeInputs] = opt.SurgeInputs
+	ctx.Features[deployment.FeatureIngressRouteSet] = opt.IngressRouteSet
+	ctx.Features[deployment.FeatureIngressServiceSet] = true
+	ctx.Features[deployment.FeatureIngressLineClose] = opt.IngressLineClose
 	if r.ReplaceAll && !opt.ReplaceAll {
 		return nil, &deployment.InputError{Code: "FEATURE_UNAVAILABLE", Path: "replace-all"}
 	}
@@ -294,6 +319,15 @@ func (p Policy) AppPlanArtifactWith(s state.State, session access.Session, at in
 	if err != nil {
 		return nil, err
 	}
+	// An app that follows Git keeps or removes what left the file as its
+	// x-sfc.cd sync.prune says; a request cannot say otherwise.
+	followsGit := false
+	if policy, cd := plan.DeliveryPolicy(); cd {
+		if r.Prune && !policy.Sync.Prune {
+			return nil, &deployment.InputError{Code: "PRUNE_SET_BY_GIT_POLICY", Path: "x-sfc.cd.sync.prune"}
+		}
+		followsGit, r.Prune = true, policy.Sync.Prune
+	}
 	if r.Standalone != nil {
 		node := r.Node
 		for _, step := range plan.Steps() {
@@ -335,6 +369,19 @@ func (p Policy) AppPlanArtifactWith(s state.State, session access.Session, at in
 			return nil, err
 		}
 	}
+	{
+		apps, err := p.readOnlyApps(s)
+		if err != nil {
+			return nil, err
+		}
+		resources, err := p.Resources(s)
+		if err != nil {
+			return nil, err
+		}
+		if err := admitAppPlanLimits(plan, session.Key, resources, ctx.Volumes, apps); err != nil {
+			return nil, err
+		}
+	}
 	if err := planIngressWeights(plan, standaloneName(r), opt); err != nil {
 		return nil, err
 	}
@@ -358,15 +405,18 @@ func (p Policy) AppPlanArtifactWith(s state.State, session access.Session, at in
 				return nil, err
 			}
 		}
-		i = i.WithIngressSharedRuntime(opt.IngressSharedRuntime)
+		i = i.WithIngressSharedRuntime(opt.IngressSharedRuntime).WithIngressRouteSet(opt.IngressRouteSet).WithIngressLineClose(opt.IngressLineClose).WithIngressServiceSet(true)
 		if opt.BindingNeeds {
 			i = i.WithBoundNeeds(apps.BoundNeeds(tenant, scope.App))
 		}
-		changes, err := i.Changes(plan, false)
+		if opt.Takeover {
+			i = i.PreviewTakeover(plan)
+		}
+		changes, err := i.Changes(plan, r.Prune)
 		if err != nil {
 			return nil, err
 		}
-		replacement, err := i.DeployReplacementPlan(plan, false)
+		replacement, err := i.DeployReplacementPlan(plan, r.Prune)
 		if err != nil {
 			return nil, err
 		}
@@ -378,7 +428,7 @@ func (p Policy) AppPlanArtifactWith(s state.State, session access.Session, at in
 		if err != nil {
 			return nil, err
 		}
-		raw, err = json.Marshal(AppDiff{Schema: 1, Tenant: tenant, App: scope.App, Deployment: scope.Deployment, RootRevision: s.Object(AppsKey).Revision, InventoryRevision: revision, Plan: plan.Digest(), Changes: changes, SecretEnvRequiresNewGeneration: plan.SecretEnvironmentServices(), Replacement: replacement, IgnoredAutomationRoutes: plan.AutomationPathRoutes(), WaitingHosts: waiting, IngressSlots: slots})
+		raw, err = json.Marshal(AppDiff{FollowsGit: followsGit, Schema: 1, Tenant: tenant, App: scope.App, Deployment: scope.Deployment, RootRevision: s.Object(AppsKey).Revision, InventoryRevision: revision, Plan: plan.Digest(), Changes: changes, SecretEnvRequiresNewGeneration: plan.SecretEnvironmentServices(), Replacement: replacement, IgnoredAutomationRoutes: plan.AutomationPathRoutes(), WaitingHosts: waiting, IngressSlots: slots})
 		if err != nil {
 			return nil, err
 		}

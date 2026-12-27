@@ -8,9 +8,11 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
+	"github.com/jay94ks/seafield/internal/buildinfo"
 	"github.com/jay94ks/seafield/internal/cluster/state"
 	"github.com/jay94ks/seafield/internal/deployment"
 	"github.com/jay94ks/seafield/internal/network/services"
@@ -33,6 +35,17 @@ type appScenario struct {
 	// node is the server whose runtime reports and signs (the app's owner);
 	// the fixture's node when nil.
 	node ed25519.PrivateKey
+	// keys are the runtimes of an app that runs on more than one server, by
+	// their public key; node stays the leader and DNS owner.
+	keys map[[32]byte]ed25519.PrivateKey
+	// lateReport: every new generation reports once more before each
+	// retire-finish.
+	lateReport bool
+	// features are what the user's entries name besides their own.
+	features []buildinfo.Feature
+	// cluster is what the members announce: user changes name the features
+	// sfcd would name for them.
+	cluster buildinfo.Features
 }
 
 func (x *appScenario) key() ed25519.PrivateKey {
@@ -40,6 +53,17 @@ func (x *appScenario) key() ed25519.PrivateKey {
 		return x.node
 	}
 	return x.f.node
+}
+
+// keyOf is the key of the server that runs step key.
+func (x *appScenario) keyOf(key string) ed25519.PrivateKey {
+	_, _, e := x.view()
+	for _, step := range e.Steps() {
+		if k, ok := x.keys[step.Owner]; ok && step.Key == key {
+			return k
+		}
+	}
+	return x.key()
 }
 
 func newAppScenario(t *testing.T, f *backupCoreFixture, app string) *appScenario {
@@ -84,16 +108,24 @@ func (x *appScenario) apply(cmd state.Command) state.Result {
 
 func (x *appScenario) report(action, key string, retire *AppRetirementProgress, observation *deployment.Observation) {
 	x.t.Helper()
+	x.reportRefused(action, key, retire, observation, nil)
+}
+
+// reportRefused is report with the code the stage's owner was answered when the
+// command was refused.
+func (x *appScenario) reportRefused(action, key string, retire *AppRetirementProgress, observation *deployment.Observation, refused *state.Code) {
+	x.t.Helper()
 	_, i, e := x.view()
 	operation := e.ActiveOperation()
 	if r, ok := i.Retirement(); ok && strings.HasPrefix(action, "retire-") {
 		operation = r.ID
 	}
-	r := AppProgress{Schema: 1, Cluster: x.f.p.Cluster, Reporter: [32]byte(x.key().Public().(ed25519.PublicKey)), Tenant: "tenant", App: x.app, Operation: operation, Action: action, Key: key, Expected: i.Revision(), RootRevision: x.f.s.Object(AppsKey).Revision, Epoch: x.f.s.ModuleEpoch(), At: x.at, RequestID: fmt.Sprintf("scenario-%d", x.f.s.Index()), Retire: retire, Observation: observation, Release: x.release}
+	signer := x.keyOf(key)
+	r := AppProgress{Schema: 1, Cluster: x.f.p.Cluster, Reporter: [32]byte(signer.Public().(ed25519.PublicKey)), Tenant: "tenant", App: x.app, Operation: operation, Action: action, Key: key, Expected: i.Revision(), RootRevision: x.f.s.Object(AppsKey).Revision, Epoch: x.f.s.ModuleEpoch(), At: x.at, RequestID: fmt.Sprintf("scenario-%d", x.f.s.Index()), Retire: retire, Observation: observation, Release: x.release, Refused: refused}
 	if StageReport(r.Action) {
 		r.Stage = x.f.p.StageDigest(x.f.s, r.Tenant, r.App, r.Key)
 	}
-	r.Signature = ed25519.Sign(x.key(), AppProgressBytes(r))
+	r.Signature = ed25519.Sign(signer, AppProgressBytes(r))
 	cmd, err := r.Command()
 	if err != nil {
 		x.t.Fatal(err)
@@ -135,7 +167,7 @@ func (x *appScenario) closeOriginals() {
 			if !ok {
 				x.t.Fatal("no superseded drain value", key)
 			}
-			gone := ed25519.Sign(x.key(), schema.GoneBytes(x.f.p.Cluster, key, target.Original.Result.Generation, value))
+			gone := ed25519.Sign(x.keyOf(key), schema.GoneBytes(x.f.p.Cluster, key, target.Original.Result.Generation, value))
 			x.report("retire-gone", key, &AppRetirementProgress{Gone: gone}, nil)
 			x.releaseAddresses(key, target.Original.Native)
 			continue
@@ -156,26 +188,52 @@ func (x *appScenario) closeOriginals() {
 		phase("drain")
 		_, i, _ := x.view()
 		drain, _ := i.Removal(key, "drain")
-		gone := ed25519.Sign(x.key(), schema.GoneBytes(x.f.p.Cluster, key, target.Original.Result.Generation, []byte(drain.Command.Value)))
+		gone := ed25519.Sign(x.keyOf(key), schema.GoneBytes(x.f.p.Cluster, key, target.Original.Result.Generation, []byte(drain.Command.Value)))
 		x.report("retire-gone", key, &AppRetirementProgress{Gone: gone}, nil)
 		phase("proof")
 		phase("delete")
 		x.releaseAddresses(key, target.Original.Native)
 	}
+	if x.lateReport {
+		x.reportAgain()
+	}
 	x.report("retire-finish", "", &AppRetirementProgress{}, nil)
 	x.projectDNS()
+}
+
+// reportAgain reports every running Task's current generation once more.
+func (x *appScenario) reportAgain() {
+	x.t.Helper()
+	_, _, e := x.view()
+	for _, step := range e.Steps() {
+		_, _, e = x.view()
+		stage, _ := e.Stage(step.Key)
+		if step.Kind != "task" || stage.Held() || stage.Result == nil || stage.Observation == nil {
+			continue
+		}
+		o := *stage.Observation
+		o.Sequence++
+		o.Signature = ed25519.Sign(x.keyOf(step.Key), deployment.ObservationBytes(o))
+		x.report("observe", step.Key, nil, &o)
+	}
 }
 
 // projectDNS applies the managed DNS owner's pending projection updates.
 func (x *appScenario) projectDNS() {
 	x.t.Helper()
-	updates, err := x.f.p.ManagedDNSUpdates(x.f.s, [32]byte(x.key().Public().(ed25519.PublicKey)), false)
-	if err != nil {
-		x.t.Fatal(err)
+	signers := []ed25519.PrivateKey{x.key()}
+	for _, k := range x.keys {
+		signers = append(signers, k)
 	}
-	for _, update := range updates {
-		update.Signature = ed25519.Sign(x.key(), NetworkDNSProgressBytes(update))
-		x.commands = append(x.commands, applyDNSCoreReport(x.t, x.f, update, state.Applied))
+	for _, signer := range signers {
+		updates, err := x.f.p.ManagedDNSUpdates(x.f.s, [32]byte(signer.Public().(ed25519.PublicKey)), false)
+		if err != nil {
+			x.t.Fatal(err)
+		}
+		for _, update := range updates {
+			update.Signature = ed25519.Sign(signer, NetworkDNSProgressBytes(update))
+			x.commands = append(x.commands, applyDNSCoreReport(x.t, x.f, update, state.Applied))
+		}
 	}
 }
 
@@ -197,7 +255,7 @@ func (x *appScenario) releaseBinding(original deployment.Claim) {
 	if o.Native == "" {
 		o.Native = fmt.Sprintf("native-%d", ref.Generation)
 	}
-	o.Signature = ed25519.Sign(x.key(), deployment.ObservationBytes(o))
+	o.Signature = ed25519.Sign(x.keyOf(ref.Key), deployment.ObservationBytes(o))
 	x.release = &AppBindingRelease{Digest: b.Digest()}
 	x.report("release-inputs", ref.Key, nil, &o)
 	x.release = nil
@@ -218,14 +276,25 @@ func (x *appScenario) releaseAddresses(key, native string) {
 	// The DNS owner projects the fence and closes its consumer of the address.
 	x.projectDNS()
 	a, _, _ = x.view()
+	if x.keys != nil {
+		// Each server's DNS instance proves it dropped the fenced address.
+		for _, allocation := range allocations {
+			fence, _ := a.network.Authority.AddressRetirement(allocation)
+			for _, need := range fence.Required {
+				a, _, _ = x.view()
+				x.closeAddressReference(a, fence, need)
+			}
+		}
+		a, _, _ = x.view()
+	}
 	var proofs []services.AddressOwnerClose
 	for _, allocation := range allocations {
 		fence, ok := a.network.Authority.AddressRetirement(allocation)
 		if !ok {
 			x.t.Fatal("original address fence missing")
 		}
-		proof := services.AddressOwnerClose{Cluster: x.f.p.Cluster, Target: fence.ID, Epoch: fence.Epoch, Owner: [32]byte(x.key().Public().(ed25519.PublicKey)), Boot: [32]byte{1}, At: int64(x.at), Native: native, Fenced: true, Stopped: true}
-		proof.Signature = ed25519.Sign(x.key(), services.AddressOwnerCloseBytes(proof))
+		proof := services.AddressOwnerClose{Cluster: x.f.p.Cluster, Target: fence.ID, Epoch: fence.Epoch, Owner: [32]byte(x.keyOf(key).Public().(ed25519.PublicKey)), Boot: [32]byte{1}, At: int64(x.at), Native: native, Fenced: true, Stopped: true}
+		proof.Signature = ed25519.Sign(x.keyOf(key), services.AddressOwnerCloseBytes(proof))
 		proofs = append(proofs, proof)
 	}
 	x.report("retire-addresses", key, &AppRetirementProgress{Phase: "release", Addresses: proofs}, nil)
@@ -235,12 +304,18 @@ func (x *appScenario) releaseAddresses(key, native string) {
 // every stage the current wave allows. It reports whether anything moved.
 func (x *appScenario) applyAllowed() bool {
 	x.t.Helper()
+	return x.applyAllowedExcept("")
+}
+
+// applyAllowedExcept is applyAllowed leaving the steps of one kind pending.
+func (x *appScenario) applyAllowedExcept(kind string) bool {
+	x.t.Helper()
 	moved := false
 	_, _, e := x.view()
 	for _, step := range e.Steps() {
 		_, _, e = x.view()
 		stage, _ := e.Stage(step.Key)
-		if !e.ReplacementAllows(step.Key) || stage.Result != nil && stage.Observation != nil && !stage.Held() {
+		if step.Kind == kind || !e.ReplacementAllows(step.Key) || stage.Result != nil && stage.Observation != nil && !stage.Held() {
 			continue
 		}
 		if stage.Command == nil {
@@ -267,11 +342,11 @@ func (x *appScenario) applyAllowed() bool {
 		if stage.Result == nil {
 			continue
 		}
-		o := deployment.Observation{Cluster: x.f.p.Cluster, Plan: e.Blueprint().Digest(), Operation: e.ActiveOperation(), Key: step.Key, Native: fmt.Sprintf("native-%d", stage.Result.Generation), Owner: [32]byte(x.key().Public().(ed25519.PublicKey)), Command: state.Digest(*stage.Command), Generation: stage.Result.Generation, Revision: stage.Result.Revision, Sequence: 1, At: x.at, Applied: true, Healthy: true}
+		o := deployment.Observation{Cluster: x.f.p.Cluster, Plan: e.Blueprint().Digest(), Operation: e.ActiveOperation(), Key: step.Key, Native: fmt.Sprintf("native-%d", stage.Result.Generation), Owner: [32]byte(x.keyOf(step.Key).Public().(ed25519.PublicKey)), Command: state.Digest(*stage.Command), Generation: stage.Result.Generation, Revision: stage.Result.Revision, Sequence: 1, At: x.at, Applied: true, Healthy: true}
 		if stage.Observation != nil && stage.Observation.Command == o.Command {
 			o.Sequence = stage.Observation.Sequence + 1
 		}
-		o.Signature = ed25519.Sign(x.key(), deployment.ObservationBytes(o))
+		o.Signature = ed25519.Sign(x.keyOf(step.Key), deployment.ObservationBytes(o))
 		x.report("observe", step.Key, nil, &o)
 		moved = true
 	}
@@ -289,7 +364,7 @@ func (x *appScenario) permit(key string) {
 	if !ok {
 		x.t.Fatalf("no binding for %s generation %d", key, o.Generation)
 	}
-	if _, err := x.f.p.AppBindingPermit(x.f.s, [32]byte(x.key().Public().(ed25519.PublicKey)), AppBindingRequest{Task: ref, Digest: b.Digest(), At: int64(x.at)}); err != nil {
+	if _, err := x.f.p.AppBindingPermit(x.f.s, [32]byte(x.keyOf(key).Public().(ed25519.PublicKey)), AppBindingRequest{Task: ref, Digest: b.Digest(), At: int64(x.at)}); err != nil {
 		x.t.Fatalf("binding permit %s generation %d: %v", key, o.Generation, err)
 	}
 }
@@ -326,26 +401,54 @@ func (x *appScenario) run() {
 // way a web or CLI edit uploads it, and records the commands.
 func (x *appScenario) edit(id string, change func(*deployment.Compose)) {
 	x.t.Helper()
+	input := x.input()
+	change(&input)
+	x.deploy(id, input)
+}
+
+// input is the compose input of the current execution.
+func (x *appScenario) input() deployment.Compose {
+	x.t.Helper()
 	_, _, e := x.view()
 	raw, _ := e.Blueprint().Encode()
 	var record struct{ Input deployment.Compose }
 	if json.Unmarshal(raw, &record) != nil {
 		x.t.Fatal("current input")
 	}
-	change(&record.Input)
+	return record.Input
+}
+
+// takeoverApp is the app the planner treats as one it may take over.
+func (x *appScenario) takeoverApp() string {
+	if slices.Contains(x.features, buildinfo.AppDeploymentTakeoverV1) {
+		return x.app
+	}
+	return ""
+}
+
+// deploy plans input and begins it as operation id, planning as sfcd does
+// when the entries name the takeover.
+func (x *appScenario) deploy(id string, input deployment.Compose) {
+	x.t.Helper()
 	catalog, _ := x.f.p.Catalog(x.f.s)
-	planning, err := x.f.p.AppPlanning(x.f.s, "admin", "tenant")
+	planning, err := x.f.p.appPlanningWith(x.f.s, "admin", "tenant", x.takeoverApp())
 	if err != nil {
 		x.t.Fatal(err)
 	}
-	plan, err := deployment.CompileApp(record.Input, catalog, planning)
+	plan, err := deployment.CompileApp(input, catalog, planning)
 	if err != nil {
 		x.t.Fatal(err)
 	}
-	raw, err = plan.Encode()
+	raw, err := plan.Encode()
 	if err != nil {
 		x.t.Fatal(err)
 	}
+	x.begin(id, raw)
+}
+
+// begin uploads the plan artifact raw and begins it as operation id.
+func (x *appScenario) begin(id string, raw []byte) {
+	x.t.Helper()
 	x.change(id+"-upload", "begin-app-upload", 0, AppUploadBegin{Tenant: "tenant", App: x.app, Deployment: "deploy", ID: id, Length: len(raw), Digest: sha256.Sum256(raw)})
 	for start, index := 0, 0; start < len(raw); start, index = start+deployment.ArtifactPartBytes, index+1 {
 		x.change(fmt.Sprintf("%s-part-%d", id, index), "put-app-part", uint64(index+1), AppUploadPart{Tenant: "tenant", ID: id, Index: index, Data: raw[start:min(len(raw), start+deployment.ArtifactPartBytes)]})
@@ -370,6 +473,14 @@ func (x *appScenario) change(request, action string, expected uint64, payload an
 	cmd, err := op.SignedCommand()
 	if err != nil {
 		x.t.Fatal(err)
+	}
+	if !x.cluster.Empty() {
+		if cmd.Features, err = x.f.p.CommandFeatures(op, x.f.s, x.cluster); err != nil {
+			x.t.Fatal(err)
+		}
+	}
+	if len(x.features) != 0 {
+		cmd.Features, _ = buildinfo.NewFeatures(append(cmd.Features.List(), x.features...)...)
 	}
 	if result := x.apply(cmd); result.Code != state.Applied {
 		x.t.Fatalf("%s refused: %v (%s)", action, result, ExplainAppChange(x.f.p, x.f.s, op))
@@ -397,6 +508,16 @@ func (x *appScenario) replay() {
 	}
 }
 
+// TestAppScenarioSurgeLateReport reports the new generation between the
+// original's Gone and the finish of its retirement, and checks the replay.
+func TestAppScenarioSurgeLateReport(t *testing.T) {
+	f, app := beginImageReplacement(t)
+	x := newAppScenario(t, f, app)
+	x.lateReport = true
+	x.run()
+	x.replay()
+}
+
 // TestAppScenarioLiveEdits runs the lab's live edits: an image change, then
 // a resource-only change of the same app, and checks the replay. The surge
 // run stops after the first edit: closing a surged original's fresh address
@@ -421,4 +542,24 @@ func TestAppScenarioLiveEdits(t *testing.T) {
 			x.replay()
 		})
 	}
+}
+
+func (x *appScenario) closeAddressReference(a Apps, fence services.ReferenceRetirement, need services.ReferenceNeed) {
+	x.t.Helper()
+	signer := x.key()
+	if k, ok := x.keys[need.Owner]; ok {
+		signer = k
+	}
+	ref, ok := a.network.Authority.ReferenceConsumer(need.Consumer)
+	if !ok {
+		x.t.Fatal("unknown address consumer")
+	}
+	proof := services.ReferenceClose{Cluster: x.f.p.Cluster, Target: fence.ID, Epoch: fence.Epoch, Consumer: ref.ID, Generation: ref.Generation, Lifetime: ref.Lifetime, Owner: need.Owner, Boot: [32]byte{8}, At: max(int64(x.at), fence.At), Native: "modeled-original-dns", Fenced: true, Settled: true, TTLExpired: true}
+	proof.Signature = ed25519.Sign(signer, services.ReferenceCloseBytes(proof))
+	report, err := x.f.p.ManagedDNSClosure(x.f.s, need.Owner, proof, x.at)
+	if err != nil {
+		x.t.Fatal("address consumer closure", err)
+	}
+	report.Signature = ed25519.Sign(signer, NetworkDNSProgressBytes(report))
+	x.commands = append(x.commands, applyDNSCoreReport(x.t, x.f, report, state.Applied))
 }

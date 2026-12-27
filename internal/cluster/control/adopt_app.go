@@ -38,6 +38,8 @@ type AppAdoptionData struct {
 	LocalDocument string                       `json:",omitempty"`
 	DefaultNode   string                       `json:",omitempty"`
 	CD            *AppAdoptedCD                `json:",omitempty"`
+	// Images is the digest each service that names a tag ran.
+	Images []deployment.AdoptedImage `json:",omitempty"`
 }
 
 // AppAdoptedCD is the continuous delivery of an app: what the document of its
@@ -64,14 +66,21 @@ type AppAdopted struct {
 	OldRevision  uint64
 	DefaultNode  string        `json:",omitempty"`
 	CD           *AppAdoptedCD `json:",omitempty"`
+	// Images is AppAdoptionData.Images, used until a deployment succeeds.
+	Images []deployment.AdoptedImage `json:",omitempty"`
 }
 
 func appAdoptOf(change Change) (AppAdopt, bool) {
 	var q AppAdopt
-	ok := canonical(change.Payload, &q) == nil && change.Expected == 0 && q.Adoption.Data == nil && q.Adoption.Sealed == nil &&
-		q.Tenant != "" && q.App != "" && q.Operation != "" && q.Upload != "" && q.Adoption.OldID == q.Tenant+"/"+q.App
+	// A removal (the app is not in a later export) has no data and no upload.
+	ok := canonical(change.Payload, &q) == nil && change.Expected == 0 && q.Adoption.Data == nil && q.Adoption.Boxes == nil &&
+		q.Tenant != "" && q.App != "" && q.Operation != "" && q.Adoption.OldID == q.Tenant+"/"+q.App
+	ok = ok && (q.Upload != "" || q.Adoption.Replaces != "")
 	return q, ok
 }
+
+// maxAdoptImages bounds the image digests of one app: a Task each.
+const maxAdoptImages = 256
 
 // maxAdoptMissing is how many missing references one refusal names.
 const maxAdoptMissing = 20
@@ -85,11 +94,21 @@ func (p Policy) reduceAppAdopt(s state.State, a Apps, c access.Catalog, op UserO
 		return state.RefuseCode(AdoptUnknownKind, "adopt apps: the item is of kind "+q.Adoption.Kind)
 	}
 	key := appKey(q.Tenant, q.App)
-	if entry, exists := a.lookup(key); exists {
-		if entry.Adopted != nil && entry.Adopted.ExportDigest == q.Adoption.Digest {
-			return state.RefuseCode(AdoptAlready, "adopt apps: the app "+key+" is already adopted from this export")
-		}
+	entry, exists := a.lookup(key)
+	if q.Upload == "" {
+		return p.removeAdoptedApp(s, a, q, key, entry, exists, op)
+	}
+	switch {
+	case exists && entry.Adopted != nil && entry.Adopted.ExportDigest == q.Adoption.Digest:
+		return state.RefuseCode(AdoptAlready, "adopt apps: the app "+key+" is already adopted from this export")
+	case exists && q.Adoption.Replaces == "":
 		return state.RefuseCode(AdoptExists, "adopt apps: the app "+key+" already exists")
+	case exists:
+		if why := replaceRefusal(entry, q.Adoption); why != "" {
+			return state.RefuseCode(AdoptCheckRefused, "adopt apps: "+key+" "+why)
+		}
+	case q.Adoption.Replaces != "":
+		return state.RefuseCode(AdoptCheckRefused, "adopt apps: "+key+" names an adoption it replaces, but none is recorded")
 	}
 	virtual, err := p.VirtualApps(s)
 	if err != nil {
@@ -99,7 +118,7 @@ func (p Policy) reduceAppAdopt(s state.State, a Apps, c access.Catalog, op UserO
 	if _, taken := virtual.Lookup(q.Tenant, q.App); taken {
 		return state.RefuseCode(AdoptExists, "adopt apps: a virtual app is named "+key)
 	}
-	if a.count() >= maxApps {
+	if !exists && a.count() >= maxApps {
 		return state.Refuse(fmt.Sprintf("the cluster already has %d apps", maxApps))
 	}
 	index := slices.IndexFunc(a.uploads, func(u deployment.Upload) bool {
@@ -145,6 +164,9 @@ func (p Policy) reduceAppAdopt(s state.State, a Apps, c access.Catalog, op UserO
 	if d.CD != nil && (!d.CD.Policy.Enabled || !slices.IsSorted(d.CD.Approvers) || len(slices.Compact(slices.Clone(d.CD.Approvers))) != len(d.CD.Approvers)) {
 		return state.RefuseCode(AdoptCheckRefused, "adopt apps: the continuous delivery settings of "+key+" do not read")
 	}
+	if len(d.Images) > maxAdoptImages || slices.ContainsFunc(d.Images, func(i deployment.AdoptedImage) bool { return !i.Valid() }) {
+		return state.RefuseCode(AdoptCheckRefused, "adopt apps: the image digests of "+key+" do not read")
+	}
 	missing, err := p.adoptAppMissing(s, d, input)
 	if err != nil {
 		p.note("adopt apps: " + err.Error())
@@ -182,14 +204,55 @@ func (p Policy) reduceAppAdopt(s state.State, a Apps, c access.Catalog, op UserO
 		version.LocalDigest, version.LocalLength = local.Digest, len(local.Body)
 	}
 	origin := op
-	entry := appEntry{Inventory: inventory, Origin: origin, Down: &origin, LastVersion: 1, Versions: []appVersion{version},
-		Adopted: &AppAdopted{ExportDigest: item.Digest, OldID: item.OldID, OldRevision: item.OldRevision, DefaultNode: d.DefaultNode, CD: d.CD}}
+	entry = appEntry{Inventory: inventory, Origin: origin, Down: &origin, LastVersion: 1, Versions: []appVersion{version},
+		Adopted: &AppAdopted{ExportDigest: item.Digest, OldID: item.OldID, OldRevision: item.OldRevision, DefaultNode: d.DefaultNode, CD: d.CD, Images: d.Images}}
 	if why := appVersionsRefusal(entry); why != "" {
 		p.note("adopt apps: " + key + ": " + why)
 		return state.RefuseCode(AdoptCheckRefused, "adopt apps: the stored document of "+key+" does not fit this cluster's app records")
 	}
 	a.setIntent(key, entry, op)
 	a.uploads = slices.Delete(slices.Clone(a.uploads), index, index+1)
+	return p.appsCheckpoint(s, a, uint64(op.At))
+}
+
+// replaceRefusal says why a later export of the app cannot take the place of
+// the recorded registration, or "". Only a registration nothing has touched is
+// replaced: the app never ran here, so no container is involved.
+func replaceRefusal(entry appEntry, item exportbundle.Adoption) string {
+	switch {
+	case entry.Adopted == nil:
+		return "was not registered from an export"
+	case item.Replaces != entry.Adopted.ExportDigest:
+		return "does not replace the adoption recorded for it"
+	case len(item.Data) != 0 && item.OldRevision < entry.Adopted.OldRevision:
+		return "is older than the adoption recorded for it"
+	}
+	_, running := entry.Inventory.Execution()
+	if running || len(entry.Inventory.Claims()) != 0 || entry.Delivery != nil || entry.PendingSync != nil || entry.Op == nil ||
+		entry.Origin.Change.Action != AdoptAppAction || entry.Op.ID != OpID(entry.Origin.Session.User, entry.Origin.RequestID) {
+		return "was changed in this cluster since it was adopted"
+	}
+	return ""
+}
+
+// removeAdoptedApp takes an app back that a later export no longer has.
+func (p Policy) removeAdoptedApp(s state.State, a Apps, q AppAdopt, key string, entry appEntry, exists bool, op UserOperation) (map[string][]byte, state.Code) {
+	if refused, code := checkedAdoption(q.Adoption, "apps"); code != state.Applied {
+		return refused, code
+	}
+	if !exists {
+		return state.RefuseCode(AdoptCheckRefused, "adopt apps: "+key+" was not adopted from an export, so there is nothing to take back")
+	}
+	if why := replaceRefusal(entry, q.Adoption); why != "" {
+		return state.RefuseCode(AdoptCheckRefused, "adopt apps: "+key+" "+why)
+	}
+	entries := make(map[string]appEntry, a.count())
+	for k, old := range a.each() {
+		if k != key {
+			entries[k] = old
+		}
+	}
+	a.setEntries(entries)
 	return p.appsCheckpoint(s, a, uint64(op.At))
 }
 

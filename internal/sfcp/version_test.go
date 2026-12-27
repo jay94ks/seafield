@@ -5,6 +5,7 @@ package sfcp
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -154,7 +155,7 @@ func TestHandshakeRefusesAnotherCompat(t *testing.T) {
 		return receiver, s, err
 	}
 
-	for name, sets := range map[string][2]buildinfo.Features{"0.2 receiver, 0.1 sender": {buildinfo.Own, v1}, "0.1 receiver, 0.2 sender": {v1, buildinfo.Own}} {
+	for name, sets := range map[string][2]buildinfo.Features{"0.2 receiver, 0.1 sender": {buildinfo.Own, v1}, "0.1 receiver, 0.2 sender": {v1, buildinfo.Own}, "0.2 receiver, silent sender": {buildinfo.Own, {}}} {
 		receiver, _, err := try(sets[0], sets[1])
 		if !errors.Is(err, ErrCompat) {
 			t.Fatal(name, "connected", err)
@@ -163,6 +164,17 @@ func TestHandshakeRefusesAnotherCompat(t *testing.T) {
 			t.Fatal(name, "receiver kept a session to another compat version")
 		}
 	}
+	// The largest set, every postfix at its longest, fits the hello frame.
+	full := []buildinfo.Feature{buildinfo.AppCompatV2}
+	for i := 1; i < buildinfo.MaxFeatures; i++ {
+		full = append(full, buildinfo.Feature{Group: buildinfo.GroupIngress, Set: 250, Version: uint16(i), Postfix: strings.Repeat("p", buildinfo.MaxPostfix)})
+	}
+	largest := buildinfo.MustFeatures(full...)
+	receiver, _, err := try(largest, largest)
+	if err != nil {
+		t.Fatal("the largest set", err)
+	}
+	waitFor(t, func() bool { got, live := receiver.PeerFeatures(Identity(a.Public)); return live && got == largest })
 	if _, s, err := try(buildinfo.Own, buildinfo.Own); err != nil || s == nil {
 		t.Fatal("same version", err)
 	}

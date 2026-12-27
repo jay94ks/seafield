@@ -45,3 +45,5 @@ Registry maintenance의 선택 External=true는 승인된 외부 source를 선�
 일괄 이미지 정리는 [prune 메시지·행·조건·서명·원 결과](../registry-maintenance.md#일괄-정리)를 따른다. 큰 preview는 owner observations DB에 두고 User action에는 작은 조건/서명 fact만 넣는다. 내부 owner 전달은 원 사용자 Session을 보존한 Management registry-prune-owner이며 인증·tenant·현재 run/read-set 검사를 우회하지 않는다.
 
 User kind1 `login-records`·`own-sessions`도 typed method다. 둘 다 서명한 세션 자신의 기록만 읽고 사용자를 지정하는 필드가 없다. `login-records`는 `Params:{After?,Limit}`(Limit 1~loginlog.MaxPage, After는 로그인 기록 cursor)를 받아 `Data:{Page:{Items,Next?,Missing?},Budget?:{Left,Max}}`를 반환한다. Budget은 답한 노드가 그 사용자 이름에 남겨 둔 비밀번호·토큰 시도 횟수다. `own-sessions`는 `Params:{}`를 받아 아직 열려 있을 수 있는 세션의 성공 로그인 기록 `Data:{Items,Missing?}`를 반환한다.
+
+`user-sessions`는 `Params:{User}`(계정 ID)를 받아 그 계정의 열린 세션을 `own-sessions`와 같은 모양으로 반환한다. 시스템 관리자(클러스터 관리 권한이 있는 세션)만 읽는다.

@@ -4,6 +4,7 @@ package control
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 
@@ -88,5 +89,44 @@ func TestAdoptNode(t *testing.T) {
 	}
 	if _, kept := d.Adoption("node-a"); !kept {
 		t.Fatal("the adoption record went with the cordon")
+	}
+}
+
+// A node's item may name the owner labels of its old engine resources; the
+// adoption refuses a malformed list and keeps a good one with its original.
+func TestAdoptNodeKeepsItsOldOwners(t *testing.T) {
+	hexOf := func(b byte) string { return strings.Repeat(string("0123456789abcdef"[b]), 64) }
+	owner := func(c, k byte) string { return hexOf(c) + "/" + hexOf(k) }
+	f := newBackupCore(t)
+	for name, owners := range map[string][]string{
+		"unsorted":  {owner(1, 2), owner(1, 1)},
+		"duplicate": {owner(1, 1), owner(1, 1)},
+		"short":     {"abc/def"},
+		"no slash":  {hexOf(1) + hexOf(2)},
+		"upper":     {strings.ToUpper(owner(10, 11))},
+		"too many":  make([]string, maxOldOwners+1),
+	} {
+		if _, r := f.try("admin", AdoptNodeAction, 0, nodeAdoption(t, NodeAdoptionData{Name: "node-a", OldOwners: owners}, 3)); r.Code == state.Applied {
+			t.Fatalf("%s: a malformed owner list applied", name)
+		}
+	}
+	want := []string{owner(1, 1), owner(1, 2), owner(1, 3)}
+	for name, id := range map[string]string{"no old node id": "", "not an id": "node-a"} {
+		if _, r := f.try("admin", AdoptNodeAction, 0, nodeAdoption(t, NodeAdoptionData{Name: "node-a", OldOwners: want, OldNodeID: id}, 3)); r.Code == state.Applied {
+			t.Fatalf("%s: applied", name)
+		}
+	}
+	lacking, _ := json.Marshal(NodeAdoptionData{Name: "node-a", OldOwners: want})
+	if err := CheckNodeItem(lacking); err == nil || !strings.Contains(err.Error(), "node-a") {
+		t.Fatal("an item without an old node id passes the check", err)
+	}
+	f.apply("adopt-node", AdoptNodeAction, 0, nodeAdoption(t, NodeAdoptionData{Name: "node-a", OldOwners: want, OldNodeID: "00000000000000a1"}, 3), state.Applied)
+	got, err := f.p.AdoptedOldNodes(f.s)
+	if err != nil || len(got) != 1 || !slices.Equal(got["node-a"].Owners, want) || got["node-a"].ID != "00000000000000a1" {
+		t.Fatalf("old nodes %v %v", got, err)
+	}
+	// A Bridge of an app that was not registered from an export takes nothing over.
+	if _, _, ok, err := f.p.OldBridge(f.s, "network/bridge/shop/web/lan/node-a"); ok || err != nil {
+		t.Fatal("a Bridge of no adopted app", ok, err)
 	}
 }

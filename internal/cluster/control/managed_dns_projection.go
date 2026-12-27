@@ -402,7 +402,12 @@ func (p Policy) appliedManagedDNS(s state.State, apps Apps, r NetworkDNSProgress
 // (reference consumer id) applied its current view, when that view leaves out
 // a member the instance still covers. ErrCatalog when there is nothing to say.
 func (p Policy) ManagedDNSApplied(s state.State, owner [32]byte, id [32]byte) (NetworkDNSProgress, error) {
-	apps, err := p.Apps(s)
+	// Only reads the book: no owned copy of it.
+	return p.managedDNSAppliedFrom(s, p.readOnlyApps, owner, id)
+}
+
+func (p Policy) managedDNSAppliedFrom(s state.State, load func(state.State) (Apps, error), owner [32]byte, id [32]byte) (NetworkDNSProgress, error) {
+	apps, err := load(s)
 	if err != nil || apps.network == nil {
 		return NetworkDNSProgress{}, ErrCatalog
 	}

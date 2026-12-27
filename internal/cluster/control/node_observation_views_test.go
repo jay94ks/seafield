@@ -57,6 +57,9 @@ func TestNodeObservationProjectionFiltersTenantBeforeHostAndFilesystemAggregatio
 	if err != nil || len(admin.Nodes) != 1 || admin.Nodes[0].Admin == nil || len(admin.Nodes[0].Admin.Tenants) != 2 || admin.Nodes[0].Admin.DiskTotal == nil || *admin.Nodes[0].Admin.DiskTotal != 1000 {
 		t.Fatal("admin full node and deduplicated disk", admin, err)
 	}
+	if admin.Ledger == nil || admin.Ledger.Limit != state.PrincipalLimit() || admin.Ledger.Principals != f.s.PrincipalCount() || admin.Ledger.Principals == 0 {
+		t.Fatal("the administrator's page does not say how many logins the ledger holds", admin.Ledger)
+	}
 	f.apply("observation-reader", "put-user", 0, access.User{ID: "reader", Username: "reader", Enabled: true, Credentials: []access.Credential{{ID: "key", Method: access.PrivateKey, PublicKey: [32]byte(f.admin.Public().(ed25519.PublicKey)), Enabled: true}}}, state.Applied)
 	f.apply("observation-membership", "set-membership", 0, access.Membership{Tenant: "tenant", User: "reader", Role: access.Manager, Enabled: true}, state.Applied)
 	catalog, _ := f.p.Catalog(f.s)
@@ -66,6 +69,9 @@ func TestNodeObservationProjectionFiltersTenantBeforeHostAndFilesystemAggregatio
 	reader.Scopes = []access.Scope{{Tenant: "tenant", Actions: []access.Action{access.Read, access.ManageVolumes}}}
 	reader.Signature = ed25519.Sign(f.node, access.SessionBytes(reader))
 	page, err := f.p.NodeSummary(f.s, reader, 10, "tenant", "", "", reports, true)
+	if page.Ledger != nil {
+		t.Fatal("a tenant reads the ledger use", page.Ledger)
+	}
 	if err != nil || len(page.Nodes) != 1 || page.Nodes[0].Admin != nil || page.Nodes[0].Usage == nil || page.Nodes[0].Usage.Containers == nil || *page.Nodes[0].Usage.Containers != 1 {
 		t.Fatal("tenant summary", page, err)
 	}

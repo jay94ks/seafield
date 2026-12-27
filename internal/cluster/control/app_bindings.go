@@ -116,7 +116,15 @@ func (p Policy) AdmitAppPatch(s state.State, cmd state.Command, keys []string) b
 				return false
 			}
 		}
+		// The virtual app and VPN address rows that go with what is deleted.
+		rows, rowsCode := p.vpnCleanup(s, operation.Change, []*UserOperation{&operation})
+		if rowsCode != state.Applied {
+			return false
+		}
 		for _, key := range keys {
+			if _, patched := rows[key]; patched {
+				continue
+			}
 			if _, deleted := gone[key]; deleted {
 				continue
 			}
@@ -280,6 +288,9 @@ func bindingClaim(entry appEntry, ref deployment.ObjectRef) (deployment.Claim, b
 		if claim.Step.Key == ref.Key && claim.Result.Code == state.Applied && claim.Result.Generation == ref.Generation && claim.Result.Revision == ref.Revision {
 			return ownClaim(claim), true
 		}
+	}
+	if claim, ok := entry.Inventory.AbandonedClaim(ref); ok {
+		return claim, true
 	}
 	// A surge runs the original Task and its new generation side by side,
 	// each with its own binding. The inventory claim stays the original's

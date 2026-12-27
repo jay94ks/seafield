@@ -19,6 +19,7 @@ import (
 	"github.com/jay94ks/seafield/internal/cluster/control"
 	"github.com/jay94ks/seafield/internal/cluster/state"
 	"github.com/jay94ks/seafield/internal/exportbundle"
+	"github.com/jay94ks/seafield/internal/secrets"
 	"github.com/jay94ks/seafield/internal/userauth"
 	"github.com/jay94ks/seafield/internal/userauth/api"
 )
@@ -35,10 +36,18 @@ type adoptSender interface {
 	// AdoptApp sends adopt-app with its upload. A refusal comes back as its
 	// code and reason, like Change.
 	AdoptApp(a exportbundle.Adoption) (reasonCode, reason string, err error)
+	// Build sends the adoption of a build policy or context with the root
+	// references of this cluster.
+	Build(ctx context.Context, a exportbundle.Adoption) (reasonCode, reason string, err error)
 	// Credential stores one sealed verifier. already says it was there.
 	Credential(ctx context.Context, q api.AdoptCredentialQuery) (already bool, err error)
 	// Check asks the node that holds an old volume for its signed check.
 	Check(ctx context.Context, q api.AdoptCheckQuery) (adopt.Check, error)
+	// Images asks a node which of q.Images its engine holds, in that order.
+	Images(ctx context.Context, q api.AdoptCheckQuery) ([]api.ImageHeld, error)
+	// SystemRange asks a node which other bridges use a /24 its system network
+	// member has or can be given.
+	SystemRange(ctx context.Context, q api.AdoptCheckQuery) ([]string, error)
 	// Volume sends adopt-volume with the owner node's check. A refusal comes
 	// back as its code and reason, like Change.
 	Volume(a exportbundle.Adoption, ck adopt.Check, stopped *adopt.Check) (reasonCode, reason string, err error)
@@ -51,6 +60,17 @@ type adoptSender interface {
 	// PutCertificate commits a prepared record as create-cert-record under
 	// the same request id. A refusal is returned as its code and reason.
 	PutCertificate(request string, rec certstore.CertRecord) (reasonCode, reason string, err error)
+	// Self is the account the import runs as.
+	Self() string
+	// Standby reads the cluster's standby phase and the bundles noted while it
+	// waited ("" and nothing for a cluster that never waited).
+	Standby(ctx context.Context) (phase string, noted control.StandbyImports, err error)
+	// NoteImport sends standby-note-import for the bundle. A refusal is
+	// returned as its code and reason, like Change.
+	NoteImport(bundleID string, snapshotIndex uint64) (reasonCode, reason string, err error)
+	// DestroyCertificate sends destroy-cert-record for the record with the given
+	// ID, under the request id. A refusal is returned as its code and reason.
+	DestroyCertificate(request, id string) (reasonCode, reason string, err error)
 	// Start sends the ordinary start-registry for an adopted hosted registry
 	// (expected revision 1, the revision it was adopted at). started is false
 	// when the registry has moved past that revision already (it was started or
@@ -62,18 +82,35 @@ type adoptSender interface {
 // not listed here has no adopt command in this build: the import stops at its
 // first item and says so, never skipping it.
 var adoptActions = map[string]string{
-	"tenants":  control.AdoptTenantAction,
-	"storage":  control.AdoptStorageAction,
-	"networks": control.AdoptNetworkAction,
-	"domains":  control.AdoptDomainAction,
-	"users":    control.AdoptUserAction,
-	"group":    control.AdoptGroupAction,
-	"nodes":    control.AdoptNodeAction,
-	"volumes":  control.AdoptVolumeAction,
-	"secrets":  control.AdoptSecretAction,
+	"tenants":          control.AdoptTenantAction,
+	"storage":          control.AdoptStorageAction,
+	"networks":         control.AdoptNetworkAction,
+	"network-dns":      control.AdoptNetworkDNSAction,
+	"dns-records":      control.AdoptDNSRecordsAction,
+	"dns-upstreams":    control.AdoptDNSUpstreamsAction,
+	"egress":           control.AdoptEgressAction,
+	"cluster-firewall": control.AdoptClusterFirewallAction,
+	"quotas":           control.AdoptQuotaAction,
+	"domains":          control.AdoptDomainAction,
+	"users":            control.AdoptUserAction,
+	"group":            control.AdoptGroupAction,
+	"nodes":            control.AdoptNodeAction,
+	"volumes":          control.AdoptVolumeAction,
+	"secrets":          control.AdoptSecretAction,
+	"backup-stores":    control.AdoptBackupStoreAction,
+	"diagnostics-read": control.AdoptDiagnosticsReadAction,
+	"image-merge":      control.AdoptImageMergeAction,
+	"node-shell":       control.AdoptNodeShellAction,
+	"checker-policies": control.AdoptCheckerPolicyAction,
+	"access-settings":  control.AdoptAccessSettingAction,
+	// Sent by Build, with this cluster's root references beside the item.
+	"image-build-policies": control.AdoptImageBuildPolicyAction,
+	"image-build-contexts": control.AdoptImageBuildContextAction,
 	// registries: the hosted action; an external one switches in Adopt.
-	"registries": control.AdoptRegistryAction,
-	"apps":       control.AdoptAppAction,
+	"registries":    control.AdoptRegistryAction,
+	"apps":          control.AdoptAppAction,
+	"virtual-apps":  control.AdoptVirtualAppAction,
+	"vpn-addresses": control.AdoptVPNAddressAction,
 }
 
 // importTarget is the new cluster as exportbundle.Import drives it: every item
@@ -88,6 +125,31 @@ type importTarget struct {
 	warn func(string)
 	old  oldCluster
 }
+
+// CanReplace says which kinds this build's adopt commands replace and take
+// back when a second export comes (exportbundle.Replacer).
+func (t importTarget) CanReplace(kind string) bool { return replaceableKinds[kind] }
+
+// CanReplaceItem adds the items that are replaced although their kind is not:
+// the registry sources a tenant switched off (exportbundle.ItemReplacer).
+func (t importTarget) CanReplaceItem(kind, oldID string) bool {
+	return kind == "registries" && strings.HasPrefix(oldID, control.TenantRegistrySourcesPrefix)
+}
+
+// Defer puts the replacement of the account that runs the import behind every
+// other adoption: its new content may end the import's own session, and a run
+// again (after a new login) continues from there.
+func (t importTarget) Defer(kind, oldID string) bool {
+	return kind == "users" && oldID != "" && oldID == t.send.Self()
+}
+
+// CanRemove says which kinds are taken back without being replaceable: an
+// adopted certificate that the new bundle no longer has (a renewed one is a new
+// item under a new fingerprint) is destroyed; one that changed under the same
+// fingerprint stops the plan by name.
+func (t importTarget) CanRemove(kind string) bool { return kind == "certs" }
+
+var replaceableKinds = map[string]bool{"network-dns": true, "dns-records": true, "dns-upstreams": true, "egress": true, "cluster-firewall": true, "quotas": true, "backup-stores": true, "diagnostics-read": true, "image-merge": true, "node-shell": true, "checker-policies": true, "image-build-policies": true, "image-build-contexts": true, "access-settings": true, "apps": true, "registries": true, "users": true, "domains": true, "tenants": true, "networks": true, "secrets": true, "group": true, "virtual-apps": true, "vpn-addresses": true}
 
 // oldCluster says where the old cluster's daemon keeps its state on the nodes:
 // the importer knows it (the operator may have moved it aside), an exported
@@ -193,14 +255,19 @@ func (t importTarget) selected(kind string) bool {
 }
 
 func (t importTarget) Adopted(ctx context.Context, kind string) (map[string]exportbundle.Adopted, error) {
-	if !t.selected(kind) || kind == "user-credentials" || kind == "secrets" {
-		// The new cluster keeps no per-credential adopted record to read; a
-		// repeat answers Already. A secret is adopted in two steps (the object,
-		// then its value write); the adopted list cannot say whether the second
-		// finished, so every run adopts it again (ADOPT_ALREADY) and continues
-		// the same value write, which is fixed by the export item.
+	if !t.selected(kind) || kind == "user-credentials" {
+		// The new cluster keeps no adopted record of a credential; a stored
+		// verifier is found by its reference when it is adopted (the builtin
+		// store writes a reference once and never replaces it, and a new
+		// password always gets a new reference), and the cluster answers that
+		// it is there without writing anything. The ones that are not
+		// credentials but are not selected are left alone.
 		return nil, nil
 	}
+	// A secret counts once its value is published (the vault lists it only
+	// then), so a run that broke off between the object and its value finds it
+	// missing here, adopts it again (ADOPT_ALREADY) and continues the value
+	// write; a published one is skipped, or refused by name when it changed.
 	return t.send.Adopted(ctx, kind)
 }
 
@@ -209,13 +276,27 @@ func (t importTarget) Adopt(ctx context.Context, a exportbundle.Adoption) (strin
 		return "", fmt.Errorf("the kind %s is not part of this import (--only)", a.Kind)
 	}
 	if a.Kind == "user-credentials" {
-		if _, err := t.send.Credential(ctx, api.AdoptCredentialQuery{OldID: a.OldID, BundleID: a.BundleID, Data: a.Data, Sealed: a.Sealed}); err != nil {
+		if _, err := t.send.Credential(ctx, api.AdoptCredentialQuery{OldID: a.OldID, BundleID: a.BundleID, ImportCluster: a.ImportCluster, ImportEpoch: a.ImportEpoch, Data: a.Data, Boxes: a.Boxes, Tag: a.Tag}); err != nil {
 			return "", err
 		}
 		return a.OldID, nil
 	}
 	if a.Kind == "certs" {
+		if len(a.Data) == 0 && a.Replaces != "" {
+			return "", t.removeCertificate(ctx, a)
+		}
 		return t.adoptCertificate(ctx, a)
+	}
+	if a.Kind == "tenants" && a.Replaces != "" && len(a.Data) == 0 {
+		return "", tenantStays(a.OldID)
+	}
+	if a.Kind == "networks" && a.Replaces != "" && len(a.Data) == 0 {
+		return "", networkStays(a.OldID)
+	}
+	if a.Kind == "registries" && a.Replaces != "" {
+		if err := hostedRegistryStays(a.OldID); err != nil {
+			return "", err
+		}
 	}
 	action, ok := adoptActions[a.Kind]
 	if a.Kind == "registries" {
@@ -224,6 +305,8 @@ func (t importTarget) Adopt(ctx context.Context, a exportbundle.Adoption) (strin
 		// one is a definition only.
 		switch {
 		case strings.HasPrefix(a.OldID, "hosted/"):
+		case strings.HasPrefix(a.OldID, control.TenantRegistrySourcesPrefix):
+			action, ok = control.AdoptTenantRegistrySourcesAction, true
 		case strings.HasPrefix(a.OldID, "external/"):
 			action, ok = control.AdoptExternalRegistryAction, true
 		default:
@@ -235,11 +318,28 @@ func (t importTarget) Adopt(ctx context.Context, a exportbundle.Adoption) (strin
 	}
 	var code, why string
 	var err error
+	if a.Kind == "secrets" && a.Replaces != "" && len(a.Data) > 0 {
+		// A replacing export's value is written first, as an ordinary rotation
+		// under the write the new digest names; the record moves last. The vault
+		// refuses the write (and names the secret) when somebody changed the
+		// secret here, so a value of a person is never overwritten.
+		if err := t.secretValue(a); err != nil {
+			return "", err
+		}
+	}
 	switch a.Kind {
 	case "volumes":
 		code, why, err = t.adoptVolume(ctx, a)
 	case "apps":
 		code, why, err = t.send.AdoptApp(a)
+	case "secrets":
+		// The sealed boxes are not part of the command: they would stay in the
+		// Raft log. The value write below carries them to the voters.
+		bare := a
+		bare.Boxes = nil
+		code, why, err = t.send.Change(action, bare)
+	case "image-build-policies", "image-build-contexts":
+		code, why, err = t.send.Build(ctx, a)
 	default:
 		code, why, err = t.send.Change(action, a)
 	}
@@ -258,7 +358,7 @@ func (t importTarget) Adopt(ctx context.Context, a exportbundle.Adoption) (strin
 	default:
 		return "", fmt.Errorf("the new cluster refused it: %s (%s)", code, why)
 	}
-	if a.Kind == "secrets" {
+	if a.Kind == "secrets" && a.Replaces == "" {
 		if err := t.secretValue(a); err != nil {
 			return "", err
 		}
@@ -269,6 +369,10 @@ func (t importTarget) Adopt(ctx context.Context, a exportbundle.Adoption) (strin
 		} else if err := t.startRegistry(a); err != nil {
 			return "", err
 		}
+	}
+	if t.Defer(a.Kind, a.OldID) && a.Replaces != "" {
+		// Its own session may be over now: nothing more is read with it.
+		return a.OldID, nil
 	}
 	got, err := t.send.Adopted(ctx, a.Kind)
 	if err != nil {
@@ -320,6 +424,16 @@ func (x clusterSender) Check(ctx context.Context, q api.AdoptCheckQuery) (adopt.
 	return r.Check, err
 }
 
+func (x clusterSender) Images(ctx context.Context, q api.AdoptCheckQuery) ([]api.ImageHeld, error) {
+	r, err := x.s.Client.AdoptCheck(ctx, x.s.Target, x.s.Stored.Session, q)
+	return r.Images, err
+}
+
+func (x clusterSender) SystemRange(ctx context.Context, q api.AdoptCheckQuery) ([]string, error) {
+	r, err := x.s.Client.AdoptCheck(ctx, x.s.Target, x.s.Stored.Session, q)
+	return r.Taken, err
+}
+
 func (x clusterSender) Volume(a exportbundle.Adoption, ck adopt.Check, stopped *adopt.Check) (string, string, error) {
 	res, err := x.g.send(x.c, x.s, change{ID: adoptRequestID(a), Summary: "cluster import volumes/" + a.OldID, Action: control.AdoptVolumeAction, Payload: control.VolumeAdopt{Adoption: a, Check: ck, Stopped: stopped}})
 	if res != nil && res.ReasonCode != "" {
@@ -329,7 +443,7 @@ func (x clusterSender) Volume(a exportbundle.Adoption, ck adopt.Check, stopped *
 }
 
 func (x clusterSender) SecretValue(a exportbundle.Adoption, realm, object string, keys []string) error {
-	return x.g.adoptSecretWrite(x.c, x.s, realm, object, secretWriteID(a), keys, &userauth.SecretAdopt{Kind: a.Kind, OldID: a.OldID, BundleID: a.BundleID, Data: a.Data, Sealed: a.Sealed})
+	return x.g.adoptSecretWrite(x.c, x.s, realm, object, secretWriteID(a), keys, &userauth.SecretAdopt{Kind: a.Kind, OldID: a.OldID, BundleID: a.BundleID, ImportCluster: a.ImportCluster, ImportEpoch: a.ImportEpoch, Data: a.Data, Boxes: a.Boxes, Tag: a.Tag, OldRevision: replacedRevision(a)})
 }
 
 func (x clusterSender) Certificate(ctx context.Context, q api.AdoptCertificateQuery) (certstore.CertRecord, error) {
@@ -339,6 +453,39 @@ func (x clusterSender) Certificate(ctx context.Context, q api.AdoptCertificateQu
 
 func (x clusterSender) PutCertificate(request string, rec certstore.CertRecord) (string, string, error) {
 	res, err := x.g.send(x.c, x.s, change{Kind: "certificate-put", Summary: "cluster import certificate " + rec.ID.String(), ID: request, Action: "create-cert-record", Payload: control.CertRecordPut{Record: rec}})
+	if res != nil && res.ReasonCode != "" {
+		return res.ReasonCode, res.Reason, nil
+	}
+	return "", "", err
+}
+
+func (x clusterSender) Self() string { return x.s.Stored.Session.User }
+
+func (x clusterSender) Standby(ctx context.Context) (string, control.StandbyImports, error) {
+	status, err := readRaftStatus(ctx, x.s, x.s.Client.LeaderRaftStatusPage)
+	if err != nil {
+		return "", control.StandbyImports{}, err
+	}
+	if status.StandbyImports == nil {
+		return status.Standby, control.StandbyImports{}, nil
+	}
+	return status.Standby, *status.StandbyImports, nil
+}
+
+func (x clusterSender) NoteImport(bundleID string, snapshotIndex uint64) (string, string, error) {
+	res, err := x.g.send(x.c, x.s, change{ID: noteImportRequestID(bundleID, snapshotIndex), Summary: "cluster import note bundle " + bundleID, Action: control.StandbyNoteImportAction, Payload: control.StandbyImportNote{BundleID: bundleID, SnapshotIndex: snapshotIndex}})
+	if res != nil && res.ReasonCode != "" {
+		return res.ReasonCode, res.Reason, nil
+	}
+	return "", "", err
+}
+
+func (x clusterSender) DestroyCertificate(request, id string) (string, string, error) {
+	cid, ok := certstore.ParseCertID(id)
+	if !ok {
+		return "", "", fmt.Errorf("%q is not a certificate record ID", id)
+	}
+	res, err := x.g.send(x.c, x.s, change{ID: request, Summary: "cluster import remove certificate " + id, Action: "destroy-cert-record", Payload: control.CertRecordSelection{ID: cid}})
 	if res != nil && res.ReasonCode != "" {
 		return res.ReasonCode, res.Reason, nil
 	}
@@ -393,7 +540,9 @@ func (t importTarget) adoptCertificate(ctx context.Context, a exportbundle.Adopt
 	if _, err := rand.Read(raw[:]); err != nil {
 		return "", err
 	}
-	request := hex.EncodeToString(raw[:])
+	// The id also names the CLI's own record of the change, which must start
+	// with a letter.
+	request := "adopt-cert-" + hex.EncodeToString(raw[:])
 	rec, err := t.send.Certificate(ctx, api.AdoptCertificateQuery{Adoption: a, Request: request})
 	if err != nil {
 		return "", fmt.Errorf("the certificate %s: the leader did not accept it for adoption: %w", a.OldID, err)
@@ -409,6 +558,33 @@ func (t importTarget) adoptCertificate(ctx context.Context, a exportbundle.Adopt
 		return "", fmt.Errorf("the cluster refused the certificate %s: %s (%s)", a.OldID, code, why)
 	}
 	return rec.ID.String(), nil
+}
+
+// removeCertificate takes back an adopted certificate the new bundle does not
+// have. Only the record this import adopted is destroyed: the digest the new
+// cluster holds must be the one the plan saw, so a record that is not the
+// adopted one is never touched. One that is gone already is the answer of a
+// retried import.
+func (t importTarget) removeCertificate(ctx context.Context, a exportbundle.Adoption) error {
+	got, err := t.send.Adopted(ctx, "certs")
+	if err != nil {
+		return err
+	}
+	it, ok := got[a.OldID]
+	switch {
+	case !ok:
+		return nil
+	case it.Digest != a.Replaces:
+		return fmt.Errorf("the certificate %s is adopted from another export than the one the plan saw; run the import again", a.OldID)
+	}
+	code, why, err := t.send.DestroyCertificate(adoptRequestID(a), it.NewID)
+	switch {
+	case err != nil:
+		return fmt.Errorf("the certificate %s could not be removed: %w", a.OldID, err)
+	case code != "":
+		return fmt.Errorf("the cluster refused removing the certificate %s: %s (%s)", a.OldID, code, why)
+	}
+	return nil
 }
 
 // adoptVolume re-registers a volume: the node that holds it is asked for a
@@ -447,6 +623,9 @@ func (t importTarget) adoptVolume(ctx context.Context, a exportbundle.Adoption) 
 	if err != nil {
 		return "", "", fmt.Errorf("the volume %s: the node %s could not be asked for its check (is it a member of the new cluster and reachable?): %w", a.OldID, d.Node, err)
 	}
+	if waitsForSwitch(ck) {
+		return "", "", fmt.Errorf("%w: node %s is in standby", exportbundle.ErrLater, d.Node)
+	}
 	// The node also proves that the old cluster is stopped on it: two clusters
 	// never write one disk. Anything but a stopped old cluster stops the import
 	// here, with the node's own word for it, so a missing or unreadable state
@@ -481,7 +660,7 @@ func startRequestID(tenant, id string) string {
 // secretWriteID is the value write of an adopted secret. It is fixed by the
 // export item, so running the import again continues the same write.
 func secretWriteID(a exportbundle.Adoption) string {
-	return "adopt-" + a.Digest[:min(32, len(a.Digest))]
+	return secrets.AdoptWriteID(a.Digest)
 }
 
 // secretValue gives an adopted builtin secret its value. A secret that an
@@ -492,11 +671,53 @@ func (t importTarget) secretValue(a exportbundle.Adoption) error {
 	if err := json.Unmarshal(a.Data, &d); err != nil {
 		return fmt.Errorf("the secret %s: its data is not a secret definition", a.OldID)
 	}
-	if d.Reference != nil || len(a.Sealed) == 0 {
+	if d.Reference != nil || len(a.Boxes) == 0 {
 		return nil
 	}
 	if err := t.send.SecretValue(a, d.Realm, d.ID, d.Keys); err != nil {
 		return fmt.Errorf("the secret %s is adopted but its value could not be written (run the import again to continue the same write): %w", a.OldID, err)
 	}
 	return nil
+}
+
+// waitsForSwitch says the node answered a volume question with standby: it
+// cannot confirm the volume until the switch.
+func waitsForSwitch(ck adopt.Check) bool {
+	return ck.Verdict == adopt.VerdictRefused && strings.HasPrefix(ck.Reason, adopt.ReasonStandby+":")
+}
+
+// hostedRegistryStays refuses, by name, a hosted registry that the later export
+// changed or no longer carries. It runs over its adopted volume; this build
+// does not replace or remove it, so the import (and its dry run) stops before
+// anything is touched instead of leaving the old one silently.
+func hostedRegistryStays(oldID string) error {
+	if !strings.HasPrefix(oldID, "hosted/") {
+		return nil
+	}
+	return fmt.Errorf("the hosted registry %s changed or is gone in the later export, and this build does not replace a hosted registry%s", strings.TrimPrefix(oldID, "hosted/"), exportbundle.WayOut)
+}
+
+// networkStays refuses, by name, a network the later export no longer carries:
+// an import changes a network's toggles and packet queue but never removes
+// one. The import (and its dry run) stops before anything is touched.
+func networkStays(oldID string) error {
+	return fmt.Errorf("the network %s is gone from the later export, and an import does not remove a network (its members' interfaces and addresses are on the nodes): drain and retire it with the network commands after looking at what uses it, then import again", oldID)
+}
+
+// tenantStays refuses, by name, a tenant the later export no longer carries: an
+// import changes a tenant's servers and image sources but never removes a
+// tenant, because what is under it (apps, volumes, networks, domains) would go
+// with it. The import (and its dry run) stops before anything is touched.
+func tenantStays(oldID string) error {
+	return fmt.Errorf("the tenant %s is gone from the later export, and an import does not remove a tenant (what is under it would go too): delete it with the tenant commands after looking at what it holds, then import again", oldID)
+}
+
+// replacedRevision is the revision the voter has to use for the digest of a
+// replacing export's value; the first adoption's value uses the revision the
+// adoption recorded, so it carries none.
+func replacedRevision(a exportbundle.Adoption) uint64 {
+	if a.Replaces == "" {
+		return 0
+	}
+	return a.OldRevision
 }

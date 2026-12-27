@@ -31,14 +31,14 @@ Raft에는 owner 서명 공개 write fact와 계정 verifier reference가 들어
 
 | profile | 저장 위치 | 발급·로그인 노드 |
 |---|---|---|
-| `builtin` | Raft `control/credentials/<ID>`. 보호 재료는 AES-256-GCM 암호문이다 | 클러스터 마스터 키를 가진 voter |
+| `builtin` | Raft `control/credentials/<ID>`. 보호 재료는 AES-256-GCM 암호문이다 | 그 기록의 데이터 키를 가진 voter |
 | node.yaml `credentials.profile` | 외부 Vault KVv2 `system/credentials/initial/<cluster hex>/<public-intent digest>` (CAS=0·version1) | 그 Vault가 설치된 노드 |
 
 `builtin`은 모든 노드에 있다. 외부 Vault를 설정하지 않으면 이것이 기본이다. 외부 Vault의 profile 이름으로 `builtin`은 쓸 수 없다. digest(receipt)는 아래 공개 InitialRequest만 대상으로 하며 password/token·검증값의 digest가 아니다.
 
-`builtin` 기록의 ID는 SHA-256("sfc-builtin-credential-id-1\0" ‖ verifier reference)의 hex다. 기록의 공개 칸(Cluster·Reference·Receipt·User·Credential·Method·At·Sealer)은 평문이고 보호 재료만 `Sealed`(nonce 12B ‖ 암호문)에 있다. 키는 `HKDF-SHA256(클러스터 마스터 키, salt = ID, info = "sfc/credential/v1")`이며 공개 칸 전체가 AAD다. 마스터 키는 voter의 로컬 저장소에만 있다. 그래서 non-voter·Raft 스냅샷·백업에는 암호문만 남는다. 쓰기는 voter가 서명한 노드 보고 `credential-store-report` 하나로 한다: `put`은 같은 ID가 없을 때만, `consume`은 소비되지 않은 기록에 한 번만 적용된다. builtin `issue-initial-credential`은 같은 요청의 기록이 Raft에 있을 때만 적용된다. 새 `put`이 적용될 때 어느 계정도 가리키지 않고 그 `put`의 At보다 7일 넘게 오래된 기록은 지운다. 기록은 최대 4096개다.
+`builtin` 기록의 ID는 SHA-256("sfc-builtin-credential-id-1\0" ‖ verifier reference)의 hex다. 기록의 공개 칸(Cluster·Reference·Receipt·User·Credential·Method·At·Sealer)은 평문이고 보호 재료만 `Sealed`(nonce 12B ‖ 암호문)에 있다. 키는 `HKDF-SHA256(기록의 데이터 키, salt = ID, info = "sfc/credential/v1")`이며 공개 칸 전체가 AAD다. 데이터 키는 voter가 각자의 봉인 키로 봉인한 상자로만 갖고 클러스터 전체가 함께 쓰는 키는 없다. 그래서 non-voter·Raft 스냅샷·백업에는 암호문만 남는다. 쓰기는 voter가 서명한 노드 보고 `credential-store-report` 하나로 한다: `put`은 같은 ID가 없을 때만, `consume`은 소비되지 않은 기록에 한 번만 적용된다. builtin `issue-initial-credential`은 같은 요청의 기록이 Raft에 있을 때만 적용된다. 새 `put`이 적용될 때 어느 계정도 가리키지 않고 그 `put`의 At보다 7일 넘게 오래된 기록은 지운다. 기록은 최대 4096개다.
 
-builtin 발급의 owner(`--node`)는 voter여야 한다. 마스터 키가 아직 없는 노드는 아무것도 쓰기 전에 `unavailable`로 답한다. 로그인할 때 non-voter는 비밀값을 받기 전 ticket 단계에서 `not-leader`와 leader를 알려 주고, 클라이언트는 그 voter에 다시 연결한다. password/token은 relay하지 않는다.
+builtin 발급의 owner(`--node`)는 voter여야 한다. voter가 아닌 노드는 아무것도 쓰기 전에 `unavailable`로 답한다. 로그인할 때 non-voter는 비밀값을 받기 전 ticket 단계에서 `not-leader`와 leader를 알려 주고, 클라이언트는 그 voter에 다시 연결한다. password/token은 relay하지 않는다.
 
 OneTime=true token은 검증이 통과한 뒤 같은 provider에서 한 번만 성공하는 소비 표시를 남긴다. builtin은 `consume` 보고, 외부 Vault는 원 object 아래 `consumed` marker의 CAS=0 생성이다. 서로 다른 노드·동시 요청·재시작에서도 한 번의 claim만 성공한다. 이 표시는 로그아웃으로 지우지 않는다. claim 응답 유실 또는 후속 quorum 확인 실패로 token이 소비될 수 있으며 자동 복구하지 않는다. 공개 Credential.Enabled는 관리자가 설정한 정책이고 소비 상태를 뜻하지 않는다. 이미 발급된 Session은 기존 계정 revision·수명·회수 규칙으로 검사한다. token 사용을 이유로 계정 revision을 바꾸어 방금 발급한 Session까지 무효화하지 않는다.
 

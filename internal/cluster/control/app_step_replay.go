@@ -24,8 +24,8 @@ func (p Policy) reduceAppStepReplay(s state.State, a Apps, op UserOperation) (ma
 	if entry.Inventory.Revision() != op.Change.Expected {
 		return nil, state.ConditionFailed
 	}
-	if _, retiring := entry.Inventory.Retirement(); retiring {
-		return state.Refuse("the app is retiring")
+	if retirement, retiring := entry.Inventory.Retirement(); retiring && !retirement.Down {
+		return state.Refuse("the app is replacing originals")
 	}
 	e, ok := entry.Inventory.Execution()
 	if !ok || e.ActiveOperation() != q.Operation {

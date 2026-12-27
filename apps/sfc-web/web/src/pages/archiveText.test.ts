@@ -2,7 +2,7 @@
 
 import { describe, expect, it } from 'vitest';
 import type { DVolumeArchive } from '../api/dto';
-import { archiveFailure, archiveIdProblem, canArchive, currentArchive, restoreState } from './archiveText';
+import { archiveFailure, archiveIdProblem, archiveWaiting, canArchive, currentArchive, restoreState } from './archiveText';
 import { purgeVolumeSteps, type VolLine } from './ArchivedApps';
 
 const arc = (id: string, phase: string, extra: Partial<DVolumeArchive> = {}): DVolumeArchive => ({ id, node: 'node-a', store: 'default', phase, compression: 'zstd', maxBytes: 1, revision: 1, ...extra });
@@ -34,6 +34,12 @@ describe('데이터 보관 문구와 판단 (#920)', () => {
     expect(archiveFailure('unclean-exit').title).toBe('정상 종료가 아님');
     expect(archiveFailure('verify-failed').text).toContain('다시 보관할 수 있습니다');
     expect(archiveFailure('zzz').title).toBe('처리하지 못함');
+  });
+  it('기다리는 이유는 코드로 만들고, 비었거나 모르는 코드는 보이지 않는다', () => {
+    expect(archiveWaiting('ARCHIVE_KEY_MISSING')).toContain('데이터 키가 없습니다');
+    expect(archiveWaiting('OWNER_NOT_REPORTED')).toContain('알려 오지 않았습니다');
+    expect(archiveWaiting('zzz')).toBeUndefined();
+    expect(archiveWaiting(undefined)).toBeUndefined();
   });
   it('되살리기: 다시 Archived가 되고 revision이 오르면 실패', () => {
     expect(restoreState(arc('a', 'Archived', { revision: 3 }), undefined)).toBe('idle');

@@ -36,3 +36,41 @@ func TestOwnListSorted(t *testing.T) {
 		t.Fatalf("Own lists %d names but holds %d features", len(names), len(Own.List()))
 	}
 }
+
+// TestBaselineIsFixed: the 0.1.0 baseline never grows. A new feature must be
+// left out of Baseline, or a mixed-version cluster looks as if every server
+// had it.
+func TestBaselineIsFixed(t *testing.T) {
+	want := []string{
+		"network-rotated-closure-v1",
+		"network-drained-tunnels-v1",
+		"network-leave-dns-v1",
+		"network-leave-dns-applied-v1",
+		"ingress-tree-v1",
+		"certificate-store-v1",
+		"account-credential-revisions-v1",
+		"account-session-renew-v1",
+		"account-compat-credentials-v1",
+		"account-compat-federation-v1",
+		"account-recovery-cards-v1",
+		"account-delete-v1",
+		"account-self-password-v1",
+		"state-ledger-rotation-v1",
+		"image-trust-prefix-v1",
+		"app-task-image-digest-v1",
+		"app-task-engine-restart-v1",
+		"storage-backup-stores-v1",
+		"storage-volume-register-paths-v1",
+		"storage-storage-disk-names-v1",
+		"dns-records-v1",
+	}
+	var got []string
+	for _, f := range Own.List() {
+		if Baseline(f) {
+			got = append(got, f.String())
+		}
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("baseline features are %v, want %v", got, want)
+	}
+}

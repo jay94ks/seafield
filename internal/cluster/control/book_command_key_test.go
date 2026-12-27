@@ -34,7 +34,7 @@ func legacyCommandKey(action string) string {
 		return ImageBuildKey
 	case "delete-build-version":
 		return ImageBuildKey
-	case "set-image-build-policy", "delete-image-build-policy", "put-build-context", "delete-build-context", "begin-build-zip-upload", "put-build-zip-part", "abort-build-zip-upload", "upload-build-zip", "publish-build-draft", "publish-build-git", "publish-build-zip":
+	case AdoptImageBuildPolicyAction, AdoptImageBuildContextAction, "set-image-build-policy", "delete-image-build-policy", "put-build-context", "delete-build-context", "publish-build-draft", "publish-build-git", "publish-build-zip":
 		return ImageBuildKey
 	case "delete-registry-image", "gc-registry", RegistryPruneAction:
 		return RegistryMaintenanceKey
@@ -44,7 +44,7 @@ func legacyCommandKey(action string) string {
 		return AppsKey
 	case "put-registry", "start-registry", "stop-registry", "delete-registry", AdoptRegistryAction:
 		return RegistriesKey
-	case "set-lifecycle-policy", "put-lifecycle-script", "retire-lifecycle-script", "delete-lifecycle-script":
+	case AdoptCheckerPolicyAction, "set-lifecycle-policy", "put-lifecycle-script", "retire-lifecycle-script", "delete-lifecycle-script":
 		return LifecycleKey
 	case "add-node-storage", AdoptStorageAction, "set-node-storage-policy", "set-node-archive-default", "drain-node-storage", "remove-node-storage":
 		return NodeStorageKey
@@ -58,7 +58,7 @@ func legacyCommandKey(action string) string {
 		return StorageKey
 	case "rotate-node-identity", "set-node-endpoint", "drain-node", "cordon-node", AdoptNodeAction, "uncordon-node", "invite-node", "cancel-node-invite", "abort-node-join", "promote-node", "demote-node", "isolate-node", "restore-node", "remove-node", "force-remove-node", "resume-node-operation", "rotate-node-operations":
 		return MembersKey
-	case "set-node-quota", "reserve-task", "drain-reservation", "release-reservation", "create-tun-network", AdoptNetworkAction, "join-tun-network", "leave-tun-network", "set-network-toggle", "set-network-packet-queue", "set-network-transit", "configure-network-dns", "plan-network-change", "cancel-network-change", "fence-network-change", "commit-network-change", "reconfigure-tun-network", "propose-route", "approve-route", "withdraw-route", "create-virtual-bridge", "approve-virtual-bridge", "close-virtual-bridge", "drain-network":
+	case "set-node-quota", "reserve-task", "drain-reservation", "release-reservation", "create-tun-network", AdoptNetworkAction, AdoptNetworkDNSAction, AdoptQuotaAction, "join-tun-network", "leave-tun-network", "set-network-toggle", "set-network-packet-queue", "set-network-transit", "configure-network-dns", "plan-network-change", "cancel-network-change", "fence-network-change", "commit-network-change", "reconfigure-tun-network", "propose-route", "approve-route", "withdraw-route", "create-virtual-bridge", "approve-virtual-bridge", "close-virtual-bridge", "drain-network":
 		return ResourcesKey
 	default:
 		return CatalogKey

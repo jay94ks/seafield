@@ -59,7 +59,7 @@ func TestSystemNetworkFollowsTheServersOwnReports(t *testing.T) {
 		t.Fatal("users", got)
 	}
 	members := n.SystemMembers()
-	if len(members) != 1 || members[0].Node != "node-a" || members[0].TunnelAddresses[0].String() != "10.254.240.1/32" || members[0].Pools[0].Prefix.String() != "10.254.1.0/24" {
+	if len(members) != 1 || members[0].Node != "node-a" || members[0].TunnelAddresses[0].String() != "10.254.240.1/32" || members[0].Pools[0].Prefix.String() != "10.254.239.0/24" {
 		t.Fatalf("first member: %+v", members)
 	}
 	for _, kind := range []string{"bridge", "tun"} {
@@ -71,7 +71,7 @@ func TestSystemNetworkFollowsTheServersOwnReports(t *testing.T) {
 
 	systemReport(t, f, b, "node-b", "join", false, networks().Revision(), nil, state.Applied)
 	systemReport(t, f, b, "node-b", "join", false, networks().Revision(), nil, state.NotMet)
-	if members = networks().SystemMembers(); len(members) != 2 || members[1].Pools[0].Prefix.String() != "10.254.2.0/24" {
+	if members = networks().SystemMembers(); len(members) != 2 || members[1].Pools[0].Prefix.String() != "10.254.238.0/24" {
 		t.Fatalf("members: %+v", members)
 	}
 	// nobody drains while a server still uses it
@@ -139,7 +139,7 @@ func TestSystemNetworkFollowsTheServersOwnReports(t *testing.T) {
 	systemReport(t, f, b, "node-b", "use", true, networks().Revision(), nil, state.Applied)
 	leaveDrained(f.node, drainedA)
 	systemReport(t, f, b, "node-b", "join", false, networks().Revision(), nil, state.Applied)
-	if members = networks().SystemMembers(); len(members) != 1 || members[0].Node != "node-b" || members[0].Pools[0].Prefix.String() != "10.254.1.0/24" {
+	if members = networks().SystemMembers(); len(members) != 1 || members[0].Node != "node-b" || members[0].Pools[0].Prefix.String() != "10.254.239.0/24" {
 		t.Fatalf("made anew: %+v", members)
 	}
 	systemReport(t, f, b, "node-b", "use", false, networks().Revision(), nil, state.Applied)
@@ -149,7 +149,7 @@ func TestSystemNetworkFollowsTheServersOwnReports(t *testing.T) {
 	}
 	// using it again creates it again at the same addresses
 	systemReport(t, f, f.node, "node-a", "use", true, networks().Revision(), nil, state.Applied)
-	if members = networks().SystemMembers(); len(members) != 1 || members[0].Pools[0].Prefix.String() != "10.254.1.0/24" {
+	if members = networks().SystemMembers(); len(members) != 1 || members[0].Pools[0].Prefix.String() != "10.254.239.0/24" {
 		t.Fatalf("again: %+v", members)
 	}
 }
@@ -258,7 +258,7 @@ func TestClusterAppRunsOnOneServerInTheCluster(t *testing.T) {
 		}
 	}
 	routesTo("node-a")
-	if _, addr, ok := networks().ClusterAppPoolAddress("web", users()); !ok || addr != netip.MustParseAddr("10.254.1.2") {
+	if _, addr, ok := networks().ClusterAppPoolAddress("web", users()); !ok || addr != netip.MustParseAddr("10.254.239.2") {
 		t.Fatal("pool address", addr, ok)
 	}
 	// node-a stops running cluster apps: node-b may run it

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"strings"
 	"time"
 )
 
@@ -22,8 +23,9 @@ type Handler struct {
 }
 
 // OpCommand builds `op list|show|resume|prune`. open opens the index; kinds
-// maps each Op.Kind to its handler.
-func OpCommand(open func() (*Ops, error), format *FormatFlag, kinds map[string]Handler) *Command {
+// maps each Op.Kind to its handler. tenant (may be nil) returns the tenant
+// the user named with --tenant, or "" when none was named.
+func OpCommand(open func() (*Ops, error), format *FormatFlag, kinds map[string]Handler, tenant func() string) *Command {
 	withOps := func(run func(*Context, *Ops, []string) error) func(*Context, []string) error {
 		return func(c *Context, args []string) error {
 			x, err := open()
@@ -76,8 +78,14 @@ request again. A new command is never needed to finish an old one.`,
 				Short: "List operations sent from this computer, newest first",
 				Long: `Operations still sending or running are first checked with the server (the
 newest ` + fmt.Sprint(listRefreshMax) + `, a few seconds each) so a settled one is not shown as unfinished
-just because the command that sent it was interrupted. A server that cannot
-be reached leaves the saved state as it is.`,
+just because the command that sent it was interrupted. One that cannot be
+checked (the server is not reached, the login has expired) keeps its saved
+state, which is marked "(not checked)" with the reason said once on stderr and
+in the "unchecked" field of -o json.
+
+The list is what was sent from this computer, not a list from the cluster.
+With --tenant, only the operations sent for that tenant are shown; operations
+saved without a tenant (cluster-wide ones) are left out and counted on stderr.`,
 				Flags: func(fs *flag.FlagSet) {
 					fs.BoolVar(&localOnly, "local", false, "do not ask the server; show the saved states")
 				},
@@ -89,13 +97,21 @@ be reached leaves the saved state as it is.`,
 					if err != nil {
 						return err
 					}
+					if tenant != nil && tenant() != "" {
+						ops = onlyTenant(c, ops, tenant())
+					}
 					if !localOnly {
 						ops = refreshOps(c, x, ops, kinds)
+						reportUnchecked(c, ops)
 					}
 					return Print(c.Out, format.Format(), ops, func() Rows {
 						t := Rows{Header: []string{"id", "state", "created", "context", "command"}}
 						for _, op := range ops {
-							t.Add(op.ID, op.State, op.Created.Local().Format("2006-01-02 15:04"), op.Context, op.Summary)
+							state := string(op.State)
+							if op.Unchecked != "" {
+								state += " (not checked)"
+							}
+							t.Add(op.ID, state, op.Created.Local().Format("2006-01-02 15:04"), op.Context, op.Summary)
 						}
 						return t
 					})
@@ -187,9 +203,15 @@ func refreshOps(c *Context, x *Ops, ops []Op, kinds map[string]Handler) []Op {
 		}
 		h, ok := kinds[op.Kind]
 		if !ok || h.Show == nil {
+			ops[i].Unchecked = "this kind of operation cannot be asked about"
 			continue
 		}
 		if asked++; asked > listRefreshMax || c.Ctx.Err() != nil {
+			for j := i; j < len(ops); j++ {
+				if !ops[j].State.Final() {
+					ops[j].Unchecked = "only the newest " + fmt.Sprint(listRefreshMax) + " are asked about"
+				}
+			}
 			break
 		}
 		ctx, cancel := context.WithTimeout(c.Ctx, listRefreshTimeout)
@@ -197,7 +219,11 @@ func refreshOps(c *Context, x *Ops, ops []Op, kinds map[string]Handler) []Op {
 		cc.Ctx = ctx
 		state, detail, err := h.Show(&cc, op)
 		cancel()
-		if err != nil || (state == op.State && detail == op.Detail) {
+		if err != nil {
+			ops[i].Unchecked = firstLine(err.Error())
+			continue
+		}
+		if state == op.State && detail == op.Detail {
 			continue
 		}
 		if x.Update(op.ID, state, detail) == nil {
@@ -207,4 +233,57 @@ func refreshOps(c *Context, x *Ops, ops []Op, kinds map[string]Handler) []Op {
 		}
 	}
 	return ops
+}
+
+// onlyTenant keeps the operations that were sent for the tenant. An operation
+// saved without a tenant is not shown and is counted on stderr, so --tenant
+// never hides it silently.
+func onlyTenant(c *Context, ops []Op, tenant string) []Op {
+	kept, none := ops[:0:0], 0
+	for _, op := range ops {
+		switch op.Tenant {
+		case tenant:
+			kept = append(kept, op)
+		case "":
+			none++
+		}
+	}
+	if none != 0 {
+		fmt.Fprintf(c.Err, "%d operation(s) saved without a tenant are not shown with --tenant %s\n", none, tenant)
+	}
+	return kept
+}
+
+// genericUnchecked is a reason that is about the list, not the login or the
+// connection.
+func genericUnchecked(reason string) bool {
+	return strings.HasPrefix(reason, "this kind of operation") || strings.HasPrefix(reason, "only the newest")
+}
+
+func firstLine(s string) string {
+	if n := strings.IndexByte(s, '\n'); n >= 0 {
+		s = s[:n]
+	}
+	return s
+}
+
+// reportUnchecked says once, on stderr, how many listed operations could not
+// be checked with the server and why (the first reason), so a saved state is
+// never taken for the server's.
+func reportUnchecked(c *Context, ops []Op) {
+	n, reason := 0, ""
+	for _, op := range ops {
+		if op.Unchecked == "" {
+			continue
+		}
+		n++
+		// A login or a connection that failed is named before the kinds
+		// and the newest-16 limit, which are no fault of the user's.
+		if reason == "" || genericUnchecked(reason) && !genericUnchecked(op.Unchecked) {
+			reason = op.Unchecked
+		}
+	}
+	if n != 0 {
+		fmt.Fprintf(c.Err, "%d operation(s) could not be checked with the server (%s): saved states shown\n", n, reason)
+	}
 }

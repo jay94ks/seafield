@@ -21,6 +21,7 @@ export const ALERT_EVENTS: [string, string][] = [
   ['memory-low', tr('메모리 부족')],
   ['certificate-expiring', tr('인증서 만료 임박')],
   ['certificate-expired', tr('인증서 만료')],
+  ['start-gave-up', tr('컨테이너 시작 포기')],
   ['alerts-blind', tr('경보를 받을 수 없음')],
 ];
 const ALERT_NAME = Object.fromEntries(ALERT_EVENTS);

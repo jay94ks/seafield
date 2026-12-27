@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"io"
+	"maps"
 	"net"
 	"net/netip"
 	"strings"
@@ -97,6 +98,20 @@ type grantTable struct {
 	placed   permit.Holders[sfcp.Identity]
 	backends map[grantBackendKey]grantBackend
 	at       time.Time
+	// listed is, per row the listener lists or still holds, what this node
+	// granted it by while it was listed.
+	listed map[rowKey]grantKind
+}
+
+// grantKind says whether a row was granted by a domain entry, a tcp/udp seat,
+// or both.
+type grantKind struct{ domain, seat bool }
+
+// heldRows are the rows a listener just dropped, with what the table before
+// this one granted them by.
+type heldRows struct {
+	rows    []ownedBackend
+	granted map[rowKey]grantKind
 }
 
 // backendGrants holds the table and the placement cache.
@@ -123,11 +138,32 @@ type grantReach struct {
 	// roleOff does not apply to them: a node used only for tcp/udp or VPN has
 	// both gateways off and still serves its seats.
 	activeL4 map[string]bool
+	// shut are the entries that are switched off or not permitted: the entry
+	// or its slot is off, the host was taken back, the port grant revoked.
+	shut map[string]bool
+	// switchedOff are the entries that are shut only because the entry or
+	// its slot is switched off: still permitted, so the listener node may
+	// still check the backends it lists.
+	switchedOff map[string]bool
 	// roleOff says that the committed gateway record of node switches both of
 	// its gateways off: it serves no ingress, so it reaches no backend. A node
 	// with no record is not judged (node.yaml, which only that node knows).
 	roleOff   func(node string) bool
 	ownerNode func(owner [32]byte) (string, bool)
+}
+
+// appOn says whether any domain entry, or any tcp/udp seat, of the app is on.
+func (r grantReach) appOn(tenant, app string) (domain, seat bool) {
+	prefix := entryKey(tenant, app, "")
+	on := func(set map[string]bool) bool {
+		for k, v := range set {
+			if v && strings.HasPrefix(k, prefix) {
+				return true
+			}
+		}
+		return false
+	}
+	return on(r.active), on(r.activeL4)
 }
 
 func entryKey(tenant, app, service string) string { return tenant + "\x00" + app + "\x00" + service }
@@ -150,35 +186,34 @@ func (r grantReach) byApp() map[string]map[string]bool {
 // grantPlacement reads the tree: the nodes explicitly placed for each entry's
 // target, and the entries that are on.
 func grantPlacementFor(t tree.Tree, ports tree.PortGrants) grantReach {
-	out := grantReach{placed: map[string]map[string]bool{}, active: map[string]bool{}, activeL4: map[string]bool{}}
+	out := grantReach{placed: map[string]map[string]bool{}, active: map[string]bool{}, activeL4: map[string]bool{}, shut: map[string]bool{}, switchedOff: map[string]bool{}}
 	view := tree.Build(t)
 	for id, slot := range t.Slots {
-		if slot.Off {
-			continue
-		}
 		// A slot that lost its place (the host was taken back, a pending
 		// host) opens no backend path either: the app keeps running.
-		if ok, _ := view.Permitted(id); !ok {
-			continue
-		}
+		permitted, _ := view.Permitted(id)
+		shut := slot.Off || !permitted
+		revoked := !permitted
 		places := view.SlotPlacement(id)
 		// A tcp or udp seat has no domain: its permit is the port grant. A
 		// revoked grant stops the seat, and its backends with it.
 		l4 := slot.Address.L4()
-		if a := slot.Address; l4 {
-			if len(a.Ports) != 1 || ports == nil || !ports.Allows(slot.Owner.Tenant, a.Node, a.Ports[0]) {
-				continue
-			}
+		if a := slot.Address; l4 && (len(a.Ports) != 1 || ports == nil || !ports.Allows(slot.Owner.Tenant, a.Node, a.Ports[0])) {
+			shut, revoked = true, true
 		}
 		for _, e := range slot.Entries {
-			if e.Off {
-				continue
-			}
 			tenant, app, ok := ingressTreeTarget(e.Target)
 			if !ok {
 				continue
 			}
 			k := entryKey(tenant, app, e.Target.Service)
+			if shut || e.Off {
+				out.shut[k] = true
+				if !revoked {
+					out.switchedOff[k] = true
+				}
+				continue
+			}
 			if l4 {
 				out.activeL4[k] = true
 			} else {
@@ -202,9 +237,12 @@ func grantPlacementFor(t tree.Tree, ports tree.PortGrants) grantReach {
 // reach, from the ingress goals the projection carries. A node reaches the
 // backends of an entry that is on when it is in the slot's Placement or runs
 // the listener the entry targets; either way only under the key its committed
-// entry holds now.
-func buildGrantTable(reach grantReach, nodeKey func(node string) (sfcp.Identity, bool), p control.ResourceProjection, self [32]byte, now time.Time) *grantTable {
-	t := &grantTable{placed: permit.Holders[sfcp.Identity]{}, backends: map[grantBackendKey]grantBackend{}, at: now}
+// entry holds now. A draining backend stays listed for as long as the
+// projection carries it: a gateway hears that it drains a moment after this
+// node and may still send to it, and it is stopped only once the listeners
+// report it drained.
+func buildGrantTable(reach grantReach, nodeKey func(node string) (sfcp.Identity, bool), p control.ResourceProjection, self [32]byte, now time.Time, held ...heldRows) *grantTable {
+	t := &grantTable{placed: permit.Holders[sfcp.Identity]{}, backends: map[grantBackendKey]grantBackend{}, at: now, listed: map[rowKey]grantKind{}}
 	off := func(node string) bool { return reach.roleOff != nil && reach.roleOff(node) }
 	for entry, nodes := range reach.placed {
 		for node := range nodes {
@@ -216,29 +254,67 @@ func buildGrantTable(reach grantReach, nodeKey func(node string) (sfcp.Identity,
 			}
 		}
 	}
-	for _, o := range ownedBackends(p, self) {
+	owned := ownedBackends(p, self)
+	listed := len(owned)
+	granted := map[rowKey]grantKind{}
+	for _, h := range held {
+		owned = append(owned, h.rows...)
+		maps.Copy(granted, h.granted)
+	}
+	for at, o := range owned {
 		b := o.Backend
-		if b.Suspended || b.Draining || !b.Address.IsValid() || b.Port == 0 {
+		if b.Suspended || !b.Address.IsValid() || b.Port == 0 {
 			continue
 		}
 		keys := []string{entryKey(o.Tenant, o.App, routeService(o.Service)), entryKey(o.Tenant, o.App, "")}
+		row := rowKey{o.Gateway, o.Key, o.Service, b.Task, b.Generation}
 		allowed := false
-		for _, k := range keys {
-			for node := range reach.placed[k] {
-				if !off(node) {
+		var domain, seat bool
+		if at < listed {
+			for _, k := range keys {
+				for node := range reach.placed[k] {
+					if !off(node) {
+						allowed = true
+					}
+				}
+			}
+			// The node that runs the listener holds only the exact entry (the
+			// service this goal lists), never the whole-app key: a whole-app
+			// entry being on lets it in, it does not hand it the backends
+			// another node's goal lists. Whole-app holders come from
+			// Placement alone. Domain entries and passthrough seats follow the
+			// gateway record (a node with both gateways off serves none);
+			// tcp/udp seats do not.
+			domain, seat = reach.active[keys[0]] || reach.active[keys[1]], reach.activeL4[keys[0]] || reach.activeL4[keys[1]]
+			if domain || seat {
+				t.listed[row] = grantKind{domain, seat}
+			}
+		} else {
+			// A row the listener just dropped is reached by the listener node
+			// alone, by what granted it while it was listed: not when an entry
+			// of its service is shut, and only while the app has one on.
+			was, ok := granted[row]
+			appDomain, appSeat := reach.appOn(o.Tenant, o.App)
+			if !ok || reach.shut[keys[0]] || reach.shut[keys[1]] || !appDomain && !appSeat {
+				continue
+			}
+			t.listed[row] = was
+			domain, seat = was.domain, was.seat
+			keys = []string{keys[0] + "\x00held"}
+		}
+		if (domain || seat) && reach.ownerNode != nil {
+			if node, ok := reach.ownerNode(o.Gateway); ok && (seat || !off(node)) {
+				if key, ok := nodeKey(node); ok {
+					t.placed.Add(keys[0], node, key)
 					allowed = true
 				}
 			}
 		}
-		// The node that runs the listener holds only the exact entry (the
-		// service this goal lists), never the whole-app key: a whole-app entry
-		// being on lets it in, it does not hand it the backends another
-		// node's goal lists. Whole-app holders come from Placement alone.
-		// Domain entries and passthrough seats follow the gateway record (a node
-		// with both gateways off serves none); tcp/udp seats do not.
-		domain, seat := reach.active[keys[0]] || reach.active[keys[1]], reach.activeL4[keys[0]] || reach.activeL4[keys[1]]
-		if (domain || seat) && reach.ownerNode != nil {
-			if node, ok := reach.ownerNode(o.Gateway); ok && (seat || !off(node)) {
+		// A deploy finishes on the health check of the backends the listener
+		// node lists, also while an entry is switched off. No request is
+		// routed there.
+		if !allowed && at < listed && (reach.switchedOff[keys[0]] || reach.switchedOff[keys[1]]) && reach.ownerNode != nil {
+			if node, ok := reach.ownerNode(o.Gateway); ok && !off(node) {
 				if key, ok := nodeKey(node); ok {
 					t.placed.Add(keys[0], node, key)
 					allowed = true
@@ -349,12 +425,34 @@ func (r *Runtime) refreshBackendGrants(v cluster.View, p control.ResourceProject
 	placed.roleOff = gatewaysOff(mgmt)
 	index := nodeIndex(members)
 	placed.ownerNode = func(owner [32]byte) (string, bool) { n, ok := index[owner]; return n, ok }
-	r.grants.table.Store(buildGrantTable(placed, nodeKey, p, r.commandIdentity().Public, time.Now()))
+	self := r.commandIdentity().Public
+	held := heldRows{rows: r.heldBackends(v.State, p, self)}
+	if before := r.grants.table.Load(); before != nil {
+		held.granted = before.listed
+	}
+	r.grants.table.Store(buildGrantTable(placed, nodeKey, p, self, time.Now(), held))
 }
 
 // serveIngressConnect answers SFCP purpose 28 for members.
 func (r *Runtime) serveIngressConnect() error {
+	r.Mesh.OnIngressRecheck(r.ingressRecheck)
 	return r.Mesh.OnIngressConnect(r.ingressConnect)
+}
+
+// ingressRecheck judges a connection that is open already, when the path it
+// rides resumes; a non-empty result ends it.
+func (r *Runtime) ingressRecheck(s *sfcp.Session, raw []byte) string {
+	peer := r.currentPeer(s)
+	var q grantRequest
+	if !peer.Member || peer.ID == "" || len(raw) > maxGrantRequest || json.Unmarshal(raw, &q) != nil || q.Schema != 1 {
+		return "not a member request"
+	}
+	t := r.grants.table.Load()
+	if t == nil {
+		return "this node has no grant table"
+	}
+	_, why := t.decide(peer.ID, peer.Key, q, time.Now())
+	return why
 }
 
 func (r *Runtime) ingressConnect(ctx context.Context, s *sfcp.Session, raw []byte) (io.ReadWriteCloser, []byte, error) {

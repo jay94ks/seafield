@@ -26,3 +26,17 @@ func TestAADGoldenVector(t *testing.T) {
 		t.Fatalf("AAD changed:\n got %s\nwant %s", got, want)
 	}
 }
+
+// BoundID carries the import window (cluster, epoch) in the bundle-ID field of
+// the AAD, so the 0.1.2.x export call, which only knows six fields, binds a
+// box to the window without a new build. The bytes are pinned.
+func TestBoundIDGoldenVector(t *testing.T) {
+	var cluster [32]byte
+	for i := range cluster {
+		cluster[i] = byte(i)
+	}
+	const want = "bundle-1\x00000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f\x007"
+	if got := BoundID("bundle-1", cluster, 7); got != want {
+		t.Fatalf("BoundID changed: %q", got)
+	}
+}

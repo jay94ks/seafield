@@ -44,7 +44,7 @@ func (r *Runtime) openVolumeBackups(stateDir string) (err error) {
 
 // startVolumeBackups starts volumeBackupLoop on r.wg when the backups are open.
 func (r *Runtime) startVolumeBackups() {
-	if r.volume.backups == nil {
+	if r.volume.backups == nil || r.holdsOff("worker:volume-backups") {
 		return
 	}
 	r.wg.Add(1)

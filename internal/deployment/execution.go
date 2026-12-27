@@ -34,6 +34,7 @@ type ObjectRef struct {
 type GoalCommand struct {
 	ResourceKeys                        []lifecycle.IdentityTransition `json:",omitempty"`
 	Follow                              []string                       `json:",omitempty"` // explicit Ingress backend identities, not lifetime dependencies
+	ServiceSet                          bool                           `json:",omitempty"` // an ingress whose service list is no part of its native identity
 	Lifecycle                           *schema.Lifecycle              `json:",omitempty"`
 	Activation                          []Dependency                   `json:",omitempty"`
 	Schema                              uint8
@@ -44,7 +45,14 @@ type GoalCommand struct {
 	Dependencies                        []ObjectRef
 }
 type StageRecord struct {
-	Previous    *Claim `json:",omitempty"` // original native held until positive replacement closure
+	Previous *Claim `json:",omitempty"` // original native held until positive replacement closure
+	// Kept is the committed listener of an ingress step that a surge
+	// replacement changes in a later step (app-surge-ingress): it keeps
+	// serving and reports until the step's command is made.
+	Kept *Claim `json:",omitempty"`
+	// Abandoned is the generation a taken-over rollout applied for this
+	// stage (takeover.go).
+	Abandoned   *AbandonedGeneration `json:",omitempty"`
 	Key         string
 	Command     *state.Command
 	Journal     reconcile.State // A2 journals the management submission, not native Ready
@@ -80,12 +88,23 @@ type executionRecord struct {
 	TagHold *tagHold `json:",omitempty"`
 	// TagMoved: the Tasks the deploy replaced because their tag moved.
 	TagMoved []TagMove `json:",omitempty"`
+	// ServiceSets: the ingress steps whose command carries ServiceSet, their
+	// service list no part of the native's identity (ingress_service_set.go).
+	// Kept beside the plan so the plan's digest stays what the document
+	// compiles to.
+	ServiceSets []string `json:",omitempty"`
 }
 
 // Execution shares an immutable private record with read-only Inventory views.
 // Every transition must clone before writing; public mutable values are owned
 // copies, so neither another reader nor the original Inventory can be changed.
-type Execution struct{ d executionRecord }
+type Execution struct {
+	d executionRecord
+	// left is read from the Inventory (withLeftRoutes), never stored: for
+	// each listener step, the originals a running retirement stops that the
+	// plan no longer has.
+	left map[string][]ObjectRef
+}
 
 func NewExecution(b Blueprint, c access.Catalog, ctx PlanningContext, operation, submitter string, epoch uint64) (Execution, error) {
 	if !identifier(operation) || submitter == "" || len(submitter) > 256 || epoch == 0 {
@@ -98,7 +117,7 @@ func NewExecution(b Blueprint, c access.Catalog, ctx PlanningContext, operation,
 	if action == (ActionID{}) {
 		action = systemAction(submitter, operation)
 	}
-	e := Execution{executionRecord{Action: &action, Schema: 1, Plan: b.d, Operation: operation, Submitter: submitter, Epoch: epoch, Revision: 1, Facts: ctx.Features[FeatureObservationFacts]}}
+	e := Execution{d: executionRecord{Action: &action, Schema: 1, Plan: b.d, Operation: operation, Submitter: submitter, Epoch: epoch, Revision: 1, Facts: ctx.Features[FeatureObservationFacts]}}
 	for _, s := range b.Steps() {
 		e.d.Stages = append(e.d.Stages, StageRecord{Key: s.Key})
 	}
@@ -114,7 +133,7 @@ func (e Execution) cloneAt(revision uint64) (Execution, error) {
 		return e, ErrInputs
 	}
 	d.Revision = revision
-	return Execution{d}, nil
+	return Execution{d: d, left: e.left}, nil
 }
 func (e Execution) clone() (Execution, error) {
 	if e.d.Schema != 1 || e.d.Revision == ^uint64(0) {
@@ -287,7 +306,7 @@ func (e Execution) satisfies(i int, condition Condition, now uint64) bool {
 	return false
 }
 func (e Execution) dependencies(i int, now uint64) bool {
-	if !e.imagesReady(i) {
+	if !e.imagesReady(i) || cutoverKind(e.d.Plan.Steps[i].Kind) && e.ImagesPending() {
 		return false
 	}
 	for _, d := range e.d.Plan.Steps[i].Dependencies {
@@ -306,9 +325,30 @@ func (e Execution) dependencies(i int, now uint64) bool {
 // prepared), with their server and unmet dependencies.
 func (e Execution) Waiting(now uint64, limit int) []string {
 	var out []string
+	for _, pending := range e.CloseWaiting(now) {
+		if len(out) == limit {
+			return append(out, "...")
+		}
+		out = append(out, "removed ingress lines close after "+pending)
+	}
+	for _, pending := range e.SurgeWaiting(now) {
+		if len(out) == limit {
+			return append(out, "...")
+		}
+		out = append(out, "the old containers stop after "+pending)
+	}
+	_, fetching, _ := e.Fetching()
+	held := map[string]bool{}
+	for _, image := range fetching {
+		held[image.Task] = true
+		if len(out) == limit {
+			return append(out, "...")
+		}
+		out = append(out, image.Task+" on "+image.Node+WaitingImage+image.Image)
+	}
 	for i, step := range e.d.Plan.Steps {
 		s := e.d.Stages[i]
-		if s.Result != nil || s.Command != nil && (s.Journal.Pending == nil || s.Journal.Pending.Phase != reconcile.Prepared) {
+		if held[step.Key] || fetching != nil && !e.ReplacementAllows(step.Key) || s.Result != nil || s.Command != nil && (s.Journal.Pending == nil || s.Journal.Pending.Phase != reconcile.Prepared) {
 			continue
 		}
 		if len(out) == limit {
@@ -323,6 +363,10 @@ func (e Execution) Waiting(now uint64, limit int) []string {
 	}
 	return out
 }
+
+// WaitingImage joins "TASK on NODE" and the image in the Waiting line of a
+// Task whose old container keeps running until its server has that image.
+const WaitingImage = ": the old container keeps running until the server has image "
 
 // WaitingOn describes the dependencies of key that do not yet meet their
 // condition, for logs and status only; admission still uses dependencies.
@@ -374,6 +418,7 @@ func (e Execution) commandValue(i int) (string, error) {
 	}
 	if s.Kind == "ingress" {
 		g.Follow = slices.Clone(s.Identity)
+		g.ServiceSet = slices.Contains(e.d.ServiceSets, s.Key)
 	}
 	for _, d := range s.Dependencies {
 		if ingressIdentity(s, d.Key) {
@@ -387,7 +432,7 @@ func (e Execution) commandValue(i int) (string, error) {
 		ref := ObjectRef{d.Key, r.Revision, r.Generation}
 		for _, stable := range s.Stable {
 			if stable.Key == d.Key {
-				if stable.Generation != r.Generation {
+				if stable.Generation != r.Generation && !(s.Kind == "task" && startOnly(d)) {
 					// A Task producer the planner judged alias-only may
 					// still have been replaced (its claim was not
 					// current); the consumer then follows the new one.
@@ -454,10 +499,10 @@ func (e Execution) Prepare(c access.Catalog, expected uint64, key string, base s
 	if err != nil {
 		return e, state.Command{}, err
 	}
-	if r := e.d.Replacement; r != nil && (r.is(phaseRetiring) || r.is(phaseSurging) && !e.surgeTask(i) && !e.surgeCreated(i)) && (!base.Present || base.Value != value) {
+	if r := e.d.Replacement; r != nil && (r.is(phaseRetiring) || r.is(phaseFetching) || r.is(phaseSurging) && !e.surgeTask(i) && !e.surgeCreated(i) && !e.surgeNeed(i) && !r.closeWave()) && (!base.Present || base.Value != value) {
 		return e, state.Command{}, inputError("REPLACEMENT_WAVE_PENDING", key)
 	}
-	if e.replacementFutureNode(i) && (!base.Present || base.Value != value) {
+	if e.replacementFutureNode(i) && !e.surgeNeed(i) && (!base.Present || base.Value != value) {
 		return e, state.Command{}, inputError("REPLACEMENT_WAVE_PENDING", key)
 	}
 	cmd := state.Command{Actor: e.d.Submitter, Epoch: e.d.Epoch, RequestID: requestID(e.d.Operation, key), Key: key, Value: value, Expected: base.Revision}
@@ -469,7 +514,8 @@ func (e Execution) Prepare(c access.Catalog, expected uint64, key string, base s
 		return e, state.Command{}, err
 	}
 	n.d.Stages[i].Command = &cmd
-	if e.d.Stages[i].Held() {
+	if e.d.Stages[i].Held() || e.d.Stages[i].Kept != nil {
+		n.d.Stages[i].Kept = nil
 		// The held stage's observation was the running original's. Once the
 		// target has a command the stage is no longer held, so that fact
 		// would name a target that is not Applied (OBSERVATION_STAGE_NOT_APPLIED)
@@ -496,7 +542,10 @@ func (e Execution) Prepare(c access.Catalog, expected uint64, key string, base s
 }
 func (e Execution) Send(c access.Catalog, expected uint64, key string, now uint64) (Execution, state.Command, error) {
 	i := e.index(key)
-	if i < 0 || expected != e.d.Revision || e.d.Closed || e.d.Paused || e.d.Stopping || e.d.CompletedAt != 0 || !e.replacementAllows(i) || e.d.Stages[i].Command == nil || e.d.Stages[i].Noop || e.d.Stages[i].Result != nil || !e.dependencies(i, now) {
+	// A resend repeats a send already made, so it also goes out while the
+	// deploy is stopping and without the order a first send keeps.
+	resend := i >= 0 && e.d.Stages[i].ReplayDue()
+	if i < 0 || expected != e.d.Revision || e.d.Closed || e.d.Paused || e.d.Stopping && !resend || e.d.CompletedAt != 0 || e.d.Stages[i].Command == nil || e.d.Stages[i].Noop || e.d.Stages[i].Result != nil || !(resend && e.d.Stopping) && (!e.replacementAllows(i) || !e.dependencies(i, now)) {
 		return e, state.Command{}, ErrInputs
 	}
 	if err := e.authorize(c, i); err != nil {
@@ -566,7 +615,7 @@ func (s StageRecord) Sendable() bool {
 // normally. It never asserts the first send was not applied.
 func (e Execution) AuthorizeReplay(expected uint64, key, request string, digest [32]byte, shared state.State) (Execution, error) {
 	i := e.index(key)
-	if i < 0 || expected != e.d.Revision || request == "" || len(request) > 512 || e.d.Closed || e.d.Stopping || e.d.Paused {
+	if i < 0 || expected != e.d.Revision || request == "" || len(request) > 512 || e.d.Closed || e.d.Paused {
 		return e, ErrInputs
 	}
 	s := e.d.Stages[i]
@@ -577,7 +626,7 @@ func (e Execution) AuthorizeReplay(expected uint64, key, request string, digest 
 	if !retained || epoch != s.Command.Epoch || shared.ModuleExpired(*s.Command) {
 		return e, inputError("ORIGINAL_COMMAND_EXPIRED", key)
 	}
-	if _, found := shared.LookupResult(*s.Command); found {
+	if _, found := AppliedResult(shared, *s.Command); found {
 		return e, ErrInputs
 	}
 	n, err := e.clone()
@@ -721,11 +770,11 @@ func (e Execution) observationRefusal(i int, o Observation, planDigest [32]byte)
 	if !e.validIngressBackends(i, o) {
 		return "INGRESS_BACKENDS"
 	}
-	if s.Held() {
-		if o.AppChecks != nil || o.Released || s.Previous.Native != "" && o.Native != s.Previous.Native {
+	if original := s.source(); original != nil {
+		if o.AppChecks != nil || o.Released || original.Native != "" && o.Native != original.Native {
 			return "HELD_STAGE"
 		}
-		s.Command, s.Result = &s.Previous.Command, &s.Previous.Result
+		s.Command, s.Result = &original.Command, &original.Result
 	}
 	if o.Facts != e.d.Facts {
 		return "OBSERVATION_FORM"
@@ -745,7 +794,7 @@ func (e Execution) observationRefusal(i int, o Observation, planDigest [32]byte)
 	if !e.validFailureObservation(i, o) {
 		return "FAILURE"
 	}
-	if !e.d.Stages[i].Held() && !e.validAppChecks(i, o) {
+	if e.d.Stages[i].source() == nil && !e.validAppChecks(i, o) {
 		return "APP_CHECKS"
 	}
 	switch {
@@ -829,7 +878,7 @@ func (e Execution) observeRefusal(expected uint64, o Observation, now uint64) (s
 	if why := e.observationRefusal(i, o, (Blueprint{e.d.Plan}).Digest()); why != "" {
 		return why, ErrInputs
 	}
-	if o.Applied && !e.d.Stages[i].Held() && !e.activationReady(i) {
+	if o.Applied && e.d.Stages[i].source() == nil && !e.activationReady(i) {
 		return "ACTIVATION_PENDING", inputError("ACTIVATION_PENDING", o.Key)
 	}
 	if o.Released && !e.CanRelease(o.Key) {
@@ -976,6 +1025,11 @@ func (e Execution) stop(expected uint64, authorized bool) (Execution, error) {
 	}
 	n.d.Stopping = true
 	for i, s := range n.d.Stages {
+		// A stopping deploy keeps no listener: the retirement drains it by
+		// its claim, and its report would name backends that are going away.
+		if s.Kept != nil {
+			n.d.Stages[i].Kept, n.d.Stages[i].Observation = nil, nil
+		}
 		if s.Command != nil && !s.Noop {
 			j := reconcile.Stop(s.Journal)
 			if j.Pending != nil && j.Pending.Phase == reconcile.Prepared {
@@ -1023,6 +1077,10 @@ func (e Execution) Close(expected uint64) (Execution, error) {
 	n.d.Closed = true
 	return n, nil
 }
+
+// Paused reports whether a person paused the deploy.
+func (e Execution) Paused() bool { return e.d.Paused }
+
 func (e Execution) Status() string {
 	if e.d.Closed {
 		return "Closed"
@@ -1073,6 +1131,18 @@ func (e Execution) Health(now uint64) string {
 // HealthWithReason is Health and, unless Healthy, the first cause found, for
 // status display only.
 func (e Execution) HealthWithReason(now uint64) (string, *HealthReason) {
+	health, reason := e.healthWithReason(now)
+	if health != "Healthy" && !e.d.Closed {
+		// A step that failed is what ended the deploy: it goes before any
+		// other cause, such as a listener whose backends are not all ready.
+		if failed := e.failedStageReason(); failed != nil {
+			return health, failed
+		}
+	}
+	return health, reason
+}
+
+func (e Execution) healthWithReason(now uint64) (string, *HealthReason) {
 	if e.d.Closed {
 		return "Unknown", nil
 	}
@@ -1194,6 +1264,9 @@ func (e Execution) ActivationReady(key string) bool {
 }
 
 func (e Execution) activationReady(i int) bool {
+	if e.d.Plan.Steps[i].Kind == "task" && len(e.OldStopsPending()) != 0 {
+		return false
+	}
 	for _, d := range e.d.Plan.Steps[i].Activation {
 		j := e.index(d.Key)
 		if j < 0 {

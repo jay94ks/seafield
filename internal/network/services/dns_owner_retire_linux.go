@@ -31,6 +31,7 @@ func (o *DNSOwner) Retire(ctx context.Context, tenant, id string) (*ReferenceClo
 		o.mu.Unlock()
 		return nil, errors.Join(ErrLease, o.lastErr)
 	}
+	o.forget(tenant, id)
 	key := "dns/" + dnsKey(tenant, id)
 	scope, ok := o.settings.scopes[key]
 	if !ok {

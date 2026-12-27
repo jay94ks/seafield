@@ -6,8 +6,15 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"github.com/jay94ks/seafield/internal/buildinfo"
+	"github.com/jay94ks/seafield/internal/engine"
 	"github.com/jay94ks/seafield/internal/userauth/api"
+	"net"
+	"net/http"
+	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -90,6 +97,7 @@ func verifyTwoNodeObservations(t *testing.T, ctx context.Context, a, b *Runtime,
 	}
 	collect(a, bp)
 	collect(b, ap)
+	stuckEngineStillReports(ctx, t, a)
 	summary, e := client.NodeSummary(ctx, ap, session, api.NodeObservationQuery{})
 	if e != nil || len(summary.Nodes) != 2 {
 		t.Fatal("admin two nodes", e, summary)
@@ -183,4 +191,74 @@ func verifyTwoNodeObservations(t *testing.T, ctx context.Context, a, b *Runtime,
 		return false
 	})
 	t.Log("two actual voters: signed OS observations over SFCP, tenant filtering, statfs, both Mesh ends, acknowledged Raft prefix, actual snapshot, and quorum-loss local authenticated stale query")
+}
+
+// An engine that never answers costs a round its short limit only: the host
+// report still goes out, unready with ENGINE_UNAVAILABLE beside an app's
+// failing step, and so do the disk and later reports.
+func stuckEngineStillReports(ctx context.Context, t *testing.T, r *Runtime) {
+	t.Helper()
+	socket := filepath.Join(t.TempDir(), "engine.sock")
+	listener, err := net.Listen("unix", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if strings.HasSuffix(req.URL.Path, "/_ping") {
+			w.Header().Set("Api-Version", "1.55")
+			return
+		}
+		<-req.Context().Done()
+	})}
+	go func() { _ = server.Serve(listener) }()
+	defer server.Close()
+	stuck, err := engine.Open(ctx, "unix://"+socket, "owner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stuck.Close()
+	before := r.docker
+	r.docker = stuck
+	defer func() { r.docker = before }()
+	view, err := r.Engine().Read(ctx, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A module pass running meanwhile may clear the error set here.
+	for range 5 {
+		r.mu.Lock()
+		r.setModuleErrorLocked(passStep("managed", &appFailure{tenant: "first", app: "web", err: errors.New("create")}), time.Now())
+		r.mu.Unlock()
+		round, cancel := context.WithTimeout(ctx, 30*time.Second)
+		started := time.Now()
+		rows, err := r.collectNodeObservations(round, view)
+		cancel()
+		if err != nil || time.Since(started) > 2*engineInfoWait {
+			t.Fatal("round with a stuck engine", time.Since(started), err)
+		}
+		var host *observability.Host
+		disks, consensus := map[string]bool{}, false
+		for _, raw := range rows {
+			var report observability.Report
+			if err := json.Unmarshal(raw, &report); err != nil {
+				t.Fatal(err)
+			}
+			switch {
+			case report.Host != nil:
+				host = report.Host
+			case report.Disk != nil:
+				disks[report.Disk.Source] = true
+			case report.Consensus != nil:
+				consensus = true
+			}
+		}
+		if host == nil || !disks["system"] || disks["container-runtime"] || !consensus {
+			t.Fatal("reports missing", host != nil, disks, consensus)
+		}
+		t.Log("disk reports", disks)
+		if u := host.Unready; u != nil && slices.ContainsFunc(u.Causes, func(c observability.Cause) bool { return c.Code == codeEngineUnavailable }) {
+			return
+		}
+	}
+	t.Fatal("host report never said ENGINE_UNAVAILABLE")
 }

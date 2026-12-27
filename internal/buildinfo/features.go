@@ -237,7 +237,14 @@ const (
 	// SetAppSurgeInputs is the deploy plan whose surge replacement also runs
 	// the inputs stage it creates (a registry source gained since the last
 	// deploy) next to the originals.
-	SetAppSurgeInputs uint8 = 22
+	SetAppSurgeInputs uint8 = 32
+	// SetAppSurgeDown is the down of an app whose deploy runs old and new
+	// generations side by side.
+	SetAppSurgeDown uint8 = 27
+	// SetAppDeploymentTakeover is the deploy that takes over a rollout still
+	// surging its first wave, and the report that the generation it left
+	// behind is gone.
+	SetAppDeploymentTakeover uint8 = 28
 	// SetAppCompat is the compatibility line of the app group's stored form
 	// (the apps book and what every app record decodes with). Version n+1
 	// breaks compatibility with version n: a node of one version neither
@@ -245,6 +252,23 @@ const (
 	// (major.minor) maps to a version in compat.go; a line that breaks
 	// nothing keeps the version of the line before it (Jay 2026-12-22).
 	SetAppCompat uint8 = 23
+	// SetAppTagHoldPlan is the replacement waves of a deploy that held for its
+	// tags and found none moved.
+	SetAppTagHoldPlan uint8 = 26
+	// SetAppFailedBase is the replacement of a Task the failed deploy before
+	// it never applied.
+	SetAppFailedBase uint8 = 29
+	// SetAppIngressRouteSet is the app ingress step whose set of routes
+	// changed (a route added, removed or reordered, the services it reaches
+	// the same): updated in place, not replaced.
+	SetAppIngressRouteSet uint8 = 22
+	// SetAppIngressLineClose is the deploy that removes an app ingress whose
+	// lines left the file, with prune or without.
+	SetAppIngressLineClose uint8 = 25
+	// 46 is taken on the release line.
+	// SetAppImageFirst is the replacement wave that stops containers first:
+	// it starts once its servers have the new images.
+	SetAppImageFirst uint8 = 44
 	// SetStorageBackupStores is the backup-stores book (control/
 	// backup-stores) and a Volume backup's chosen store.
 	SetStorageBackupStores uint8 = 1
@@ -301,6 +325,13 @@ const (
 	// SetMemberNodeSeal is the seal public key a node publishes in the
 	// control/node-seals object (the node-seal-report) for per-node sealing.
 	SetMemberNodeSeal uint8 = 13
+	// SetMemberIngressList is the read of up to 32 ingress mappings in one
+	// answer (ingress-list), with each owner server asked once.
+	SetMemberIngressList uint8 = 14
+	// SetMemberHealthList is the reads of many nodes' down backends
+	// (ingress-health-list) and drains (node-drains) in one call each.
+	SetMemberHealthList uint8 = 15
+	// 16 is reserved: the release line's member-vps-create-timeout.
 )
 
 var groupNames = map[uint8]string{
@@ -356,7 +387,14 @@ var setNames = map[[2]uint8]string{
 	{GroupApp, SetAppInputsCarry}:                   "app-inputs-carry",
 	{GroupApp, SetAppBindingNeeds}:                  "app-binding-needs",
 	{GroupApp, SetAppIngressDefaults}:               "app-ingress-defaults",
+	{GroupApp, SetAppIngressRouteSet}:               "app-ingress-route-set",
 	{GroupApp, SetAppSurgeInputs}:                   "app-surge-inputs",
+	{GroupApp, SetAppSurgeDown}:                     "app-surge-down",
+	{GroupApp, SetAppTagHoldPlan}:                   "app-tag-hold-plan",
+	{GroupApp, SetAppFailedBase}:                    "app-failed-base",
+	{GroupApp, SetAppIngressLineClose}:              "app-ingress-line-close",
+	{GroupApp, SetAppDeploymentTakeover}:            "app-deploy-takeover",
+	{GroupApp, SetAppImageFirst}:                    "app-image-first",
 	{GroupApp, SetAppNodeMemoryOverrides}:           "node-memory-overrides",
 	{GroupApp, SetAppCarriedRelease}:                "carried-release",
 	{GroupApp, SetAppIngressSharedRuntime}:          "ingress-shared-runtime",
@@ -378,6 +416,8 @@ var setNames = map[[2]uint8]string{
 	{GroupMember, SetMemberNodeSeal}:                "node-seal",
 	{GroupMember, SetMemberNodeShellLive}:           "node-shell-live",
 	{GroupMember, SetMemberNodeShellReadyOnChange}:  "node-shell-ready-on-change",
+	{GroupMember, SetMemberIngressList}:             "ingress-list",
+	{GroupMember, SetMemberHealthList}:              "health-list",
 	{GroupMember, SetMemberVPSFailDelete}:           "vps-fail-delete",
 }
 
@@ -572,6 +612,41 @@ var (
 	// before it keep the old verdict: the inputs stage waits for the wave
 	// (REPLACEMENT_WAVE_PENDING) and the surge never completes. Not baseline.
 	AppSurgeInputsV1 = Feature{GroupApp, SetAppSurgeInputs, 1, ""}
+	// AppSurgeDownV1: a down-app entry that names it closes a surge's
+	// original on its owner's Gone and then the new generation by drain,
+	// proof and delete. Without it the drain of such a key is refused and
+	// the down never finishes; the same down sent again with it finishes.
+	// Not baseline.
+	AppSurgeDownV1 = Feature{GroupApp, SetAppSurgeDown, 1, ""}
+	// AppTagHoldPlanV1: a resolve-images entry that names it lets a deploy
+	// that held for its tags go on with the replacement waves Begin planned.
+	// Entries before it drop the waves unless a tag moved. Not baseline.
+	AppTagHoldPlanV1 = Feature{GroupApp, SetAppTagHoldPlan, 1, ""}
+	// AppFailedBaseV1: a begin-app or resolve-images entry that names it lets
+	// a deploy after a failed one replace a Task whose step the failed one
+	// never applied; its claim is the record of what runs. Without it the
+	// rollout is refused: a deploy held for its tags stays held. Not baseline.
+	AppFailedBaseV1 = Feature{GroupApp, SetAppFailedBase, 1, ""}
+	// AppIngressRouteSetV1: a begin-app entry that names it plans an ingress
+	// whose routes were added, removed or reordered, with every backend
+	// service the ingress already follows unchanged, as a RuntimeUpdate of the
+	// same native ingress, not a Replace. The diff gives the same verdict.
+	// Entries before it keep the old verdict. Not baseline.
+	AppIngressRouteSetV1 = Feature{GroupApp, SetAppIngressRouteSet, 1, ""}
+	// AppIngressLineCloseV1: a begin-app entry that names it removes the
+	// ingress of a node whose lines all left the file, without prune: its
+	// Auto slots leave the tree and the gateway stops serving it before the
+	// native goes. Containers, networks and volumes keep the prune rule.
+	// Entries before it keep the ingress (KeepOrphan). Not baseline.
+	AppIngressLineCloseV1 = Feature{GroupApp, SetAppIngressLineClose, 1, ""}
+	// AppDeploymentTakeoverV1: a begin-app entry that names it may replace a
+	// rollout that is still surging its first wave with no command of unknown
+	// result, when its input differs; the node's abandoned-gone report names
+	// it too. Entries before it keep ORIGINAL_OPERATION_PENDING. Not baseline.
+	AppDeploymentTakeoverV1 = Feature{GroupApp, SetAppDeploymentTakeover, 1, ""}
+	// AppImageFirstV1: a begin-app entry that names it starts a wave which
+	// stops containers first only when the wave's servers have its images.
+	AppImageFirstV1 = Feature{GroupApp, SetAppImageFirst, 1, ""}
 	// AppReplaceAllV1: an app plan the user made with the replace-all request
 	// is accepted, and a change whose stop set spans nodes (a refused
 	// ROLLING_DEPENDENCY_CONFLICT) is replaced by stopping the whole closure
@@ -678,6 +753,14 @@ var (
 	// and its TLS handshake for that exact host uses it (then answers 404).
 	// Not baseline.
 	MemberIngressDomainCertV1 = Feature{GroupMember, SetMemberIngressDomainCert, 1, ""}
+	// MemberIngressListV1: a server answers ingress-list, and as the owner of
+	// rows answers ingress-observe-list. Clients use the read only while every
+	// member has it, and read one mapping at a time otherwise. Not baseline.
+	MemberIngressListV1 = Feature{GroupMember, SetMemberIngressList, 1, ""}
+	// MemberHealthListV1: a server answers ingress-health-list and
+	// node-drains, and ingress-health-observe for another. Clients use the
+	// reads only while every member has it. Not baseline.
+	MemberHealthListV1 = Feature{GroupMember, SetMemberHealthList, 1, ""}
 )
 
 var featureTable = []struct {
@@ -715,7 +798,14 @@ var featureTable = []struct {
 	{AppIngressGatewayGrantV1, "an app node used only as an ingress gateway takes no network step in the plan"},
 	{AppDeleteV1, "delete an app that is down: its record, history and CD policy go, shared resources stay"},
 	{AppReplaceAllV1, "an app deploy asked to replace everything at once stops a change that cannot be rolled node by node as a whole and starts the new generations in depends_on order"},
+	{AppImageFirstV1, "a deploy that must stop old containers before it starts new ones keeps the old ones running until their servers have the new images"},
+	{AppIngressRouteSetV1, "an app ingress whose routes were added, removed or reordered (the backend services unchanged) is updated in place, not replaced"},
+	{AppDeploymentTakeoverV1, "a deploy with different content replaces a rollout whose new containers are not healthy yet, while the old ones keep serving"},
 	{AppSurgeInputsV1, "a surge replacement of a Task whose new plan creates its inputs stage (a registry source added since the last deploy) runs that inputs stage with the new generation instead of waiting for it forever"},
+	{AppSurgeDownV1, "an app can be taken down while its deploy still runs old and new containers side by side"},
+	{AppFailedBaseV1, "a deploy after a failed one replaces the containers the failed one never changed, instead of waiting or being refused"},
+	{AppTagHoldPlanV1, "a deploy that changes some containers of an app whose other images are named by an unmoved tag replaces the changed ones side by side instead of failing"},
+	{AppIngressLineCloseV1, "a deploy closes an app ingress whose lines left the file, without prune, so its paths stop answering"},
 	{AppIngressDefaultsV1, "a new ingress of an app starts at 256 concurrent requests and 1024 connections (the tenant's ingress limit still lowers them), not 64 and 256"},
 	{AppBindingNeedsV1, "a deploy replaces a Task whose live binding's needs differ from the new plan's (a trust or registry-source change), so the container reads the new needs"},
 	{AppInputsCarryV1, "an inputs stage updated in place (a trust or secret change) no longer refuses every report of the stage, and a full report ledger drops its refused receipts"},
@@ -747,6 +837,8 @@ var featureTable = []struct {
 	{MemberLiveHoldsV1, "bindings, volumes and addresses are held through a live table on every voter, not in the cluster state"},
 	{MemberNodeShellActivityMemoryV1, "open node shell activity is kept in the leader's memory, not written to the cluster"},
 	{MemberNodeShellReadyOnChangeV1, "node shell readiness is written to the cluster only when it changes, not every 10 seconds"},
+	{MemberHealthListV1, "the down backends and drains of every server are read in one call each, instead of one call a server"},
+	{MemberIngressListV1, "ingresses are listed up to 32 at a time, asking each owner server once, instead of one at a time"},
 }
 
 // Baseline reports whether f is part of the 0.1.0 baseline: a mainline v1
@@ -754,7 +846,7 @@ var featureTable = []struct {
 // one, and nothing is refused for one.
 func Baseline(f Feature) bool {
 	f = f.Normalize()
-	if f.Postfix != "" || f.Version != 1 || f.Group == GroupNetwork && f.Set == SetNetworkTransit || f.Group == GroupIngress && (f.Set == SetIngressTCP || f.Set == SetIngressUDP || f.Set == SetIngressPassthrough || f.Set == SetIngressVPN) || f.Group == GroupMember || f.Group == GroupState && (f.Set == SetStateTombstonePurge || f.Set == SetStateLedgerRelease || f.Set == SetStateRefusalCodes) || f.Group == GroupApp && (f.Set == SetAppCarriedRelease || f.Set == SetAppIngressSharedRuntime || f.Set == SetAppIngressDomainPermit || f.Set == SetAppObservationFacts || f.Set == SetAppWorkloadMemoryBudget || f.Set == SetAppNodeMemoryOverrides || f.Set == SetAppIngressGatewayGrant || f.Set == SetAppNetworkRefOwnShare || f.Set == SetAppGatewayStepNode || f.Set == SetAppGatewayApproval || f.Set == SetAppGatewayBackendGrant || f.Set == SetAppGatewayConsumer || f.Set == SetAppFollowedAbsent || f.Set == SetAppInputsCarry || f.Set == SetAppBindingNeeds || f.Set == SetAppIngressDefaults || f.Set == SetAppSurgeInputs || f.Set == SetAppReplaceAll || f.Set == SetAppDelete) {
+	if f.Postfix != "" || f.Version != 1 || f.Group == GroupNetwork && f.Set == SetNetworkTransit || f.Group == GroupIngress && (f.Set == SetIngressTCP || f.Set == SetIngressUDP || f.Set == SetIngressPassthrough || f.Set == SetIngressVPN) || f.Group == GroupMember || f.Group == GroupState && (f.Set == SetStateTombstonePurge || f.Set == SetStateLedgerRelease || f.Set == SetStateRefusalCodes) || f.Group == GroupApp && (f.Set == SetAppCarriedRelease || f.Set == SetAppIngressRouteSet || f.Set == SetAppIngressLineClose || f.Set == SetAppDeploymentTakeover || f.Set == SetAppIngressSharedRuntime || f.Set == SetAppIngressDomainPermit || f.Set == SetAppObservationFacts || f.Set == SetAppWorkloadMemoryBudget || f.Set == SetAppNodeMemoryOverrides || f.Set == SetAppIngressGatewayGrant || f.Set == SetAppNetworkRefOwnShare || f.Set == SetAppGatewayStepNode || f.Set == SetAppGatewayApproval || f.Set == SetAppGatewayBackendGrant || f.Set == SetAppGatewayConsumer || f.Set == SetAppFollowedAbsent || f.Set == SetAppInputsCarry || f.Set == SetAppBindingNeeds || f.Set == SetAppIngressDefaults || f.Set == SetAppSurgeInputs || f.Set == SetAppTagHoldPlan || f.Set == SetAppFailedBase || f.Set == SetAppSurgeDown || f.Set == SetAppReplaceAll || f.Set == SetAppDelete || f.Set == SetAppImageFirst) {
 		return false
 	}
 	return slices.ContainsFunc(featureTable, func(e struct {
@@ -781,21 +873,28 @@ var Own = mustFeatures(
 	AppCarriedReleaseV1,
 	AppCompatV2,
 	AppDeleteV1,
+	AppDeploymentTakeoverV1,
+	AppFailedBaseV1,
 	AppFollowedAbsentV1,
 	AppGatewayApprovalV1,
 	AppGatewayBackendGrantV1,
 	AppGatewayConsumerV1,
 	AppGatewayStepNodeV1,
+	AppImageFirstV1,
 	AppIngressDefaultsV1,
 	AppIngressDomainPermitV1,
 	AppIngressGatewayGrantV1,
+	AppIngressLineCloseV1,
+	AppIngressRouteSetV1,
 	AppIngressSharedRuntimeV1,
 	AppInputsCarryV1,
 	AppNetworkRefOwnShareV1,
 	AppNodeMemoryOverridesV1,
 	AppObservationFactsV1,
 	AppReplaceAllV1,
+	AppSurgeDownV1,
 	AppSurgeInputsV1,
+	AppTagHoldPlanV1,
 	AppTaskEngineRestartV1,
 	AppTaskImageDigestV1,
 	AppWorkloadMemoryBudgetV1,
@@ -810,8 +909,10 @@ var Own = mustFeatures(
 	MemberAbortJoinV1,
 	MemberBackendReportSyncV1,
 	MemberDNSShortNameV1,
+	MemberHealthListV1,
 	MemberIngressBackendGrantV1,
 	MemberIngressDomainCertV1,
+	MemberIngressListV1,
 	MemberIngressLiveBackendsV1,
 	MemberLiveHoldsV1,
 	MemberNodeDirsV1,
@@ -842,9 +943,12 @@ func mustFeatures(list ...Feature) Features {
 	return s
 }
 
-// Limits on an announced set.
+// Limits on an announced set. A peer reads a set larger than its own limit as
+// no set at all, so MaxFeatures cannot change within a compatibility line
+// (0.2.x). 128 is the largest power of two that fits the hello frame with
+// every postfix at MaxPostfix.
 const (
-	MaxFeatures = 64
+	MaxFeatures = 128
 	MaxPostfix  = 16
 )
 

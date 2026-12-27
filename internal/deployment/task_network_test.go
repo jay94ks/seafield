@@ -53,7 +53,7 @@ func TestTaskNetworkResolverPreservesManagedRawAndFrozenGoalSources(t *testing.T
 					t.Fatal("original reference replaced")
 				}
 				tun, exists := ref.LocalTunnel()
-				if exists != (mode == "managed") || exists && tun.Key != "control/network-sources/tun/tenant/shared-services/node-a" {
+				if exists != (mode == "managed") || exists && tun.Key != "control/network-sources/tun/tenant/shared-services/"+srvA {
 					t.Fatal("wrong node-local frozen tunnel")
 				}
 			}

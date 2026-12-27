@@ -100,6 +100,14 @@ func (p Policy) VolumeShares(s state.State) (VolumeShares, error) {
 	return out, nil
 }
 
+// AttachShares fills each row's remote access setting.
+func (b VolumeShares) AttachShares(rows []VolumeView) {
+	for i := range rows {
+		share, _ := b.Share(rows[i].Scope)
+		rows[i].Mode, rows[i].ShareRevision = share.Mode, &share.Revision
+	}
+}
+
 // planning lists tenant's records for the app planner.
 func (b VolumeShares) planning(tenant string) map[string]deployment.VolumeShare {
 	out := map[string]deployment.VolumeShare{}

@@ -83,7 +83,15 @@ export const acmeAccounts = (s?: AbortSignal): Promise<AcmeAccount[]> =>
   providers('acme', s).then((v) =>
     v.accounts.map((a) => ({ id: a.name, ca: a.vendor, email: a.acme?.email, url: a.acme?.accountUrl ?? '', eab: !!a.acme?.eab, agreedAt: a.acme?.agreedAt ? new Date(a.acme.agreedAt * 1000).toISOString() : '', createdBy: a.addedBy, createdAt: a.addedAt ? new Date(a.addedAt * 1000).toISOString() : undefined })),
   );
-export const acmeCerts = (s?: AbortSignal) => api.get<{ items: AcmeCert[]; certStore: boolean }>('/acme/certs', s);
+/** 지난 7일에 이 웹이 받은 인증서 한 장. ca가 없으면 account 계정의 기관입니다 */
+export interface AcmeIssued {
+  at: string;
+  names: string[];
+  domains: string[];
+  ca?: string;
+  account?: string;
+}
+export const acmeCerts = (s?: AbortSignal) => api.get<{ items: AcmeCert[]; certStore: boolean; issued?: AcmeIssued[] }>('/acme/certs', s);
 export type AcmeMethod = 'dns-01' | 'http-01';
 export const addAcmeCert = (body: { name: string; names: string[]; account: string; keyTypes?: string[]; autoRenew?: boolean; methods?: Record<string, AcmeMethod> }) => api.post<{ certificate: AcmeCert }>('/acme/certs', body);
 export type MethodReason = 'no-domain' | 'not-registered' | 'no-responder';

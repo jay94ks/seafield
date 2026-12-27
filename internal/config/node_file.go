@@ -31,6 +31,8 @@ type nodeFile struct {
 	// public endpoint); empty: listen.
 	Bind   string `yaml:"bind,omitempty"`
 	Socket string `yaml:"socket,omitempty"`
+	// Standby: wait beside another cluster's sfcd on this server (Node.Standby).
+	Standby bool `yaml:"standby,omitempty"`
 	// Dial false: never dial other nodes, only use sessions they open.
 	Dial *bool `yaml:"dial,omitempty"`
 	// Containers.Enabled turns on the network and workload modules.
@@ -65,6 +67,7 @@ func (f nodeFile) node() (Node, error) {
 		c.Node.IdentityDir = filepath.Join(f.Data, IdentityDirName)
 	}
 	c.Node.InboundOnly = f.Dial != nil && !*f.Dial
+	c.Standby = f.Standby
 	ingress := IngressLocal{}
 	if f.Ingress != nil {
 		ingress = *f.Ingress
@@ -90,7 +93,7 @@ func (f nodeFile) node() (Node, error) {
 // file is the node.yaml shape of c. IdentityDir is not written: it is
 // always data/identity.
 func (c Node) file() (nodeFile, error) {
-	f := nodeFile{Version: c.Version, Name: string(c.Node.Name), Data: c.Node.StateDir, Listen: c.Node.Listen, Bind: c.Node.Bind, Socket: c.Node.ManagementSocket}
+	f := nodeFile{Version: c.Version, Name: string(c.Node.Name), Data: c.Node.StateDir, Listen: c.Node.Listen, Bind: c.Node.Bind, Socket: c.Node.ManagementSocket, Standby: c.Standby}
 	if cs := c.Containers; cs.Enabled || c.Modules["workload"].Enabled || len(cs.Root) > 0 {
 		cs.Enabled = cs.Enabled || c.Modules["workload"].Enabled
 		f.Containers = &cs

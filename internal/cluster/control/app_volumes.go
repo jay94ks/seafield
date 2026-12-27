@@ -47,7 +47,8 @@ func (p Policy) AppVolumeMaterial(s state.State, source deployment.ObjectRef) (A
 	if canonical(goal.Config, &declaration) != nil || declaration.Sfc.Node != goal.Node || declaration.Sfc.Retain == nil || !*declaration.Sfc.Retain || declaration.Sfc.Quota != "observe" {
 		return AppVolumeMaterial{}, ErrCatalog
 	}
-	v, err := p.Volumes(s)
+	// Read only: what is returned below holds no part of the book.
+	v, err := p.readOnlyVolumes(s)
 	if err != nil {
 		return AppVolumeMaterial{}, err
 	}

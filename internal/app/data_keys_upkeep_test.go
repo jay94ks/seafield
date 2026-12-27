@@ -147,25 +147,25 @@ func TestWriterJournalAfterRestart(t *testing.T) {
 	var discarded [][32]byte
 	discard := func(_ nodeseal.Item, dg [32]byte, _ string) { discarded = append(discarded, dg) }
 
-	if left := sweepJournal(s, map[nodeseal.Item][32]byte{}, 50, discard); left != 1 || len(discarded) != 0 {
+	if left := sweepJournal(s, map[nodeseal.Item][32]byte{}, 50, nil, discard); left != 1 || len(discarded) != 0 {
 		t.Fatalf("an undecided write was judged: left %d discarded %d", left, len(discarded))
 	}
 	// A late commit: the entry goes, nothing is discarded.
-	if left := sweepJournal(s, map[nodeseal.Item][32]byte{key: d}, 51, discard); left != 0 || len(discarded) != 0 {
+	if left := sweepJournal(s, map[nodeseal.Item][32]byte{key: d}, 51, nil, discard); left != 0 || len(discarded) != 0 {
 		t.Fatalf("a late commit was discarded: left %d discarded %d", left, len(discarded))
 	}
 	// A different record committed: discarded.
 	journalFor(t, s, key, d, journalUnknownRoot)
 	other := sha256.Sum256([]byte("other"))
-	if left := sweepJournal(s, map[nodeseal.Item][32]byte{key: other}, 52, discard); left != 0 || len(discarded) != 1 {
+	if left := sweepJournal(s, map[nodeseal.Item][32]byte{key: other}, 52, nil, discard); left != 0 || len(discarded) != 1 {
 		t.Fatalf("a superseded write was kept: left %d discarded %d", left, len(discarded))
 	}
 	// A known proposal revision that has passed: discarded; not yet passed: kept.
 	journalFor(t, s, key, d, 60)
-	if left := sweepJournal(s, map[nodeseal.Item][32]byte{}, 60, discard); left != 1 {
+	if left := sweepJournal(s, map[nodeseal.Item][32]byte{}, 60, nil, discard); left != 1 {
 		t.Fatal("a proposal that can still apply was discarded")
 	}
-	if left := sweepJournal(s, map[nodeseal.Item][32]byte{}, 61, discard); left != 0 || len(discarded) != 2 {
+	if left := sweepJournal(s, map[nodeseal.Item][32]byte{}, 61, nil, discard); left != 0 || len(discarded) != 2 {
 		t.Fatal("a proposal that can no longer apply was kept")
 	}
 }
@@ -244,5 +244,99 @@ func TestPutDiscardsOnlyAtADefiniteEnd(t *testing.T) {
 		if ended != c.ended {
 			t.Fatalf("%s: the hand-over ended %d times, want %d", c.name, ended, c.ended)
 		}
+	}
+}
+
+// A provider account's hand-over names the user operation that writes it: the
+// entry is discarded once the ledger answered that operation without the record
+// committing, or its epoch has passed; it stays while the ledger shows nothing.
+func TestJournalOfAnOperationEndsOnTheLedger(t *testing.T) {
+	s := pruneStore(t)
+	key := providerKeyItem([32]byte{9})
+	d := sha256.Sum256([]byte("sealed"))
+	put := func() {
+		j := dataJournal{Kind: key.Kind, ID: key.ID, Digest: hex.EncodeToString(d[:]), Root: journalUnknownRoot, Actor: "user/ab", Request: "op-1", At: 3, AtKnown: true}
+		raw, _ := json.Marshal(j)
+		if err := s.Put(journalItem(key, d), raw); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var discarded int
+	discard := func(nodeseal.Item, [32]byte, string) { discarded++ }
+	none := map[nodeseal.Item][32]byte{}
+
+	put()
+	if left := sweepJournal(s, none, 10, func(dataJournal) bool { return false }, discard); left != 1 || discarded != 0 {
+		t.Fatalf("an operation the ledger does not show was judged: left %d discarded %d", left, discarded)
+	}
+	if left := sweepJournal(s, none, 10, func(j dataJournal) bool { return j.Request == "op-1" }, discard); left != 0 || discarded != 1 {
+		t.Fatalf("an answered operation was kept: left %d discarded %d", left, discarded)
+	}
+	// The record committed with this digest: dropped, never discarded.
+	put()
+	if left := sweepJournal(s, map[nodeseal.Item][32]byte{key: d}, 10, func(dataJournal) bool { return true }, discard); left != 0 || discarded != 1 {
+		t.Fatalf("a committed record was discarded: left %d discarded %d", left, discarded)
+	}
+}
+
+// The ledger's answer ends an entry, and so does a provider accounts book that
+// moved past the revision the write is signed at; an unknown request with no
+// revision to compare does not, and an entry that names no operation (a
+// credential) is never judged here.
+func TestJournalEndedReadsTheLedger(t *testing.T) {
+	var s state.State
+	if ledgerEnded(s, 9, true)(dataJournal{}) || ledgerEnded(s, 9, true)(dataJournal{Actor: "user/ab", Request: "op-1"}) {
+		t.Fatal("an entry the ledger does not show was judged over")
+	}
+	j := dataJournal{Actor: "user/ab", Request: "op-1", At: 5, AtKnown: true}
+	switch {
+	case journalEnded(j, false, 5, true):
+		t.Fatal("a write that can still apply was judged over")
+	case !journalEnded(j, false, 6, true):
+		t.Fatal("a write the book moved past was kept")
+	case journalEnded(j, false, 6, false):
+		t.Fatal("an unreadable book ended a write")
+	case !journalEnded(j, true, 5, true):
+		t.Fatal("a known request was kept")
+	case journalEnded(dataJournal{Actor: "user/ab", Request: "op-1"}, false, 99, true):
+		t.Fatal("an entry with no signed revision was judged by it")
+	}
+}
+
+// A ledger rotation between sealing and the write does not end the hand-over:
+// the account write is signed afterwards in the new epoch and still applies, so
+// only the ledger's answer or the book moving on discards the key.
+func TestRotatingTheLedgerKeepsTheKey(t *testing.T) {
+	j := dataJournal{Actor: "user/ab", Request: "op-1", At: 5, AtKnown: true}
+	if journalEnded(j, false, 5, true) {
+		t.Fatal("the key was discarded before the write could be answered")
+	}
+}
+
+// The sweep keeps the key of a write signed at the current provider accounts
+// revision and discards it once another change moved the book on without this
+// record committing.
+func TestSweepDiscardsWhenTheBookMovedOn(t *testing.T) {
+	s := pruneStore(t)
+	key := providerKeyItem([32]byte{9})
+	d := sha256.Sum256([]byte("sealed"))
+	j := dataJournal{Kind: key.Kind, ID: key.ID, Digest: hex.EncodeToString(d[:]), Root: journalUnknownRoot, Actor: "user/ab", Request: "op-1", At: 5, AtKnown: true}
+	raw, _ := json.Marshal(j)
+	put := func() {
+		if err := s.Put(journalItem(key, d), raw); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var discarded int
+	discard := func(nodeseal.Item, [32]byte, string) { discarded++ }
+	at := func(book uint64) func(dataJournal) bool {
+		return func(j dataJournal) bool { return journalEnded(j, false, book, true) }
+	}
+	put()
+	if left := sweepJournal(s, map[nodeseal.Item][32]byte{}, 0, at(5), discard); left != 1 || discarded != 0 {
+		t.Fatalf("a write that can still apply was discarded: left %d discarded %d", left, discarded)
+	}
+	if left := sweepJournal(s, map[nodeseal.Item][32]byte{}, 0, at(6), discard); left != 0 || discarded != 1 {
+		t.Fatalf("a write the book moved past was kept: left %d discarded %d", left, discarded)
 	}
 }

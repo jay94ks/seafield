@@ -27,7 +27,7 @@ func tenantResourceKey(key, tenant string, original map[string]bool) bool {
 	if original[key] {
 		return true
 	}
-	for _, prefix := range []string{"network/bridge/", "network/reference/", "network/tun/", "network/dns/", "network/route/", "workload/volume/", "workload/vault/", "workload/inputs/", "workload/task/", "workload/registry/", "workload/cd/", "ingress/app/", "volume/", "fixed-volume/", "image-build/", "image-build-cache-prune/"} {
+	for _, prefix := range []string{"network/bridge/", "network/reference/", "network/tun/", "network/dns/", "network/route/", "workload/volume/", "workload/vault/", "workload/inputs/", "workload/task/", "workload/registry/", "workload/cd/", "workload/stop-old/", "workload/fetch-images/", "ingress/app/", "volume/", "fixed-volume/", "image-build/", "image-build-cache-prune/"} {
 		if strings.HasPrefix(key, prefix+tenant+"/") {
 			return true
 		}
@@ -264,6 +264,14 @@ func (r *Runtime) tenantLocalActivity(ctx context.Context, tenant string, retire
 		for _, container := range containers.Items {
 			if tenantResourceKey(container.Labels["org.sfc.key"], tenant, original) {
 				activity.Resources++
+			}
+		}
+		if r.network != nil {
+			// Networks taken over from the old cluster carry its owner labels.
+			for _, key := range r.network.TakenOverKeys() {
+				if tenantResourceKey(key, tenant, original) {
+					activity.Resources++
+				}
 			}
 		}
 		networks, err := r.docker.NetworkList(ctx, client.NetworkListOptions{Filters: filters})

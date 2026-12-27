@@ -24,7 +24,7 @@ import { fmtBytes, fmtDate } from '../lib/format';
 import { eulReul } from '../lib/josa';
 import { usePoll } from '../lib/usePoll';
 import { archivedLive, BOOK, bookLive, volumesLive } from '../lib/liveTopics';
-import { ARCHIVE_BUSY, ARCHIVE_PHASE, archiveFailure, archiveIdProblem, canArchive, currentArchive, restoreState } from './archiveText';
+import { ARCHIVE_BUSY, ARCHIVE_PHASE, archiveFailure, archiveIdProblem, archiveWaiting, canArchive, currentArchive, restoreState } from './archiveText';
 import { DeployTabs, NoTenant } from './Deploy';
 import { Pick } from '../components/Selector';
 import { ROOT_KIND, rootItem } from '../lib/pickSources';
@@ -402,6 +402,7 @@ export function VolumeLine({ line: l, archiveTitle, canDeploy, onArchive, onCanc
           </span>
         )}
         {a.phase === 'Archived' && a.failure && <span className="small er-text">{tr('되살리지 못했습니다:')}{' '}{archiveFailure(a.failure).text}</span>}
+        {a.phase === 'Restoring' && archiveWaiting(a.waiting) && <span className="small er-text">{archiveWaiting(a.waiting)}</span>}
       </div>
     );
   }

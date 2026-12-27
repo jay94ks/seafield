@@ -1,0 +1,13 @@
+[
+ {
+  "kind": "diagnostics-read",
+  "oldId": "dev",
+  "oldRevision": 1,
+  "data": {
+   "User": "dev",
+   "Nodes": [
+    "node-a"
+   ]
+  }
+ }
+]

@@ -58,7 +58,7 @@ func routeSelectorRule(s TunnelSpec) netlink.Rule {
 	}
 	mask := ^uint32(0)
 	rule.Priority, rule.Table, rule.Mark, rule.Mask = routeRulePriority, routeTable(s), routeMark(s), &mask
-	rule.IifName, rule.Src, rule.Dst, rule.Protocol = p.Bridge, prefixNet(source), prefixNet(destination), unix.RTPROT_STATIC
+	rule.IifName, rule.Src, rule.Dst, rule.Protocol = LocalDevice(p.Bridge), prefixNet(source), prefixNet(destination), unix.RTPROT_STATIC
 	return *rule
 }
 

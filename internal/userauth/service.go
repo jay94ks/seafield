@@ -26,16 +26,17 @@ import (
 	"github.com/jay94ks/seafield/internal/cluster/control"
 	"github.com/jay94ks/seafield/internal/cluster/lifecycle"
 	"github.com/jay94ks/seafield/internal/cluster/state"
+	"github.com/jay94ks/seafield/internal/clusterbackup"
 	"github.com/jay94ks/seafield/internal/config"
 	"github.com/jay94ks/seafield/internal/containerops"
 	"github.com/jay94ks/seafield/internal/credentials"
 	"github.com/jay94ks/seafield/internal/deployment"
 	"github.com/jay94ks/seafield/internal/eventbus"
 	"github.com/jay94ks/seafield/internal/eventlog"
-	"github.com/jay94ks/seafield/internal/exportseal"
 	"github.com/jay94ks/seafield/internal/identity"
 	"github.com/jay94ks/seafield/internal/imagebuild"
 	"github.com/jay94ks/seafield/internal/images"
+	"github.com/jay94ks/seafield/internal/live"
 	"github.com/jay94ks/seafield/internal/loginlog"
 	"github.com/jay94ks/seafield/internal/logsub"
 	"github.com/jay94ks/seafield/internal/nodestorage"
@@ -162,19 +163,15 @@ type Service struct {
 	// keeps the request in memory).
 	VPNKeyer func(context.Context, api.VPNKeyQuery, [32]byte) (api.VPNKeyReply, error)
 	// CredentialAdopter stores one exported credential verifier as a builtin
-	// record (voters only): it opens the sealed box with the import key and
-	// seals the verifier under this cluster's master key.
+	// record (voters only): it opens its own box of the export and seals the
+	// verifier under a data key held in the voters' node boxes.
 	CredentialAdopter func(ctx context.Context, view cluster.View, q api.AdoptCredentialQuery) (api.AdoptCredentialReply, string)
-	// CertificateAdopter opens one exported certificate with the import key,
+	// CertificateAdopter opens one exported certificate from its own box,
 	// checks its chain and key, gives it a new id and prepares its first body
 	// (leader only); it answers the record the importer commits with
 	// create-cert-record. The session is the caller's: its user is the
 	// record's creator. An error answer is the method code.
 	CertificateAdopter func(ctx context.Context, view cluster.View, session access.Session, q api.AdoptCertificateQuery) (api.AdoptCertificateReply, string)
-	// ImportKeyDeriver makes the importer's receiving key of an epoch from
-	// the cluster master (voters only; exportseal.DeriveKey). The caller
-	// destroys the key.
-	ImportKeyDeriver func(ctx context.Context, epoch uint64) (*exportseal.PrivateKey, error)
 	// Changes, when set, serves change watches (purpose ChangeWatch).
 	Changes *ChangeFeed
 	// Events, when set, carries the event topics a change watch may add.
@@ -205,16 +202,19 @@ type Service struct {
 	// OwnedVPSInstancesReader asks the leader for an Owned-vendor account's
 	// VMs (attach picker).
 	OwnedVPSInstancesReader func(context.Context, string) ([]control.OwnedVPSInstance, error)
-	// ClusterBackupMaster returns this voter's cluster master key for a
-	// cluster backup; the caller clears it.
-	ClusterBackupMaster func() ([]byte, error)
 	// ClusterBackupCertificates returns the sealed certificate bodies this
 	// voter holds for the records of the backed-up state (the section a
 	// backup carries after the snapshot) and how many records it holds no
 	// body for. The keys stay sealed.
 	ClusterBackupCertificates func(state.State) (section []byte, missing int, err error)
-	IngressObserver           func(context.Context, control.IngressRead) (control.IngressPage, error)
-	ServiceCaller             func(context.Context, control.ServiceCallRead) (servicecall.Result, error)
+	// ClusterBackupSecrets returns the secret-items section of a backup: each
+	// item opened by a holder and sealed straight to recipient, the one-time key
+	// the committed backup record names, and what no holder could give, by kind.
+	ClusterBackupSecrets func(ctx context.Context, s state.State, recipient [32]byte, operation string) (section []byte, missing []clusterbackup.SecretsMissing, err error)
+	IngressObserver      func(context.Context, control.IngressRead) (control.IngressPage, error)
+	ServiceCaller        func(context.Context, control.ServiceCallRead) (servicecall.Result, error)
+	// IngressLister answers ingress-list; its selection is checked again here.
+	IngressLister func(context.Context, control.IngressListRead) (control.IngressList, error)
 	// LifecycleTrial runs a trial of a lifecycle script on this node.
 	LifecycleTrial     func(context.Context, control.LifecycleTrialRead, []byte) (checker.TrialResult, error)
 	ServiceCallLimiter *servicecall.Limiter
@@ -242,19 +242,20 @@ type Service struct {
 	IngressSlotHold     func(context.Context, access.Session, control.IngressSlotHold) (control.IngressSlotHoldResult, error)
 	IngressSlotHoldPeer func(ctx context.Context, node string) (peer sfcp.Peer, local bool, err error)
 	IngressHealth       func(context.Context, access.Session, control.IngressHealth) (control.IngressHealthResult, error)
+	// IngressHealthLister answers ingress-health-list.
+	IngressHealthLister func(context.Context, access.Session, control.IngressHealthListQuery) (control.IngressHealthList, error)
 	NodeForceProbe      func(context.Context, cluster.View, control.NodeForcePlan) (lifecycle.RemovalProbe, error)
 	// HolderEvidence collects the remaining voters' holder receipts for taking
 	// the named voter away; nil when it needs none.
-	HolderEvidence     func(context.Context, cluster.View, string) (*control.HolderEvidence, error)
-	ImageBuildDraft    func(context.Context, control.ImageBuildDraftCall) (imagebuild.DraftResponse, error)
-	ImageBuildGit      func(context.Context, control.ImageBuildGitCall) (imagebuild.GitSaveResponse, error)
-	ImageBuildSource   func(context.Context, control.ImageBuildSourceRead) (control.ImageBuildSourceResult, error)
-	ImageBuildContent  func(context.Context, control.ImageBuildContentRead) (control.ImageBuildContentPage, error)
-	ImageBuildCache    func(context.Context, control.ImageBuildCacheRead) (control.ImageBuildCachePage, error)
-	ImageBuildCaches   func(context.Context, access.Session, string, control.ImageBuildQuery, string) (control.ImageBuildPage, error)
-	ImageBuildLogs     func(context.Context, control.ImageBuildLogRead) (control.ImageBuildLogPage, error)
-	ImageBuildTransfer func(context.Context, cluster.View, control.ImageBuildIOCall) (control.ImageBuildIOResult, error)
-	ImageContent       func(context.Context, control.ImageContentRead) (ImageContentSource, error)
+	HolderEvidence    func(context.Context, cluster.View, string) (*control.HolderEvidence, error)
+	ImageBuildDraft   func(context.Context, control.ImageBuildDraftCall) (imagebuild.DraftResponse, error)
+	ImageBuildGit     func(context.Context, control.ImageBuildGitCall) (imagebuild.GitSaveResponse, error)
+	ImageBuildSource  func(context.Context, control.ImageBuildSourceRead) (control.ImageBuildSourceResult, error)
+	ImageBuildContent func(context.Context, control.ImageBuildContentRead) (control.ImageBuildContentPage, error)
+	ImageBuildCache   func(context.Context, control.ImageBuildCacheRead) (control.ImageBuildCachePage, error)
+	ImageBuildCaches  func(context.Context, access.Session, string, control.ImageBuildQuery, string) (control.ImageBuildPage, error)
+	ImageBuildLogs    func(context.Context, control.ImageBuildLogRead) (control.ImageBuildLogPage, error)
+	ImageContent      func(context.Context, control.ImageContentRead) (ImageContentSource, error)
 	// FolderBuilds takes the folders of `sfcli build <folder>`; every server
 	// relays them to the builder node.
 	FolderBuilds FolderTargetOpener
@@ -276,6 +277,12 @@ type Service struct {
 	DNSUpstreamStatus   func(context.Context, cluster.View, api.DNSUpstreamStatusQuery) (api.DNSUpstreamStatusReply, error)
 	DNSUpstreamFailures func(context.Context, cluster.View, upstreamlog.Query) (upstreamlog.Page, error)
 	NodeObservations    NodeObservations
+	// StoredObservations are the reports this server already has. It asks no
+	// server and does not wait; it keeps the next ones coming.
+	StoredObservations StoredObservations
+	// ListenerWaits lists an unfinished deploy's listeners that are applied
+	// and not healthy, with the last failed backend check.
+	ListenerWaits func(context.Context, cluster.View, string, string) []string
 	// WantObservations keeps every server's node observations arriving
 	// while a watch on report events is open (node-observation-topics.md
 	// 2: web and AI readers). Nil when the node has no Topic channel.
@@ -302,6 +309,8 @@ type Service struct {
 	// provider or streaming adapter may run before its activation boundary.
 	Enabled     func(state.State) bool
 	Credentials *credentials.Backend
+	// Receipts is this node's live receipt store; nil writes none.
+	Receipts *live.Receipts
 	// RecoveryReporter commits a recovery card report signed by this voter
 	// (recovery-report) and returns its result code.
 	RecoveryReporter      func(context.Context, control.RecoveryReport) (state.Code, error)
@@ -552,7 +561,14 @@ func (s Service) handle(ctx context.Context, conn *sfcp.Session, stream sfcp.Str
 				reply = s.cdProbeReply(ctx, view, *envelope.Session, request)
 			}
 		} else {
-			reply = s.typedQuery(ctx, view, catalog, binding, request, envelope)
+			call := ctx
+			if request.Method == api.IngressListMethod.Name || request.Method == api.IngressHealthListMethod.Name {
+				// The owner calls end when this caller stops waiting.
+				var cancel context.CancelFunc
+				call, cancel = sfcp.UntilCallerGone(ctx, stream)
+				defer cancel()
+			}
+			reply = s.typedQuery(call, view, catalog, binding, request, envelope)
 		}
 	}
 	return s.respond(stream, frame, digest, reply)
@@ -792,9 +808,9 @@ func (s Service) operation(ctx context.Context, view cluster.View, c access.Cata
 		explain, key = s.Policy.ExplainPortPermit, "port-permit/refused"
 	case control.GrantTransitPermitAction, control.RevokeTransitPermitAction:
 		explain, key = s.Policy.ExplainTransitPermit, "transit-permit/refused"
-	case control.ReserveVPNAddressAction, control.ReleaseVPNAddressAction:
+	case control.ReserveVPNAddressAction, control.ReleaseVPNAddressAction, control.AdoptVPNAddressAction:
 		explain, key = s.Policy.ExplainVPNAddress, "vpn-address/refused"
-	case control.PutVirtualAppAction, control.DeleteVirtualAppAction:
+	case control.PutVirtualAppAction, control.DeleteVirtualAppAction, control.AdoptVirtualAppAction:
 		explain, key = s.Policy.ExplainVirtualApp, "virtual-app/refused"
 	case control.IngressTreeChangeAction:
 		explain, key = s.Policy.ExplainIngressTree, "ingress-tree/refused"
@@ -823,9 +839,31 @@ func (s Service) operation(ctx context.Context, view cluster.View, c access.Cata
 			}
 		}
 	}
+	s.fileReceipt(ctx, view.State, op, committed.Result)
 	out, code := found(committed.Result)
 	out.RootRevision = committed.Result.Revision
 	return out, code
+}
+
+// fileReceipt writes the live receipt of an applied app operation to this
+// node's store. The change is committed either way, so a failure is only
+// logged.
+func (s Service) fileReceipt(ctx context.Context, before state.State, op control.UserOperation, result state.Result) {
+	if s.Receipts == nil || result.Code != state.Applied {
+		return
+	}
+	after, err := s.Engine.Read(ctx, false)
+	var receipt live.Receipt
+	var mine bool
+	if err == nil {
+		receipt, mine, err = s.Policy.IntentReceipt(before, after.State, op, result, time.Now().Unix())
+	}
+	if err == nil && mine {
+		err = s.Receipts.Put(receipt)
+	}
+	if err != nil {
+		logsub.Warnf(logsub.Raft, "receipt of user operation %s (%s) not written: %v", op.RequestID, op.Change.Action, err)
+	}
 }
 
 func (s Service) execute(c access.Catalog, binding userBinding, r Request, envelope Envelope) Reply {

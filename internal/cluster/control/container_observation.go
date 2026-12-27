@@ -34,6 +34,8 @@ func (p Policy) ContainerTarget(s state.State, session access.Session, at int64,
 
 // Shared lookup for finite observations and explicit container-operation plans.
 // It resolves a logical owned Task, never an arbitrary Docker container ID.
+// containerSelectionTarget finds the container a selection names, by its
+// newest observation (appEntry.observed).
 func (p Policy) containerSelectionTarget(s state.State, session access.Session, at int64, tenant string, selection containerops.Selection) (containerops.Target, error) {
 	deny := func() (containerops.Target, error) { return containerops.Target{}, access.ErrDenied }
 	var err error
@@ -81,6 +83,9 @@ func (p Policy) containerSelectionTarget(s state.State, session access.Session, 
 			return deny()
 		}
 		claim, ok := apps.Claim(tenant, use.App, source.Task)
+		if ok {
+			claim = apps.entry(appKey(tenant, use.App)).observed(claim)
+		}
 		if !ok || claim.Removed {
 			continue
 		}

@@ -46,10 +46,6 @@ const (
 	ChangeCompatFederationKeysAction = "change-compat-federation-keys"
 )
 
-func compatAction(action string) bool {
-	return action == SetCompatPasswordAction || action == DeleteCompatCredentialAction
-}
-
 // CompatPasswordAllowed is checked before the voter writes the verifier and
 // again before it signs the fact. It is the reducer's own check on the
 // current state, at now.

@@ -4,6 +4,7 @@ package server
 
 import (
 	"context"
+	"net/http"
 
 	"github.com/jay94ks/seafield/internal/cluster/control"
 	"github.com/jay94ks/seafield/internal/web/sfc"
@@ -37,6 +38,10 @@ type volumeView struct {
 	ArchiveID         string           `json:",omitempty"` // the archive that holds it (Phase Archived)
 	ArchivePhase      string           `json:",omitempty"`
 	Retained          []volumeRetained `json:",omitempty"`
+	// Mode and ShareRevision: the remote access setting. A nil
+	// ShareRevision means this server's sfcd does not send it.
+	Mode          string  `json:",omitempty"`
+	ShareRevision *uint64 `json:",omitempty"`
 	// Scope and NativeBinding go back to sfcd in change payloads.
 	Scope         volumes.Scope `json:"-"`
 	NativeBinding [32]byte      `json:"-"`
@@ -51,7 +56,7 @@ type volumeRetained struct {
 func volumeRow(v control.VolumeView) volumeView {
 	out := volumeView{Key: v.Key, Tenant: v.Scope.Tenant, Name: v.Scope.ID, App: v.Scope.App, Kind: "shared", Node: v.Owner.Node, Storage: v.Storage,
 		Revision: v.Revision, Consumers: v.Consumers, CapacityBytes: v.CapacityBytes, Retain: v.Retain, Phase: v.Phase, MoveID: v.MoveID,
-		TargetNode: v.TargetNode, MovePhase: string(v.MovePhase), ArchiveID: v.ArchiveID, ArchivePhase: v.ArchivePhase, UsedBytes: v.UsedBytes, UsageObservedAt: v.UsageObservedAt, Scope: v.Scope, NativeBinding: v.NativeBinding}
+		TargetNode: v.TargetNode, MovePhase: string(v.MovePhase), ArchiveID: v.ArchiveID, ArchivePhase: v.ArchivePhase, UsedBytes: v.UsedBytes, UsageObservedAt: v.UsageObservedAt, Mode: v.Mode, ShareRevision: v.ShareRevision, Scope: v.Scope, NativeBinding: v.NativeBinding}
 	if v.Kind == "node-fixed" {
 		out.Kind = "fixed"
 	}
@@ -74,6 +79,25 @@ func volumePage(ctx context.Context, c sfc.Conn, tenant, after string) (sfc.Page
 		out.Items = append(out.Items, volumeRow(v))
 	}
 	return out, err
+}
+
+// GET /t/{t}/volumes?after=&writer= → a page of the tenant's data stores.
+// writer names the one store whose writer the screen shows (the store's own
+// screen): the other rows are not asked, and their writer stays empty.
+func (s *Server) handleVolumes(w http.ResponseWriter, r *http.Request, ws *webSession) {
+	q := r.URL.Query()
+	only, one := q.Get("writer"), q.Has("writer")
+	read(s, w, r, ws, func(ctx context.Context, c sfc.Conn) (listPage, error) {
+		p, err := volumePage(ctx, c, r.PathValue("t"), q.Get("after"))
+		if err == nil {
+			for i := range p.Items {
+				if !one || p.Items[i].Name == only {
+					fillWriters(ctx, c, p.Items[i:i+1])
+				}
+			}
+		}
+		return s.page(p.Items, p.Next, p.Revision), err
+	})
 }
 
 // fillWriters sets each row's Writer from sfcd's volume-users rows: the

@@ -24,6 +24,47 @@ type Engine interface {
 // BulkBytes is how much one fetch asks for.
 const BulkBytes = 4 << 20
 
+// take moves one bulk of container id from the engine into the store: stored,
+// then acked. It returns how many records the engine answered with and the
+// sequence number to ask after next.
+func (s *Store) take(ctx context.Context, e Engine, id string, meta Meta, after uint64) (int, uint64, error) {
+	b, err := e.Bulk(ctx, id, after, BulkBytes)
+	if err != nil {
+		return 0, after, err
+	}
+	if b.Count == 0 {
+		// Nothing after `after`: the engine may still hold records the
+		// store already has (an ack lost to a crash).
+		if after > 0 {
+			err = e.Ack(ctx, id, after)
+		}
+		return 0, after, err
+	}
+	recs, err := Decode(b.Body)
+	if err != nil {
+		return 0, after, err
+	}
+	if len(recs) != b.Count {
+		return 0, after, errors.New("logstore: bulk count does not match its body")
+	}
+	last, err := s.Append(id, meta, recs)
+	if err != nil {
+		return 0, after, err
+	}
+	if err := e.Ack(ctx, id, last); err != nil {
+		return 0, after, err
+	}
+	return len(recs), last, nil
+}
+
+// Catch takes one bulk the engine holds for container id, so a read right
+// after a write sees the line although its event has not been handled yet. It
+// is one bulk, not all: a container that keeps writing must not hold the read.
+func (s *Store) Catch(ctx context.Context, e Engine, id string, meta Meta) error {
+	_, _, err := s.take(ctx, e, id, meta, s.Last(id))
+	return err
+}
+
 // Fetch takes everything the engine holds for container id after what the
 // store already has, stores it and acks it, until the engine answers an
 // empty bulk. It is what a seafield.logs event (or a rescan after an engine
@@ -33,33 +74,11 @@ func (s *Store) Fetch(ctx context.Context, e Engine, id string, meta Meta) (int,
 	total := 0
 	after := s.Last(id)
 	for {
-		b, err := e.Bulk(ctx, id, after, BulkBytes)
-		if err != nil {
+		n, last, err := s.take(ctx, e, id, meta, after)
+		if err != nil || n == 0 {
 			return total, err
 		}
-		if b.Count == 0 {
-			// Nothing after `after`: the engine may still hold records the
-			// store already has (an ack lost to a crash).
-			if after > 0 {
-				err = e.Ack(ctx, id, after)
-			}
-			return total, err
-		}
-		recs, err := Decode(b.Body)
-		if err != nil {
-			return total, err
-		}
-		if len(recs) != b.Count {
-			return total, errors.New("logstore: bulk count does not match its body")
-		}
-		last, err := s.Append(id, meta, recs)
-		if err != nil {
-			return total, err
-		}
-		if err := e.Ack(ctx, id, last); err != nil {
-			return total, err
-		}
-		total += len(recs)
+		total += n
 		after = last
 	}
 }

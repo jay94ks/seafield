@@ -228,10 +228,14 @@ func (r *Runtime) buildIsolationSpec(v cluster.View, projection control.Resource
 		if err != nil {
 			return err
 		}
+		device = network.LocalDevice(device)
 		binding := network.IsolationBridge{Tenant: tenant, Device: device, Managed: bridge.GatewayMode == network.ManagedGatewayMode}
 		for _, pool := range bridge.Pools {
 			spec.Prefixes = append(spec.Prefixes, network.TenantPrefix{Tenant: tenant, Prefix: pool.Prefix})
 			binding.Prefixes = append(binding.Prefixes, pool.Prefix)
+		}
+		if r.isolation.built != nil {
+			r.isolation.built[device] = isolatedBridge{key, generation}
 		}
 		identity := isolationNetworkOf(tenant, key)
 		bridgeNetwork[device] = identity
@@ -406,7 +410,9 @@ func (r *Runtime) buildIsolationSpec(v cluster.View, projection control.Resource
 			if err != nil {
 				return spec, err
 			}
-			spec.Routes = append(spec.Routes, network.IsolationRoute{Device: device, Policy: *work.Tunnel.RoutePolicy})
+			policy := *work.Tunnel.RoutePolicy
+			policy.Bridge = network.LocalDevice(policy.Bridge)
+			spec.Routes = append(spec.Routes, network.IsolationRoute{Device: device, Policy: policy})
 		}
 	}
 	withBridgeNetworks(&spec, bridgeNetwork, networkPrefixes)
@@ -514,13 +520,21 @@ func isolationDesired(old, wanted reconcile.Desired) reconcile.Desired {
 	return wanted
 }
 
-func (r *Runtime) reconcileTenantIsolation(ctx context.Context, v cluster.View, projection control.ResourceProjection) error {
+func (r *Runtime) reconcileTenantIsolation(ctx context.Context, v cluster.View, projection control.ResourceProjection) (failure error) {
 	r.isolationMu.Lock()
 	defer r.isolationMu.Unlock()
+	r.isolation.built = map[string]isolatedBridge{}
 	spec, err := r.isolationSpec(v, projection)
 	if err != nil {
 		return err
 	}
+	// Only the Bridges the table applied by this call holds open the gate.
+	built := r.isolation.built
+	defer func() {
+		if failure == nil {
+			r.isolationOpened(built)
+		}
+	}()
 	if r.reports == nil && len(spec.Bridges) == 0 {
 		return nil
 	}

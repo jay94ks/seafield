@@ -43,7 +43,7 @@ type nodeKeyRuntime struct {
 }
 
 func (r *Runtime) startNodeKey(node string) {
-	if r.historicalOwner {
+	if r.historicalOwner || r.holdsOff("worker:node-key") {
 		return
 	}
 	r.nodeKey = &nodeKeyRuntime{node: node, file: nodeKeyAuthorizedKeys}

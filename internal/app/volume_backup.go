@@ -92,6 +92,9 @@ func (r *Runtime) volumeBackupLoop() {
 	for {
 		changed := r.Engine().Changes()
 		view, err := r.Engine().Read(r.ctx, false)
+		if err == nil {
+			r.logOpenVolumeWorkOnce(view)
+		}
 		ran := err != nil
 		if err == nil && !idle.skip(view.State.Index(), time.Now()) {
 			ctx, work := withVolumeWork(r.ctx)
@@ -126,7 +129,7 @@ func (r *Runtime) reconcileVolumeWork(ctx context.Context, view cluster.View) er
 func (r *Runtime) reconcileVolumeBackups(ctx context.Context, registry control.Volumes) error {
 	var failed error
 	for _, job := range registry.Backups() {
-		if job.Binding.Source.Owner.Key != r.Identity.Public || job.Phase != "Reserved" && job.Phase != "Cancelling" && job.Phase != "Deleting" {
+		if !backupIsOpenHere(job, r.Identity.Public) {
 			continue
 		}
 		noteVolumeWork(ctx)

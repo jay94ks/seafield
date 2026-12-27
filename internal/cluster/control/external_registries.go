@@ -63,7 +63,7 @@ func (p Policy) ExternalRegistries(s state.State) ([]ExternalRegistryEntry, erro
 	}
 	last := ""
 	for _, e := range disk.Entries {
-		if e.Spec.Validate() != nil || e.Spec.Key() <= last || e.Revision == 0 || e.Definition.VerifyOriginal(p.Cluster) != nil || e.Origin.VerifyOriginal(p.Cluster) != nil || e.Origin.Change.Expected != e.Revision-1 || e.Definition.Change.Action != "put-external-registry" && e.Definition.Change.Action != AdoptExternalRegistryAction || e.Definition.Change.Action == AdoptExternalRegistryAction && e.Adopted == nil || e.Definition.Change.Expected >= e.Revision {
+		if e.Spec.Validate() != nil || e.Spec.Key() <= last || e.Revision == 0 || e.Definition.VerifyOriginal(p.Cluster) != nil || e.Origin.VerifyOriginal(p.Cluster) != nil || e.Origin.Change.Expected != externalOriginExpected(e) || e.Definition.Change.Action != "put-external-registry" && e.Definition.Change.Action != AdoptExternalRegistryAction || e.Definition.Change.Action == AdoptExternalRegistryAction && e.Adopted == nil || e.Definition.Change.Expected >= e.Revision {
 			return nil, ErrCatalog
 		}
 		last = e.Spec.Key()
@@ -74,7 +74,13 @@ func (p Policy) ExternalRegistries(s state.State) ([]ExternalRegistryEntry, erro
 		if !definedOK || !images.EqualSource(defined, e.Spec) {
 			return nil, ErrCatalog
 		}
-		if e.Origin.Change.Action == "delete-external-registry" {
+		if removal, ok := externalAdoptRemoval(e.Origin); ok {
+			// A later export no longer carried an adopted source: the entry is
+			// deleted, its definition stays the one it had.
+			if !e.Deleted || e.Adopted == nil || removal.OldID != e.Adopted.OldID || removal.Replaces == "" {
+				return nil, ErrCatalog
+			}
+		} else if e.Origin.Change.Action == "delete-external-registry" {
 			var q RegistrySelection
 			if !e.Deleted || canonical(e.Origin.Change.Payload, &q) != nil || q.Tenant != e.Spec.Tenant || q.ID != e.Spec.ID {
 				return nil, ErrCatalog
@@ -181,6 +187,15 @@ func (p Policy) authorizeExternalRegistry(c access.Catalog, op UserOperation) er
 	var q RegistrySelection
 	switch op.Change.Action {
 	case "put-external-registry", AdoptExternalRegistryAction:
+		if removal, ok := externalAdoptRemoval(op); ok {
+			// The source a later export no longer carries is named by its old ID.
+			parts := strings.Split(removal.OldID, "/")
+			if len(parts) != 3 || parts[0] != "external" || removal.Replaces == "" {
+				return access.ErrInvalid
+			}
+			q = RegistrySelection{parts[1], parts[2]}
+			break
+		}
 		spec, ok := externalSpecOf(op.Change)
 		if !ok || spec.Validate() != nil {
 			return access.ErrInvalid

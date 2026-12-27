@@ -291,7 +291,7 @@ func (n *NativeJobs) ClaimCachePrune(g NativeCachePruneGrant, rootFD int) error 
 	if err != nil {
 		return err
 	}
-	root, st, err := openNativeRoot(spec.Scope.Root.Path)
+	root, st, err := openNativeRoot(spec.Root().Path)
 	if err != nil {
 		return ErrStorage
 	}

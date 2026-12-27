@@ -48,6 +48,7 @@ func (s *Server) routes() {
 	m.HandleFunc("POST /api/v1/ops/{id}/result", a(s.handleOpResult))
 	m.HandleFunc("POST /api/v1/ops/{id}/resume", a(s.handleOpResume))
 	m.HandleFunc("GET /api/v1/ops/{id}/reason", a(s.handleOpReason))
+	m.HandleFunc("GET /api/v1/ops/{id}/request", a(s.handleOpRequest))
 	m.HandleFunc("GET /api/v1/ops/{id}/revert", a(s.handleOpRevertPlan))
 	m.HandleFunc("POST /api/v1/ops/{id}/revert", a(s.handleOpRevert))
 	m.HandleFunc("GET /api/v1/trash", a(s.handleListTrash))
@@ -197,6 +198,7 @@ func (s *Server) routes() {
 	m.HandleFunc("GET /api/v1/tenants", a(func(w http.ResponseWriter, r *http.Request, ws *webSession) {
 		readList(s, w, r, ws, func(ctx context.Context, c sfc.Conn) ([]sfc.TenantView, error) { return c.Tenants(ctx) })
 	}))
+	m.HandleFunc("GET /api/v1/tenant-summaries", a(s.handleTenantSummaries))
 	m.HandleFunc("GET /api/v1/tenants/{t}", a(func(w http.ResponseWriter, r *http.Request, ws *webSession) {
 		read(s, w, r, ws, func(ctx context.Context, c sfc.Conn) (sfc.TenantView, error) {
 			return c.SelectTenant(ctx, r.PathValue("t"))
@@ -297,13 +299,7 @@ func (s *Server) routes() {
 		fillNetworkUsers(ctx, c, nets)
 		return nets, p.Next, p.Revision, nil
 	})
-	tenantPage("volumes", pageOf(func(ctx context.Context, c sfc.Conn, t, after string) (sfc.Page[volumeView], error) {
-		p, err := volumePage(ctx, c, t, after)
-		if err == nil {
-			fillWriters(ctx, c, p.Items)
-		}
-		return p, err
-	}))
+	m.HandleFunc("GET /api/v1/t/{t}/volumes", a(s.handleVolumes))
 	tenantPage("volume-backups", pageOf(func(ctx context.Context, c sfc.Conn, t, after string) (sfc.Page[backupView], error) {
 		p, err := c.VolumeBackups(ctx, t, after)
 		out := sfc.Page[backupView]{Items: make([]backupView, 0, len(p.Items)), Next: p.Next, Revision: p.RootRevision}
@@ -428,6 +424,7 @@ func (s *Server) routes() {
 			return c.AppRevisions(ctx, r.PathValue("t"), r.PathValue("app"), after)
 		})
 	}))
+	m.HandleFunc("GET /api/v1/t/{t}/apps/{app}/alerts", a(s.handleAppAlerts))
 	m.HandleFunc("POST /api/v1/t/{t}/apps/{app}/observe", a(s.handleObserve))
 	for _, base := range []string{"/api/v1/t/{t}/apps/{app}/task", "/api/v1/t/{t}/standalone/{name}/task"} {
 		m.HandleFunc("GET "+base, a(s.handleTaskDetail))
@@ -511,6 +508,7 @@ func (s *Server) routes() {
 	m.HandleFunc("POST /api/v1/t/{t}/volumes", a(s.handleCreateVolume))
 	m.HandleFunc("GET /api/v1/t/{t}/volumes/{name}", a(s.handleVolumeDetail))
 	m.HandleFunc("DELETE /api/v1/t/{t}/volumes/{name}", a(s.handleVolumeDelete))
+	m.HandleFunc("POST /api/v1/t/{t}/volumes/{name}/remote", a(s.handleVolumeRemote))
 	m.HandleFunc("POST /api/v1/t/{t}/volumes/{name}/backups", a(s.handleVolumeBackup))
 	m.HandleFunc("POST /api/v1/t/{t}/volumes/{name}/backups/{id}/cancel", a(s.handleVolumeBackupSelection(sfc.ActionCancelVolumeBackup)))
 	m.HandleFunc("DELETE /api/v1/t/{t}/volumes/{name}/backups/{id}", a(s.handleVolumeBackupSelection(sfc.ActionDeleteVolumeBackup)))
@@ -610,6 +608,7 @@ func (s *Server) routes() {
 	m.HandleFunc("GET /api/v1/me/credentials", a(s.handleOwnCredentials))
 	m.HandleFunc("GET /api/v1/me/logins", a(s.handleOwnLogins))
 	m.HandleFunc("GET /api/v1/me/sessions", a(s.handleOwnSessions))
+	m.HandleFunc("GET /api/v1/users/{u}/sessions", a(s.handleUserSessions))
 	m.HandleFunc("DELETE /api/v1/me/sessions/{id}", a(s.handleRevokeOwnSession))
 
 	// per-user UI preferences

@@ -50,6 +50,9 @@ func (e *Error) Error() string {
 		if s := input.Shortage(); s.Known() {
 			return "user request: " + e.Code + " (" + input.Code + ": " + s.Text() + ")"
 		}
+		if e.Refusal != nil && e.Refusal.Code == input.Code {
+			return "user request: " + e.Code + " (" + input.Code + ": " + e.Refusal.Reason + ")"
+		}
 		return "user request: " + e.Code + " (" + input.Code + ")"
 	}
 	if e.Code == "unavailable" && e.Refusal != nil && errors.As(e.Cause, &input) && validInputCode(input.Code) {

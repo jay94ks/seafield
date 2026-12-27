@@ -13,8 +13,8 @@ import (
 
 // CLISessionSeconds is the session length sfcli asks for a password or
 // token login on a cluster that renews sessions (user account contract
-// (1)): short, since sfcli renews it while it is used.
-const CLISessionSeconds = 300
+// (1)). sfcli renews it while it is used.
+const CLISessionSeconds = 1800
 
 // renewLead is how long before its expiry a session in use is renewed,
 // and how recently renewed a session is used as it is.
@@ -47,7 +47,7 @@ func (c Client) RenewStored(ctx context.Context, peer sfcp.Peer, stored Stored) 
 // RenewNearExpiry renews stored's session when it is renewable and expires
 // within a minute, and saves the new one in the wallet. A command that
 // runs longer than its session (a deploy waiting until the app is healthy)
-// calls it before each request, so the wait outlives a 5-minute CLI
+// calls it before each request, so the wait outlives a 30-minute CLI
 // session as a run of short commands would. It returns stored unchanged
 // when there is nothing to renew.
 func (c Client) RenewNearExpiry(ctx context.Context, peer sfcp.Peer, stored Stored) (Stored, error) {

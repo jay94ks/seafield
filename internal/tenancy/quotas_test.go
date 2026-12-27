@@ -7,6 +7,7 @@ import (
 	"crypto/ed25519"
 	"encoding/json"
 	"net/netip"
+	"strings"
 	"testing"
 
 	"github.com/jay94ks/seafield/internal/access"
@@ -353,5 +354,71 @@ func TestRaisedIngressDefaultsLeaveStoredLimitsAlone(t *testing.T) {
 	stored, _ := q.Limit("", "node-b")
 	if stored.MaxIngressRequests != 100 || stored.IngressBufferBytes != 1<<20 {
 		t.Fatalf("a stored limit changed: %+v", stored)
+	}
+}
+
+// An adopted limit keeps its provenance through Encode and Decode, a limit set
+// the ordinary way never claims one, and a malformed claim is not stored.
+func TestAdoptedLimitProvenanceRoundTrips(t *testing.T) {
+	f, q := quotaFixture(t)
+	digest := strings.Repeat("ab", 32)
+	limit := NodeLimit{Node: "node-b", Owner: public(f.a), Capacity: workload.Resources{CPU: 8, Memory: 80}, Networks: 2}
+	if _, err := q.Adopt(f.c, "admin", 0, limit, f.n, Adopted{ExportDigest: "short", OldID: "/node-b"}); err == nil {
+		t.Fatal("a malformed digest was stored")
+	}
+	adopted, err := q.Adopt(f.c, "admin", 0, limit, f.n, Adopted{ExportDigest: digest, OldID: "/node-b", OldRevision: 3})
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := adopted.Encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	back, err := DecodeQuotas(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if l, _ := back.Limit("", "node-b"); l.Adopted == nil || *l.Adopted != (Adopted{ExportDigest: digest, OldID: "/node-b", OldRevision: 3}) {
+		t.Fatalf("adopted limit after a round trip: %+v", l)
+	}
+	forged := limit
+	forged.Adopted = &Adopted{ExportDigest: digest, OldID: "/node-b"}
+	plain, err := q.Set(f.c, "admin", 0, forged, f.n)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if l, _ := plain.Limit("", "node-b"); l.Adopted != nil {
+		t.Fatalf("Set stored a claimed adoption: %+v", l)
+	}
+}
+
+// Unadopt deletes an adopted limit only when nothing is reserved under it; a
+// limit set the ordinary way, a stale revision, or one in use stays.
+func TestUnadoptDeletesOnlyAnUnusedAdoptedLimit(t *testing.T) {
+	f, q := quotaFixture(t)
+	digest := strings.Repeat("ab", 32)
+	limit := NodeLimit{Node: "node-b", Owner: public(f.a), Capacity: workload.Resources{CPU: 8, Memory: 80}, Networks: 2}
+	q, err := q.Adopt(f.c, "admin", 0, limit, f.n, Adopted{ExportDigest: digest, OldID: "/node-b"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	l, _ := q.Limit("", "node-b")
+	if _, err := q.Unadopt(f.c, "admin", "", "node-b", l.Revision+1, f.n); err == nil {
+		t.Fatal("a stale revision deleted the limit")
+	}
+	if _, err := q.Unadopt(f.c, "admin", "", "node-a", 1, f.n); err == nil {
+		t.Fatal("a limit set the ordinary way was deleted")
+	}
+	gone, err := q.Unadopt(f.c, "admin", "", "node-b", l.Revision, f.n)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again, _ := gone.Limit("", "node-b"); again.Revision != 0 {
+		t.Fatalf("the limit is still stored: %+v", again)
+	}
+	if raw, err := gone.Encode(); err != nil {
+		t.Fatal(err)
+	} else if _, err := DecodeQuotas(raw); err != nil {
+		t.Fatal(err)
 	}
 }

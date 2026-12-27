@@ -22,6 +22,7 @@ import { casFailed, ERROR_REASON, MutationError, OpPanel, sendOp, useMutation } 
 import { usePoll } from '../lib/usePoll';
 import { shortKey } from '../auth/keystore';
 import { UserShellSection } from './NodeShell';
+import { AddKeyButton, DisableCredentialButton, NodeCliCard, SessionsSection } from './UserKeys';
 import { inviteLeft, isInviteCredential, type InviteExpiry } from '../api/invites';
 import { AdminPasswordDialog } from '../components/PasswordDialog';
 import { ExpirySelect, InviteDialog, InviteResult, RevokeInviteDialog, revokeBlocked, useCopyLink, useInviteCreate } from './UserInvite';
@@ -237,6 +238,7 @@ function UserDrawer({ u, onClose, onDone }: { u: UserRecord; onClose: () => void
       <hr className="sep" />
       <b>{tr('로그인 수단')}</b>
       <div className="row">
+        <AddKeyButton u={u} onDone={onDone} />
         {u.invite ? (
           <>
             <button type="button" className="btn sm" onClick={() => setInv('again')}>
@@ -277,7 +279,10 @@ function UserDrawer({ u, onClose, onDone }: { u: UserRecord; onClose: () => void
                 </td>
                 <td>{c.publicKey ? <code>{shortKey(c.publicKey)}</code> : '—'}</td>
                 <td>
-                  <Badge tone={c.enabled ? 'ok' : 'un'}>{c.enabled ? tr('활성') : tr('꺼짐')}</Badge>
+                  <span className="row" style={{ gap: 6 }}>
+                    <Badge tone={c.enabled ? 'ok' : 'un'}>{c.enabled ? tr('활성') : tr('꺼짐')}</Badge>
+                    <DisableCredentialButton u={u} c={c} onDone={onDone} />
+                  </span>
                 </td>
               </tr>
             ))}
@@ -288,6 +293,7 @@ function UserDrawer({ u, onClose, onDone }: { u: UserRecord; onClose: () => void
       {(!card || card.recovery?.locked) && u.enabled && <CardApproveNote user={u.username} locked={!!card} />}
       <CompatAdminSection user={u} rev={u.accountRevision ?? u.revision} list={u.credentials} onDone={onDone} />
       <ScopeSection u={u} />
+      <SessionsSection u={u} />
       <UserShellSection u={u} />
       <span className="small muted">{tr('테넌트 권한은 테넌트 화면의 구성원 탭에서 바꿉니다.')}</span>
       {deleting && <DeleteUserDialog u={u} onClose={() => setDeleting(false)} onDeleted={() => (onDone(), onClose())} onDisable={() => (setDeleting(false), setAsk({ Enabled: false }))} />}
@@ -332,7 +338,6 @@ function DeleteUserDialog({ u, onClose, onDeleted, onDisable }: { u: UserRecord;
   const blockedBy = plan?.code && plan.code !== 'USER_ENABLED' ? plan.code : undefined;
   const left = plan ? ([
     [tr('단독 컨테이너 (만든 사람)'), plan.leftovers.standalone],
-    [tr('빌드 업로드'), plan.leftovers.buildUploads],
     [tr('빌드 작업'), plan.leftovers.buildJobs],
   ] as [string, number][]).filter(([, n]) => n > 0) : [];
   const send = async () => {
@@ -695,6 +700,7 @@ function DesktopUsers() {
           )}
         </Load>
       </Card>
+      {list.data && <NodeCliCard users={list.data.items} />}
       {creating && <NewUserDialog onClose={() => setCreating(false)} onDone={list.refresh} />}
       {selected && <UserDrawer key={selected.username} u={selected} onClose={() => setSel(undefined)} onDone={list.refresh} />}
       {del && <DeleteUserDialog u={del} onClose={() => setDel(undefined)} onDeleted={() => (setDel(undefined), list.refresh())} onDisable={() => (setDel(undefined), setSel(del.username))} />}

@@ -4,9 +4,6 @@ package imagebuild
 
 import (
 	"bytes"
-	"context"
-	"crypto/sha256"
-	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -38,19 +35,10 @@ func (d *spoolReopenTransactions) Update(edit func(*bolt.Tx) error) error {
 	return d.Transactions.Update(edit)
 }
 
-func TestSpoolDurableReopenAndBeginNeedNoUpdate(t *testing.T) {
-	raw := bytes.Repeat([]byte{31}, PartBytes+9)
+func TestSpoolDurableReopenNeedsNoUpdate(t *testing.T) {
+	raw := makeZIP(t, zipInput{name: "Dockerfile", body: "FROM scratch\n"})
 	spool, scope, root, db := openTestSpool(t, raw)
-	_, key := testScope(int64(len(raw)), sha256.Sum256(raw))
-	ctx := context.Background()
-	if err := spool.Begin(ctx, scope); err != nil {
-		t.Fatal(err)
-	}
-	part, err := spool.Put(ctx, scope, 0, raw[:PartBytes], key)
-	if err != nil {
-		t.Fatal(err)
-	}
-	before, err := spool.header(scope)
+	seal, err := adoptTestArchive(spool, scope, raw)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -60,56 +48,8 @@ func TestSpoolDurableReopenAndBeginNeedNoUpdate(t *testing.T) {
 		t.Fatal("durable identity required a write", err)
 	}
 	defer reopened.Close()
-	if err := reopened.Begin(ctx, scope); err != nil {
-		t.Fatal("durable header/inode required a write", err)
-	}
-	again, err := reopened.RecoverPart(ctx, scope, 0, part.Digest, key)
-	if err != nil || !bytes.Equal(again.Signature, part.Signature) || writes.updates != 0 {
-		t.Fatal("read-only recovery changed receipt or wrote evidence", err, writes.updates)
-	}
-	if receipt, err := reopened.Put(ctx, scope, 1, raw[PartBytes:], key); !errors.Is(err, errSpoolReopenUpdate) || len(receipt.Signature) != 0 {
-		t.Fatal("new part bypassed durable intent", receipt, err)
-	}
-	if writes.updates != 1 {
-		t.Fatal("new part did not attempt its original transaction", writes.updates)
-	}
-	after, err := reopened.header(scope)
-	if err != nil || after != before {
-		t.Fatal("failed part changed header", after, err)
-	}
-	if err := db.View(func(tx *bolt.Tx) error {
-		if reopened.bucket(tx, scope).Get(partKey(1)) != nil {
-			t.Error("failed part created intent evidence")
-		}
-		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
-	file, err := reopened.file(after, false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	stat, err := file.Stat()
-	_ = file.Close()
-	if err != nil || stat.Size() != PartBytes {
-		t.Fatal("failed intent wrote native bytes", stat, err)
-	}
-
-	other := scope
-	other.Upload = "new-header"
-	if err := reopened.Begin(ctx, other); !errors.Is(err, ErrStorage) {
-		t.Fatal("new header bypassed transaction failure", err)
-	}
-	if _, err := os.Stat(filepath.Join(root.Name(), ".sfc-imagebuild", scopeName(other)+".zip")); !errors.Is(err, os.ErrNotExist) {
-		t.Fatal("failed new header created native file", err)
-	}
-	if err := db.View(func(tx *bolt.Tx) error {
-		if reopened.bucket(tx, other) != nil {
-			t.Error("failed new header created scope bucket")
-		}
-		return nil
-	}); err != nil {
-		t.Fatal(err)
+	if err := reopened.CheckSeal(scope, seal); err != nil || writes.updates != 0 {
+		t.Fatal("durable header/inode required a write", err, writes.updates)
 	}
 }
 
@@ -166,8 +106,10 @@ func TestSpoolReopenRejectsChangedIdentityAndOriginalInodeWithoutWrites(t *testi
 		}
 	})
 	t.Run("file", func(t *testing.T) {
-		spool, scope, root, db := openTestSpool(t, []byte("archive"))
-		if err := spool.Begin(context.Background(), scope); err != nil {
+		raw := makeZIP(t, zipInput{name: "Dockerfile", body: "FROM scratch\n"})
+		spool, scope, root, db := openTestSpool(t, raw)
+		seal, err := adoptTestArchive(spool, scope, raw)
+		if err != nil {
 			t.Fatal(err)
 		}
 		path := filepath.Join(root.Name(), ".sfc-imagebuild", scopeName(scope)+".zip")
@@ -179,13 +121,13 @@ func TestSpoolReopenRejectsChangedIdentityAndOriginalInodeWithoutWrites(t *testi
 		}
 		writes := &spoolReopenTransactions{Transactions: db, fail: true}
 		spool.db = writes
-		if err := spool.Begin(context.Background(), scope); !errors.Is(err, ErrStorage) || writes.updates != 0 {
+		if err := spool.CheckSeal(scope, seal); !errors.Is(err, ErrStorage) || writes.updates != 0 {
 			t.Fatal("replacement inode accepted or evidence rewritten", err, writes.updates)
 		}
 	})
 }
 
-func TestSpoolInitializersRecheckIdentityAndHeaderInUpdate(t *testing.T) {
+func TestSpoolInitializersRecheckIdentityInUpdate(t *testing.T) {
 	t.Run("identity", func(t *testing.T) {
 		for _, corrupt := range []bool{false, true} {
 			t.Run(map[bool]string{false: "same", true: "changed"}[corrupt], func(t *testing.T) {
@@ -227,70 +169,6 @@ func TestSpoolInitializersRecheckIdentityAndHeaderInUpdate(t *testing.T) {
 					t.Fatal(err)
 				}
 			})
-		}
-	})
-	t.Run("header", func(t *testing.T) {
-		raw := []byte("archive")
-		spool, scope, root, db := openTestSpool(t, raw)
-		_, key := testScope(int64(len(raw)), sha256.Sum256(raw))
-		var concurrent []byte
-		writes := &spoolReopenTransactions{Transactions: db, beforeUpdate: func() error {
-			if err := spool.Begin(context.Background(), scope); err != nil {
-				return err
-			}
-			if _, err := spool.Put(context.Background(), scope, 0, raw, key); err != nil {
-				return err
-			}
-			return db.View(func(tx *bolt.Tx) error {
-				concurrent = bytes.Clone(spool.bucket(tx, scope).Get(spoolHeader))
-				return nil
-			})
-		}}
-		reopened, err := OpenSpool(int(root.Fd()), scope.Root, writes)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer reopened.Close()
-		if err := reopened.Begin(context.Background(), scope); err != nil || writes.updates != 1 {
-			t.Fatal("concurrent original header rejected", err, writes.updates)
-		}
-		if err := db.View(func(tx *bolt.Tx) error {
-			if !bytes.Equal(reopened.bucket(tx, scope).Get(spoolHeader), concurrent) {
-				t.Error("concurrent header/inode/part count reset")
-			}
-			return nil
-		}); err != nil {
-			t.Fatal(err)
-		}
-	})
-	t.Run("changed-header", func(t *testing.T) {
-		spool, scope, _, db := openTestSpool(t, []byte("archive"))
-		changed := scope
-		changed.Creator = "another-user"
-		raw, err := json.Marshal(localUpload{Scope: changed})
-		if err != nil {
-			t.Fatal(err)
-		}
-		writes := &spoolReopenTransactions{Transactions: db, beforeUpdate: func() error {
-			return db.Update(func(tx *bolt.Tx) error {
-				b, err := tx.Bucket(spoolBucket).Bucket(spool.key).CreateBucket([]byte(scopeName(scope)))
-				if err != nil {
-					return err
-				}
-				return b.Put(spoolHeader, raw)
-			})
-		}}
-		spool.db = writes
-		if err := spool.Begin(context.Background(), scope); !errors.Is(err, ErrStorage) {
-			t.Fatal("concurrent different header accepted", err)
-		}
-		if err := db.View(func(tx *bolt.Tx) error {
-			if !bytes.Equal(spool.bucket(tx, scope).Get(spoolHeader), raw) {
-				t.Error("concurrent different header overwritten")
-			}
-			return nil
-		}); err != nil {
-			t.Fatal(err)
 		}
 	})
 }

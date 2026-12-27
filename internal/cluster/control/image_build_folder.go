@@ -40,6 +40,12 @@ func (p Policy) folderPlace(s state.State, session access.Session, at int64, act
 	if err != nil || c.OperationAllowed(session, action) != nil || c.AuthorizeSession(session, p.Cluster, p.Issuer(session.Issuer), at, tenant, access.ManageRegistry, "") != nil {
 		return none, "denied"
 	}
+	return p.folderBuilder(s, tenant, node)
+}
+
+// folderBuilder is where the tenant's build policy places a build on node.
+func (p Policy) folderBuilder(s state.State, tenant, node string) (FolderBuildPlace, string) {
+	none := FolderBuildPlace{}
 	b, err := p.ImageBuilds(s)
 	if err != nil {
 		return none, "denied"

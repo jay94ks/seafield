@@ -93,7 +93,7 @@ func (r *Runtime) imageBuildBaseTokenOwner(ctx context.Context, q control.ImageB
 // The session consumes exact original sources, never a host-wide credential
 // lookup. One fresh state barrier supplies this bounded set of work grants.
 func (r *Runtime) imageBuildBasePullToken(ctx context.Context, spec imagebuild.JobSpec, sources []imagebuild.Source, challenge registryclient.PullTokenChallenge) (registryclient.PullToken, error) {
-	if spec.Validate() != nil || spec.Cluster != r.controlPolicy.Cluster || spec.Scope.Root.Key != r.Identity.Public || len(sources) == 0 || len(sources) > 8 {
+	if spec.Validate() != nil || spec.Cluster != r.controlPolicy.Cluster || spec.Root().Key != r.Identity.Public || len(sources) == 0 || len(sources) > 8 {
 		return registryclient.PullToken{}, sfcp.ErrAdmission
 	}
 	view, err := r.currentView(ctx)
@@ -102,7 +102,11 @@ func (r *Runtime) imageBuildBasePullToken(ctx context.Context, spec imagebuild.J
 	}
 	var reads []control.ImageBuildBaseRead
 	for _, source := range sources {
-		read, err := r.controlPolicy.ImageBuildBaseRead(view.State, r.Identity.Public, control.ImageBuildBaseQuery{Tenant: spec.Tenant, Job: spec.ID, Snapshot: spec.Digest(), Source: source, At: time.Now().Unix()})
+		ask, err := r.folderBaseQuery(spec, control.ImageBuildBaseQuery{Tenant: spec.Tenant, Job: spec.ID, Snapshot: spec.Digest(), Source: source, At: time.Now().Unix()})
+		if err != nil {
+			return registryclient.PullToken{}, err
+		}
+		read, err := r.controlPolicy.ImageBuildBaseRead(view.State, r.Identity.Public, ask)
 		if err != nil {
 			return registryclient.PullToken{}, err
 		}

@@ -3,6 +3,7 @@
 package main
 
 import (
+	"github.com/jay94ks/seafield/internal/userauth"
 	"os"
 	"path/filepath"
 	"strings"
@@ -48,4 +49,17 @@ func TestClusterBackupCreateAndVerifyWithoutTerminal(t *testing.T) {
 	n.run(0, "cluster", "backup", "create", "--out", second, "--backup-password-file", password)
 	n.run(0, "cluster", "backup", "verify", second, "--backup-password-file", password)
 	n.run(1, "cluster", "backup", "verify", second, "--backup-key-file", key)
+}
+
+// A voter's refusal for secret items that do not fit reaches the user as a
+// sentence with both numbers, not as the bare code, and says no backup was made.
+func TestBackupRefusalSaysWhatIsTooLarge(t *testing.T) {
+	err := backupRefusal(&userauth.Error{Code: "secrets-too-large(40000000>33554432)"})
+	if err == nil || !strings.Contains(err.Error(), "40000000") || !strings.Contains(err.Error(), "33554432") || !strings.Contains(err.Error(), "no backup was made") || strings.Contains(err.Error(), "secrets-too-large") {
+		t.Fatal("the refusal is not a sentence with both numbers:", err)
+	}
+	other := &userauth.Error{Code: "unavailable"}
+	if backupRefusal(other) != error(other) {
+		t.Fatal("another refusal was changed")
+	}
 }

@@ -184,7 +184,7 @@ func (s *Spool) PrepareGit(ctx context.Context, plan GitSavePlan, write func(io.
 		if cause != nil || !matchesGeneratedArchive(imported, original) {
 			return UploadScope{}, ErrStorage
 		}
-		file, err = s.file(imported, false)
+		file, err = s.file(imported)
 	}
 	if err != nil {
 		return UploadScope{}, errors.Join(reconcile.ErrPending, err)

@@ -338,3 +338,36 @@ func checkPacketLimits(tenant, node string, global, scoped tenancy.NodeLimit, se
 	}
 	return limits, catalogReason("tenant %s packet queue on server %s (%d packets, %d bytes) is below one %d-byte TUN packet", tenant, node, scoped.PacketQueuePackets, scoped.PacketQueueBytes, mtu+120)
 }
+
+// sourceRowDeletes deletes every native source row of old, the network's rows
+// before it was taken away whole.
+func sourceRowDeletes(old []tenancy.TUNSource) map[string][]byte {
+	out := map[string][]byte{}
+	for _, row := range old {
+		out[row.BridgeKey] = nil
+		if row.Tunnel != nil {
+			out[row.TunnelKey] = nil
+		}
+	}
+	return out
+}
+
+// newReplacedNetworkSources is the rows of the network tenant/name in networks
+// for a whole replacement: every row of old is deleted (a node that left the
+// network), and the new network's rows are written over it, a row of a node
+// that stays included. A node of this cluster has made nothing for the network
+// yet (control/standby), so no row is in use.
+func newReplacedNetworkSources(networks tenancy.Networks, tenant, name string, old []tenancy.TUNSource) (map[string][]byte, error) {
+	rows, err := networks.TUNSources(tenant, name)
+	if err != nil {
+		return nil, err
+	}
+	writes := sourceRowDeletes(old)
+	for _, row := range rows {
+		writes[row.BridgeKey], _ = json.Marshal(row.Bridge)
+		if row.Tunnel != nil {
+			writes[row.TunnelKey], _ = json.Marshal(row.Tunnel)
+		}
+	}
+	return writes, nil
+}

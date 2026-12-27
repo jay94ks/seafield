@@ -21,6 +21,8 @@ export interface ProviderAccount {
   features: ProviderFeature[];
   /** 토큰이나 access key의 끝 4자 */
   keyHint: string;
+  /** 노드를 강제로 제거하며 이 키를 잃었다고 받아들였다 */
+  keyLost?: boolean;
   sshPublic?: string;
   /** 공급자 토큰이 끝나는 unix 초. 0·없음 = 모름 */
   tokenExpires?: number;

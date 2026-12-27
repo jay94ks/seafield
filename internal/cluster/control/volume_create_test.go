@@ -14,11 +14,16 @@ import (
 
 func createCore(t *testing.T) (*backupCoreFixture, VolumeCreate) {
 	t.Helper()
-	f := newBackupCore(t)
+	return createCoreOn(t, "node-a")
+}
+
+func createCoreOn(t *testing.T, node string) (*backupCoreFixture, VolumeCreate) {
+	t.Helper()
+	f := newBackupCoreOn(t, node)
 	for _, tenant := range []string{"", "tenant"} {
-		f.apply("create-limit-"+tenant, "set-node-quota", 0, tenancy.NodeLimit{Tenant: tenant, Node: "node-a", MaxConsumers: 4}, state.Applied)
+		f.apply("create-limit-"+tenant, "set-node-quota", 0, tenancy.NodeLimit{Tenant: tenant, Node: node, MaxConsumers: 4}, state.Applied)
 	}
-	q := VolumeCreate{Scope: f.scope, Node: "node-a", UID: 10001, GID: 10001, Mode: 0750, QuotaMode: "observe"}
+	q := VolumeCreate{Scope: f.scope, Node: node, UID: 10001, GID: 10001, Mode: 0750, QuotaMode: "observe"}
 	q.Scope.ID = "created"
 	return f, q
 }

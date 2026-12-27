@@ -34,7 +34,7 @@ func TestRealBoundaryCommittedGoalBridgeProjection(t *testing.T) {
 	service := input.Services["db"]
 	service.CPUs, service.Memory = "0.1", "16m"
 	service.Networks = map[string]Attachment{"app": {IPv4: netip.MustParsePrefix(cidr).Addr().Next().Next().String()}}
-	service.Sfc = ServiceExtension{Node: "node-a"}
+	service.Sfc = ServiceExtension{Node: srvA}
 	service.Secrets = nil
 	service.Volumes = nil
 	service.Environment = nil
@@ -42,19 +42,19 @@ func TestRealBoundaryCommittedGoalBridgeProjection(t *testing.T) {
 	input.Services["db"] = service
 	input.Volumes = nil
 	input.Secrets = nil
-	input.Networks = map[string]ComposeNetwork{"app": {Sfc: NetworkExtension{MTU: 1280, Pools: map[string]PoolDeclaration{"node-a": {CIDR: cidr, Gateway: netip.MustParsePrefix(cidr).Addr().Next().String()}}}}}
+	input.Networks = map[string]ComposeNetwork{"app": {Sfc: NetworkExtension{MTU: 1280, Pools: map[string]PoolDeclaration{srvA: {CIDR: cidr, Gateway: netip.MustParsePrefix(cidr).Addr().Next().String()}}}}}
 	plan, err := Compile(input, f.c, contextFor(t, f))
 	if err != nil {
 		t.Fatal(err)
 	}
-	key := ResourceKey("bridge", "tenant", "php-mysql", "app/node-a")
+	key := ResourceKey("bridge", "tenant", "php-mysql", "app/"+srvA)
 	var source Step
 	for _, step := range plan.Steps() {
 		if step.Key == key {
 			source = step
 		}
 	}
-	g := GoalCommand{Schema: 1, Cluster: cluster, Tenant: "tenant", App: "php-mysql", Deployment: "deploy", Kind: "bridge", Node: "node-a", Owner: public(f.na), Config: source.Goal}
+	g := GoalCommand{Schema: 1, Cluster: cluster, Tenant: "tenant", App: "php-mysql", Deployment: "deploy", Kind: "bridge", Node: srvA, Owner: public(f.na), Config: source.Goal}
 	raw, _ := json.Marshal(g)
 	projected, err := DecodeGoalResources(cluster, key, state.Object{Present: true, Generation: 11, Revision: 11, Value: string(raw)})
 	if err != nil || projected.Bridge == nil {

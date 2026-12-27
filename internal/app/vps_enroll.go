@@ -41,23 +41,40 @@ const (
 	vpsEnrollBinary = ingress.NodeEnrollPath + "sfcd"
 	vpsEnrollPost   = ingress.NodeEnrollPath + "enroll"
 	vpsEnrollScript = ingress.NodeEnrollPath + "install.sh"
+	vpsEnrollEngine = ingress.NodeEnrollPath + "engine"
 )
 
 // vpsInstallScript is the manual install command's script (an owned VPS,
 // or a managed one without a provider script), the same steps as
 // docs/reference/vps-enroll.md. It holds no secret: the binary is the
 // published sfcd and the invitation needs the key that never leaves the VPS.
-const vpsInstallScript = `#!/bin/sh
+var vpsInstallScript = `#!/bin/sh
 set -eu
 CLUSTER_HOST=%s
 NAME=%s
 BASE=https://$CLUSTER_HOST/.well-known/sfc/node
 umask 077
 mkdir -p /etc/sfc /var/lib/sfc /usr/local/bin
+engine=
+skip=
+dpkg-query -W -f='${Status}' sfcd 2>/dev/null | grep -q 'install ok installed' && skip='&skip=packaged'
+while :; do
+  code=$(curl -sS -o /var/lib/sfc-engine.tgz -D /tmp/engine.h -w '%%{http_code}' "$BASE/engine?name=$NAME$skip") || code=000
+  [ "$code" = 200 ] && { engine=yes; break; }
+  # Only the cluster's own "there is no engine" ends the wait; any other
+  # answer, a 404 included, is tried again.
+  [ "$code" = 404 ] && grep -qi '^` + vpsNoEngineHeader + `:' /tmp/engine.h && break
+  sleep 10
+done
+if [ -n "$engine" ]; then
+( ` + vpsEngineUnpackScript + ` )
+else
 until curl -fsS -o /usr/local/bin/sfcd.new -D /tmp/sfcd.h "$BASE/sfcd?name=$NAME"; do sleep 10; done
 want=$(sed -n 's/^[Xx]-[Ss]fc-[Ss]ha256: *\([0-9a-f]*\).*/\1/p' /tmp/sfcd.h)
 echo "$want  /usr/local/bin/sfcd.new" | sha256sum -c -
 chmod 755 /usr/local/bin/sfcd.new && mv /usr/local/bin/sfcd.new /usr/local/bin/sfcd
+fi
+rm -f /var/lib/sfc-engine.tgz
 KEY=$(sfcd identity show /var/lib/sfc/identity 2>/dev/null || sfcd identity create /var/lib/sfc/identity)
 while :; do
   code=$(curl -sS -o /etc/sfc/invitation.json -D /tmp/enroll.h -w '%%{http_code}' \
@@ -78,10 +95,9 @@ YAML
 sfcd --config /etc/sfc/node.yaml join --cluster "$(h X-Sfc-Cluster)" \
   --source-public-key "$(h X-Sfc-Source-Public-Key)" --invitation /etc/sfc/invitation.json ||
   echo "sfcd join ended with $?; the sfcd service continues the join" >&2
-cat > /etc/systemd/system/sfcd.service <<UNIT
+[ -f ` + vpsEngineUnit + ` ] || cat > /etc/systemd/system/sfcd.service <<UNIT
 ` + vpsServiceUnit + `UNIT
-systemctl daemon-reload
-systemctl enable --now sfcd
+` + vpsEnable + `
 `
 
 var vpsScriptHost = regexp.MustCompile(`^[A-Za-z0-9.-]{1,253}(:[0-9]{1,5})?$`)
@@ -111,6 +127,8 @@ func (r *Runtime) serveNodeEnroll(w http.ResponseWriter, req *http.Request, sour
 	switch {
 	case req.URL.Path == vpsEnrollBinary && (req.Method == http.MethodGet || req.Method == http.MethodHead):
 		r.serveVPSBinary(ctx, w, req, source)
+	case req.URL.Path == vpsEnrollEngine && req.Method == http.MethodGet:
+		r.serveVPSEngine(ctx, w, req, source)
 	case req.URL.Path == vpsEnrollPost && req.Method == http.MethodPost:
 		r.serveVPSEnroll(ctx, w, req, source)
 	case req.URL.Path == vpsEnrollScript && req.Method == http.MethodGet:
@@ -176,6 +194,49 @@ func (r *Runtime) serveVPSScript(ctx context.Context, w http.ResponseWriter, req
 	}
 	w.Header().Set("Content-Type", "text/x-shellscript")
 	_, _ = fmt.Fprintf(w, vpsInstallScript, req.Host, server.Name)
+}
+
+// vpsNoEngineHeader marks the one 404 that means the script takes sfcd
+// alone.
+const vpsNoEngineHeader = "X-Sfc-No-Engine"
+
+// serveVPSEngine sends the engine bundle, or says there is none. The leader
+// is told why, for vps status.
+func (r *Runtime) serveVPSEngine(ctx context.Context, w http.ResponseWriter, req *http.Request, source netip.Addr) {
+	_, server, ok := r.enrollingVPS(ctx, req.URL.Query().Get("name"), source)
+	if !ok || server.Build == nil {
+		http.NotFound(w, req)
+		return
+	}
+	own, err := selfBuild()
+	if err != nil || own != *server.Build {
+		http.Error(w, "this server does not run the leader's sfcd", http.StatusServiceUnavailable)
+		return
+	}
+	var bundle *engineBundle
+	if req.URL.Query().Get("skip") == "packaged" {
+		err = errors.New(vpsHasPackage)
+	} else {
+		var from engineSource
+		if from, err = leaderEngineSource(r.stateDir); err == nil {
+			bundle, err = from.open(req.Context())
+		}
+	}
+	if err != nil {
+		r.reportEngineNote(req.Context(), server.Name, err.Error())
+		w.Header().Set(vpsNoEngineHeader, "1")
+		http.Error(w, "no container engine: "+err.Error(), http.StatusNotFound)
+		return
+	}
+	defer bundle.Close()
+	r.reportEngineNote(req.Context(), server.Name, "")
+	w.Header().Set("Content-Type", "application/gzip")
+	// The transfer takes longer than an answer: no write deadline.
+	_ = http.NewResponseController(w).SetWriteDeadline(time.Time{})
+	if err := bundle.writeTo(w); err != nil {
+		logsub.Warnf(logsub.Members, "vps: %s: the engine transfer ended early: %v", server.Name, err)
+		panic(http.ErrAbortHandler)
+	}
 }
 
 func (r *Runtime) serveVPSBinary(ctx context.Context, w http.ResponseWriter, req *http.Request, source netip.Addr) {

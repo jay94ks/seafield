@@ -24,10 +24,15 @@ import (
 // HMAC key, or nothing (the sealing voter makes the account key). Like
 // CertificateInput it travels only on the sensitive input purpose and never
 // enters a Request, a UserOperation or a journal. Request is the write ID of
-// the put-provider-account the sealed result will go into.
+// the put-provider-account the sealed result will go into. Revision is the
+// provider accounts revision that write will be signed at (Expected), valid when
+// RevisionKnown: past it the write cannot apply, which lets the sealing voter
+// discard the key it handed over if the record never committed.
 type ProviderCredentialInput struct {
 	Request, Account, Vendor string
 	AccessKey, SecretKey     []byte `json:",omitempty"`
+	Revision                 uint64 `json:",omitempty"`
+	RevisionKnown            bool   `json:",omitempty"`
 }
 
 func (ProviderCredentialInput) Format(s fmt.State, _ rune) {

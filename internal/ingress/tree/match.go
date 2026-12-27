@@ -43,8 +43,9 @@ func (v *View) Match(host string, port uint16, path string) Match {
 	if m.Slot != "" {
 		if ok, _ := v.Permitted(m.Slot); !ok {
 			// Answers like an unknown path: never a shorter prefix or a
-			// wildcard of another owner.
-			return Match{Chain: m.Chain}
+			// wildcard of another owner. The port stays as for any unknown
+			// path: the host itself is still known.
+			return Match{Chain: m.Chain, Port: m.Port}
 		}
 	}
 	return m

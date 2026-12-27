@@ -154,3 +154,21 @@ func TestHostTransitLineKeepsTheReportValidForUnknownSentences(t *testing.T) {
 		}
 	}
 }
+
+// An archive wait is a tenant, an archive id and one of the fixed codes; error
+// text or a free-form reason makes the report invalid.
+func TestArchiveWaitsAreFixedCodes(t *testing.T) {
+	if !(ArchiveWait{Tenant: "t1", ID: "a-1", Code: "ARCHIVE_KEY_MISSING"}).valid() {
+		t.Fatal("valid row refused")
+	}
+	for name, bad := range map[string]ArchiveWait{
+		"code":   {Tenant: "t1", ID: "a-1", Code: "no key: sealed to another"},
+		"empty":  {Tenant: "t1", ID: "a-1"},
+		"tenant": {Tenant: "T 1", ID: "a-1", Code: "ARCHIVE_KEY_MISSING"},
+		"id":     {Tenant: "t1", ID: "", Code: "ARCHIVE_KEY_MISSING"},
+	} {
+		if bad.valid() {
+			t.Fatal(name)
+		}
+	}
+}

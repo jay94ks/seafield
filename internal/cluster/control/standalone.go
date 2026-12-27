@@ -3,7 +3,6 @@
 package control
 
 import (
-	"encoding/json"
 	"slices"
 	"strings"
 
@@ -283,12 +282,6 @@ func standaloneQuota(a Apps, tenant, user, node, lifetime string) error {
 		return &deployment.InputError{Code: "STANDALONE_NODE_LIMIT", Path: "standalone"}
 	}
 	return nil
-}
-
-func standaloneDefinition(raw json.RawMessage) (StandaloneDefinition, error) {
-	var q StandaloneDefinition
-	err := canonical(raw, &q)
-	return q, err
 }
 
 func (a Apps) StandaloneStopped(tenant, scope string) bool {

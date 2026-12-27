@@ -157,7 +157,7 @@ func dataKeyCheck(keyID [32]byte) func([]byte) error {
 // in this voter's store, and gives both to the other voters (the key sealed to
 // each voter's own published seal key), before the record that names the
 // digest is written. It fails unless nodeseal.Floor of the voters hold them.
-func (r *Runtime) handOverDataKey(ctx context.Context, it nodeseal.Item, key, payload []byte) error {
+func (r *Runtime) handOverDataKey(ctx context.Context, it nodeseal.Item, key, payload []byte, fence *dataFence) error {
 	digest := sha256.Sum256(payload)
 	if len(payload) == 0 || len(payload) > maxDataPayload {
 		return nodeseal.ErrRejected
@@ -184,7 +184,7 @@ func (r *Runtime) handOverDataKey(ctx context.Context, it nodeseal.Item, key, pa
 	// Journaled before anything is pushed, so a write that never commits can be
 	// told to the voters later.
 	keyID := sha256.Sum256(key)
-	if err = r.dataHandOverBegun(it, digest, keyID); err != nil {
+	if err = r.dataHandOverBegun(it, digest, keyID, fence); err != nil {
 		return err
 	}
 	if err = node.Put(it, key); err != nil {

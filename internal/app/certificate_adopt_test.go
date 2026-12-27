@@ -23,6 +23,8 @@ import (
 	"github.com/jay94ks/seafield/internal/exportbundle"
 	"github.com/jay94ks/seafield/internal/exportseal"
 	"github.com/jay94ks/seafield/internal/identity"
+	"github.com/jay94ks/seafield/internal/nodeseal"
+	"github.com/jay94ks/seafield/internal/secrets"
 	"github.com/jay94ks/seafield/internal/userauth/api"
 )
 
@@ -39,14 +41,6 @@ func TestAdoptCertificate(t *testing.T) {
 		t.Fatal(err)
 	}
 	m := newManagedMembers(t, ctx, t.TempDir(), admin, 3, 2)
-	for _, r := range m.Nodes[:2] {
-		for !r.certificateNative().HasMaster() {
-			if ctx.Err() != nil {
-				t.Fatal("voter never received the master key")
-			}
-			time.Sleep(50 * time.Millisecond)
-		}
-	}
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
@@ -67,19 +61,11 @@ func TestAdoptCertificate(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	m.Change(0, "open-1", control.OpenImportKeyAction, 0, control.ImportKeyChange{})
-	ik, err := m.client.ImportKey(ctx, m.Peer(0), m.session)
-	if err != nil || !ik.Open {
-		t.Fatal("import key did not open", err)
-	}
+	epoch := openImportWindow(t, ctx, m, "open-1")
 	item := func(bundle string, material []byte, seal [32]byte) api.AdoptCertificateQuery {
 		data, _ := json.Marshal(certstore.AdoptData{Names: []string{"shop.example.com"}, Chain: string(chain)})
-		a := exportbundle.Adoption{Kind: certstore.AdoptKind, OldID: in.Metadata.ID.String(), OldRevision: 4, BundleID: bundle, Data: data}
-		box, err := exportseal.Seal(seal, exportbundle.AAD(exportbundle.Item{Kind: a.Kind, OldID: a.OldID, Data: a.Data}, bundle, seal), material)
-		if err != nil {
-			t.Fatal(err)
-		}
-		a.Sealed = box
+		a := exportbundle.Adoption{Kind: certstore.AdoptKind, OldID: in.Metadata.ID.String(), OldRevision: 4, BundleID: bundle, ImportEpoch: epoch, Data: data}
+		a.ImportCluster, a.Boxes = boxFor(t, m.Nodes[0], epoch, bundle, exportbundle.Item{Kind: a.Kind, OldID: a.OldID, Data: a.Data}, seal, material)
 		a.Digest = exportbundle.AdoptionDigest(a)
 		return api.AdoptCertificateQuery{Adoption: a, Request: "adopt-cert-1"}
 	}
@@ -97,12 +83,12 @@ func TestAdoptCertificate(t *testing.T) {
 	if _, err := send(item("b1", keyPEM, otherPublic)); err == nil {
 		t.Fatal("a box sealed to another key was adopted")
 	}
-	wrongKey := item("b1", []byte("not a key"), ik.Public)
+	wrongKey := item("b1", []byte("not a key"), sealKeyOf(t, m.Nodes[0]))
 	if _, err := send(wrongKey); err == nil {
 		t.Fatal("a key that is not the chain's was adopted")
 	}
 
-	good := item("b1", keyPEM, ik.Public)
+	good := item("b1", keyPEM, sealKeyOf(t, m.Nodes[0]))
 	reply, err := send(good)
 	if err != nil || reply.Record.Source != certstore.SourceAdopted || reply.Record.Adopted == nil || reply.Record.Adopted.OldID != in.Metadata.ID || reply.Record.Request != "adopt-cert-1" {
 		t.Fatalf("adopt: %+v %v", reply, err)
@@ -136,7 +122,7 @@ func TestAdoptCertificate(t *testing.T) {
 	if err != nil || again.Record.ID != reply.Record.ID {
 		t.Fatalf("again: %+v %v", again, err)
 	}
-	if _, err := send(item("b2", keyPEM, ik.Public)); err == nil {
+	if _, err := send(item("b2", keyPEM, sealKeyOf(t, m.Nodes[0]))); err == nil {
 		t.Fatal("another export of an adopted certificate was adopted")
 	}
 
@@ -174,7 +160,7 @@ func TestAdoptCertificate(t *testing.T) {
 	if err != nil || back.Version != body.Version || back.Certificate.Digest() != body.Certificate.Digest() {
 		t.Fatalf("restored body %+v %v", back, err)
 	}
-	// The key still opens with the cluster's master key: exporting from the
+	// The key still opens with the data key kept for it: exporting from the
 	// backup gives the certificate and key the cluster served.
 	opened2, err := certstore.OpenMaterial(back.Certificate, mustVoterKey(t, m.Nodes[0], in.Metadata.ID))
 	if err != nil || !bytes.Equal(opened2.Key, opened.Key) {
@@ -202,17 +188,102 @@ func TestAdoptCertificate(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		_, got, err := clusterbackup.Sections(c.Manifest, rest)
+		_, got, secrets, err := clusterbackup.Sections(c.Manifest, rest)
 		if err != nil || !bytes.Equal(got, section) {
 			t.Fatal("the section in the file is not the one the voter held", via, err)
 		}
-		clear(c.Master)
+		// The secret items: the certificate's data key, sealed to the backup's
+		// recipient, never plain, and nothing missing.
+		items, err := clusterbackup.DecodeSecrets(secrets)
+		wantKey := mustVoterKey(t, m.Nodes[0], in.Metadata.ID)
+		if err != nil || len(items) != 1 || items[0].Kind != certKeyKind || items[0].ID != certKeyItem(in.Metadata.ID).ID || len(c.Manifest.SecretsMissing) != 0 || c.Manifest.SecretsSize != uint64(len(secrets)) {
+			t.Fatalf("secret items via %d: %+v %v", via, items, err)
+		}
+		if bytes.Contains(secrets, wantKey) || bytes.Contains(secrets, keyPEM) {
+			t.Fatal("the secret section holds a key unsealed")
+		}
+		kept, err := clusterbackup.RecipientFromPrivate(c.RecipientKey)
+		if err != nil {
+			t.Fatal(err)
+		}
+		plain, err := kept.OpenItem(c.Manifest.Cluster, c.Manifest.Operation, items[0])
+		if err != nil || !bytes.Equal(plain, wantKey) {
+			t.Fatal("the file's recipient does not open the key item", err)
+		}
+		clear(plain)
+		if via == 0 {
+			// A restore puts the item into the new server's own box, and only
+			// the certificate it belongs to takes it.
+			rb, err := ReadRestoreBackup(bytes.NewReader(file), backupKey)
+			if err != nil {
+				t.Fatal(err)
+			}
+			target, err := m.Nodes[2].certKeyOwnNode()
+			if err != nil {
+				t.Fatal(err)
+			}
+			_ = (nodeseal.BoltStore{DB: m.Nodes[2].reports}).Delete(certKeyItem(in.Metadata.ID))
+			if _, err := target.Open(certKeyItem(in.Metadata.ID)); err == nil {
+				t.Fatal("the new server already holds the key")
+			}
+			stray := rb.items
+			rb.items = nil
+			for _, it := range stray {
+				it.ID = "00" + it.ID[2:]
+				rb.items = append(rb.items, it)
+			}
+			if counts, err := m.Nodes[2].restoreSecretItems(rb); err != nil || len(counts) != 1 || counts[0].Kept != 0 || counts[0].Skipped != 1 {
+				t.Fatal("an item that names no certificate", counts, err)
+			}
+			if k, err := target.Open(certKeyItem(in.Metadata.ID)); err == nil {
+				clear(k)
+				t.Fatal("an item that names no certificate was kept")
+			}
+			// An item sealed at another revision than its record holds is skipped.
+			recipientKey, err := clusterbackup.RecipientFromPrivate(rb.recipient)
+			if err != nil {
+				t.Fatal(err)
+			}
+			late, err := clusterbackup.SealItem(recipientKey.Public(), rb.Manifest.Cluster, rb.Manifest.Operation, certKeyKind, certKeyItem(in.Metadata.ID).ID, 2, wantKey)
+			if err != nil {
+				t.Fatal(err)
+			}
+			rb.items = []clusterbackup.SecretItem{late}
+			if counts, err := m.Nodes[2].restoreSecretItems(rb); err != nil || len(counts) != 1 || counts[0].Kept != 0 || counts[0].Skipped != 1 {
+				t.Fatal("an item at another revision was kept", counts, err)
+			}
+			if k, err := target.Open(certKeyItem(in.Metadata.ID)); err == nil {
+				clear(k)
+				t.Fatal("an item at another revision reached the box")
+			}
+			rb.items = stray
+			if counts, err := m.Nodes[2].restoreSecretItems(rb); err != nil || len(counts) != 1 || counts[0].Kind != certKeyKind || counts[0].Kept != 1 || counts[0].Skipped != 0 {
+				t.Fatal("the item was not kept", counts, err)
+			}
+			got, err := target.Open(certKeyItem(in.Metadata.ID))
+			if err != nil || !bytes.Equal(got, wantKey) {
+				t.Fatal("the restored key is not the cluster's", err)
+			}
+			clear(got)
+			rb.Clear()
+		}
+		clear(c.RecipientKey)
+		clear(wantKey)
 	}
 	// Signers outside the backup's members, or a record the state does not
 	// have, are refused.
 	other := m.Nodes[1]
 	if _, refused, _ := other.putBackBodies(m.Policy, view.State, nil, bodies); len(refused) != 1 || refused[0].ID != reply.Record.ID || refused[0].Reason != certstore.RefuseSigner {
 		t.Fatalf("a body signed by a node outside the backup was taken or refused without its reason: %v", refused)
+	}
+	// A key this voter cannot open does not stop the backup: it is counted by
+	// kind, and the section holds nothing for it.
+	if err := (nodeseal.BoltStore{DB: m.Nodes[0].reports}).Delete(certKeyItem(in.Metadata.ID)); err != nil {
+		t.Fatal(err)
+	}
+	none, lost, err := m.Nodes[0].backupSecrets(ctx, view.State, recipient.Public(), "backup-2")
+	if err != nil || len(none) != 0 || len(lost) != 1 || lost[0].Kind != certKeyKind || lost[0].Count != 1 {
+		t.Fatalf("a missing key: %d bytes, %v, %v", len(none), lost, err)
 	}
 }
 
@@ -236,14 +307,6 @@ func mustVoterKey(t *testing.T, r *Runtime, id certstore.ID) []byte {
 // and the certificate's DER.
 func adoptedFixtureCertificate(t *testing.T, ctx context.Context, m *managedVoters) (certstore.CertRecord, certstore.ID, []byte) {
 	t.Helper()
-	for _, r := range m.Nodes[:2] {
-		for !r.certificateNative().HasMaster() {
-			if ctx.Err() != nil {
-				t.Fatal("voter never received the master key")
-			}
-			time.Sleep(50 * time.Millisecond)
-		}
-	}
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
@@ -263,18 +326,10 @@ func adoptedFixtureCertificate(t *testing.T, ctx context.Context, m *managedVote
 	if err != nil {
 		t.Fatal(err)
 	}
-	m.Change(0, "open-fixture", control.OpenImportKeyAction, 0, control.ImportKeyChange{})
-	ik, err := m.client.ImportKey(ctx, m.Peer(0), m.session)
-	if err != nil || !ik.Open {
-		t.Fatal("import key did not open", err)
-	}
+	epoch := openImportWindow(t, ctx, m, "open-fixture")
 	data, _ := json.Marshal(certstore.AdoptData{Names: []string{"keep.example.com"}, Chain: string(chain)})
-	a := exportbundle.Adoption{Kind: certstore.AdoptKind, OldID: in.Metadata.ID.String(), OldRevision: 4, BundleID: "fixture", Data: data}
-	box, err := exportseal.Seal(ik.Public, exportbundle.AAD(exportbundle.Item{Kind: a.Kind, OldID: a.OldID, Data: a.Data}, "fixture", ik.Public), keyPEM)
-	if err != nil {
-		t.Fatal(err)
-	}
-	a.Sealed = box
+	a := exportbundle.Adoption{Kind: certstore.AdoptKind, OldID: in.Metadata.ID.String(), OldRevision: 4, BundleID: "fixture", ImportEpoch: epoch, Data: data}
+	a.ImportCluster, a.Boxes = boxFor(t, m.Nodes[0], epoch, "fixture", exportbundle.Item{Kind: a.Kind, OldID: a.OldID, Data: a.Data}, sealKeyOf(t, m.Nodes[0]), keyPEM)
 	a.Digest = exportbundle.AdoptionDigest(a)
 	reply, err := m.client.AdoptCertificate(ctx, m.Peer(0), m.session, api.AdoptCertificateQuery{Adoption: a, Request: "adopt-fixture"})
 	if err != nil {
@@ -289,4 +344,19 @@ func adoptedFixtureCertificate(t *testing.T, ctx context.Context, m *managedVote
 		return err == nil && b.Version == 1
 	})
 	return reply.Record, in.Metadata.ID, der
+}
+
+// A secret item is bounded by the largest kind: a vault value of the largest
+// size must be sealable, or one big value would refuse a whole backup.
+func TestSecretItemBoundCoversTheLargestKind(t *testing.T) {
+	if clusterbackup.MaxSecretItem < secrets.MaxBuiltinValue {
+		t.Fatalf("a vault value may take %d bytes, an item only %d", secrets.MaxBuiltinValue, clusterbackup.MaxSecretItem)
+	}
+	r, err := clusterbackup.NewRecipient()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := clusterbackup.SealItem(r.Public(), [32]byte{1}, "op", "vault-value", "x", 1, make([]byte, secrets.MaxBuiltinValue)); err != nil {
+		t.Fatal("the largest vault value does not seal", err)
+	}
 }

@@ -10,7 +10,7 @@ import (
 	"errors"
 
 	"github.com/jay94ks/seafield/internal/exportbundle"
-	"github.com/jay94ks/seafield/internal/exportseal"
+	"github.com/jay94ks/seafield/internal/exportopen"
 )
 
 // Adopting a certificate of an old cluster. The export carries the public
@@ -62,9 +62,10 @@ type AdoptData struct {
 // body of its adoption. newID is the 64-bit id the new cluster gives it; keyFor
 // returns the 32-byte data key that seals it, given the opened material (the app
 // draws it and hands it to the holders, proving it holds the private key, which
-// only the material can show); recipient is the public key of private; sealer is
-// the leader's identity key.
-func PrepareAdoption(a exportbundle.Adoption, private *exportseal.PrivateKey, recipient [32]byte, newID CertID, cluster [32]byte, user, request string, at int64, keyFor func(Material) ([]byte, error), sealer ed25519.PrivateKey) (CertRecord, CertBody, error) {
+// only the material can show); open opens this voter's own box of the item (the
+// caller holds the voter's seal key, and exportopen.ErrNoBox means the export
+// has no box for it); sealer is the leader's identity key.
+func PrepareAdoption(a exportbundle.Adoption, open func(exportbundle.Adoption) ([]byte, error), newID CertID, cluster [32]byte, user, request string, at int64, keyFor func(Material) ([]byte, error), sealer ed25519.PrivateKey) (CertRecord, CertBody, error) {
 	if a.Kind != AdoptKind {
 		return CertRecord{}, CertBody{}, adoptRefuse(AdoptKindMismatch)
 	}
@@ -92,7 +93,7 @@ func PrepareAdoption(a exportbundle.Adoption, private *exportseal.PrivateKey, re
 	if err != nil || in.Metadata.ID != old {
 		return CertRecord{}, CertBody{}, adoptRefuse(AdoptChain)
 	}
-	if len(a.Sealed) == 0 {
+	if len(a.Boxes) == 0 {
 		return CertRecord{}, CertBody{}, adoptRefuse(AdoptNoBox)
 	}
 	if in.Invalid != "" {
@@ -103,7 +104,10 @@ func PrepareAdoption(a exportbundle.Adoption, private *exportseal.PrivateKey, re
 			return CertRecord{}, CertBody{}, adoptRefuse(AdoptNames)
 		}
 	}
-	plain, err := exportseal.Open(private, exportbundle.AAD(exportbundle.Item{Kind: a.Kind, OldID: a.OldID, Data: a.Data}, a.BundleID, recipient), a.Sealed)
+	plain, err := open(a)
+	if errors.Is(err, exportopen.ErrNoBox) {
+		return CertRecord{}, CertBody{}, adoptRefuse(AdoptNoBox)
+	}
 	if err != nil {
 		return CertRecord{}, CertBody{}, adoptRefuse(AdoptOpen)
 	}

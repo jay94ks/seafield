@@ -24,18 +24,23 @@ import (
 // They do not claim an actual TLS listener, Engine pull or native I/O join.
 func registryFixture(t *testing.T) (*nodeStorageFixture, registry.Specification) {
 	t.Helper()
-	f := newNodeStorageFixture(t)
+	return registryFixtureOn(t, "node-a")
+}
+
+func registryFixtureOn(t *testing.T, node string) (*nodeStorageFixture, registry.Specification) {
+	t.Helper()
+	f := newNodeStorageFixtureOn(t, node)
 	for name, session := range f.sessions {
 		session.Scopes[0].Actions = append(session.Scopes[0].Actions, access.ManageRegistry)
 		session.Signature = ed25519.Sign(f.node, access.SessionBytes(session))
 		f.sessions[name] = session
 	}
 	for _, tenant := range []string{"", "tenant"} {
-		f.apply("admin", "set-node-quota", 0, tenancy.NodeLimit{Tenant: tenant, Node: "node-a", Owner: [32]byte(f.node.Public().(ed25519.PublicKey)), Capacity: workload.Resources{CPU: 100, Memory: 1 << 30}, MaxConsumers: 8}, state.Applied)
+		f.apply("admin", "set-node-quota", 0, tenancy.NodeLimit{Tenant: tenant, Node: node, Owner: [32]byte(f.node.Public().(ed25519.PublicKey)), Capacity: workload.Resources{CPU: 100, Memory: 1 << 30}, MaxConsumers: 8}, state.Applied)
 	}
 	scope := volumes.Scope{Cluster: f.p.Cluster, Tenant: "tenant", ID: "data", Generation: 1, Registry: "private"}
-	f.apply("manager", "create-volume", 0, volumeFact(t, scope, "node-a", f.node), state.Applied)
-	spec := registry.Specification{Schema: 1, Tenant: "tenant", ID: "private", Node: "node-a", Address: "0.0.0.0:5443", Authority: "registry.example.test:5443", Volume: scope, Enabled: true, Metadata: registry.MetadataLimits{ManifestBytes: 4096, Records: 64, TotalBytes: 1 << 20}, Blobs: registry.BlobLimits{BlobBytes: 1 << 20, TotalBytes: 8 << 20, Records: 64}, Budget: workload.Resources{CPU: 2, Memory: 16 << 20}, MaxRequests: 4, MaxHeaderBytes: 8192, RequestTimeoutMS: 30000, TokenSeconds: 60}
+	f.apply("manager", "create-volume", 0, volumeFact(t, scope, node, f.node), state.Applied)
+	spec := registry.Specification{Schema: 1, Tenant: "tenant", ID: "private", Node: node, Address: "0.0.0.0:5443", Authority: "registry.example.test:5443", Volume: scope, Enabled: true, Metadata: registry.MetadataLimits{ManifestBytes: 4096, Records: 64, TotalBytes: 1 << 20}, Blobs: registry.BlobLimits{BlobBytes: 1 << 20, TotalBytes: 8 << 20, Records: 64}, Budget: workload.Resources{CPU: 2, Memory: 16 << 20}, MaxRequests: 4, MaxHeaderBytes: 8192, RequestTimeoutMS: 30000, TokenSeconds: 60}
 	return f, spec
 }
 
@@ -77,6 +82,15 @@ func registryClosureFixture(f *nodeStorageFixture, run RegistryRunRef) (*volumes
 	budget := &tenancy.ReservationClosure{Schema: 1, Cluster: f.p.Cluster, Key: run.Budget.Key, Node: run.Spec.Node, Owner: run.Owner, Generation: run.Budget.Generation, DrainRevision: run.Budget.Revision, NativeGone: true}
 	budget.Signature = ed25519.Sign(f.node, tenancy.ReservationClosureBytes(*budget))
 	return gone, budget
+}
+
+// Server ids are 16 hex digits and may start with a digit.
+func TestRegistryOnAServerWhoseIDStartsWithADigit(t *testing.T) {
+	f, spec := registryFixtureOn(t, "96625ba449bf6094")
+	f.apply("manager", "put-registry", 0, RegistryPut{spec}, state.Applied)
+	if entry := registryEntry(t, f, spec); entry.Spec.Node != "96625ba449bf6094" {
+		t.Fatalf("entry: %+v", entry.Spec)
+	}
 }
 
 func TestRegistryReserveDrainClosureAreAtomicAndRetainOriginalVolume(t *testing.T) {
@@ -239,7 +253,7 @@ func TestRegistryEndpointCASAndSpecificationOwnershipCannotBeReplaced(t *testing
 	}
 	forged := entry.Spec
 	forged.Authority = "another.example.test:5443"
-	if f.p.registryDefinition(forged, entry.Revision, entry.Definition, entry.Origin) {
+	if f.p.registryDefinition(forged, entry.Revision, entry.Definition, entry.Origin, entry.Adopted) {
 		t.Fatal("snapshot definition detached from signed put")
 	}
 }

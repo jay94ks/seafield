@@ -71,11 +71,6 @@ func (p Policy) storageQuiescentFor(s state.State, rotation bool) bool {
 			return false
 		}
 	}
-	for _, u := range builds.Uploads {
-		if !u.Closed {
-			return false
-		}
-	}
 	if jobs, err := p.RegistryMaintenanceJobs(s); err != nil || !jobs.Quiescent() {
 		return false
 	}
@@ -135,6 +130,9 @@ func (p Policy) storageQuiescentFor(s state.State, rotation bool) bool {
 	if volumes, err := p.Volumes(s); err != nil || !volumes.Quiescent() {
 		return false
 	}
+	// An app with an unanswered stage or removal command holds the window
+	// back, so an app command is never expired by a rotation: the receipt
+	// cleanup has no expiry path for them and relies on this.
 	apps, err := p.Apps(s)
 	if err != nil || !apps.Quiescent() {
 		return false

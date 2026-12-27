@@ -246,7 +246,7 @@ func (p Policy) publishDNSGroup(s state.State, c access.Catalog, projection Reso
 	if index >= 0 && n.Groups[index].Digest == group.Digest {
 		return nil, state.ConditionFailed // already current: the projector re-reads (app_dns_projection.go)
 	}
-	if n.Revision == ^uint64(0) || index < 0 && len(n.Groups) >= 1024 || index >= 0 && n.Groups[index].Serial == ^uint32(0) {
+	if n.Revision == ^uint64(0) || index < 0 && len(n.Groups) >= maxDNSGroups || index >= 0 && n.Groups[index].Serial == ^uint32(0) {
 		return state.Refuse("the network authority or its DNS groups are full")
 	}
 	n.Revision++

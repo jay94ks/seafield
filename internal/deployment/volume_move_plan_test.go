@@ -25,13 +25,13 @@ func TestVolumeMovePreviewUsesCurrentSourceWithoutExecutionAuthority(t *testing.
 	}
 	v := f.v["tenant/php-mysql/mysql-data"]
 	owner, revision := v.Owner()
-	move := VolumeMovePlacement{Scope: v.Scope(), Source: owner, SourceOwnerRevision: revision, Target: volumes.Owner{Node: "node-a", Key: public(f.na), Native: "target-native"}}
+	move := VolumeMovePlacement{Scope: v.Scope(), Source: owner, SourceOwnerRevision: revision, Target: volumes.Owner{Node: srvA, Key: public(f.na), Native: "target-native"}}
 	db := input.Services["db"]
-	db.Sfc.Node = "node-a"
+	db.Sfc.Node = srvA
 	db.Networks["app"] = Attachment{IPv4: "10.240.10.20"}
 	input.Services["db"] = db
 	volume := input.Volumes["mysql-data"]
-	volume.Sfc.Node = "node-a"
+	volume.Sfc.Node = srvA
 	input.Volumes["mysql-data"] = volume
 	before, _ := v.Encode()
 	preview, err := CompileVolumeMove(input, f.c, ctx, move)
@@ -75,9 +75,9 @@ func TestVolumeMovePreviewUsesCurrentSourceWithoutExecutionAuthority(t *testing.
 	for id, n := range ctx.Nodes {
 		limited.Nodes[id] = n
 	}
-	n := limited.Nodes["node-a"]
+	n := limited.Nodes[srvA]
 	n.Capacity.Memory = 1
-	limited.Nodes["node-a"] = n
+	limited.Nodes[srvA] = n
 	if _, err = CompileVolumeMove(input, f.c, limited, move); err == nil {
 		t.Fatal("preview bypassed target budget")
 	}

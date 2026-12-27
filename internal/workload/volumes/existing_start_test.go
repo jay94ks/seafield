@@ -29,7 +29,7 @@ func TestExistingVolumeStartRetainsOriginalGrantAcrossLostReply(t *testing.T) {
 		if err := s.ActivateAll(ctx, refs); err != nil {
 			t.Fatal(err)
 		}
-		starts := f.http.starts
+		starts, _, _, _, _ := f.http.seen()
 		f.http.startHook = func() error {
 			f.http.exitState = &container.State{Status: container.StateExited, StartedAt: "2026-11-15T01:01:00Z", FinishedAt: "2026-11-15T01:01:01Z"}
 			return nil
@@ -37,8 +37,9 @@ func TestExistingVolumeStartRetainsOriginalGrantAcrossLostReply(t *testing.T) {
 		f.http.loseStart = lost
 		markers := 0
 		err := s.StartExisting(ctx, refs, f.http.value.ID, before, func() error { markers++; return nil })
-		if lost && err == nil || !lost && err != nil || markers != 1 || f.http.starts != starts+1 {
-			t.Fatal("unexpected repeated Start", lost, err, markers, f.http.starts)
+		startsNow, _, _, _, _ := f.http.seen()
+		if lost && err == nil || !lost && err != nil || markers != 1 || startsNow != starts+1 {
+			t.Fatal("unexpected repeated Start", lost, err, markers, startsNow)
 		}
 		if err := s.Close(); err != nil {
 			t.Fatal(err)

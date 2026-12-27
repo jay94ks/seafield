@@ -101,6 +101,39 @@ func (p Policy) validateAppDownTarget(i deployment.Inventory, origin UserOperati
 	}
 	return nil
 }
+
+// AppStartFailure is one Task that cannot start. NextAt is when the next try
+// may be planned, 0 while one is running.
+type AppStartFailure struct {
+	Task, Node, Reason string
+	NextAt             uint64 `json:",omitempty"`
+}
+
+func appStartFailures(entry appEntry) []AppStartFailure {
+	if entry.Down != nil {
+		return nil
+	}
+	var out []AppStartFailure
+	for _, row := range entry.TaskRestarts {
+		if row.AppPolicy == nil || row.Failure == "" {
+			continue
+		}
+		t := row.Plan.Container
+		if !slices.ContainsFunc(entry.Inventory.Claims(), func(c deployment.Claim) bool {
+			c = entry.observed(c)
+			return c.Step.Key == t.Instance && !c.Removed && c.Result.Generation == t.Generation && c.Observation != nil && c.Observation.Exit != nil && c.Observation.Native == t.NativeID
+		}) {
+			continue
+		}
+		f := AppStartFailure{Task: t.Instance, Node: t.Node, Reason: row.Failure}
+		if row.Control != nil && row.Control.Terminal() {
+			f.NextAt = row.At + AppStartDelay(row.Tries)
+		}
+		out = append(out, f)
+	}
+	return out
+}
+
 func appView(entry appEntry, scope deployment.AppScope) AppView {
 	i := entry.Inventory
 	active, ok := i.Active()
@@ -112,7 +145,7 @@ func appView(entry appEntry, scope deployment.AppScope) AppView {
 	if !ok && entry.Compacted != nil {
 		active = *entry.Compacted
 	}
-	v := AppView{Tenant: scope.Tenant, App: scope.App, Deployment: scope.Deployment, Revision: i.Revision(), Operation: active, Claims: i.ClaimCount()}
+	v := AppView{Tenant: scope.Tenant, App: scope.App, Deployment: scope.Deployment, Revision: i.Revision(), Operation: active, Claims: i.ClaimCount(), CannotStart: appStartFailures(entry)}
 	if target := entry.beginTarget(); target != ([32]byte{}) {
 		v.BeginTarget = &target
 	}
@@ -161,6 +194,7 @@ func appView(entry appEntry, scope deployment.AppScope) AppView {
 	}
 	if v.Retirement != nil {
 		if retirement, found := i.Retirement(); found {
+			v.Retirement.Waiting = cleanupAgain(i, retirement)
 			for _, target := range retirement.Targets {
 				if target.Closed || !i.CanRetire(target.Original.Step.Key) {
 					continue
@@ -180,16 +214,37 @@ func appView(entry appEntry, scope deployment.AppScope) AppView {
 	}
 	return v
 }
+
+// cleanupAgain names the removed server whose node cleanup has to run once
+// more: a cleanup let a surge's original go, and the new generation, claimed on
+// the same server since, is still open.
+func cleanupAgain(i deployment.Inventory, r deployment.RetirementView) string {
+	execution, ok := i.Execution()
+	if !ok {
+		return ""
+	}
+	for _, t := range r.Targets {
+		if t.Closed || t.Abandoned != 0 {
+			continue
+		}
+		stage, found := execution.Stage(t.Original.Step.Key)
+		if !found || stage.Previous == nil || stage.Previous.Removal == nil || stage.Previous.Removal.Abandoned == 0 || stage.Previous.Step.Node != t.Original.Step.Node {
+			continue
+		}
+		node := t.Original.Step.Node
+		return "server " + node + " was removed and still holds containers of this app; run 'sfcli node cleanup " + node + "' again"
+	}
+	return ""
+}
 func (a Apps) Inventory(tenant, app string) (deployment.Inventory, bool) {
 	entry, ok := a.lookup(appKey(tenant, app))
 	if !ok {
 		return deployment.Inventory{}, false
 	}
-	// entry.Inventory was checked when Apps was decoded from these committed
-	// bytes; an owned copy is enough. Validating it again on every call was a
-	// large share of idle sfcd CPU (two full validations per call).
-	i, err := entry.Inventory.Copy()
-	return i, err == nil
+	// An Inventory never changes in place: every change clones the record and
+	// returns a new Inventory. So the committed one is returned as it is, and
+	// the caller must not change what it points to.
+	return entry.Inventory, true
 }
 func (a Apps) Claim(tenant, app string, ref deployment.ObjectRef) (deployment.Claim, bool) {
 	return bindingClaim(a.entry(appKey(tenant, app)), ref)
@@ -254,8 +309,8 @@ func (p Policy) reduceAppRetirement(s state.State, r AppProgress, a Apps, entry 
 			p.note("retire-send of " + r.Key + " waits: " + why)
 		}
 		if m, found := i.Removal(r.Key, r.Retire.Phase); found && m.Journal.Pending != nil && m.Journal.Pending.Phase == reconcile.RecoveryRequired {
-			if _, committed := s.LookupResult(m.Command); committed {
-				return state.Refuse("the removal's command already has a result")
+			if _, applied := deployment.AppliedResult(s, m.Command); applied {
+				return state.Refuse("the removal's command is already applied")
 			}
 		}
 		if validStandaloneCleanup(entry) {
@@ -268,12 +323,33 @@ func (p Policy) reduceAppRetirement(s state.State, r AppProgress, a Apps, entry 
 		if !ok || m.Journal.Pending == nil || m.Journal.Pending.Phase != reconcile.Dispatched {
 			return state.Refuse("the removal has no dispatched command pending")
 		}
-		if _, found := s.LookupResult(m.Command); found {
-			return state.Refuse("the removal's command already has a result")
+		if _, applied := deployment.AppliedResult(s, m.Command); applied {
+			return state.Refuse("the removal's command is already applied")
 		}
 		i, err = i.UnknownRemoval(i.Revision(), r.Key, r.Retire.Phase)
 	case "retire-collect":
-		i, err = i.SettleRemoval(i.Revision(), r.Key, r.Retire.Phase, s)
+		if r.Refused != nil {
+			target, ok := retirementTarget(i, r.Key)
+			if !ok || !p.reportsFor(s, r.Reporter, []deployment.Step{target.Original.Step}, r.Key) {
+				return state.Refuse("a refusal is taken only from the target's owner")
+			}
+		}
+		if m, ok := i.Removal(r.Key, r.Retire.Phase); ok && m.Result == nil {
+			// Only the removal's own command writes the object while the
+			// phase is open, so an applied command cannot read as refused.
+			_, applied := deployment.AppliedResult(s, m.Command)
+			if applied && r.Refused != nil {
+				return state.Refuse("the removal's command is applied, so it was not refused")
+			}
+			if !applied && r.Refused == nil {
+				return state.Refuse("the removal's command is not applied")
+			}
+		}
+		if r.Refused != nil {
+			i, err = i.RefuseRemoval(i.Revision(), r.Key, r.Retire.Phase, s, *r.Refused)
+		} else {
+			i, err = i.SettleRemoval(i.Revision(), r.Key, r.Retire.Phase, s)
+		}
 	case "retire-gone":
 		superseded := false
 		var generation uint64
@@ -400,6 +476,9 @@ func (p Policy) reduceAppRetirement(s state.State, r AppProgress, a Apps, entry 
 	}
 	if err != nil {
 		return appRefusal("the retirement refused the report", err)
+	}
+	if i, err = i.TrimRetiredBackends(); err != nil {
+		return appRefusal("the stored observations cannot be trimmed", err)
 	}
 	entry.Inventory = i
 	a.setEntry(appKey(r.Tenant, r.App), entry)

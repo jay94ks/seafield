@@ -6,7 +6,7 @@
 // 노드별 임시 정지(ingress-slot-hold)는 GET /ingress/holds로 따로 읽어 배지와 자리 상세의 노드별 표를 그린다(#1235).
 import { createContext, useContext, useMemo, useState, type ReactNode } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
-import { ApiError } from '../api/client';
+import { ApiError, noEndpoint } from '../api/client';
 import { clusterFeatures, registries } from '../api/endpoints';
 import {
   CLUSTER_SCOPE,
@@ -47,7 +47,7 @@ import { DataTable, type Column } from '../components/DataTable';
 import { Dialog } from '../components/Dialog';
 import { Menu } from '../components/Menu';
 import { MutationError, OpPanel, sendOp, useMutation } from '../components/OpPanel';
-import { Empty, Load } from '../components/states';
+import { Empty, Load, FailedCard } from '../components/states';
 import { Badge, Card, Field, KV, Segmented, type Tone } from '../components/ui';
 import { tr } from '../i18n';
 import { ingressTreeLive, registriesLive, serversLive } from '../lib/liveTopics';
@@ -64,7 +64,7 @@ export const STATE: Record<TreeState, [Tone, string]> = {
   on: ['ok', tr('켜짐')],
 };
 /** 노드별 임시 정지 목록(읽지 못했으면 h 없음). now는 Unix 초 */
-const HoldsCtx = createContext<{ h?: IngressHolds; now: number }>({ now: 0 });
+const HoldsCtx = createContext<{ h?: IngressHolds; now: number; error?: unknown; retry?: () => void }>({ now: 0 });
 /** ingress-tree-v1(0.1.0 기본 기능)을 모든 노드가 가졌는지 (최소 오류 페이지 · @seafield). 못 읽으면 undefined = 막지 않음(sfcd가 거절) */
 const TreeV2Ctx = createContext<boolean | undefined>(undefined);
 const V2_OFF = tr('사용 불가: 모든 노드가 ingress-tree-v1을 가져야 합니다');
@@ -208,13 +208,13 @@ export function IngressTreeTab({ scope }: { scope: string }) {
   const [sel, setSel] = useState<string>();
   const [dlg, setDlg] = useState<Dlg>();
   // 노드마다 묻는 목록이라 트리와 따로 읽는다. 읽지 못하면 기록만으로 상태를 낸다
-  const holds = usePoll((s) => ingressHolds(undefined, s).catch(() => undefined), [], 15000);
+  const holds = usePoll((s) => ingressHolds(undefined, s), [], 15000);
   const feats = usePoll((s) => clusterFeatures(s).catch(() => undefined), [], 0, serversLive);
   const v2 = feats.data ? feats.data.cluster.includes('ingress-tree-v1') : undefined;
   const done = () => (setDlg(undefined), q.refresh());
   const holdDone = () => (setDlg(undefined), holds.refresh());
   return (
-    <HoldsCtx.Provider value={{ h: holds.data, now: nowSec() }}>
+    <HoldsCtx.Provider value={{ h: holds.data, now: nowSec(), error: noEndpoint(holds.error) ? undefined : holds.error, retry: holds.refreshByUser }}>
     <TreeV2Ctx.Provider value={v2}>
     <Load q={q} what={tr('인그레스 트리를 읽지 못했습니다')}>
       {(v) => {
@@ -1674,10 +1674,10 @@ function SlotNodes({ s, own, onRelease }: { s: TSlot; own: boolean; onRelease: (
 
 /** 걸려 있는 임시 정지 모두 (세션이 다룰 수 있는 자리만 온다) */
 function HoldsCard({ v, scope, admin, canWrite, onSel, onRelease }: { v: IngressTreeView; scope: string; admin: boolean; canWrite: boolean; onSel: (id: string) => void; onRelease: (h: THold) => void }) {
-  const { h, now } = useContext(HoldsCtx);
+  const { h, now, error, retry } = useContext(HoldsCtx);
   const live = liveHolds(h, now);
   const down = (h?.nodes ?? []).filter((n) => n.error).map((n) => n.node);
-  if (!live.length && !down.length) return null;
+  if (!live.length && !down.length) return error && retry ? <FailedCard title={tr('걸려 있는 임시 정지')} error={error} onRetry={retry} /> : null;
   return (
     <Card title={tr('걸려 있는 임시 정지 ({n})', { n: live.length })}>
       {down.length > 0 && <div className="note wa small">{tr('읽지 못한 노드: {n}. 그 노드에 걸린 임시 정지는 보이지 않습니다.', { n: down.join(', ') })}</div>}

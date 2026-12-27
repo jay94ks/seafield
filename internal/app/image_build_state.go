@@ -30,6 +30,14 @@ type imageBuildState struct {
 	generatedAfter map[string]string
 	// folders admits the builder node's folder transfers; it locks itself.
 	folders *imagebuild.FolderStores
+	// The folder builds of this node. folderMu guards the maps; quota locks
+	// itself.
+	folderMu    sync.Mutex
+	folderRuns  map[string]*folderRun
+	folderSinks map[string]*folderSink
+	folderBusy  map[string]bool
+	quota       *imagebuild.FolderQuota
+	slots       *buildSlots
 	// zipSends are the context ZIP sends in progress, by zipSendKey; the value
 	// says whether a folder store holds the send's bytes. Guarded by zipMu.
 	zipMu    sync.Mutex
@@ -47,12 +55,15 @@ func (r *Runtime) openImageBuild() (err error) {
 		return nil
 	}
 	r.imageBuild.native, err = imagebuild.OpenNativeJobs(r.reports, r.docker, r.imageBuildAuthority)
+	if err == nil {
+		r.openFolderQuota()
+	}
 	return err
 }
 
 // startImageBuild starts imageBuildLoop on r.wg when the build jobs are open.
 func (r *Runtime) startImageBuild() {
-	if r.imageBuild.native == nil {
+	if r.imageBuild.native == nil || r.holdsOff("worker:image-build") {
 		return
 	}
 	r.wg.Add(1)

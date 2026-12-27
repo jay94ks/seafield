@@ -190,7 +190,7 @@ func draftArchivesTransferred(parent *bolt.Bucket, binding draftBinding) error {
 		if len(data) > 16<<10 || json.Unmarshal(data, &header) != nil {
 			return ErrStorage
 		}
-		if header.Scope != *freeze.Scope || header.Generated == nil || *header.Generated != freeze.Plan.Digest() || header.Device != freeze.Device || header.Inode != freeze.Inode || header.Invalid {
+		if header.Scope != *freeze.Scope || header.Generated == nil || *header.Generated != freeze.Plan.Digest() || header.Device != freeze.Device || header.Inode != freeze.Inode {
 			return ErrUsed
 		}
 		settled := header.Deleted && header.Unpublished != nil && header.Unpublished.valid(header) && header.Unpublished.Returning

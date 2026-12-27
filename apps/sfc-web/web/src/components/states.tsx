@@ -142,6 +142,16 @@ export function ErrorBand({ error, what = tr('불러오지 못했습니다'), on
 }
 
 /** 불러오는 중 · 오류 · 내용을 같은 틀로. 다시 읽는 동안은 내용을 유지하고 진행 막대를 보인다. */
+/** 비면 숨는 카드가 읽기에 실패했을 때. 조용히 사라지지 않고 다시 읽기를 둔다 */
+export function FailedCard({ title, error, onRetry }: { title: string; error: unknown; onRetry: () => void }) {
+  return (
+    <section className="card">
+      <h2>{title}</h2>
+      <ErrorBand error={error} what={tr('읽지 못했습니다')} onRetry={onRetry} />
+    </section>
+  );
+}
+
 export function Load<T>({ q, children, what, rows }: { q: Loaded<T>; children: (data: T) => ReactNode; what?: string; rows?: number }) {
   const [slow, setSlow] = useState(false);
   useEffect(() => {

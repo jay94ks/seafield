@@ -59,7 +59,7 @@ func runRestore(args []string, globalConfig string, in io.Reader, out, diagnosti
 	b, err := app.ReadRestoreBackup(source, key)
 	source.Close()
 	if err != nil {
-		return fail(diagnostic, fmt.Errorf("the backup does not open with this key or is damaged: %w", err), 1)
+		return fail(diagnostic, fmt.Errorf("the backup does not open: %w", clusterbackup.OpenFailure(err)), 1)
 	}
 	defer b.Clear()
 	m := b.Manifest
@@ -87,6 +87,9 @@ func runRestore(args []string, globalConfig string, in io.Reader, out, diagnosti
 		return fail(diagnostic, err, 1)
 	}
 	root := restored.Installation.Root
+	for _, n := range restored.Secrets {
+		fmt.Fprintf(diagnostic, "Secret items of kind %s: %d put back, %d skipped (see the log for each)\n", n.Kind, n.Kept, n.Skipped)
+	}
 	fmt.Fprintf(out, "Restored cluster %s on %s at Raft index %d. Start sfcd, then trust this server's key in the CLI context (sfcli context trust) and join the other servers again.\n", cluster, root.Self.ID, root.Installed.Index)
 	return 0
 }

@@ -86,6 +86,7 @@ keeps the frozen plan, which 'app deploy --plan PLAN' deploys exactly.
 
 Options:
   -f FILE        app FILE
+  --prune        also remove the services that are no longer in the file; volumes and their data stay
   --replace-all  when the change cannot be rolled node by node, stop every affected task at once and start the new ones (the app is down meanwhile)
   --save PLAN    save the plan to PLAN for deploy --plan
 ```
@@ -108,6 +109,7 @@ Options:
   --id ID                             operation ID (default: a new one)
   --no-wait                           return once the server accepts the change; check later with 'sfcli op show ID'
   --plan PLAN                         deploy this saved PLAN instead of a file
+  --prune                             also remove the services that are no longer in the file; volumes and their data stay
   --replace-all                       when the change cannot be rolled node by node, stop every affected task at once and start the new ones (the app is down meanwhile)
   --wait-timeout duration             stop waiting after this long (the change goes on) (default 15m0s)
 ```

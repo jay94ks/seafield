@@ -15,12 +15,12 @@ import (
 	"time"
 )
 
-func TestIngressRetryUsesAnotherBackendOnlyForSafeMethodDialFailure(t *testing.T) {
+func TestIngressRetrySendsAnUnreachedRequestToAnotherBackend(t *testing.T) {
 	for _, scenario := range []struct {
 		name, method string
 		closeFirst   bool
 		status, good int
-	}{{"get-dial", "GET", true, 200, 1}, {"head-dial", "HEAD", true, 200, 1}, {"post-dial", "POST", true, 503, 0}, {"response-502", "GET", false, 502, 0}} {
+	}{{"get-dial", "GET", true, 200, 1}, {"head-dial", "HEAD", true, 200, 1}, {"post-dial", "POST", true, 200, 1}, {"response-502", "GET", false, 502, 0}} {
 		t.Run(scenario.name, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()

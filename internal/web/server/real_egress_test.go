@@ -117,7 +117,7 @@ func TestRealServerAppEgress(t *testing.T) {
 	if code, out := f.do("PATCH", "/api/v1/cluster/egress", map[string]any{"opId": op(), "revision": 0, "allow": map[string]any{"add": []string{"1.1.1.0/24"}}, "deny": map[string]any{"add": []string{"9.9.9.9"}}}); opState(t, code, out) != "applied" {
 		t.Fatalf("cluster egress: %d %v", code, out)
 	}
-	doc := "name: web\nservices:\n web:\n  image: docker.io/library/nginx@sha256:" + strings.Repeat("a", 64) + "\n  cpus: 0.1\n  mem_limit: 16m\n  networks: {app: {ipv4_address: 10.199.0.10}}\n  x-sfc: {node: node-1}\nnetworks:\n app: {external: true, name: lan}\nx-sfc: {egress: [api.example.com, 9.9.9.9]}\n"
+	doc := "name: web\nservices:\n web:\n  image: docker.io/library/nginx@sha256:" + strings.Repeat("a", 64) + "\n  cpus: 0.1\n  mem_limit: 16m\n  networks: {app: {ipv4_address: 10.199.0.10}}\n  x-sfc: {node: " + srv1 + "}\nnetworks:\n app: {external: true, name: lan}\nx-sfc: {egress: [api.example.com, 9.9.9.9]}\n"
 	if code, out := f.do("POST", "/api/v1/t/shop/apps/deploy", map[string]any{"opId": op(), "yaml": doc, "deployment": "prod"}); opState(t, code, out) != "applied" {
 		t.Fatalf("deploy: %d %v", code, out)
 	}

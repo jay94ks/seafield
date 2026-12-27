@@ -88,3 +88,31 @@ func AttachVolumeUsage(rows []VolumeView, reports []observability.Report, now ui
 		row.UsedBytes, row.UsageObservedAt = &bytes, u.ScannedAt
 	}
 }
+
+// AttachArchiveWaits sets Waiting on the Restoring rows from the owners' fresh
+// host reports: the owner's own code when it reports one for the archive,
+// ArchiveOwnerSilent when it has no fresh host report, nothing otherwise.
+func AttachArchiveWaits(rows []VolumeArchiveView, reports []observability.Report, now uint64) {
+	fresh := map[string]bool{}
+	waits := map[string]string{}
+	for _, report := range reports {
+		if report.Host == nil || !observability.Fresh(report.At, now) {
+			continue
+		}
+		fresh[report.Node] = true
+		for _, w := range report.Host.ArchiveWaits {
+			waits[report.Node+"/"+w.Tenant+"/"+w.ID] = w.Code
+		}
+	}
+	for i := range rows {
+		r := &rows[i]
+		if r.Phase != "Restoring" {
+			continue
+		}
+		if !fresh[r.Node] {
+			r.Waiting = ArchiveOwnerSilent
+			continue
+		}
+		r.Waiting = waits[r.Node+"/"+r.Scope.Tenant+"/"+r.ID]
+	}
+}

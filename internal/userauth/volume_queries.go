@@ -124,9 +124,17 @@ var (
 	// reports cannot be read.
 	_ = define(api.VolumesMethod, true, func(ctx context.Context, s Service, view cluster.View, session access.Session, q api.VolumePageQuery) (api.VolumesPage, string) {
 		page, code := volumeRows(s, view, session, q, control.Volumes.Page)
+		if code == "ok" {
+			shares, err := s.Policy.VolumeShares(view.State)
+			if err != nil {
+				return api.VolumesPage{}, "unavailable"
+			}
+			shares.AttachShares(page.Items)
+		}
 		if code == "ok" && s.NodeObservations != nil && len(page.Items) != 0 {
 			if reports, _, err := s.NodeObservations(ctx, view); err == nil {
 				control.AttachVolumeUsage(page.Items, reports, uint64(time.Now().UnixMilli()))
+				control.AttachVolumeWaits(page.Items, reports, uint64(time.Now().UnixMilli()))
 			}
 		}
 		return page, code
@@ -137,7 +145,7 @@ var (
 	_ = define(api.VolumeRestoresMethod, true, func(_ context.Context, s Service, view cluster.View, session access.Session, q api.VolumePageQuery) (api.VolumeRestoresPage, string) {
 		return volumeRows(s, view, session, q, control.Volumes.RestorePage)
 	})
-	_ = define(api.VolumeArchivesMethod, true, func(_ context.Context, s Service, view cluster.View, session access.Session, q api.VolumePageQuery) (api.VolumeArchivesPage, string) {
+	_ = define(api.VolumeArchivesMethod, true, func(ctx context.Context, s Service, view cluster.View, session access.Session, q api.VolumePageQuery) (api.VolumeArchivesPage, string) {
 		rows, code := volumeRows(s, view, session, q, control.Volumes.ArchivePage)
 		if code != "ok" {
 			return api.VolumeArchivesPage{}, code
@@ -145,6 +153,11 @@ var (
 		v, err := s.Policy.Volumes(view.State)
 		if err != nil {
 			return api.VolumeArchivesPage{}, "unavailable"
+		}
+		if s.NodeObservations != nil && len(rows.Items) != 0 {
+			if reports, _, err := s.NodeObservations(ctx, view); err == nil {
+				control.AttachArchiveWaits(rows.Items, reports, uint64(time.Now().UnixMilli()))
+			}
 		}
 		return api.VolumeArchivesPage{VolumeRows: rows, Keys: v.ArchiveKeys()}, "ok"
 	})
@@ -158,7 +171,7 @@ var (
 		if s.VolumeObserver == nil {
 			return api.VolumeUsageReply{}, "unavailable"
 		}
-		ready, err := s.Policy.VolumeNative(view.State, session, time.Now().Unix(), q.Tenant, q.Volume)
+		ready, err := s.Policy.VolumeUsageTarget(view.State, session, time.Now().Unix(), q.Tenant, q.Volume)
 		if err != nil {
 			volumeRefusal(ctx, err, q.Tenant, q.Volume)
 			return api.VolumeUsageReply{}, "denied"
@@ -175,12 +188,17 @@ var (
 		if err != nil {
 			return api.VolumeUsageReply{}, "unavailable"
 		}
-		current, err := policy.VolumeNative(latest.State, session, time.Now().Unix(), q.Tenant, q.Volume)
+		current, err := policy.VolumeUsageTarget(latest.State, session, time.Now().Unix(), q.Tenant, q.Volume)
 		a, _ := json.Marshal(ready)
 		b, _ := json.Marshal(current)
 		if err != nil || !bytes.Equal(a, b) {
 			volumeChanged(ctx, err, q.Tenant, q.Volume)
 			return api.VolumeUsageReply{}, "denied"
+		}
+		if q.Volume.App == "" {
+			// A registered volume sits on a disk of the node. Its tenant
+			// reads the bytes of the volume, not the size of that disk.
+			value.FilesystemBytes, value.FilesystemAvailableBytes = 0, 0
 		}
 		return api.VolumeUsageReply{Usage: value, Index: latest.State.Index(), RootRevision: latest.State.Object(control.VolumesKey).Revision}, "ok"
 	})

@@ -236,6 +236,14 @@ func (s Service) raftStatus(ctx context.Context, view cluster.View, session acce
 	status.Stale = !status.QuorumHeld
 	status.Elections, status.ElectionEventsDropped = s.Engine.ElectionObservations()
 	status.ObservationStorageError = s.Engine.ObservationStorageError()
+	if status.Standby, err = p.StandbyPhase(view.State); err != nil {
+		return api.RaftStatus{}, "unavailable"
+	}
+	if noted, err := p.StandbyImportsOf(view.State); err != nil {
+		return api.RaftStatus{}, "unavailable"
+	} else if noted != (control.StandbyImports{}) {
+		status.StandbyImports = &noted
+	}
 	status.Ledger, err = p.Storage(view.State)
 	if err != nil {
 		return api.RaftStatus{}, "unavailable"

@@ -24,6 +24,8 @@ import (
 //     so they need not follow its new revision.
 //
 // Only a currently owned same-generation producer may be kept this way.
+// A run-once producer a Task waited to complete (startOnly) has nothing left
+// for the running Task: its reference is kept whatever its generation.
 // Native preparation/readiness is separate.
 func annotateStable(b *Blueprint, ctx PlanningContext) {
 	producers := map[string]Step{}
@@ -55,6 +57,7 @@ func annotateStable(b *Blueprint, ctx PlanningContext) {
 				if json.Unmarshal(producer.Goal, &wanted) != nil || !wanted.Enabled || json.Unmarshal(g.Config, &before) != nil || !before.Enabled {
 					continue
 				}
+			case producer.Kind == "task" && consumer.Kind == "task" && startOnly(dep):
 			case producer.Kind == "task":
 				if _, attach := taskNetworkGoalChange(g, producer); !bytes.Equal(g.Config, producer.Goal) && !taskAliasOnly(g, producer) && !taskSettingsOnly(g, producer) && (!taskSocketOnly(g, producer) || !bytes.Equal(goal(g.Activation), goal(producer.Activation))) && !attach {
 					continue
@@ -67,7 +70,7 @@ func annotateStable(b *Blueprint, ctx PlanningContext) {
 				continue
 			}
 			ref := old.Dependencies[index]
-			if ref.Generation != source.Generation || ref.Generation == 0 || ref.Revision < ref.Generation || ref.Revision > source.Revision {
+			if ref.Generation != source.Generation && !(consumer.Kind == "task" && startOnly(dep)) || ref.Generation > source.Generation || ref.Generation == 0 || ref.Revision < ref.Generation || ref.Revision > source.Revision {
 				continue
 			}
 			b.d.Steps[i].Stable = append(b.d.Steps[i].Stable, ref)
@@ -78,7 +81,8 @@ func annotateStable(b *Blueprint, ctx PlanningContext) {
 // stableReference reports whether consumer keeps ref, its original
 // reference to producer, through this plan.
 func stableReference(consumer Step, producer Step, ref ObjectRef) bool {
-	if !producer.BasePresent || ref.Generation != producer.Base.Generation {
+	once := slices.ContainsFunc(consumer.Dependencies, func(d Dependency) bool { return d.Key == ref.Key && startOnly(d) }) && consumer.Kind == "task" && producer.Kind == "task"
+	if !producer.BasePresent || ref.Generation != producer.Base.Generation && !(once && ref.Generation < producer.Base.Generation) {
 		return false
 	}
 	switch {

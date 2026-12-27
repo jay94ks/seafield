@@ -1,0 +1,13 @@
+[
+ {
+  "kind": "apps",
+  "oldId": "shop/web",
+  "oldRevision": 1,
+  "data": {
+   "Tenant": "shop",
+   "App": "web",
+   "Down": false,
+   "Document": "name: web\nx-sfc:\n  ingress:\n  - {node: edge, host: web.shop.test, service: web, port: 8080, health: /readyz}\nservices:\n  web:\n    image: docker.io/library/nginx@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n    command: [/web]\n    cpus: 0.1\n    mem_limit: 16m\n    networks: {app: {ipv4_address: 10.199.1.10}}\n    volumes: [{type: volume, source: data, target: /data}]\n    x-sfc: {node: node-a, ready: {http: /readyz, port: 8080}}\nnetworks:\n  app: {external: true, name: lan}\nvolumes:\n  data:\n    x-sfc: {node: node-a, uid: 10001, gid: 10001, mode: \"0750\"}\n"
+  }
+ }
+]

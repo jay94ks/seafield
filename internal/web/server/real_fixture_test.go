@@ -24,6 +24,13 @@ import (
 	dockerspec "github.com/moby/docker-image-spec/specs-go/v1"
 )
 
+// The fixture's servers, with ids as installed servers have.
+var (
+	srv0 = clusterfixture.ServerIDs(3)[0]
+	srv1 = clusterfixture.ServerIDs(3)[1]
+	srv2 = clusterfixture.ServerIDs(3)[2]
+)
+
 // newRealFixture serves the web server on the real sfcd adapter, pinned to
 // node-0 of a real cluster of nodes. Only host work is
 // fake. The bootstrap key is system administrator "admin" (u-admin).
@@ -32,7 +39,7 @@ func newRealFixture(t *testing.T, ctx context.Context, nodes int, opts ...cluste
 	if testing.Short() {
 		t.Skip("starts real sfcd nodes")
 	}
-	c := clusterfixture.New(t, ctx, nodes, opts...)
+	c := clusterfixture.NewIDs(t, ctx, clusterfixture.ServerIDs(nodes), opts...)
 	return realFixtureOn(t, c), c
 }
 
@@ -47,7 +54,7 @@ func newIsolatedFixture(t *testing.T, ctx context.Context, nodes int) (*fixture,
 	if os.Geteuid() != 0 {
 		t.Skip("network namespaces need root")
 	}
-	c := clusterfixture.NewIsolated(t, ctx, nodes)
+	c := clusterfixture.NewIsolatedIDs(t, ctx, clusterfixture.ServerIDs(nodes))
 	return realFixtureOn(t, c), c
 }
 
@@ -116,6 +123,9 @@ func TestRealServerLoginNodesAndTenant(t *testing.T) {
 	if code, out := f.do("GET", "/api/v1/tenants", nil); code != 200 || !hasItem(out, "id", "shop") {
 		t.Fatalf("tenants: %d %v", code, out)
 	}
+	if code, out := f.do("GET", "/api/v1/tenant-summaries", nil); code != 200 || !hasItem(out, "id", "shop") || out["unsupported"] == true {
+		t.Fatalf("tenant summaries: %d %v", code, out)
+	}
 }
 
 // realShop prepares work space "shop" as an administrator does before a
@@ -123,7 +133,7 @@ func TestRealServerLoginNodesAndTenant(t *testing.T) {
 // network "lan" with a pool on node-1.
 func realShop(t *testing.T, c *clusterfixture.Cluster) {
 	t.Helper()
-	realShopOn(t, c, "node-1")
+	realShopOn(t, c, srv1)
 }
 
 // realShopOn is realShop with "lan" pools on the given nodes (more than one
@@ -137,8 +147,8 @@ func realShopOn(t *testing.T, c *clusterfixture.Cluster, lan ...string) {
 		t.Fatal(err)
 	}
 	tenant, _ := catalog.Tenant("shop")
-	c.Change(0, "shop-nodes", "set-nodes", tenant.Revision, control.NodeChangeTo("shop", tenant.AllowedNodes, []string{"node-0", "node-1"}))
-	for _, node := range []string{"node-0", "node-1"} {
+	c.Change(0, "shop-nodes", "set-nodes", tenant.Revision, control.NodeChangeTo("shop", tenant.AllowedNodes, []string{srv0, srv1}))
+	for _, node := range []string{srv0, srv1} {
 		for _, scope := range []string{"", "shop"} {
 			c.Change(0, "quota-"+node+"-"+scope, "set-node-quota", 0, tenancy.NodeLimit{Tenant: scope, Node: node, Capacity: workload.Resources{CPU: 2e9, Memory: 1 << 30}, Networks: 2, MaxConsumers: 8, PacketQueuePackets: 64, PacketQueueBytes: 1 << 20})
 		}
@@ -148,8 +158,8 @@ func realShopOn(t *testing.T, c *clusterfixture.Cluster, lan ...string) {
 		t.Fatal(err)
 	}
 	pools := map[string]tenancy.TUNNode{
-		"node-0": {Node: "node-0", Pools: []tenancy.Subnet{{ID: "pool", Prefix: netip.MustParsePrefix("10.199.1.0/24"), Gateway: netip.MustParseAddr("10.199.1.1"), MTU: 1280}}},
-		"node-1": {Node: "node-1", Pools: []tenancy.Subnet{{ID: "pool", Prefix: netip.MustParsePrefix("10.199.0.0/24"), Gateway: netip.MustParseAddr("10.199.0.1"), MTU: 1280}}},
+		srv0: {Node: srv0, Pools: []tenancy.Subnet{{ID: "pool", Prefix: netip.MustParsePrefix("10.199.1.0/24"), Gateway: netip.MustParseAddr("10.199.1.1"), MTU: 1280}}},
+		srv1: {Node: srv1, Pools: []tenancy.Subnet{{ID: "pool", Prefix: netip.MustParsePrefix("10.199.0.0/24"), Gateway: netip.MustParseAddr("10.199.0.1"), MTU: 1280}}},
 	}
 	if len(lan) == 0 {
 		return
@@ -178,9 +188,9 @@ func TestRealServerPlanAndDeploy(t *testing.T) {
 	var cfg dockerspec.DockerOCIImage
 	cfg.Config.User, cfg.Config.Cmd, cfg.Config.Env = "10001:10001", []string{"/web"}, []string{"PATH=/usr/bin"}
 	c.Nodes[1].Engine.Publish(cfg, image)
-	doc := "name: web\nservices:\n web:\n  image: docker.io/library/nginx@sha256:" + strings.Repeat("a", 64) + "\n  cpus: 0.1\n  mem_limit: 16m\n  networks: {app: {ipv4_address: 10.199.0.10}}\n  x-sfc: {node: node-1}\nnetworks:\n app: {external: true, name: lan}\n"
+	doc := "name: web\nservices:\n web:\n  image: docker.io/library/nginx@sha256:" + strings.Repeat("a", 64) + "\n  cpus: 0.1\n  mem_limit: 16m\n  networks: {app: {ipv4_address: 10.199.0.10}}\n  x-sfc: {node: " + srv1 + "}\nnetworks:\n app: {external: true, name: lan}\n"
 	code, out := f.do("POST", "/api/v1/t/shop/apps/plan", map[string]any{"yaml": doc, "deployment": "prod"})
-	if code != 200 || out["app"] != "web" || !strings.Contains(fmt.Sprint(out["services"]), "node:node-1") {
+	if code != 200 || out["app"] != "web" || !strings.Contains(fmt.Sprint(out["services"]), "node:"+srv1) {
 		t.Fatalf("plan: %d %v", code, out)
 	}
 	code, out = f.do("POST", "/api/v1/t/shop/apps/deploy", map[string]any{"opId": op(), "yaml": doc, "deployment": "prod"})
@@ -199,11 +209,11 @@ func TestRealServerPlanAndDeploy(t *testing.T) {
 		return app["operation"].(map[string]any)["status"] == "Succeeded" && app["health"] == "healthy"
 	})
 	if pulls := c.Nodes[1].Engine.Pulls(); len(pulls) != 1 || pulls[0] != image {
-		t.Fatalf("pulls on node-1: %v", pulls)
+		t.Fatalf("pulls on "+srv1+": %v", pulls)
 	}
 	ids := c.Nodes[1].Engine.Containers(map[string]string{"org.sfc.key": "workload/task/shop/web/web"})
 	if len(ids) != 1 || len(c.Nodes[0].Engine.Containers(nil)) != 0 {
-		t.Fatalf("containers: node-1 %v node-0 %v", ids, c.Nodes[0].Engine.Containers(nil))
+		t.Fatalf("containers: "+srv1+" %v "+srv0+" %v", ids, c.Nodes[0].Engine.Containers(nil))
 	}
 	// The task list names the instance; detail and logs read the running
 	// container on node-1 through sfcd.
@@ -213,18 +223,19 @@ func TestRealServerPlanAndDeploy(t *testing.T) {
 		t.Fatalf("tasks: %d %v", code, out)
 	}
 	task := tasks[0].(map[string]any)
-	if task["node"] != "node-1" || task["observed"] != "running" {
+	if task["node"] != srv1 || task["observed"] != "running" {
 		t.Fatalf("task: %v", task)
 	}
 	q := "?service=web&instance=" + task["instance"].(string)
 	code, out = f.do("GET", "/api/v1/t/shop/apps/web/task"+q, nil)
-	if code != 200 || out["node"] != "node-1" || out["nativeID"] != ids[0] || out["image"] != image || out["user"] != "10001:10001" || fmt.Sprint(out["command"]) != "[/web]" {
+	if code != 200 || out["node"] != srv1 || out["nativeID"] != ids[0] || out["image"] != image || out["user"] != "10001:10001" || fmt.Sprint(out["command"]) != "[/web]" {
 		t.Fatalf("task detail: %d %v", code, out)
 	}
 	if nets := fmt.Sprint(out["networks"]); !strings.Contains(nets, "ip:10.199.0.10") {
 		t.Fatalf("task networks: %s", nets)
 	}
-	if err := c.Nodes[1].Engine.Log(ids[0], false, "listening on 10.199.0.10:8080"); err != nil {
+	// A line the engine has not announced yet is still read.
+	if err := c.Nodes[1].Engine.LogUnannounced(ids[0], false, "listening on 10.199.0.10:8080"); err != nil {
 		t.Fatal(err)
 	}
 	code, out = f.do("GET", "/api/v1/t/shop/apps/web/task/logs"+q+"&limit=10", nil)

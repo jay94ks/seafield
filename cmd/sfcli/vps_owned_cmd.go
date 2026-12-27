@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"github.com/jay94ks/seafield/internal/cluster/nodeid"
 	"github.com/jay94ks/seafield/internal/userauth/api"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -356,6 +357,9 @@ shown; renew in the provider's panel.`,
 						renew = fmt.Sprintf("%d.%02d %s", v.RenewalCost/100, v.RenewalCost%100, v.Currency)
 					}
 					t.Add(v.Name, fmt.Sprintf("%d / %d", v.UsedMB, v.MonthMB), out, ends, renew, cmpOr(held[string(v.Name)], "normal"), v.Failure)
+				}
+				for _, name := range slices.Sorted(maps.Keys(st.EngineNotes)) {
+					t.Add(name, "-", "-", "-", "-", "-", "no container engine: "+st.EngineNotes[name])
 				}
 				return t
 			})

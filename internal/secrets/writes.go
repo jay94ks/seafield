@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"slices"
 	"strconv"
+	"strings"
 
 	"github.com/jay94ks/seafield/internal/access"
 	"github.com/jay94ks/seafield/internal/reconcile"
@@ -263,6 +264,13 @@ func (t Tree) PrepareWrite(c access.Catalog, actor string, expected uint64, r Wr
 	o, ok := t.objects[r.Object]
 	if !ok || o.PendingWrite != "" {
 		return t, ErrPolicy
+	}
+	// The value of a replacing export (the second import) is written before the
+	// record moves, so it must not overwrite a value somebody changed here.
+	if o.Adopted != nil && r.Kind == ValueWrite && strings.HasPrefix(r.ID, "adopt-") && r.ID != AdoptWriteID(o.Adopted.ExportDigest) {
+		if _, left := t.asLeft(o, r.ID); !left {
+			return t, t.notLeft(o)
+		}
 	}
 	p, ok := t.profile(r.Profile)
 	if !ok || !p.Enabled || p.Mode == "local-file" || !cleanText(r.ProviderObject) {

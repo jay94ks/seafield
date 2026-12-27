@@ -16,7 +16,7 @@ import (
 // ADVANCE_INVALID_EXECUTION OBSERVATION_STAGE_NOT_APPLIED).
 func TestSurgePrepareDropsHeldOriginalObservation(t *testing.T) {
 	x := surgeFixture(t)
-	first := ResourceKey("task", "tenant", "php-mysql", "web/node-a/r1")
+	first := ResourceKey("task", "tenant", "php-mysql", "web/"+srvA+"/r1")
 	stage, _ := x.e.Stage(first)
 	if !stage.Held() {
 		t.Fatal("surge target not held before prepare")

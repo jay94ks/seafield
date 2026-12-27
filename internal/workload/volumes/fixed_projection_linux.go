@@ -397,8 +397,11 @@ func (p *fixedProjector) verifyData(spec NativeSpec, original nodestorage.Direct
 }
 
 func (p *fixedProjector) ensure(spec NativeSpec, owner projectionOwner, source *nodestorage.DirectoryHandle, original nodestorage.Directory) error {
-	if source == nil || !source.Identity().MatchesOriginal(original) {
+	if source == nil {
 		return ErrNativeVolume
+	}
+	if err := nodestorage.SameDisk(source.Identity(), original); err != nil {
+		return errors.Join(ErrNativeVolume, err)
 	}
 	sameBoot := source.Identity().Boot == original.Boot
 	slot, target, mounted, err := p.slot(spec, owner, sameBoot)

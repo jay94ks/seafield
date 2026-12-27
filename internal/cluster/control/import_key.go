@@ -10,10 +10,10 @@ import (
 	"github.com/jay94ks/seafield/internal/eventlog"
 )
 
-// ImportKeyKey holds whether the cluster is open to an import and which key
-// epoch it is. The receiving key itself is in no book and on no disk: every
-// voter derives it from the cluster master and the epoch (exportseal.DeriveKey),
-// and a revoked or never opened cluster derives nothing.
+// ImportKeyKey holds whether the cluster is open to an import and which window
+// epoch it is. There is no receiving key: an export carries one box per voter,
+// sealed to that voter's own seal key and bound to the cluster and this epoch,
+// and a revoked or never opened cluster opens none.
 const ImportKeyKey = "control/import-key"
 
 const (

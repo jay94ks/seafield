@@ -37,8 +37,15 @@ func (r *Runtime) recordLogin(rec loginlog.Record) {
 }
 
 func (r *Runtime) loginRecords(ctx context.Context, view cluster.View, session access.Session, q loginlog.Query) (loginlog.Page, error) {
-	if q.User != session.User || !q.Valid() {
+	if !q.Valid() {
 		return loginlog.Page{}, loginlog.ErrInvalid
+	}
+	// Another account's records are read only for a system administrator.
+	if q.User != session.User {
+		c, err := r.controlPolicy.Catalog(view.State)
+		if err != nil || c.AuthorizeSession(session, r.controlPolicy.Cluster, r.controlPolicy.Issuer(session.Issuer), time.Now().Unix(), "", access.ManageCluster, "") != nil {
+			return loginlog.Page{}, loginlog.ErrInvalid
+		}
 	}
 	r.mu.RLock()
 	store := r.logins

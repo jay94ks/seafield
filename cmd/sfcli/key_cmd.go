@@ -13,6 +13,7 @@ import (
 	"github.com/jay94ks/seafield/internal/cliprofile"
 	"github.com/jay94ks/seafield/internal/identity"
 	"github.com/jay94ks/seafield/internal/wallet"
+	"golang.org/x/term"
 )
 
 // keyCommand manages the named private keys in ~/.sfc/wallet.bin. The
@@ -66,13 +67,13 @@ password. Private keys are never printed.`,
 			{
 				Name:  "import",
 				Args:  "NAME FILE",
-				Short: "Add an existing private key (PKCS#8 Ed25519 PEM)",
+				Short: "Add an existing private key (PKCS#8 Ed25519 PEM, locked or not)",
 				Run: func(c *cli.Context, args []string) error {
 					name, err := keyName(args, 2)
 					if err != nil {
 						return err
 					}
-					private, err := identity.LoadPrivateKeyFile(args[1])
+					private, err := identity.LoadPrivateKeyFileAsking(args[1], func() ([]byte, error) { return keyFilePassphrase(c) })
 					if err != nil {
 						return fmt.Errorf("%s: %w", args[1], err)
 					}
@@ -269,4 +270,17 @@ func printKeys(g *globals, c *cli.Context, keys []wallet.PublicKey) error {
 		}
 		return t
 	})
+}
+
+// keyFilePassphrase asks for a locked key file's passphrase. It is read from
+// a terminal only.
+func keyFilePassphrase(c *cli.Context) ([]byte, error) {
+	in, ok := c.In.(*os.File)
+	if !ok || !term.IsTerminal(int(in.Fd())) {
+		return nil, errors.New("the key file is locked; run this on a terminal to type its passphrase")
+	}
+	fmt.Fprint(c.Err, "Passphrase of the key file: ")
+	value, err := identity.ReadPassword(int(in.Fd()))
+	fmt.Fprintln(c.Err)
+	return value, err
 }

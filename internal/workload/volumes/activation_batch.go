@@ -302,6 +302,20 @@ func (s *Activations) ActivateAll(ctx context.Context, refs []Activation) error 
 	return s.saveBatch(rows)
 }
 
+// stopAgainDue reports whether the stop of a container that still runs may go
+// again. Its mark is written before the call, so it proves only that the stop
+// was meant: the call may have failed, or this process ended before it. The
+// grace period and a margin must have passed since it was sent, or since the
+// store was opened when an earlier process sent it: a program that reads a
+// second SIGTERM as "exit at once" must never get it earlier.
+func (s *Activations) stopAgainDue(native string, p engine.StopPolicy) bool {
+	sent := s.opened
+	if at, ok := s.stopSentAt.Load(native); ok {
+		sent = at.(time.Time)
+	}
+	return !s.now().Before(sent.Add(time.Duration(p.GraceSeconds)*time.Second + engine.StopResendMargin))
+}
+
 // RetireAll first binds every mount to the same positively observed original
 // native ID. Otherwise deleting it for the first volume could strand the next
 // volume at an unobserved absence after a crash or response loss.
@@ -366,7 +380,7 @@ func (s *Activations) RetireAll(ctx context.Context, refs []Activation) error {
 	}
 	if present {
 		if running {
-			if stopSent {
+			if stopSent && !s.stopAgainDue(nativeID, stop) {
 				return reconcile.ErrPending
 			}
 			if err = engine.CheckStopBudget(ctx, stop); err != nil {
@@ -380,6 +394,7 @@ func (s *Activations) RetireAll(ctx context.Context, refs []Activation) error {
 			if err = s.saveBatch(rows); err != nil {
 				return err
 			}
+			s.stopSentAt.Store(nativeID, s.now())
 			if err = s.client.StopContainer(ctx, nativeID, stop); err != nil {
 				return err
 			}
@@ -417,6 +432,7 @@ func (s *Activations) RetireAll(ctx context.Context, refs []Activation) error {
 			return errors.Join(reconcile.ErrPending, err)
 		}
 	}
+	s.stopSentAt.Delete(nativeID)
 	for i := range rows {
 		row := &rows[i]
 		if row.d.Bindings[row.i].Closed {

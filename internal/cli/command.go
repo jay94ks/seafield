@@ -21,16 +21,20 @@ import (
 )
 
 // Command is one node of the command tree. A group has Sub and no Run; a
-// leaf has Run. Flags registers the command's own options; options of every
-// ancestor are also accepted after the command name.
+// leaf has Run. A command with both runs when the word after it names none of
+// Sub. Flags registers the command's own options; options of every ancestor
+// are also accepted after the command name, unless the ancestor's are
+// OwnFlags.
 type Command struct {
 	Name  string // one word, lower case
 	Args  string // usage after the name, such as "APP [SERVICE]"
 	Short string // one line, shown in the parent's command list
 	Long  string // optional paragraph for the command's own help
 	Flags func(*flag.FlagSet)
-	Run   func(c *Context, args []string) error
-	Sub   []*Command
+	// OwnFlags keeps the options of Flags from the commands of Sub.
+	OwnFlags bool
+	Run      func(c *Context, args []string) error
+	Sub      []*Command
 }
 
 // Context is what a running command gets.
@@ -193,7 +197,17 @@ func newFlagSet(path []*Command, parent *flag.FlagSet) *flag.FlagSet {
 	fs := flag.NewFlagSet(strings.Join(names(path), " "), flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	if parent != nil {
-		parent.VisitAll(func(f *flag.Flag) { fs.Var(f.Value, f.Name, f.Usage) })
+		private := map[string]bool{}
+		if above := path[len(path)-2]; above.OwnFlags && above.Flags != nil {
+			probe := flag.NewFlagSet("", flag.ContinueOnError)
+			above.Flags(probe)
+			probe.VisitAll(func(f *flag.Flag) { private[f.Name] = true })
+		}
+		parent.VisitAll(func(f *flag.Flag) {
+			if !private[f.Name] {
+				fs.Var(f.Value, f.Name, f.Usage)
+			}
+		})
 	}
 	if cmd := path[len(path)-1]; cmd.Flags != nil {
 		cmd.Flags(fs)

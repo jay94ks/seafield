@@ -18,6 +18,7 @@ import (
 	"github.com/jay94ks/seafield/internal/eventbus"
 	"github.com/jay94ks/seafield/internal/eventlog"
 	"github.com/jay94ks/seafield/internal/ingress"
+	"github.com/jay94ks/seafield/internal/live"
 	"github.com/jay94ks/seafield/internal/loginlog"
 	"github.com/jay94ks/seafield/internal/logsub"
 	"github.com/jay94ks/seafield/internal/network"
@@ -62,6 +63,7 @@ func (r *Runtime) openModules(c config.Node, peers map[sfcp.Identity]sfcp.Peer) 
 		return err
 	}
 	r.reports = reports
+	r.receipts = live.NewReceipts(reports)
 
 	events, openErr := eventlog.Open(r.reports, r.controlPolicy.Cluster, c.Node.ID, r.Identity)
 	if openErr == nil {
@@ -99,7 +101,6 @@ func (r *Runtime) openModules(c config.Node, peers map[sfcp.Identity]sfcp.Peer) 
 			return errors.New("stored report owner is not approved")
 		}
 	}
-	r.deliveryErrors = map[string]string{}
 	if c.Modules["workload"].Enabled && !c.Modules["network"].Enabled {
 		return errors.New("workload requires network")
 	}
@@ -136,6 +137,11 @@ func (r *Runtime) openModules(c config.Node, peers map[sfcp.Identity]sfcp.Peer) 
 		// step (purpose 36).
 		r.engineNetwork = &network.EngineHooks{Owner: r.owner, Admit: r.engineNetworkAdmit, LocalOwner: r.localEngineOwner}
 		r.network.UseEngineHooks(r.engineNetwork)
+		old, err := r.openOldNetworks()
+		if err != nil {
+			return err
+		}
+		r.network.UseOldNetworks(old)
 		r.tunnel, err = openTunnelRuntime(r, filepath.Join(c.Node.StateDir, "network", "tunnel.db"))
 		if err != nil {
 			return err
@@ -227,6 +233,7 @@ func (r *Runtime) openModules(c config.Node, peers map[sfcp.Identity]sfcp.Peer) 
 		if err = r.ingress.SetLimits(local.Limits); err != nil {
 			return err
 		}
+		r.Mesh.SetIngressStreams(local.Limits.OrdinaryStreams, local.Limits.RealtimeStreams)
 		r.ingress.SetNodeEnroll(r.serveNodeEnroll)
 		r.ingress.SetNodeBind(c.BindAddress())
 		var addresses []netip.Addr
@@ -257,8 +264,6 @@ func (r *Runtime) openModules(c config.Node, peers map[sfcp.Identity]sfcp.Peer) 
 			switch kind {
 			case sfcp.KindEventBatch:
 				return r.storeEventBatch(ctx, s.Peer().Key, b)
-			case sfcp.KindWorkloadReport:
-				return r.storeReport(s.Peer().Key, b)
 			case sfcp.KindAppRenewal:
 				return r.receiveAppRenewal(ctx, s, b)
 			case sfcp.KindHoldSync:
@@ -278,7 +283,6 @@ func (r *Runtime) openModules(c config.Node, peers map[sfcp.Identity]sfcp.Peer) 
 		return err
 	}
 
-	r.reportWake = make(chan struct{}, 1)
 	r.moduleWake = make(chan struct{}, 1)
 	if r.installation != nil && len(r.installation.record.Root.Keys) > 0 {
 		r.moduleStart = func() error { return r.startModuleLoops(c, peers) }
@@ -290,7 +294,7 @@ func (r *Runtime) startModuleLoops(c config.Node, peers map[sfcp.Identity]sfcp.P
 	r.startImageBuild()
 	// A retained earlier identity shares the current owner's transport and
 	// has no VPN of its own: the data path belongs to the current owner only.
-	if !r.historicalOwner {
+	if !r.historicalOwner && !r.holdsOff("worker:vpn") {
 		n := newVPNNode(r, r.vpnAnchors())
 		if err := n.attach(); err != nil {
 			return err
@@ -304,18 +308,13 @@ func (r *Runtime) startModuleLoops(c config.Node, peers map[sfcp.Identity]sfcp.P
 	go func() { defer r.wg.Done(); r.moduleLoop() }()
 	r.startVolumeBackups()
 	if !r.historicalOwner {
-		r.wg.Add(1)
-		go func() { defer r.wg.Done(); r.managedObservationLoop() }()
+		if !r.holdsOff("worker:managed-observation") {
+			r.wg.Add(1)
+			go func() { defer r.wg.Done(); r.managedObservationLoop() }()
+		}
 		r.managedEventLoop()
 	}
 	return nil
-}
-
-func (r *Runtime) wakeReport() {
-	select {
-	case r.reportWake <- struct{}{}:
-	default:
-	}
 }
 
 // moduleLoop runs the reconciliation steps on wait.Loop (module-event-loop.md
@@ -344,6 +343,8 @@ func (r *Runtime) moduleLoop() {
 const (
 	wakeModulesKey = "modules"
 	wakeRouteGates = "route-gates"
+	// wakeImageAnswers: a report changed a server's image answers.
+	wakeImageAnswers = "image-answers"
 )
 
 // Module step drift (module-event-loop.md 4, 9.1). managedEvery bounds the
@@ -439,8 +440,10 @@ func (r *Runtime) moduleStepLoop() *wait.Loop {
 		// it: no other step's error can keep it from being refreshed, and a
 		// table that stops refreshing denies every placed gateway after 30s
 		// (ingress_grant.go). Not gated: it reads committed state only.
-		{name: "ingress-grants", drift: managedEvery, run: plain(r.reconcileBackendGrants)},
-		{name: "managed", on: append(engine, peers...), gated: true, run: func(ctx context.Context) (wait.Result, error) {
+		// Contact is an input: the table follows ClusterFeatures, which a
+		// peer's contact changes.
+		{name: "ingress-grants", on: peers, drift: managedEvery, run: plain(r.reconcileBackendGrants)},
+		{name: "managed", on: append(append([]wait.Source{wait.On(wait.Wake, wakeImageAnswers)}, engine...), peers...), gated: true, run: func(ctx context.Context) (wait.Result, error) {
 			next := wait.Result{Next: time.Now().Add(managedEvery)}
 			v, err := view(ctx)
 			if err != nil {
@@ -502,6 +505,9 @@ func (r *Runtime) moduleStepLoop() *wait.Loop {
 		r.problems.observe(logsub.Engine, "modules", step, err)
 	}}
 	for i, s := range steps {
+		if r.holdsOff("step:" + s.name) {
+			continue
+		}
 		on := append([]wait.Source{wait.On(wait.Wake, wakeRaftObjects, wakeModulesKey), wait.On(wait.Leader)}, s.on...)
 		if s.books != nil {
 			on = append([]wait.Source{wait.On(wait.Wake, wakeModulesKey), wait.On(wait.Books, bookWakeKeys(s.books)...), wait.On(wait.Leader)}, s.on...)
@@ -541,7 +547,6 @@ func (r *Runtime) moduleStepLoop() *wait.Loop {
 		r.mu.Lock()
 		r.setModuleErrorLocked(err, time.Now())
 		r.mu.Unlock()
-		r.wakeReport()
 	}
 	go func() {
 		<-r.ctx.Done()
@@ -808,3 +813,6 @@ func waitedPeers(err error) (peers []string, only bool) {
 	walk(err)
 	return peers, only && len(peers) > 0
 }
+
+// Receipts is this node's live receipt store, nil before the modules open.
+func (r *Runtime) Receipts() *live.Receipts { return r.receipts }

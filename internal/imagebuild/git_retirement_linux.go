@@ -163,7 +163,7 @@ func (s *Spool) RetireGitStage(ctx context.Context, g GitStageGrant, lease recon
 		if headerErr == nil {
 			// A header alone precedes rename. Only the original sealed archive
 			// (or its completed native deletion) proves independent ownership.
-			if header.Generated == nil || *header.Generated != g.Plan.Digest() || header.Device != h.Device || header.Inode != h.Inode || header.Invalid || exists {
+			if header.Generated == nil || *header.Generated != g.Plan.Digest() || header.Device != h.Device || header.Inode != h.Inode || exists {
 				return ErrUsed
 			}
 			settled := header.Deleted && header.Unpublished != nil && header.Unpublished.valid(header) && header.Unpublished.Returning
@@ -171,7 +171,7 @@ func (s *Spool) RetireGitStage(ctx context.Context, g GitStageGrant, lease recon
 				return ErrUsed
 			}
 			if !header.Deleted {
-				file, err := s.file(header, false)
+				file, err := s.file(header)
 				if err != nil {
 					return err
 				}

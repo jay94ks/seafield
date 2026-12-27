@@ -1,0 +1,18 @@
+[
+ {
+  "kind": "cluster-firewall",
+  "oldId": "cluster",
+  "oldRevision": 1,
+  "data": {
+   "Policy": "return",
+   "Rules": [
+    {
+     "Action": "allow",
+     "Proto": "tcp",
+     "Ports": "8443",
+     "Comment": "rehearsal"
+    }
+   ]
+  }
+ }
+]

@@ -1,0 +1,10 @@
+[
+ {
+  "kind": "cluster-firewall",
+  "oldId": "cluster-firewall-1",
+  "oldRevision": 1,
+  "data": {
+   "fixture": true
+  }
+ }
+]

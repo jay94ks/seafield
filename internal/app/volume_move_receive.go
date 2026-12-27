@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"hash"
 	"io"
 	"os"
@@ -383,7 +384,7 @@ func (d moveReceiveDriver) resume(ctx context.Context) (reconcile.Outcome, error
 		return reconcile.EffectUnknown, err
 	}
 	if !s.finished {
-		return reconcile.EffectUnknown, errBackupArtifact
+		return reconcile.EffectUnknown, fmt.Errorf("%w: the transfer ended before the archive was whole; it is pulled again", errBackupArtifact)
 	}
 	if err = d.backend.Authorize(ctx, d.b, false); err != nil {
 		return reconcile.EffectUnknown, err

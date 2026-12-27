@@ -53,6 +53,10 @@ type Step struct {
 	Dependencies    []Dependency
 	Completion      Condition
 	Retain          bool
+	// Pinned is the digest reference this Task is made from although its
+	// service names a tag: the one the app ran in the cluster it was exported
+	// from (adopted_images.go).
+	Pinned string `json:",omitempty"`
 }
 
 // Bridge goals contain the owned CIDR and Docker IPAM configuration.
@@ -69,40 +73,21 @@ type PlanningNode struct {
 	Voter, Draining           bool
 	Capacity, Used            workload.Resources
 	DefaultCPU, DefaultMemory uint64
-	// SwapBudget is the node's swap the workloads may use together and
-	// SwapUsed what they already may use (membudget.Allowance of each
-	// reservation); both 0 unless the plan uses the memory budget.
-	SwapBudget, SwapUsed uint64 `json:",omitempty"`
 	// RootGranted: a system administrator granted this tenant root-mode
 	// containers on the server (control/root-grants). The server's own
 	// node.yaml containers.root still has the last word.
 	RootGranted bool `json:",omitempty"`
 }
 
-// NodeBudget is what a node that committed its hardware may reserve under
-// the workload memory budget: RAM for the sum of memory limits (all tenants,
-// never below what the tenant reserves), swap for the sum of allowances.
-type NodeBudget struct{ RAM, Swap, SwapUsed uint64 }
-
-// WithBudgets returns ctx with the nodes' capacities and swap budgets set from
-// ctx.Budgets, when the plan uses the memory budget. It copies the node map.
-func (ctx PlanningContext) WithBudgets() PlanningContext {
-	if !ctx.Features[FeatureMemoryBudget] || len(ctx.Budgets) == 0 {
-		return ctx
-	}
-	nodes := make(map[string]PlanningNode, len(ctx.Nodes))
-	for id, n := range ctx.Nodes {
-		if b, ok := ctx.Budgets[id]; ok {
-			n.Capacity.Memory = min(n.Capacity.Memory, b.RAM)
-			n.SwapBudget, n.SwapUsed = b.Swap, b.SwapUsed
-		}
-		nodes[id] = n
-	}
-	ctx.Nodes = nodes
-	return ctx
-}
+// NodeBudget is the workload memory budget of a node that committed its
+// hardware: Total RAM and Swap, and what all tenants' limits (Held) and swap
+// allowances (SwapUsed) on it add up to.
+type NodeBudget struct{ Total, Held, Swap, SwapUsed uint64 }
 
 type PlanningContext struct {
+	// BoundNeeds reads the needs a Task's live binding holds (see
+	// Inventory.WithBoundNeeds).
+	BoundNeeds func(task string) (Needs, bool) `json:"-"`
 	// Action is the user action that begins the execution this context plans
 	// (the intent's ActionID, copied, never rebuilt). Zero means no user
 	// action: NewExecution then derives one from the submitter and operation.
@@ -110,8 +95,10 @@ type PlanningContext struct {
 	// Budgets holds the memory budget of each node that committed its
 	// hardware (control/node-hardware); a plan uses it only with
 	// FeatureMemoryBudget.
-	Budgets                                         map[string]NodeBudget
-	HostPorts                                       []HostPortUse // same committed accepted/held resources, not an allocator
+	Budgets map[string]NodeBudget
+	// AppMemory lists what an app holds and held.
+	AppMemory                                       func(tenant, app string) []MemoryClaim `json:"-"`
+	HostPorts                                       []HostPortUse                          // same committed accepted/held resources, not an allocator
 	ExternalRegistries                              []images.SourceDefinition
 	Planned                                         []PlannedResource                    // committed pending intents; never native sources
 	Addresses                                       map[string]ObjectRef                 // canonical static IP -> committed source, or retained hold with Revision=0
@@ -126,8 +113,15 @@ type PlanningContext struct {
 	GatewayNodes map[string]PlanningNode
 	// NodeNames maps each live server's name to its id. app.yaml names
 	// servers as people do; compile reads ids (node-internal-id N3).
-	NodeNames        map[string]string `json:"-"`
-	Networks         tenancy.Networks  // complete shared catalog, including other tenants
+	NodeNames map[string]string `json:"-"`
+	// OldContainers names, for each app registered from an export and not yet
+	// deployed with success, what its old cluster may still run: by node ID,
+	// the org.sfc.owner values that cluster wrote on the node's containers
+	// (old_containers.go).
+	OldContainers map[string]map[string][]string `json:"-"`
+	// OldImages names, for the same apps, the digests the old cluster ran.
+	OldImages        map[string][]AdoptedImage `json:"-"`
+	Networks         tenancy.Networks          // complete shared catalog, including other tenants
 	Volumes          map[string]volumes.State
 	FixedVolumes     map[string]volumes.NativeReady // current permitted signed registrations; never caller-supplied app paths
 	Shares           map[string]VolumeShare         // volume key -> committed volume-shares record
@@ -145,6 +139,7 @@ type PlanningContext struct {
 	// anew instead of kept (compile sets it for surge candidates).
 	FreshAddresses map[string]bool                         `json:"-"`
 	Current        map[string]state.Object                 // same committed view used by the plan
+	Promoted       map[string]bool                         // Tasks whose running generation a takeover keeps as the original
 	Reserved       map[string]workload.Resources           // per-resource desired reservation already counted in Nodes.Used
 	Gateways       map[string]ingress.GatewayConfiguration // node -> committed gateway settings (shared listeners for file ingress)
 	IngressLimits  map[string]IngressRuntime               // node -> this tenant's ingress ceiling (requests, connections, buffer)
@@ -200,6 +195,10 @@ type blueprintRecord struct {
 	// SurgeInputs: the plan was made with app-surge-inputs, so a surge wave
 	// runs the inputs stage this plan creates (Execution.surgeCreated).
 	SurgeInputs bool `json:",omitempty"`
+	// IngressKeptKeys: the plan was made with app-ingress-line-close and
+	// keys a listener step by its committed listener instead of the order
+	// of the lines (CarriedFeatures).
+	IngressKeptKeys bool `json:",omitempty"`
 	// RefOwnShare: the plan was made with network-ref-own-share and has a
 	// network reference, so every replan compares it the same way.
 	RefOwnShare bool `json:",omitempty"`
@@ -282,7 +281,7 @@ func (b Blueprint) ReleaseOrder() []Step {
 }
 func goal(v any) json.RawMessage { raw, _ := json.Marshal(v); return raw }
 func ResourceKey(kind, tenant, app, id string) string {
-	prefix := map[string]string{"bridge": "network/bridge/", "network-ref": "network/reference/", "tunnel": "network/tun/", "dns": "network/dns/", "route": "network/route/", "volume": "workload/volume/", "namespace": "workload/vault/", "inputs": "workload/inputs/", "task": "workload/task/", "registry": "workload/registry/", "delivery": "workload/cd/", "ingress": "ingress/app/"}[kind]
+	prefix := map[string]string{"bridge": "network/bridge/", "network-ref": "network/reference/", "tunnel": "network/tun/", "dns": "network/dns/", "route": "network/route/", "volume": "workload/volume/", "namespace": "workload/vault/", "inputs": "workload/inputs/", "task": "workload/task/", "registry": "workload/registry/", "delivery": "workload/cd/", "ingress": "ingress/app/", "stop-old": "workload/stop-old/", "fetch-images": "workload/fetch-images/"}[kind]
 	if prefix == "" || !identifier(tenant) || !identifier(app) {
 		return ""
 	}
@@ -386,7 +385,6 @@ func compileOnce(c Compose, policy access.Catalog, ctx PlanningContext, move *Vo
 	if err := pinSecretScopes(&c, ctx.ResolveSecret); err != nil {
 		return Blueprint{}, err
 	}
-	ctx = ctx.WithBudgets()
 	b := Blueprint{blueprintRecord{InputKind: inputKind, Schema: 1, Cluster: ctx.Cluster, Actor: ctx.Actor, Tenant: c.Sfc.Tenant, App: c.Name, Deployment: c.Sfc.Deployment, CatalogRevision: policy.Revision(), NetworkRevision: ctx.Networks.Revision(), Nodes: map[string]PlanningNode{}, NodeNames: usedNames}}
 	if err := b.freezeRegistrySources(c, ctx.ExternalRegistries); err != nil {
 		return Blueprint{}, err
@@ -1066,7 +1064,7 @@ func compileOnce(c Compose, policy access.Catalog, ctx PlanningContext, move *Vo
 				}
 			}
 			deps = expandReplicaDependencies(deps, placements, b.d.Tenant, b.d.App)
-			if e = add(Step{Key: key("task", id), Kind: "task", Node: s.Sfc.Node, Owner: n.Key, Goal: goal(taskConfig), Dependencies: deps, Activation: activation, Completion: completion}); e != nil {
+			if e = add(Step{Key: key("task", id), Kind: "task", Node: s.Sfc.Node, Owner: n.Key, Goal: goal(taskConfig), Dependencies: deps, Activation: activation, Completion: completion, Pinned: adoptedDigest(ctx.OldImages[b.d.App], id, s.Image)}); e != nil {
 				return Blueprint{}, e
 			}
 		}
@@ -1074,6 +1072,16 @@ func compileOnce(c Compose, policy access.Catalog, ctx PlanningContext, move *Vo
 	if in := c.Sfc.Ingress; in != nil {
 		// One listener step per server the lines name (IngressByNode).
 		first := in.Node
+		// heldBy is the server of the committed listener under an app
+		// ingress step id, empty when there is none.
+		heldBy := func(id string) string {
+			var current GoalCommand
+			object := ctx.Current[key("ingress", id)]
+			if !object.Present || json.Unmarshal([]byte(object.Value), &current) != nil {
+				return ""
+			}
+			return current.Node
+		}
 		for _, perNode := range IngressByNode(*in) {
 			i := &perNode
 			// An ingress on the node gateway's shared listeners needs no
@@ -1187,7 +1195,23 @@ func compileOnce(c Compose, policy access.Catalog, ctx PlanningContext, move *Vo
 				}
 				declaration.Runtime = LowerIngressRuntime(declaration.Runtime, limit.MaxRequests, limit.MaxConnections, limit.BufferBytes)
 			}
-			if e = add(Step{Key: key("ingress", IngressStepID(first, i.Node)), Kind: "ingress", Identity: identity, Node: i.Node, Owner: n.Key, Goal: goal(declaration), Dependencies: deps, Completion: Healthy}); e != nil {
+			stepID := IngressStepID(first, i.Node)
+			if ctx.Features[FeatureIngressLineClose] {
+				// A listener keeps its key while the order of the lines
+				// changes, and a new one takes no key another server holds.
+				switch {
+				case heldBy("http/"+i.Node) == i.Node:
+					stepID = "http/" + i.Node
+				case heldBy("http") == i.Node:
+					stepID = "http"
+				case stepID == "http" && heldBy("http") != "":
+					stepID = "http/" + i.Node
+				}
+				if stepID != IngressStepID(first, i.Node) {
+					b.d.IngressKeptKeys = true
+				}
+			}
+			if e = add(Step{Key: key("ingress", stepID), Kind: "ingress", Identity: identity, Node: i.Node, Owner: n.Key, Goal: goal(declaration), Dependencies: deps, Completion: Healthy}); e != nil {
 				return Blueprint{}, e
 			}
 
@@ -1255,6 +1279,17 @@ func compileOnce(c Compose, policy access.Catalog, ctx PlanningContext, move *Vo
 				return Blueprint{}, e
 			}
 		}
+	}
+	if e := addOldStops(ctx, b.d.App, known, func(id string) (PlanningNode, bool) {
+		n, ok := ctx.Nodes[id]
+		if !ok || !n.resourceIdentity(ctx.Cluster, id, n.Key) || n.Generation == 0 || n.Revision == 0 || policy.Authorize(ctx.Actor, b.d.Tenant, access.Deploy, id) != nil {
+			return n, false
+		}
+		n.ResourceKeys = lifecycle.OwnIdentityTransitions(n.ResourceKeys)
+		b.d.Nodes[id] = n
+		return n, true
+	}, add, key); e != nil {
+		return Blueprint{}, e
 	}
 	if e := requireJobCompletion(known); e != nil {
 		return Blueprint{}, e

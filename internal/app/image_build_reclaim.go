@@ -74,7 +74,7 @@ func (r *Runtime) reclaimImageBuild(ctx context.Context, u control.ImageBuildUpl
 	if err != nil {
 		return err
 	}
-	if !work.Reclaim || !work.Upload.Closed || work.Upload.Reclaimed != nil {
+	if !work.Reclaim || work.Upload.Reclaimed != nil {
 		return imagebuild.ErrUsed
 	}
 	if r.imageBuild.tree != nil && r.imageBuild.tree.scope == u.Scope.Hash() {
@@ -120,8 +120,7 @@ func (r *Runtime) reclaimImageBuild(ctx context.Context, u control.ImageBuildUpl
 				return err
 			}
 			defer spool.Close()
-			core := imagebuild.Upload{Scope: u.Scope, Revision: work.Upload.Revision, Closed: true, Version: work.Upload.Version}
-			if err := spool.Reclaim(core, false); err != nil {
+			if err := spool.Reclaim(u.Scope, false); err != nil {
 				return err
 			}
 			local.Native, err = spool.ReclaimEvidence(u.Scope)
@@ -137,7 +136,7 @@ func (r *Runtime) reclaimImageBuild(ctx context.Context, u control.ImageBuildUpl
 		} else {
 			// Creation is required to hold this exact durable dependency before
 			// any filesystem mutation. A healthy original root journal with no
-			// such consumer, under the closed shared/gated scope, proves that
+			// such consumer, under the unreferenced shared/gated scope, proves that
 			// native staging never began; a missing journal is an error above.
 			_, held, err := r.nodeRoots.RecordedPin(u.Scope.Root, buildArtifactConsumer(u.Scope))
 			if err != nil || held {
@@ -221,22 +220,7 @@ func (r *Runtime) reconcileImageBuildArtifacts(ctx context.Context, view cluster
 		if u.Scope.Root.Key != r.Identity.Public || u.Reclaimed != nil {
 			continue
 		}
-		if !u.Closed {
-			if uint64(time.Now().Unix()) < u.Scope.ExpiresAt {
-				continue
-			}
-			work, err := r.imageBuildArtifactWork(ctx, u)
-			if err != nil {
-				failed = errors.Join(failed, err)
-				continue
-			}
-			if work.Upload.Closed {
-				continue
-			}
-			fact := imagebuild.ExpiryReceipt{Schema: 1, Scope: u.Scope.Hash(), At: uint64(time.Now().Unix())}
-			fact.Signature = ed25519.Sign(r.Identity.Private, imagebuild.ExpiryReceiptBytes(fact))
-			failed = errors.Join(failed, r.publishImageBuildOwner(ctx, work, control.ImageBuildOwnerReport{Action: "expired", Expiry: &fact}))
-		} else if !b.ArtifactReferenced(u) {
+		if !b.ArtifactReferenced(u) {
 			failed = errors.Join(failed, r.reclaimImageBuild(ctx, u))
 		} else {
 			continue

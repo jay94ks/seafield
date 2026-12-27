@@ -17,16 +17,8 @@ import (
 	"github.com/jay94ks/seafield/internal/vps"
 )
 
-// The release blockers of per-node sealing (tech lead 2026-12-22). Each is a
-// named skip until its step lands; the step deletes the skip and the test then
-// holds. A 0.2.0 build is not cut while any of them is skipped.
-
-// Every kind of secret opens again after a cluster backup is restored on a
-// fresh cluster: certificate keys, vault values, verifiers, user credentials,
-// provider keys, volume archive keys.
-func TestRestoreOpensEveryKind(t *testing.T) {
-	t.Skip("per-node sealing step 5: the backup is sealed to the admin key and carries each data key; until then the kinds that left the master cannot be opened after a restore")
-}
+// Restoring a backup that has no master and opening its kinds on a node that
+// wrote none of them is internal/app TestRestoreClusterFromBackupOnNewServer.
 
 // Raft keeps id, revision, digest and key ID of a secret, never its ciphertext:
 // the sealed payload of a credential record and of a provider account lives in

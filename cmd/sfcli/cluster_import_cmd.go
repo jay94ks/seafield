@@ -4,8 +4,11 @@ package main
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
+	"github.com/jay94ks/seafield/internal/access"
 	"io"
 	"path"
 	"slices"
@@ -13,6 +16,7 @@ import (
 	"time"
 
 	"github.com/jay94ks/seafield/internal/cli"
+	"github.com/jay94ks/seafield/internal/cluster/control"
 	"github.com/jay94ks/seafield/internal/exportbundle"
 )
 
@@ -20,7 +24,7 @@ import (
 // data of an old cluster, from a bundle `cluster export` wrote, into this
 // cluster. Re-registration is its own operation (adopt), never re-entry.
 func clusterImportCommand(g *globals) *cli.Command {
-	var check, dryRun bool
+	var check, dryRun, allowFirst bool
 	var only string
 	var old oldCluster
 	return &cli.Command{
@@ -48,6 +52,7 @@ old directory aside, name it with --old-root (every node) or --old-root-node
 (one node). A path that does not exist is a refusal, never "stopped".`,
 		Flags: func(fs *flag.FlagSet) {
 			fs.BoolVar(&check, "check", false, "verify the bundle and print its contents; contact no cluster")
+			fs.BoolVar(&allowFirst, "allow-first-bundle", false, "import the bundle of the first import after the switch (it is refused by default: use the last export)")
 			fs.BoolVar(&dryRun, "dry-run", false, "print what an import would adopt and skip; change nothing")
 			fs.StringVar(&old.Root, "old-root", "", "the old cluster's state `dir` on every node (default /var/lib/sfc)")
 			fs.Func("old-root-node", "the old state dir of one node, as `NODE=DIR` (repeatable)", func(v string) error {
@@ -101,6 +106,12 @@ old directory aside, name it with --old-root (every node) or --old-root-node
 				if err != nil {
 					return err
 				}
+				if err := checkItems(b); err != nil {
+					return err
+				}
+				if err := checkNodeReferences(b); err != nil {
+					return err
+				}
 				sess, err := g.open(c)
 				if err != nil {
 					return err
@@ -111,17 +122,20 @@ old directory aside, name it with --old-root (every node) or --old-root-node
 				return dryRunImport(ctx, c.Out, importTarget{send: clusterSender{g: g, c: c, s: sess}, only: kinds, old: old}, keepKinds(b, kinds))
 			}
 			if !check {
-				return realImport(c, g, args[0], kinds, old)
+				return realImport(c, g, args[0], kinds, old, allowFirst)
 			}
 			b, m, err := exportbundle.Read(args[0])
 			if err != nil {
+				return err
+			}
+			if err := checkItems(b); err != nil {
 				return err
 			}
 			counts := map[string]int{}
 			sealed := 0
 			for _, it := range b.Items {
 				counts[it.Kind]++
-				if len(it.Sealed) > 0 {
+				if len(it.Boxes) > 0 {
 					sealed++
 				}
 			}
@@ -131,44 +145,137 @@ old directory aside, name it with --old-root (every node) or --old-root-node
 				fmt.Fprintf(c.Out, "  %-10s %d\n", k, counts[k])
 			}
 			fmt.Fprintf(c.Out, "%d item(s) carry a sealed secret; this check does not open them\n", sealed)
-			return nil
+			// Last, so the summary above is printed whatever it finds.
+			return checkNodeReferences(b)
 		},
 	}
+}
+
+// checkItems refuses, before any cluster is asked, an item this build reads
+// and finds unusable.
+func checkItems(b exportbundle.Bundle) error {
+	verifiers := map[string]bool{}
+	for _, it := range b.Items {
+		if it.Kind == "user-credentials" {
+			verifiers[it.OldID] = true
+		}
+	}
+	for _, it := range b.Items {
+		switch it.Kind {
+		case "nodes":
+			if err := control.CheckNodeItem(it.Data); err != nil {
+				return err
+			}
+		case "registries":
+			// A hosted registry that was made again on a row that was deleted keeps
+			// its images in a folder of its own life. This build does not take that
+			// folder over, and would not find the images, so it refuses the item
+			// by name instead of ignoring the field.
+			var d struct {
+				Type string
+				Life uint64
+			}
+			if json.Unmarshal(it.Data, &d) == nil && d.Type == "hosted" && d.Life != 0 {
+				return fmt.Errorf("the hosted registry %s keeps its images in the folder of life %d (registry-%d), which this build does not take over: use a build that does, or export again after the registry is made anew", it.OldID, d.Life, d.Life)
+			}
+		case "users":
+			// An account that names a verifier the bundle does not carry could
+			// never log in with it: the export is incomplete.
+			var d access.UserAdoption
+			if json.Unmarshal(it.Data, &d) != nil {
+				return fmt.Errorf("the account %s is not an account of an export", it.OldID)
+			}
+			for _, cr := range d.Credentials {
+				if cr.VerifierRef != "" && !verifiers[cr.VerifierRef] {
+					return fmt.Errorf("the account %s names the verifier %s of its credential %s, which the bundle does not carry: export again", it.OldID, cr.VerifierRef, cr.ID)
+				}
+			}
+		}
+	}
+	return nil
 }
 
 // dryRunImport prints the plan of an import of b into t, in order, and the
 // totals per kind. It calls Adopted only.
 func dryRunImport(ctx context.Context, out io.Writer, t exportbundle.Target, b exportbundle.Bundle) error {
-	steps, err := exportbundle.Plan(ctx, t, b)
+	steps, problems, err := exportbundle.PlanProblems(ctx, t, b)
 	if err != nil {
 		return err
 	}
 	adopt := map[string]int{}
 	skip := map[string]int{}
+	replace := map[string]int{}
+	remove := map[string]int{}
 	for _, s := range steps {
+		if s.Kind == "registries" && (s.Action == "replace" || s.Action == "remove") {
+			if err := hostedRegistryStays(s.OldID); err != nil {
+				problems = append(problems, fmt.Errorf("%w: %v", exportbundle.ErrImport, err))
+				continue
+			}
+		}
+		if s.Kind == "networks" && s.Action == "remove" {
+			problems = append(problems, fmt.Errorf("%w: %v", exportbundle.ErrImport, networkStays(s.OldID)))
+			continue
+		}
+		if s.Kind == "tenants" && s.Action == "remove" {
+			problems = append(problems, fmt.Errorf("%w: %v", exportbundle.ErrImport, tenantStays(s.OldID)))
+			continue
+		}
 		fmt.Fprintf(out, "%-6s %s/%s\n", s.Action, s.Kind, s.OldID)
-		if s.Action == "adopt" {
+		switch s.Action {
+		case "adopt":
 			adopt[s.Kind]++
-		} else {
+		case "replace":
+			replace[s.Kind]++
+		case "remove":
+			remove[s.Kind]++
+		default:
 			skip[s.Kind]++
 		}
 	}
 	fmt.Fprintln(out, "dry run: nothing was changed")
+	if len(problems) > 0 {
+		// Every item the import cannot take, at once: one reset of the standby
+		// and not one per item.
+		for _, p := range problems {
+			fmt.Fprintf(out, "stops: %v\n", p)
+		}
+		return fmt.Errorf("%w: %d item(s) stop the import, listed above", exportbundle.ErrImport, len(problems))
+	}
 	total := 0
 	for _, k := range exportbundle.Kinds {
-		if adopt[k]+skip[k] > 0 {
-			fmt.Fprintf(out, "  %-16s adopt %d, skip %d\n", k, adopt[k], skip[k])
+		if adopt[k]+skip[k]+replace[k]+remove[k] > 0 {
+			fmt.Fprintf(out, "  %-16s adopt %d, replace %d, remove %d, skip %d\n", k, adopt[k], replace[k], remove[k], skip[k])
 		}
-		total += adopt[k]
+		total += adopt[k] + replace[k] + remove[k]
 	}
-	fmt.Fprintf(out, "%d item(s) would be adopted\n", total)
+	fmt.Fprintf(out, "%d item(s) would be adopted, replaced or removed\n", total)
+	if adopt["user-credentials"]+skip["user-credentials"] > 0 {
+		// The new cluster keeps no adopted record of a credential, so the plan
+		// cannot say which are stored: the import checks each reference and
+		// writes nothing for one that is stored.
+		fmt.Fprintln(out, "user-credentials: a credential whose verifier is stored already is not written again; it is skipped when the import runs, though it is listed as adopt here")
+	}
 	appReport(out, b)
+	var images error
+	if q, ok := t.(interface {
+		ImageQuestions(context.Context, io.Writer, exportbundle.Bundle) error
+	}); ok {
+		// Asked while the old cluster still runs, so that what is missing can
+		// still be pulled by it.
+		images = q.ImageQuestions(ctx, out, b)
+	}
+	if q, ok := t.(interface {
+		SystemRangeQuestions(context.Context, io.Writer, exportbundle.Bundle) error
+	}); ok {
+		images = errors.Join(images, q.SystemRangeQuestions(ctx, out, b))
+	}
 	if q, ok := t.(interface {
 		StopQuestions(context.Context, exportbundle.Bundle, []exportbundle.Step) ([]stopAnswer, error)
 	}); ok {
 		answers, err := q.StopQuestions(ctx, b, steps)
 		if err != nil {
-			return err
+			return errors.Join(images, err)
 		}
 		bad := 0
 		for _, a := range answers {
@@ -180,10 +287,10 @@ func dryRunImport(ctx context.Context, out io.Writer, t exportbundle.Target, b e
 			fmt.Fprintf(out, "NOT STOPPED on %s (%s): %s\n", a.Node, a.Root, a.Reason)
 		}
 		if bad > 0 {
-			return fmt.Errorf("%d node(s) with volumes do not confirm that the old cluster is stopped; stop it (or name its state root with --old-root or --old-root-node), then run the import again", bad)
+			return errors.Join(images, fmt.Errorf("%d node(s) with volumes do not confirm that the old cluster is stopped; stop it (or name its state root with --old-root or --old-root-node), then run the import again", bad))
 		}
 	}
-	return nil
+	return images
 }
 
 // validOldPath is an absolute, clean path on the node, which is Linux whatever
@@ -194,9 +301,15 @@ func validOldPath(p string) bool {
 
 // realImport adopts the bundle into this cluster, in kind order. Re-running it
 // continues where it stopped: what is adopted is recorded in the cluster.
-func realImport(c *cli.Context, g *globals, dir string, kinds []string, old oldCluster) error {
+func realImport(c *cli.Context, g *globals, dir string, kinds []string, old oldCluster, allowFirst bool) error {
 	b, m, err := exportbundle.Read(dir)
 	if err != nil {
+		return err
+	}
+	if err := checkItems(b); err != nil {
+		return err
+	}
+	if err := checkNodeReferences(b); err != nil {
 		return err
 	}
 	sess, err := g.open(c)
@@ -208,18 +321,32 @@ func realImport(c *cli.Context, g *globals, dir string, kinds []string, old oldC
 		return err
 	}
 	t := importTarget{send: clusterSender{g: g, c: c, s: sess}, only: kinds, old: old, warn: func(w string) { fmt.Fprintln(c.Err, "warning: "+w) }}
+	if err := guardBundle(c.Ctx, c.Out, t.send, m.ID, m.SnapshotIndex, m.SnapshotAt, allowFirst); err != nil {
+		return err
+	}
 	steps, err := exportbundle.Import(c.Ctx, t, keepKinds(b, kinds))
-	adopted, skipped := 0, 0
+	adopted, skipped, later := 0, 0, 0
 	for _, s := range steps {
 		switch {
+		case s.Action == "later":
+			later++
+			fmt.Fprintf(c.Out, "later %s/%s\n", s.Kind, s.OldID)
 		case s.Action == "skip":
 			skipped++
+		case s.Action == "remove":
+			fmt.Fprintf(c.Out, "removed %s/%s\n", s.Kind, s.OldID)
+		case s.Action == "replace" && s.NewID != "":
+			adopted++
+			fmt.Fprintf(c.Out, "replaced %s/%s -> %s\n", s.Kind, s.OldID, s.NewID)
 		case s.NewID != "":
 			adopted++
 			fmt.Fprintf(c.Out, "adopted %s/%s -> %s\n", s.Kind, s.OldID, s.NewID)
 		}
 	}
 	fmt.Fprintf(c.Out, "%d adopted, %d already adopted\n", adopted, skipped)
+	if later > 0 {
+		fmt.Fprintf(c.Out, "%d volume and app item(s) are left for after the switch: run the same command again then to finish them\n", later)
+	}
 	if err == nil {
 		appReport(c.Out, keepKinds(b, kinds))
 	}

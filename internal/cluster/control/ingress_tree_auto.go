@@ -340,6 +340,45 @@ func (p Policy) reduceIngressTreeAuto(s state.State, cmd state.Command) (map[str
 	return p.writeIngressTree(s, out)
 }
 
+// IngressLineTeardown is what taking down the ingress of a line that left the
+// file waits on (Inventory.ClosingLine): the tree holds no Auto slot of the
+// app at an address only the closing lines asked for. Revision is then the
+// tree revision the live ingress nodes must reach, 0 when there is nothing
+// to wait for (a moved line keeps its address in the tree).
+func (p Policy) IngressLineTeardown(s state.State, tenant, scope string) (removed bool, revision uint64, err error) {
+	apps, err := p.Apps(s)
+	if err != nil {
+		return false, 0, err
+	}
+	entry, ok := apps.lookup(appKey(tenant, scope))
+	if !ok {
+		return true, 0, nil
+	}
+	gone, err := entry.Inventory.ClosingAddresses()
+	if err != nil || len(gone) == 0 {
+		return err == nil, 0, err
+	}
+	book, err := p.IngressTree(s)
+	if err != nil {
+		return false, 0, err
+	}
+	owner := tree.Owner{Kind: tree.OwnerApp, Tenant: tenant, App: scope}
+	for _, address := range gone {
+		if have, ok := book.Tree.Slots[tree.SlotID(address, false, "")]; ok && have.Owner == owner && have.Auto != nil {
+			return false, 0, nil
+		}
+	}
+	status, had := book.AutoStatus[ingressAutoKey(tenant, scope)]
+	switch {
+	case !had:
+		return true, 0, nil
+	case status.Code != "" || status.Revision == 0:
+		// The last sync wrote no revision: the current one covers the removal.
+		return true, book.Revision, nil
+	}
+	return true, status.Revision, nil
+}
+
 // IngressAutoTeardown is what taking an app's Tasks down waits on (handoff
 // 2.A.5): the leader's Auto sync removes the Auto slots of an app that is
 // down or a standalone in cleanup, and a Task goes only after the live

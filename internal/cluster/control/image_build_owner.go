@@ -28,9 +28,6 @@ func (b ImageBuildCatalog) ArtifactReferenced(u ImageBuildUploadRecord) bool {
 	if u.Version != ([32]byte{}) && b.VersionUsed(u.Scope.Tenant, u.Version) {
 		return true
 	}
-	if !u.Closed {
-		return true
-	}
 	if u.Version == ([32]byte{}) {
 		return false
 	}
@@ -70,9 +67,7 @@ type ImageBuildOwnerReport struct {
 	Cluster, Owner                [32]byte
 	Tenant, Upload, Action        string
 	Expected, RootRevision, Epoch uint64
-	Expiry                        *imagebuild.ExpiryReceipt  `json:",omitempty"`
 	Reclaimed                     *imagebuild.ReclaimReceipt `json:",omitempty"`
-	Part                          *ImageBuildPartProgress    `json:",omitempty"`
 	Signature                     []byte
 }
 
@@ -112,32 +107,11 @@ func (p Policy) imageBuildOwnerReport(s state.State, cmd state.Command) (ImageBu
 	if r.Expected != work.Upload.Revision || work.Upload.Revision == math.MaxUint64 {
 		return r, work, access.ErrConflict
 	}
-	switch r.Action {
-	case "expired":
-		if work.Upload.Closed || r.Expiry == nil || r.Reclaimed != nil || r.Part != nil || !r.Expiry.Valid(work.Upload.Scope) {
-			return r, work, access.ErrDenied
-		}
-	case "reclaimed":
-		if !work.Reclaim || r.Expiry != nil || r.Reclaimed == nil || r.Part != nil || !r.Reclaimed.Valid(work.Upload.Scope, work.Upload.Version) {
-			return r, work, access.ErrDenied
-		}
-	case "part":
-		if !validBuildPartProgress(r, work.Upload.Scope, p.ClockSkew(s)) || work.Upload.Closed {
-			return r, work, access.ErrDenied
-		}
-		users, err := p.Catalog(s)
-		if err != nil {
-			return r, work, err
-		}
-		book, err := p.ImageBuilds(s)
-		if err != nil || users.OperationAllowed(r.Part.Session, "put-build-zip-part") != nil || p.currentBuildUpload(s, users, r.Part.Session, r.Part.At, book, work.Upload) != nil {
-			return r, work, access.ErrDenied
-		}
-		if s.Object(buildPartKey(r.Tenant, r.Upload, r.Part.Receipt.Index)).Present {
-			return r, work, access.ErrConflict // a confirmed slot needs only an ACK
-		}
-	default:
+	if r.Action != "reclaimed" {
 		return r, work, access.ErrInvalid
+	}
+	if !work.Reclaim || r.Reclaimed == nil || !r.Reclaimed.Valid(work.Upload.Scope, work.Upload.Version) {
+		return r, work, access.ErrDenied
 	}
 	return r, work, nil
 }
@@ -163,36 +137,7 @@ func (p Policy) reduceImageBuildOwner(s state.State, cmd state.Command) (map[str
 	}
 	u := work.Upload
 	writes := map[string][]byte{}
-	if r.Action == "part" {
-		core, err := hydrateBuildUpload(s, u)
-		if err != nil {
-			return nil, state.Invalid
-		}
-		progress, err := core.Put(r.Part.Session.User, r.Expected, uint64(r.Part.At), r.Part.Receipt)
-		if err != nil || progress.Revision != u.Revision+1 {
-			return nil, state.ConditionFailed
-		}
-		u.Revision, u.Received, u.Progress = progress.Revision, progress.Received, &r
-		writes[buildPartKey(r.Tenant, r.Upload, r.Part.Receipt.Index)] = []byte(hex.EncodeToString(r.Part.Receipt.Digest[:]))
-	} else if r.Action == "expired" {
-		core, err := hydrateBuildUpload(s, u)
-		if err != nil {
-			return nil, state.Invalid
-		}
-		closed, err := core.Expire(u.Revision, *r.Expiry)
-		if err != nil {
-			return nil, state.ConditionFailed
-		}
-		u.ExpiryReceived, u.Expiry = u.Received, r.Expiry
-		u.Revision, u.Received, u.Closed = closed.Revision, closed.Received, closed.Closed
-		for key, obj := range s.Objects(buildPartPrefix(u.Scope.Tenant, u.Scope.Upload)) {
-			if obj.Present {
-				writes[key] = nil
-			}
-		}
-	} else {
-		u.Reclaimed = r.Reclaimed
-	}
+	u.Reclaimed = r.Reclaimed
 	if writeBuildRecord(writes, "upload", u.Scope.Tenant, u.Scope.Upload, u) != nil {
 		return nil, state.Invalid
 	}

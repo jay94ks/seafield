@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { markBackground } from '../api/client';
+import { markBackground, readLiveAt } from '../api/client';
 import { liveAvailable, subscribeLive, type LiveRef } from './live';
 import { useNodeName } from './nodeNames';
 import { visibleTimer } from './visibleTimer';
@@ -23,7 +23,12 @@ export interface LiveTopic<T> {
    */
   measured?: boolean;
   patch?(data: T, refs: LiveRef[], signal: AbortSignal): Promise<T>;
+  /** 끼워 넣기도 자동 다시 읽기처럼 AUTO_RELOAD_MIN_MS에 한 번만 한다(그사이 온 참조는 모은다) */
+  spaced?: boolean;
 }
+
+/** 번호 at에서 시작한 조회가 실시간 시작점 since 때의 값을 담고 있는지 */
+export const currentAt = (at: number, since: number) => at > 0 && at >= since;
 
 export interface Loaded<T> {
   data: T | undefined;
@@ -76,6 +81,9 @@ export function usePoll<T>(load: (signal: AbortSignal) => Promise<T>, deps: unkn
   const dirtyBackground = useRef(true);
   const lastStart = useRef(0);
   const softTimer = useRef<number>();
+  // 지금 값을 만든 조회가 시작할 때의 실시간 번호(0: 모름), 그리고 읽는 중에 온 실시간 시작점
+  const dataAt = useRef(0);
+  const startPoint = useRef<number>();
   const startRef = useRef<(opts: { background: boolean; manual: boolean }) => void>(() => {});
 
   const clearSoftTimer = () => {
@@ -117,12 +125,14 @@ export function usePoll<T>(load: (signal: AbortSignal) => Promise<T>, deps: unkn
         .current(ctl.signal)
         .then((d) => {
           if (ctl.signal.aborted) return;
+          dataAt.current = readLiveAt(ctl.signal);
           setData(d);
           setError(undefined);
           setAsOf(new Date());
         })
         .catch((e: unknown) => {
           if (ctl.signal.aborted || (e as Error)?.name === 'AbortError') return;
+          dataAt.current = 0;
           setError(e);
         })
         .finally(() => {
@@ -131,6 +141,8 @@ export function usePoll<T>(load: (signal: AbortSignal) => Promise<T>, deps: unkn
           setLoading(false);
           setManual(false);
           setCycle((x) => x + 1);
+          if (startPoint.current !== undefined && !currentAt(dataAt.current, startPoint.current)) dirty.current = true;
+          startPoint.current = undefined;
           if (dirty.current) {
             dirty.current = false;
             requestSoft(dirtyBackground.current);
@@ -141,6 +153,7 @@ export function usePoll<T>(load: (signal: AbortSignal) => Promise<T>, deps: unkn
     // 의존 값이 바뀌면 이전 대상의 읽기는 취소하고 내용도 버린다.
     if (lastKey.current !== depKey) {
       lastKey.current = depKey;
+      dataAt.current = 0;
       setData(undefined);
       setError(undefined);
     }
@@ -178,8 +191,18 @@ export function usePoll<T>(load: (signal: AbortSignal) => Promise<T>, deps: unkn
     // 끼워 넣기는 한 번에 하나씩: 하는 중에 온 참조는 끝난 뒤 이어서 한다(뒤의 값이 앞의 값을 덮지 않게)
     let busy = false;
     let queued: LiveRef[] = [];
+    let wait: number | undefined;
     const patchNext = () => {
       const patch = liveRef.current?.patch;
+      const gap = liveRef.current?.spaced ? lastStart.current + AUTO_RELOAD_MIN_MS - Date.now() : 0;
+      if (gap > 0 && queued.length) {
+        busy = true;
+        wait = window.setTimeout(() => {
+          busy = false;
+          patchNext();
+        }, gap);
+        return;
+      }
       const cur = dataRef.current;
       const refs = queued;
       queued = [];
@@ -187,6 +210,7 @@ export function usePoll<T>(load: (signal: AbortSignal) => Promise<T>, deps: unkn
       // 첫 읽기가 아직 안 끝났거나 끼워 넣을 수 없으면 전체 다시 읽기를 요청한다(진행 중이면 끝난 뒤 한 번).
       if (!patch || cur === undefined || inFlight.current) return reload();
       busy = true;
+      lastStart.current = Date.now();
       markBackground(ctl.signal);
       patch(cur, refs, ctl.signal)
         .then((d) => {
@@ -208,7 +232,13 @@ export function usePoll<T>(load: (signal: AbortSignal) => Promise<T>, deps: unkn
     };
     const off = subscribeLive({
       match: (r) => liveRef.current?.match(r) ?? false,
-      onResync: () => {
+      onResync: (since) => {
+        if (since !== undefined) {
+          // 시작점: 읽는 중이면 끝난 뒤에 번호를 보고, 이미 읽은 값이 그 번호 이후면 둔다
+          if (inFlight.current) startPoint.current = since;
+          else if (!currentAt(dataAt.current, since)) reload();
+          return;
+        }
         queued = [];
         reload();
       },
@@ -219,6 +249,7 @@ export function usePoll<T>(load: (signal: AbortSignal) => Promise<T>, deps: unkn
     });
     return () => {
       off();
+      window.clearTimeout(wait);
       ctl.abort();
     };
   }, [hasLive, depKey, requestSoft]);

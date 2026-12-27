@@ -5,6 +5,7 @@ package sfcp
 import (
 	"context"
 	"errors"
+	"sync"
 	"testing"
 	"time"
 )
@@ -15,13 +16,26 @@ import (
 func TestVPNLiveCarriesALongListAndAnswers(t *testing.T) {
 	n := newThreeNodes(t)
 	ivpnWaitBudget(t, n.a, n.pv.Key)
+	var mu sync.Mutex // the handler runs on its own goroutine
 	var gotApp [32]byte
 	var gotList []byte
 	answer, refuse := LiveTaken, false
+	set := func(a uint8, r bool) {
+		mu.Lock()
+		defer mu.Unlock()
+		answer, refuse = a, r
+	}
+	handled := func() ([32]byte, string) {
+		mu.Lock()
+		defer mu.Unlock()
+		return gotApp, string(gotList)
+	}
 	if err := n.v.OnVPNLive(func(_ context.Context, s *Session, app [32]byte, list []byte) (uint8, error) {
 		if s.Peer().Key != n.pa.Key {
 			t.Errorf("the handler saw another sender")
 		}
+		mu.Lock()
+		defer mu.Unlock()
 		gotApp, gotList = app, append([]byte(nil), list...)
 		if refuse {
 			return 0, errors.New("not an entrance")
@@ -39,14 +53,15 @@ func TestVPNLiveCarriesALongListAndAnswers(t *testing.T) {
 		list[i] = byte(i)
 	}
 	got, err := s.CallVPNLive(ctx, app, list)
-	if err != nil || got != LiveTaken || gotApp != app || string(gotList) != string(list) {
-		t.Fatalf("answer %d, %v; handler got %d bytes", got, err, len(gotList))
+	if seen, sent := handled(); err != nil || got != LiveTaken || seen != app || sent != string(list) {
+		t.Fatalf("answer %d, %v; handler got %d bytes", got, err, len(sent))
 	}
-	answer = LiveNotReady
-	if got, err = s.CallVPNLive(ctx, app, nil); err != nil || got != LiveNotReady || len(gotList) != 0 {
+	set(LiveNotReady, false)
+	got, err = s.CallVPNLive(ctx, app, nil)
+	if _, sent := handled(); err != nil || got != LiveNotReady || len(sent) != 0 {
 		t.Fatalf("an empty list: %d %v", got, err)
 	}
-	refuse = true
+	set(LiveNotReady, true)
 	if _, err = s.CallVPNLive(ctx, app, list[:LiveEntrySize]); err == nil {
 		t.Fatal("a refused list was answered")
 	}

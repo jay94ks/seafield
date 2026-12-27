@@ -8,10 +8,14 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+	"strings"
+	"sync"
 	"time"
 
+	"github.com/jay94ks/seafield/internal/certstore"
 	"github.com/jay94ks/seafield/internal/cluster"
 	"github.com/jay94ks/seafield/internal/cluster/control"
+	"github.com/jay94ks/seafield/internal/cluster/membership"
 	"github.com/jay94ks/seafield/internal/identity"
 	"github.com/jay94ks/seafield/internal/logsub"
 	"github.com/jay94ks/seafield/internal/nodeseal"
@@ -51,6 +55,19 @@ func (r *Runtime) holdsLocally(n nodeseal.Needed) bool {
 		}
 		payload, ok := store.Get(payloadItem(key, n.Entry.Digest))
 		return ok && sha256.Sum256(payload) == n.Entry.Digest
+	case control.HolderCertKey:
+		// The record's body is held here and this node keeps the key box of
+		// that body's certificate.
+		id, ok := certstore.ParseCertID(n.Entry.ID)
+		if !ok {
+			return false
+		}
+		body, err := r.certLive().Get(id)
+		if err != nil {
+			return false
+		}
+		_, ok = store.Get(certKeyItem(body.Certificate.Metadata.ID))
+		return ok
 	}
 	return false
 }
@@ -102,7 +119,10 @@ func (r *Runtime) serveHolderAsk(ctx context.Context, caller [32]byte, q holderA
 		return nil, sfcp.ErrAdmission
 	}
 	members, err := r.controlPolicy.Members(view.State)
-	if err != nil || !members.VoterKey(caller) || r.Identity == nil || !members.VoterKey(r.Identity.Public) {
+	// The caller is a voter (the leader planning the removal). The answering
+	// node may be a gateway or registry host that holds certificate keys: a node
+	// that is a candidate of no item answers with no receipts.
+	if err != nil || !members.VoterKey(caller) || r.Identity == nil {
 		return nil, sfcp.ErrAdmission
 	}
 	receipts, err := r.holderReceipts(view, q.Target, time.Now().Unix())
@@ -129,7 +149,7 @@ func (r *Runtime) holderEvidence(ctx context.Context, view cluster.View, target 
 	if err != nil {
 		return nil, err
 	}
-	ev := &control.HolderEvidence{Unchecked: []string{control.HolderUncheckedCertKeys}}
+	ev := &control.HolderEvidence{}
 	if len(needs) == 0 {
 		return ev, nil
 	}
@@ -139,25 +159,63 @@ func (r *Runtime) holderEvidence(ctx context.Context, view cluster.View, target 
 	} else if !errors.Is(err, nodeseal.ErrNotHolder) {
 		return nil, err
 	}
-	for _, peer := range r.voterPeers(members) {
+	body, err := json.Marshal(builtinValueRequest{Schema: 1, HolderAsk: &holderAsk{Target: target}})
+	if err != nil {
+		return nil, err
+	}
+	// All holders are asked at once: a stopped node costs the one timeout, not
+	// one per stopped node.
+	peers := r.holderPeers(members, needs)
+	answers := make([][]nodeseal.HolderReceipt, len(peers))
+	var wg sync.WaitGroup
+	for i, peer := range peers {
 		if r.Identity != nil && [32]byte(peer.Key) == r.Identity.Public {
 			continue
 		}
-		body, err := json.Marshal(builtinValueRequest{Schema: 1, HolderAsk: &holderAsk{Target: target}})
-		if err != nil {
-			return nil, err
-		}
-		call, cancel := context.WithTimeout(ctx, 5*time.Second)
-		raw, err := r.callVaultValue(call, peer, body)
-		cancel()
-		if err != nil {
-			continue
-		}
-		reply, err := schema.Decode[builtinValueReply](raw)
-		if err != nil || reply.Schema != 1 {
-			continue
-		}
-		ev.Receipts = append(ev.Receipts, reply.Receipts...)
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			call, cancel := context.WithTimeout(ctx, holderAskWait)
+			defer cancel()
+			raw, err := r.callVaultValue(call, peer, body)
+			if err != nil {
+				return
+			}
+			if reply, err := schema.Decode[builtinValueReply](raw); err == nil && reply.Schema == 1 {
+				answers[i] = reply.Receipts
+			}
+		}()
+	}
+	wg.Wait()
+	for _, a := range answers {
+		ev.Receipts = append(ev.Receipts, a...)
 	}
 	return ev, nil
+}
+
+// holderAskWait is how long one holder has to answer a receipt request.
+const holderAskWait = 5 * time.Second
+
+// holderPeers are the members to ask for receipts: the voters and every node
+// that is a candidate of some item (a gateway or registry host holds certificate
+// keys), without this node, in id order.
+func (r *Runtime) holderPeers(members membership.Directory, needs []nodeseal.Needed) []sfcp.Peer {
+	asked := map[[32]byte]bool{}
+	for _, n := range needs {
+		for _, c := range n.Candidates {
+			asked[c] = true
+		}
+	}
+	var peers []sfcp.Peer
+	for _, entry := range members.Entries {
+		key, err := identity.ParseKey(entry.CurrentPeer().Key)
+		if err != nil || key == r.commandIdentity().Public || !(asked[key] || members.VoterKey(key)) {
+			continue
+		}
+		if peer, ok := r.Mesh.Peer(sfcp.Identity(key)); ok && peer.Member {
+			peers = append(peers, peer)
+		}
+	}
+	slices.SortFunc(peers, func(a, b sfcp.Peer) int { return strings.Compare(a.ID, b.ID) })
+	return peers
 }

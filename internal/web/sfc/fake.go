@@ -40,6 +40,7 @@ type Fake struct {
 	pageSize    int
 
 	quorum      bool
+	hang        bool
 	version     *ServerVersion // REQ-48 (nil: FixtureServerVersion)
 	issuer      bool
 	failures    map[string][]*Error
@@ -99,11 +100,22 @@ func (f *Fake) SetPageSize(n int) { f.mu.Lock(); f.pageSize = max(1, n); f.mu.Un
 // SetQuorum(false) makes every session method fail with CodeUnavailable.
 // SetLedgerBusy makes rotate-ledger fail as sfcd does while work is in
 // progress (storageQuiescent false).
+// SetLostSecrets sets the secrets a force removal accepted losing, as the node
+// summary lists them.
+func (f *Fake) SetLostSecrets(lost []control.LostName) {
+	f.mu.Lock()
+	f.w.lostSecrets = lost
+	f.mu.Unlock()
+}
+
 func (f *Fake) SetLedgerBusy(busy bool) { f.mu.Lock(); f.w.ledgerBusy = busy; f.mu.Unlock() }
 
 // SetNextTagMoved makes the next deployed app operation report moves
 // (image-tags stage 5).
 func (f *Fake) SetNextTagMoved(moves []TagMove) { f.mu.Lock(); f.w.nextTagMoved = moves; f.mu.Unlock() }
+
+// Hang makes every later call of a session wait until its context ends.
+func (f *Fake) Hang(on bool) { f.mu.Lock(); f.hang = on; f.mu.Unlock() }
 
 func (f *Fake) SetQuorum(ok bool) { f.mu.Lock(); f.quorum = ok; f.mu.Unlock() }
 
@@ -207,6 +219,15 @@ type fakeConn struct {
 func (c *fakeConn) begin(ctx context.Context, method string, needSession bool) error {
 	if err := ctx.Err(); err != nil {
 		return fail(method, CodeTransport, err.Error())
+	}
+	if r := readingOf(ctx); r != nil && !r.start() {
+		return fail(method, CodeTransport, unwanted)
+	}
+	if c.f.hang {
+		c.f.mu.Unlock()
+		<-ctx.Done()
+		c.f.mu.Lock()
+		return fail(method, CodeTransport, ctx.Err().Error())
 	}
 	now := c.f.now()
 	if !c.closed && c.f.idleTimeout > 0 && now.Sub(c.last) > c.f.idleTimeout {
@@ -552,6 +573,7 @@ type world struct {
 	clusterImages  map[string]control.ClusterImagesPage // SetClusterImages, by node
 	slotHolds      map[string][]ingress.SlotHold        // ingress-slot-hold, by node
 	backendDown    map[string][]ingress.BackendDown     // ingress-health, by node
+	healthCut      []string                             // SetHealthTruncated
 	lifecycleTrial *api.LifecycleTrialResult            // SetLifecycleTrial; nil: pass
 	shell          *shellState                          // REQ-67 server shell
 	nodeImages     map[string]map[string]fixtureNodeImage
@@ -565,6 +587,7 @@ type world struct {
 	// backupStores: the recorded backup stores (control/backup-stores).
 	backupStores control.BackupStores
 	summaries    []FixtureNodeSummary
+	lostSecrets  []control.LostName
 	disks        []FixtureDisk
 	links        []FixtureLink
 	raft         FixtureRaft
@@ -811,3 +834,14 @@ func sortedKeys[V any](m map[string]V) []string {
 }
 
 func digestOf(b []byte) [32]byte { return sha256.Sum256(b) }
+
+// SetStartTries puts what servers report about an app's stopped containers.
+func (f *Fake) SetStartTries(tenant, app string, rows []StartTry) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, a := range f.w.apps {
+		if a.view.Tenant == tenant && a.view.App == app {
+			a.view.StartTries = rows
+		}
+	}
+}

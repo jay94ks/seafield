@@ -177,7 +177,7 @@ func (p Policy) ImageBuildAutomaticGitPlan(s state.State, caller [32]byte, saved
 	if _, exists := book.Version(plan.Tenant, versionID); exists {
 		return ImageBuildJobPlan{}, access.ErrConflict
 	}
-	upload := ImageBuildUploadRecord{Scope: saved.Scope, Revision: 1, Closed: true, Version: versionID, Begin: row.Definition, Origin: row.Definition}
+	upload := ImageBuildUploadRecord{Scope: saved.Scope, Revision: 1, Version: versionID, Begin: row.Definition, Origin: row.Definition}
 	version := ImageBuildVersionRecord{Tenant: plan.Tenant, Context: plan.Context, Upload: plan.ID, Number: row.NextVersion + 1, ID: versionID, Fact: saved.Fact, Origin: row.Definition, Commit: plan.Commit}
 	book.Uploads = append(book.Uploads, upload)
 	book.Versions = append(book.Versions, version)

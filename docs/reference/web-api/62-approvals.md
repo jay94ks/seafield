@@ -42,4 +42,4 @@ sfcd 항목의 `id`에는 `/`가 들어간다(`<테넌트>/<host>`, `<테넌트>
 
 ## 실시간
 
-[실시간 반영](56-live.md)의 ref `approval`(`name` = `kind/id`)이 항목이 바뀔 때 온다. `ai-change`는 그 사람에게만, `incident-action`은 시스템 관리자와 그 테넌트 권한자에게 간다. 받으면 목록을 다시 읽는다. sfcd 항목은 따로 `approval` ref가 없다. 그 기록의 ref(`host-grant`, `network`, `app`)가 오면 목록을 다시 읽는다.
+[실시간 반영](56-live.md)의 ref `approval`(`name` = `kind/id`)이 항목이 바뀔 때 온다. `ai-change`는 그 사람에게만, `incident-action`은 시스템 관리자와 그 테넌트 권한자에게 간다. 받으면 목록을 다시 읽는다. sfcd 항목은 따로 `approval` ref가 없다. 그 기록이 바뀌는 ref(`app`, `host-grant`, `network`, `route`, `bridge`, `node-shell`, `book`, `ingress-point`, `ingress-slot`)와, 누가 결정할 수 있는지를 바꾸는 `tenant`·`tenant-members`, `incident`가 오면 목록을 다시 읽는다. 화면은 모든 ref 종류를 "승인이 달라질 수 있다/없다"로 적은 표를 가지며, 표에 없는 종류는 다시 읽는다.

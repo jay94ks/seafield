@@ -1,0 +1,10 @@
+[
+ {
+  "kind": "quotas",
+  "oldId": "/node-a",
+  "oldRevision": 1,
+  "data": {
+   "fixture": true
+  }
+ }
+]

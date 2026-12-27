@@ -32,16 +32,18 @@ type RestoreBackup struct {
 	Members    []membership.Entry // servers in the backup; all of them are lost
 	Lost       []string           // their names
 	Generation uint64             // the restore generation this restore makes
-	master     []byte
 	snapshot   []byte
-	bodies     []certstore.CertBody  // the sealed certificate bodies the backup carries
-	keys       []certstore.BackupKey // their data keys, sealed under the master key
+	bodies     []certstore.CertBody       // the sealed certificate bodies the backup carries
+	items      []clusterbackup.SecretItem // the secret items, sealed to the backup's recipient
+	recipient  []byte                     // that recipient's private key
 	state      state.State
 	directory  membership.Directory
 }
 
-// Clear wipes the master key.
-func (b *RestoreBackup) Clear() { clear(b.master) }
+// Clear wipes the recipient key.
+func (b *RestoreBackup) Clear() {
+	clear(b.recipient)
+}
 
 func (b *RestoreBackup) policy() control.Policy {
 	m := b.Manifest
@@ -56,17 +58,21 @@ func ReadRestoreBackup(r io.Reader, key clusterbackup.Key) (*RestoreBackup, erro
 		return nil, err
 	}
 	m := c.Manifest
-	if clusterbackup.VerifySignature(m, c.Signature) != nil || clusterbackup.MasterCheck(m.Cluster, c.Master) != m.MasterCheck {
-		clear(c.Master)
+	if clusterbackup.VerifySignature(m, c.Signature) != nil {
+		clear(c.RecipientKey)
 		return nil, clusterbackup.ErrBackup
 	}
-	snapshot, section, err := clusterbackup.Sections(m, body)
+	snapshot, section, secrets, err := clusterbackup.Sections(m, body)
 	if err != nil {
-		clear(c.Master)
+		clear(c.RecipientKey)
 		return nil, clusterbackup.ErrBackup
 	}
-	b := &RestoreBackup{Manifest: c.Manifest, master: c.Master, snapshot: snapshot}
-	if b.bodies, b.keys, err = certstore.DecodeBackup(m.Cluster, section); err != nil {
+	b := &RestoreBackup{Manifest: c.Manifest, recipient: c.RecipientKey, snapshot: snapshot}
+	if b.items, err = clusterbackup.DecodeSecrets(secrets); err != nil {
+		b.Clear()
+		return nil, clusterbackup.ErrBackup
+	}
+	if b.bodies, err = certstore.DecodeBackupBodies(m.Cluster, section); err != nil {
 		b.Clear()
 		return nil, clusterbackup.ErrBackup
 	}
@@ -100,12 +106,21 @@ type Restored struct {
 	Installation bootstrap.Record
 	Generation   uint64
 	Lost         []string
+	// Secrets counts the backup's secret items by kind: how many were put back
+	// and how many were skipped (did not open, or did not match their record).
+	Secrets []SecretsRestored
+}
+
+// SecretsRestored is what a restore did with the secret items of one kind.
+type SecretsRestored struct {
+	Kind          string
+	Kept, Skipped int
 }
 
 // Restore rebuilds the backup's cluster on this new server, with sfcd
 // stopped and an empty state root. The server becomes the only voter, every
-// member of the backup is retired, and the master key is sealed to this
-// server's identity. A repeated call with the same request resumes.
+// member of the backup is retired, and the secret items the backup carries are
+// put back as this server's own boxes. A repeated call with the same request resumes.
 func Restore(ctx context.Context, c config.Node, b *RestoreBackup, requestID string, now time.Time) (Restored, error) {
 	m := b.Manifest
 	record, err := bootstrap.PrepareRestore(c, bootstrap.Policy{Cluster: m.Cluster, Admin: m.Admin, TrustRoot: m.TrustRoot, Genesis: m.Genesis, Version: m.Version}, requestID)
@@ -122,16 +137,15 @@ func Restore(ctx context.Context, c config.Node, b *RestoreBackup, requestID str
 	if err != nil {
 		return Restored{}, err
 	}
+	var secrets []SecretsRestored
 	installed, err := r.InstallConfiguration(ctx)
 	if err == nil {
-		if n := r.certificateNative(); !n.HasMaster() {
-			err = n.InstallMaster(b.master)
-		}
+		err = r.restoreCertificateBodies(b)
 		if err == nil {
-			err = r.restoreCertificateBodies(b)
+			secrets, err = r.restoreSecretItems(b)
 		}
 	}
-	return Restored{Installation: installed, Generation: b.Generation, Lost: b.Lost}, errors.Join(err, r.Close())
+	return Restored{Installation: installed, Generation: b.Generation, Lost: b.Lost, Secrets: secrets}, errors.Join(err, r.Close())
 }
 
 // planRestore writes the snapshot and the signed "restored" report the next

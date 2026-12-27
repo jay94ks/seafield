@@ -23,11 +23,11 @@ import (
 )
 
 // clusterBackupCommand is `sfcli cluster backup`: the cluster state and the
-// cluster master key, out of the cluster, in one encrypted file.
+// secrets, out of the cluster, in one encrypted file.
 func clusterBackupCommand(g *globals) *cli.Command {
 	return &cli.Command{
 		Name:  "backup",
-		Short: "Back up the cluster state and master key to a file (system administrator)",
+		Short: "Back up the cluster state and its secrets to a file (system administrator)",
 		Sub: []*cli.Command{
 			clusterBackupCreateCommand(g),
 			clusterBackupVerifyCommand(g),
@@ -127,15 +127,20 @@ func clusterBackupCreateCommand(g *globals) *cli.Command {
 	return &cli.Command{
 		Name:  "create",
 		Short: "Write a cluster backup file",
-		Long: `Asks a voter for the cluster state and the cluster master key and writes
+		Long: `Asks a voter for the cluster state and the secrets it holds and writes
 them to --out, encrypted with the backup key. The backup key never leaves
-this computer: the voter seals the master key to a one-time key made for this
+this computer: the voter seals each secret to a one-time key made for this
 backup, and this command encrypts the whole file.
 
 The request is recorded as a cluster-backup operation (who and when). If the
 node you are connected to is not a voter, it passes the request to the
 leader. Run it from cron or a systemd timer with SFC_NONINTERACTIVE=1,
 SFC_WALLET_PASSWORD_FILE and --backup-key-file.
+
+Secret items (certificate keys, ...) are opened by the nodes that hold them
+and sealed straight to that one-time key; the ones no node could give are
+listed by kind as warnings and in the manifest, so you learn it now and not at
+a restore.
 
 Keep the backup key and the file outside the cluster. Anyone with both can
 read every certificate key and stored credential of the cluster.`,
@@ -182,6 +187,9 @@ read every certificate key and stored credential of the cluster.`,
 				return err
 			}
 			fmt.Fprintf(c.Err, "wrote %s\n", out)
+			for _, k := range m.SecretsMissing {
+				fmt.Fprintf(c.Err, "warning: no node could give %d secret item(s) of kind %s; they are not in this backup\n", k.Count, k.Kind)
+			}
 			return printBackupManifest(c, g, m)
 		},
 	}
@@ -208,19 +216,12 @@ func writeClusterBackup(c *cli.Context, s *session, out, operation string, key c
 	done := make(chan error, 1)
 	started := false
 	ready := func(r userauth.ClusterBackupReply) error {
-		master, err := recipient.Open(r.Manifest.Cluster, operation, *r.Master)
-		if err != nil {
-			return err
-		}
-		if clusterbackup.MasterCheck(r.Manifest.Cluster, master) != r.Manifest.MasterCheck {
-			clear(master)
-			return errors.New("the voter's master key does not match its manifest")
-		}
-		contents := clusterbackup.Contents{Manifest: *r.Manifest, Signature: r.Signature, Master: master}
+		kept := recipient.KeptKey(*r.Manifest)
+		contents := clusterbackup.Contents{Manifest: *r.Manifest, Signature: r.Signature, RecipientKey: kept}
 		started = true
 		go func() {
 			err := clusterbackup.Write(f, key, contents, pr)
-			clear(master)
+			clear(kept)
 			_ = pr.CloseWithError(err)
 			done <- err
 		}()
@@ -238,7 +239,7 @@ func writeClusterBackup(c *cli.Context, s *session, out, operation string, key c
 		}
 	}
 	if err != nil {
-		return clusterbackup.Manifest{}, err
+		return clusterbackup.Manifest{}, backupRefusal(err)
 	}
 	if err := f.Sync(); err != nil {
 		return clusterbackup.Manifest{}, err
@@ -268,7 +269,7 @@ func clusterBackupVerifyCommand(g *globals) *cli.Command {
 		Name:  "verify",
 		Short: "Check a cluster backup file without a cluster",
 		Long: `Decrypts the whole file and checks the voter's signature, the snapshot's
-cluster, digest and contents, and the master key. It needs no server.`,
+cluster, digest and contents. It needs no server.`,
 		Flags: func(fs *flag.FlagSet) { keys.register(fs) },
 		Run: func(c *cli.Context, args []string) error {
 			if len(args) != 1 {
@@ -286,7 +287,7 @@ cluster, digest and contents, and the master key. It needs no server.`,
 			defer f.Close()
 			m, err := clusterbackup.Verify(f, key)
 			if err != nil {
-				return errors.New("the backup does not verify: wrong backup key, or the file is damaged")
+				return fmt.Errorf("the backup does not verify: %w", clusterbackup.OpenFailure(err))
 			}
 			fmt.Fprintln(c.Err, "ok")
 			return printBackupManifest(c, g, m)
@@ -341,6 +342,24 @@ func printBackupManifest(c *cli.Context, g *globals, m clusterbackup.Manifest) e
 		t.Add("snapshot bytes", m.SnapshotSize)
 		t.Add("certificate section bytes", m.CertificatesSize)
 		t.Add("certificates missing", m.CertificatesMissing)
+		t.Add("secret items section bytes", m.SecretsSize)
+		for _, k := range m.SecretsMissing {
+			t.Add("secret items missing: "+k.Kind, k.Count)
+		}
 		return t
 	})
+}
+
+// backupRefusal says in a sentence what a voter's refusal of the backup means.
+// The one a voter gives for secret items that do not fit carries both numbers.
+func backupRefusal(err error) error {
+	var e *userauth.Error
+	if !errors.As(err, &e) {
+		return err
+	}
+	var size, bound int
+	if n, _ := fmt.Sscanf(e.Code, "secrets-too-large(%d>%d)", &size, &bound); n != 2 {
+		return err
+	}
+	return fmt.Errorf("the secret items of this cluster take %d bytes, more than the %d bytes a backup carries; no backup was made", size, bound)
 }

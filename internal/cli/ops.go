@@ -43,6 +43,9 @@ type Op struct {
 	Updated time.Time `json:"updated"`
 	State   State     `json:"state"`
 	Detail  string    `json:"detail,omitempty"` // last result line from the server
+	// Unchecked is why `op list` could not ask the server about this
+	// operation, so the state shown is the saved one. It is never saved.
+	Unchecked string `json:"unchecked,omitempty"`
 }
 
 var (

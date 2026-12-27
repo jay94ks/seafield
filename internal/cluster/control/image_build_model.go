@@ -5,9 +5,7 @@ package control
 import (
 	"encoding/hex"
 	"encoding/json"
-	"fmt"
 	"slices"
-	"strconv"
 	"strings"
 
 	"github.com/jay94ks/seafield/internal/cluster/state"
@@ -25,27 +23,12 @@ type ImageBuildVersionSelection struct {
 }
 type ImageBuildPolicyPut struct{ Spec imagebuild.Policy }
 type ImageBuildContextPut struct{ Spec imagebuild.ContextSpec }
-type ImageBuildUploadBegin struct {
-	Tenant, Context, Upload string
-	Length                  int64
-	Digest                  [32]byte
-	ExpiresAt               uint64
-	ChunkBytes              uint32 `json:",omitempty"`
-}
-type ImageBuildUploadPart struct {
-	Tenant, Upload string
-	Receipt        imagebuild.PartReceipt
-}
-type ImageBuildUploadSelection struct{ Tenant, Upload string }
-type ImageBuildZIPConsume struct {
-	Tenant, ID, Upload string
-	Fact               imagebuild.SealReceipt
-}
 type ImageBuildPolicyRecord struct {
 	Spec               imagebuild.Policy
 	Revision           uint64
 	Deleted            bool
 	Definition, Origin UserOperation
+	Adopted            *settingProvenance `json:",omitempty"`
 }
 type ImageBuildContextRecord struct {
 	Spec                  imagebuild.ContextSpec
@@ -54,6 +37,7 @@ type ImageBuildContextRecord struct {
 	Definition, Origin    UserOperation
 	DataGeneration        uint64                    `json:",omitempty"`
 	GitObservation        *ImageBuildGitObservation `json:",omitempty"`
+	Adopted               *settingProvenance        `json:",omitempty"`
 }
 
 // Legacy records are anchored to their last visible definition revision. The
@@ -65,18 +49,16 @@ func (r ImageBuildContextRecord) DraftGeneration() uint64 {
 	return r.Revision
 }
 
+// ImageBuildUploadRecord is one archive the builder node keeps: what it holds,
+// the operation that published it and, once its bytes are gone, the node's
+// signed statement.
 type ImageBuildUploadRecord struct {
-	Scope          imagebuild.UploadScope
-	Revision       uint64
-	Received       uint32
-	Closed         bool
-	Version        [32]byte
-	Begin, Origin  UserOperation
-	Expiry         *imagebuild.ExpiryReceipt     `json:",omitempty"`
-	ExpiryReceived uint32                        `json:",omitempty"`
-	Reclaimed      *imagebuild.ReclaimReceipt    `json:",omitempty"`
-	Automatic      *ImageBuildAutomaticGitReport `json:",omitempty"`
-	Progress       *ImageBuildOwnerReport        `json:",omitempty"`
+	Scope         imagebuild.UploadScope
+	Revision      uint64
+	Version       [32]byte
+	Begin, Origin UserOperation
+	Reclaimed     *imagebuild.ReclaimReceipt    `json:",omitempty"`
+	Automatic     *ImageBuildAutomaticGitReport `json:",omitempty"`
 }
 type ImageBuildVersionRecord struct {
 	Tenant, Context, Upload string
@@ -134,9 +116,6 @@ func buildRecordKey(kind, tenant, id string) string {
 func buildPartPrefix(tenant, upload string) string {
 	return ImageBuildKey + "/slots/" + tenant + "/" + upload + "/"
 }
-func buildPartKey(tenant, upload string, index uint32) string {
-	return fmt.Sprintf("%s%08d", buildPartPrefix(tenant, upload), index)
-}
 func buildVersionName(id [32]byte) string { return hex.EncodeToString(id[:]) }
 func (b ImageBuildCatalog) Policy(tenant string) (ImageBuildPolicyRecord, bool) {
 	for _, r := range b.Policies {
@@ -171,9 +150,7 @@ func (b ImageBuildCatalog) Version(tenant string, id [32]byte) (ImageBuildVersio
 	return ImageBuildVersionRecord{}, false
 }
 
-// ImageBuilds decodes public metadata/accepted original intents only. The large
-// part slots are hydrated only for their selected upload or a changed-state
-// validation, never into a catalog page or root checkpoint.
+// ImageBuilds decodes public metadata and accepted original intents.
 func (p Policy) ImageBuilds(s state.State) (ImageBuildCatalog, error) {
 	var out ImageBuildCatalog
 
@@ -196,7 +173,7 @@ func (p Policy) ImageBuilds(s state.State) (ImageBuildCatalog, error) {
 		return out, ErrCatalog
 	}
 	for key, obj := range objects {
-		if !obj.Present || strings.HasPrefix(key, ImageBuildKey+"/slots/") {
+		if !obj.Present {
 			continue
 		}
 		switch {
@@ -230,7 +207,7 @@ func (p Policy) ImageBuilds(s state.State) (ImageBuildCatalog, error) {
 			out.Contexts = append(out.Contexts, r)
 		case strings.HasPrefix(key, ImageBuildKey+"/records/upload/"):
 			var r ImageBuildUploadRecord
-			if canonical([]byte(obj.Value), &r) != nil || r.Scope.Validate() != nil || r.Scope.Cluster != p.Cluster || r.Revision == 0 || r.Received > r.Scope.Parts() || r.Closed && r.Received != 0 || !r.Closed && r.Version != ([32]byte{}) || key != buildRecordKey("upload", r.Scope.Tenant, r.Scope.Upload) {
+			if canonical([]byte(obj.Value), &r) != nil || r.Scope.Validate() != nil || r.Scope.Cluster != p.Cluster || r.Revision == 0 || r.Version == ([32]byte{}) || key != buildRecordKey("upload", r.Scope.Tenant, r.Scope.Upload) {
 				return out, ErrCatalog
 			}
 			out.Uploads = append(out.Uploads, r)
@@ -271,37 +248,6 @@ func (p Policy) ImageBuilds(s state.State) (ImageBuildCatalog, error) {
 	return out, nil
 }
 
-func hydrateBuildUpload(s state.State, r ImageBuildUploadRecord) (imagebuild.Upload, error) {
-	u := imagebuild.Upload{Scope: r.Scope, Revision: r.Revision, Received: r.Received, Closed: r.Closed, Version: r.Version}
-	if !r.Closed {
-		u.Parts = make([]byte, int(r.Scope.Parts())*32)
-	}
-	prefix := buildPartPrefix(r.Scope.Tenant, r.Scope.Upload)
-	for key, obj := range s.RangeObjects(prefix) {
-		if !obj.Present {
-			continue
-		}
-		if r.Closed {
-			return u, ErrCatalog
-		}
-		parsed, err := strconv.ParseUint(key[len(prefix):], 10, 32)
-		index := uint32(parsed)
-		raw, decodeErr := hex.DecodeString(obj.Value)
-		if err != nil || key != buildPartKey(r.Scope.Tenant, r.Scope.Upload, index) || index >= r.Scope.Parts() || decodeErr != nil || len(raw) != 32 || hex.EncodeToString(raw) != obj.Value || string(raw) == string(make([]byte, 32)) {
-			return u, ErrCatalog
-		}
-		copy(u.Parts[int(index)*32:], raw)
-	}
-	if u.Validate() != nil {
-		return u, ErrCatalog
-	}
-	return u, nil
-}
-func buildUploadRecord(r ImageBuildUploadRecord, u imagebuild.Upload, op UserOperation) ImageBuildUploadRecord {
-	r.Revision, r.Received, r.Closed, r.Version, r.Origin = u.Revision, u.Received, u.Closed, u.Version, op
-	r.Progress = nil // this original user mutation now explains the current CAS
-	return r
-}
 func writeBuildRecord(writes map[string][]byte, kind, tenant, id string, value any) error {
 	raw, err := json.Marshal(value)
 	if err != nil || len(raw) > 64<<10 {

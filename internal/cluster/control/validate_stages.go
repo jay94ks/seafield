@@ -256,7 +256,7 @@ var validateChecks = []validateCheck{
 		if err != nil {
 			return err
 		}
-		return v.p.validateAppCommands(v.after, apps, v.command)
+		return v.p.validateAppCommands(v.after, apps)
 	}},
 	{name: "task-dns", always: true, run: func(v *validation) error {
 		projection, err := v.Projection()

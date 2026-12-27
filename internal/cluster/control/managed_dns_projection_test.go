@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"net/netip"
+	"reflect"
 	"testing"
 
 	"github.com/jay94ks/seafield/internal/access"
@@ -662,6 +663,12 @@ func TestManagedDNSAppliedViewEndsCoverageOfLeavingMember(t *testing.T) {
 	report, err := f.p.ManagedDNSApplied(f.s, servingOwner, servingRows[0].Reference)
 	if err != nil || report.Applied == nil {
 		t.Fatal("applied report", err)
+	}
+	// The same answer as from an owned copy of the book, and the shared book
+	// is not changed by asking.
+	owned, ownedErr := f.p.managedDNSAppliedFrom(f.s, f.p.Apps, servingOwner, servingRows[0].Reference)
+	if ownedErr != nil || !reflect.DeepEqual(owned, report) {
+		t.Fatal("read-only and owned answers differ", ownedErr)
 	}
 	if _, err := f.p.ManagedDNSApplied(f.s, leavingOwner, servingRows[0].Reference); err == nil {
 		t.Fatal("another owner built the applied report")

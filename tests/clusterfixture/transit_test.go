@@ -27,7 +27,7 @@ func TestTransitCarriesAPairTheNetworkSplit(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
 	defer cancel()
-	c := NewIsolated(t, ctx, 3)
+	c := NewIsolatedIDs(t, ctx, ServerIDs(3))
 	c.Block(1, 2)
 	t.Cleanup(func() {
 		if !t.Failed() {
@@ -59,12 +59,12 @@ func TestTransitCarriesAPairTheNetworkSplit(t *testing.T) {
 		}
 	}
 
-	c.Change(0, "tp-grant", control.GrantTransitPermitAction, 0, control.TransitPermitGrant{Relay: "node-0", Members: []string{"node-1", "node-2"}, Rate: 1_000_000, Control: true})
+	c.Change(0, "tp-grant", control.GrantTransitPermitAction, 0, control.TransitPermitGrant{Relay: ServerID(0), Members: []string{ServerID(1), ServerID(2)}, Rate: 1_000_000, Control: true})
 	c.Wait("a child to reach the other through the relay", func() bool {
 		return strings.Contains(c.Log(1).Text(), "using the relay") || strings.Contains(c.Log(2).Text(), "using the relay")
 	})
 
-	c.Change(0, "tp-revoke", control.RevokeTransitPermitAction, 1, control.TransitPermitRevoke{Relay: "node-0"})
+	c.Change(0, "tp-revoke", control.RevokeTransitPermitAction, 1, control.TransitPermitRevoke{Relay: ServerID(0)})
 	c.Wait("the transit sessions to close", func() bool {
 		return strings.Contains(c.Log(1).Text(), "transit permit withdrawn") || strings.Contains(c.Log(2).Text(), "transit permit withdrawn")
 	})

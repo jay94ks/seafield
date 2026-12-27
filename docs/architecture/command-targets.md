@@ -41,19 +41,17 @@
 | 빌드 자료 종료/회수 | 인증·대상 | 수락/완료 경계 |
 |---|---|---|
 | `manage apply` action `delete-build-version` | tenant ManageRegistry·version ID/Number CAS·등록 사용자 operation | 보존 버전을 명시 삭제 상태로 전환. native bytes/root pin 종료는 owner closure까지 대기 |
-| Management `image-build-artifact-work` / `image-build-owner-report` | 설치된 원 owner key·고정 upload scope, 현재 RootRevision/Epoch와 원 uploader revision | expiry는 고정 시점 서명, reclaim은 실제 file tombstone/원 pin 반환의 서명 증거. 다른 owner·보존 version·불명 정리는 거부 |
+| Management `image-build-artifact-work` / `image-build-owner-report` | 설치된 원 owner key·고정 upload scope, 현재 RootRevision/Epoch와 원 uploader revision | reclaim은 실제 file tombstone/원 pin 반환의 서명 증거. 다른 owner·보존 version·불명 정리는 거부 |
 
 | ZIP 전송 명령/메시지 | 인증·대상 | 원 결과·재개 |
 |---|---|---|
-| `build context upload CONTEXT FILE.zip [--id ID]` | 선택 cluster/tenant/user의 ManageRegistry·원 creator, 등록 context/node/root와 정확한 원 파일 지문 | 원 begin/consume generic journal·기존 legacy part journal부터 조회. 새 begin만 Session JSON≤8KiB에서 ChunkBytes32768, 그 밖에는 legacy0/24KiB를 선택. 원 begin/Scope의 크기·서명·offset은 재개에서도 고정. 새 part는 사용자 서명 Record와 owner report의 확정 ACK revision을 다음 CAS로 연결. 초기/최종 조회와 legacy 정산 뒤 cache 갱신, seal 전 원 scope/revision/완료 대조. 별도 per-part UserOperation 없음. 불명은 같은 파일/prefix의 명시 resume·원 slot ACK 회수, 새 ID/CAS/epoch 없음. 결과는 immutable context version |
-| User `build-zip-transfer` / Management `image-build-owner`·`image-build-io-permit`·`image-build-part-permit` | 현재 Session/원 part proof·fixed upload scope/ChunkBytes/CAS·현재 owner와 quorum | part-permit는 Data 없는 typed metadata의 current quorum 조회이며 쓰기/봉인 효과가 아님. fullData permit와 seal 경로는 유지하고 실제 owner는 원 Data 길이/SHA를 검사. Record는 사용자 proof에 서명되며 true인 part만 원 signed begin/scope·현재 권한·native receipt로 owner report를 확정. SDK 생략/false는 기존 stage-only·legacy 경로. 같은 bytes의 원 slot에서 ACK를 회수하고 새 empty upload로 바꾸지 않으며 fd 종료/abort가 artifact lease 반환이 아님. [포맷](../reference/image-build-contexts/05-zip.md) |
+| `build context upload CONTEXT FILE.zip [--id ID]` | 선택 cluster/tenant/user의 ManageRegistry·원 creator, 등록 context/node/root와 정확한 원 파일 지문 | SFCP 목적49로 builder 노드에 보내고 저장 증거를 `publish-build-zip`으로 게시. 끊기면 같은 `--id`로 없는 조각만 이어 보냄. 결과는 immutable context version ([전송](../reference/image-build-contexts/05-zip.md)) |
 
 | 이미지 빌드 명령/메시지 | 인증·적용 대상 | 경계 |
 |---|---|---|
 | `build policy show`·`build context list/show/versions` → User `image-builds` | 현재 tenant Read 또는 ManageRegistry, 선택된 Linux user의 cluster/tenant/user 프로필 | 공개 metadata만 최대8개/96KiB page. 현재 root/epoch cursor와 `--after` 사용. [세부 명세](../reference/image-build-contexts.md) |
-| User `image-builds Part:uploads/missing`(`build context upload`이 읽음) | 위 권한과 원 upload creator ID | 다른 관리자도 원 creator를 대체하지 않음. missing 최대256개. Scope/진행 조회는 실제 builder 실행 성공이 아님 |
+| User `image-builds Part:uploads` | 위 권한과 원 upload creator ID | 다른 관리자도 원 creator를 대체하지 않음. Scope 조회는 실제 builder 실행 성공이 아님 |
 | `manage apply`의 set/delete-image-build-policy·put/delete-build-context | tenant ManageRegistry, node/root의 현재 ACL·설치 소유권, policy/context record CAS와 outer root CAS | tenant 관리 명령 허용. app.yaml/CD와 로컬 프로필 등록에 합치지 않음 |
-| begin-build-zip-upload·put-build-zip-part·upload-build-zip·abort-build-zip-upload | tenant ManageRegistry·원 creator·원 scope, upload CAS | begin/consume/abort와 legacy part는 명시 UserOperation. 새 Record part는 기존 image-build-owner-report Action:part로 확정하며 per-part journal을 만들지 않음. legacy part의 owner receipt·원 result/resume/journal은 보존. consume는 owner seal과 버전 생성/종료의 원자 변경. raw bytes stage·native 회수·builder는 별도 연결 범위 |
 
 외부 registry의 `registry external list/show NAME`와 User `external-registries`는 선택 tenant의 공개 참조만 읽는다(Read 또는 ManageRegistry). `put-external-registry`/`delete-external-registry`는 tenant ManageRegistry의 관리 변경이며 앱 선언으로 생성하지 않는다. payload·record/root CAS·삭제 흔적·민감 값 공급의 현재 경계는 [외부 registry 명세](../reference/external-registries.md)를 따른다. delete는 tenant 종료 중 cleanup 권한을 허용하며 원 Secret이나 실행 중 컨테이너를 삭제하지 않는다.
 

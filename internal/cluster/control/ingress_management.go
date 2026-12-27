@@ -403,7 +403,7 @@ type IngressQuery struct {
 }
 
 func (q IngressQuery) Valid() bool {
-	return (q.Part == "" || q.Part == "mappings" || q.Part == "metrics" || q.Part == "errors" || q.Part == "blocks" || q.Part == "gateways" || q.Part == "history" || q.Part == "port-permits") && validIngressGatewayCheck(q) && q.Offset <= 4096 && len(q.After) <= 512 && (q.Node == "" || validID(q.Node)) && (q.Tenant == "" || validID(q.Tenant)) && (q.App == "" || validID(q.App)) && len(q.Key) <= 512
+	return (q.Part == "" || q.Part == "mappings" || q.Part == "metrics" || q.Part == "errors" || q.Part == "blocks" || q.Part == "gateways" || q.Part == "history" || q.Part == "port-permits" || q.Part == "limits") && validIngressGatewayCheck(q) && q.Offset <= 4096 && len(q.After) <= 512 && (q.Node == "" || validID(q.Node)) && (q.Tenant == "" || validID(q.Tenant)) && (q.App == "" || validID(q.App)) && len(q.Key) <= 512
 }
 
 type IngressBlockView struct {
@@ -442,6 +442,15 @@ type IngressMapping struct {
 	Spec                                                                       ingress.Spec
 	Runtime                                                                    *ingress.InstanceSnapshot `json:",omitempty"`
 	Blocks                                                                     []IngressBlockView        `json:",omitempty"`
+	// Limits are the limits in force per route, in the answer to a
+	// "limits" query only.
+	Limits []ingress.RouteLimitView `json:",omitempty"`
+	// MetricsNext is set in an ingress-list row whose Runtime.Metrics holds
+	// only the first rows of each dimension.
+	MetricsNext uint32 `json:",omitempty"`
+	// Unreachable says why a NODE_UNREACHABLE row has no observation
+	// (IngressSilentNode reasons).
+	Unreachable string `json:",omitempty"`
 }
 type IngressGatewaySummary struct {
 	Gateway                   string
@@ -516,6 +525,12 @@ func (p IngressPage) SameSelection(current IngressPage) bool {
 }
 
 func (p Policy) IngressPage(s state.State, session access.Session, at int64, q IngressQuery) (IngressPage, error) {
+	return p.ingressPage(s, session, at, q, 1, nil)
+}
+
+// ingressPage selects up to limit mappings after q.After, among only when it
+// is set. Node summaries count every mapping the caller sees, selected or not.
+func (p Policy) ingressPage(s state.State, session access.Session, at int64, q IngressQuery, limit int, only map[string]bool) (IngressPage, error) {
 	out := IngressPage{Schema: 1, Index: s.Index(), Epoch: s.ModuleEpoch(), RootRevision: s.Object(IngressManagementKey).Revision}
 	if !q.Valid() {
 		return out, access.ErrInvalid
@@ -661,9 +676,12 @@ func (p Policy) IngressPage(s state.State, session access.Session, at int64, q I
 		}
 
 		summaries[row.Node] = summary
-		if key > q.After && len(out.Mappings) < 1 {
+		if key <= q.After || only != nil && !only[key] {
+			continue
+		}
+		if len(out.Mappings) < limit {
 			out.Mappings = append(out.Mappings, row)
-		} else if key > q.After && out.Next == "" {
+		} else if out.Next == "" {
 			out.Next = out.Mappings[len(out.Mappings)-1].Key
 		}
 	}

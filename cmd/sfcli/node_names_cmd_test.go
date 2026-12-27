@@ -111,6 +111,16 @@ func TestCommandsTakeNodeNames(t *testing.T) {
 	if out, _ = sfcli(0, "diagnostics", "grants"); !strings.Contains(out, name) || strings.Contains(out, id) {
 		t.Fatal("grants show the node by name", out)
 	}
+	// The log reads take the name too, and name the server by it.
+	for _, ref := range []string{name, id} {
+		sfcli(0, "logs", "--node", ref, "--sfcd")
+	}
+	if _, diag := sfcli(1, "logs", "--node", name, "web"); !strings.Contains(diag, "no stored log matches on "+name) {
+		t.Fatal("container log by node name", diag)
+	}
+	if _, diag := sfcli(1, "logs", "--node", "nobody", "--sfcd"); !strings.Contains(diag, "no node nobody") {
+		t.Fatal("log of an unknown node", diag)
+	}
 	byID, _ := sfcli(0, "node", "inspect", id, "status", "-o", "json")
 	if byName, _ := sfcli(0, "node", "inspect", name, "status", "-o", "json"); byName == "" || byID == "" {
 		t.Fatal("node inspect by name", byName)

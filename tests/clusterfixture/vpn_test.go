@@ -28,7 +28,7 @@ import (
 
 // The VPN data path on real nodes (devel/design/vpn-anchor-side.md 10). The
 // entrance G (node-3) is no member of the network; the anchor candidates are
-// M1 (node-1) and M2 (node-2). sfvd is not run: the test is sfvd, talking to
+// M1 and M2 (vpnAnchorOrder). sfvd is not run: the test is sfvd, talking to
 // the packet stream sfcd serves on the vpnd socket, and it plays both users
 // (A and B) of the virtual app, so the path is exercised without a kernel
 // container: G -> anchor -> plane -> anchor -> G.
@@ -76,6 +76,15 @@ type vpnUsers struct {
 	wg   [2][32]byte // the WireGuard public keys of A and B
 }
 
+// vpnAnchorOrder is the node indexes of M1 and M2: an entrance takes the
+// first candidate it reaches in the order of their ids.
+func vpnAnchorOrder() (m1, m2 int) {
+	if ServerID(2) < ServerID(1) {
+		return 2, 1
+	}
+	return 1, 2
+}
+
 // newVPNUsers builds the cluster: node-0 for the test, node-1 and node-2 as the
 // anchor candidates (members of the network), and entrances node-3 (and node-4
 // with two) that are no members.
@@ -86,13 +95,13 @@ func newVPNUsers(t *testing.T, entrances int) *vpnUsers {
 	t.Cleanup(cancel)
 	var opts []Option
 	var gateways, names []string
-	names = []string{"node-0", "node-1", "node-2"}
+	names = []string{ServerID(0), ServerID(1), ServerID(2)}
 	for i := 0; i < entrances; i++ {
-		id := fmt.Sprintf("node-%d", 3+i)
+		id := ServerID(3 + i)
 		opts = append(opts, Ingress(id, ""))
 		gateways, names = append(gateways, id), append(names, id)
 	}
-	c := NewIsolated(t, ctx, len(names), opts...)
+	c := NewIsolatedIDs(t, ctx, ServerIDs(len(names)), opts...)
 	c.Change(0, "shop", "create-tenant", 0, control.TenantID{ID: vpnTenant})
 	catalog, err := c.Policy.Catalog(c.State())
 	if err != nil {
@@ -100,7 +109,7 @@ func newVPNUsers(t *testing.T, entrances int) *vpnUsers {
 	}
 	tenant, _ := catalog.Tenant(vpnTenant)
 	c.Change(0, "shop-nodes", "set-nodes", tenant.Revision, control.NodeChangeTo(vpnTenant, tenant.AllowedNodes, names))
-	for _, node := range []string{"node-1", "node-2"} {
+	for _, node := range []string{ServerID(1), ServerID(2)} {
 		for _, scope := range []string{"", vpnTenant} {
 			c.Change(0, "quota-"+node+scope, "set-node-quota", 0, tenancy.NodeLimit{Tenant: scope, Node: node, Capacity: workload.Resources{CPU: 2e9, Memory: 1 << 30}, Networks: 2, MaxConsumers: 8, PacketQueuePackets: 64, PacketQueueBytes: 1 << 20})
 		}
@@ -113,8 +122,8 @@ func newVPNUsers(t *testing.T, entrances int) *vpnUsers {
 		p := netip.MustParsePrefix(prefix)
 		return tenancy.TUNNode{Node: node, Pools: []tenancy.Subnet{{ID: "pool", Prefix: p, Gateway: p.Addr().Next(), MTU: 1280}}}
 	}
-	c.Change(0, "shop-lan", "create-tun-network", resources.Networks.Revision(), tenancy.TUNDefinition{Tenant: vpnTenant, Name: "lan", Members: []tenancy.TUNNode{pool("node-1", "10.199.1.0/24"), pool("node-2", "10.199.2.0/24")}})
-	c.Change(0, "vpn-app", control.PutVirtualAppAction, 0, control.VirtualAppPut{Tenant: vpnTenant, App: vpnApp, Network: "lan", Pool: vpnUserPool, Users: []string{"u-admin"}, Gateways: gateways, Anchors: []string{"node-1", "node-2"}})
+	c.Change(0, "shop-lan", "create-tun-network", resources.Networks.Revision(), tenancy.TUNDefinition{Tenant: vpnTenant, Name: "lan", Members: []tenancy.TUNNode{pool(ServerID(1), "10.199.1.0/24"), pool(ServerID(2), "10.199.2.0/24")}})
+	c.Change(0, "vpn-app", control.PutVirtualAppAction, 0, control.VirtualAppPut{Tenant: vpnTenant, App: vpnApp, Network: "lan", Pool: vpnUserPool, Users: []string{"u-admin"}, Gateways: gateways, Anchors: []string{ServerID(1), ServerID(2)}})
 	var keys [2][32]byte
 	for i, cred := range []string{"ka", "kb"} {
 		var wg [32]byte
@@ -408,6 +417,7 @@ func (u *vpnUsers) revisions() map[string]uint64 {
 
 func TestVPNUsersReachEachOtherThroughTheAnchors(t *testing.T) {
 	u := newVPNUsers(t, 1)
+	m1, m2 := vpnAnchorOrder()
 	conn := u.stream(t)
 	client := vpndClient(u.Cluster, 3)
 	u.Wait("the entrance serves the seat", func() bool {
@@ -424,7 +434,17 @@ func TestVPNUsersReachEachOtherThroughTheAnchors(t *testing.T) {
 		return trip(conn, u.a, u.b, 16, 3*time.Second) && trip(conn, u.b, u.a, 16, 3*time.Second)
 	})
 
-	// (5) steady traffic writes nothing to Raft
+	// (5) steady traffic writes nothing to Raft. A node publishes its seal key
+	// once after joining, so the baseline is taken after all of them have.
+	u.Wait("every node published its seal key", func() bool {
+		st := u.State()
+		for _, n := range u.Nodes {
+			if _, ok := u.Policy.NodeSealKey(st, n.Key); !ok {
+				return false
+			}
+		}
+		return true
+	})
 	before := u.revisions()
 	for i := 0; i < 20; i++ {
 		if !trip(conn, u.a, u.b, 16, 3*time.Second) {
@@ -461,7 +481,7 @@ func TestVPNUsersReachEachOtherThroughTheAnchors(t *testing.T) {
 	}
 
 	// (2) M1's cable is pulled: traffic resumes through M2 within the bound
-	u.Cut(1)
+	u.Cut(m1)
 	start := time.Now()
 	for !u.reach(conn, 2*time.Second) {
 		if time.Since(start) > vpnMoveBound {
@@ -475,13 +495,13 @@ func TestVPNUsersReachEachOtherThroughTheAnchors(t *testing.T) {
 	// test asks the entrance where it is: with only its path to M2 blocked,
 	// traffic goes on at once when it is on M1 and stops for the idle timeout
 	// when it is still on M2.
-	u.Heal(1)
+	u.Heal(m1)
 	u.Wait("traffic with M1 back", func() bool { return u.reach(conn, 2*time.Second) })
 	back := time.Now()
 	for {
-		u.Block(3, 2)
+		u.Block(3, m2)
 		onM1 := u.reach(conn, 4*time.Second) && u.reach(conn, 4*time.Second)
-		u.Unblock(3, 2)
+		u.Unblock(3, m2)
 		if onM1 {
 			break
 		}
@@ -492,7 +512,7 @@ func TestVPNUsersReachEachOtherThroughTheAnchors(t *testing.T) {
 		time.Sleep(5 * time.Second)
 	}
 	t.Logf("the entrance was back on M1 %s after the heal", time.Since(back).Round(time.Second))
-	u.Heal(2)
+	u.Heal(m2)
 	u.Wait("traffic with both back", func() bool { return u.reach(conn, 2*time.Second) })
 
 	// (4) the entrance and M2 see different current candidates for a while:
@@ -500,7 +520,7 @@ func TestVPNUsersReachEachOtherThroughTheAnchors(t *testing.T) {
 	// M1 until its idle timeout while M1 still reaches everything else.
 	// Packets are sent past that timeout; at least one must be delivered, and
 	// no packet may reach its user twice (never looped, never duplicated).
-	u.Block(3, 1)
+	u.Block(3, m1)
 	seen := map[uint16]int{}
 	blocked := time.Now()
 	for time.Since(blocked) < vpnMoveBound+15*time.Second {
@@ -526,23 +546,23 @@ func TestVPNUsersReachEachOtherThroughTheAnchors(t *testing.T) {
 		t.Fatal("no packet was delivered while the entrance's path to M1 was blocked")
 	}
 	t.Logf("%d packets delivered while blocked, none twice", delivered)
-	u.Unblock(3, 1)
+	u.Unblock(3, m1)
 
 	// (6) the anchor restarts: B only listens, never speaks since. Once the
 	// entrance's session to M1 is back it announces the live list again, so
 	// with M2 cut A's packets still reach B through M1 within a short bound.
-	if err := u.Restart(1); err != nil {
+	if err := u.Restart(m1); err != nil {
 		t.Fatal(err)
 	}
 	u.Wait("traffic after M1 restarted", func() bool { return u.reach(conn, 2*time.Second) })
 	time.Sleep(10 * time.Second)
-	u.Cut(2)
+	u.Cut(m2)
 	start = time.Now()
 	u.Wait("traffic through the restarted M1 alone", func() bool { return u.reach(conn, 2*time.Second) })
 	if time.Since(start) > 15*time.Second {
 		t.Fatalf("the restarted anchor did not learn the listening user: %s", time.Since(start))
 	}
-	u.Heal(2)
+	u.Heal(m2)
 	u.Wait("traffic with both back after the restart", func() bool { return u.reach(conn, 2*time.Second) })
 
 	// (7) revoking B's address stops traffic both ways within the bound
@@ -578,6 +598,7 @@ func sniff(conn net.Conn, dst netip.Addr, id uint16, total time.Duration) map[ui
 // know B only from G2's announcements, which go to every candidate.
 func TestVPNUsersOnTwoEntrances(t *testing.T) {
 	u := newVPNUsers(t, 2)
+	m1, _ := vpnAnchorOrder()
 	sA, sB := u.streamAt(t, 3), u.streamAt(t, 4)
 	u.occupy(t, 3, true, 0)
 	u.occupy(t, 4, true, 1)
@@ -597,7 +618,7 @@ func TestVPNUsersOnTwoEntrances(t *testing.T) {
 	// G1 loses M1 only: G1 moves to M2 after the idle timeout, and M2 holds
 	// B's entrance although B never spoke. At least one packet is delivered
 	// and none twice.
-	u.Block(3, 1)
+	u.Block(3, m1)
 	seen := map[uint16]int{}
 	start := time.Now()
 	for time.Since(start) < vpnMoveBound+15*time.Second {
@@ -619,7 +640,7 @@ func TestVPNUsersOnTwoEntrances(t *testing.T) {
 		t.Fatal("nothing was delivered to B on the other entrance while G1 was cut from M1")
 	}
 	t.Logf("%d packets delivered to B, none twice", delivered)
-	u.Unblock(3, 1)
+	u.Unblock(3, m1)
 	u.Wait("A reaches B after the heal", func() bool { return send(sA, sB, 2*time.Second) == 1 })
 
 	// B moves: its handshake is seen on G1 now (a newer one than G2's). From

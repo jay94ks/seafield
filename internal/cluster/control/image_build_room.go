@@ -87,17 +87,7 @@ func (b *ImageBuildCatalog) collect(writes map[string][]byte) {
 	for _, row := range b.CachePrunes {
 		named[row.Source] = true
 	}
-	// Closed, reclaimed uploads that never sealed a version.
 	uploads := map[string]bool{}
-	for _, u := range b.Uploads {
-		if left <= 0 {
-			break
-		}
-		if u.Closed && u.Version == ([32]byte{}) && u.Reclaimed != nil && u.Automatic == nil {
-			uploads[u.Scope.Tenant+"/"+u.Scope.Upload] = true
-			drop(buildRecordKey("upload", u.Scope.Tenant, u.Scope.Upload))
-		}
-	}
 	// Deleted versions whose archive is reclaimed, with their deleted jobs.
 	versions := map[string]bool{}
 	jobs := map[string]bool{}
@@ -110,7 +100,7 @@ func (b *ImageBuildCatalog) collect(writes map[string][]byte) {
 			continue
 		}
 		u, ok := b.Upload(v.Tenant, v.Upload)
-		if !ok || !u.Closed || u.Reclaimed == nil {
+		if !ok || u.Reclaimed == nil {
 			continue
 		}
 		var mine []string

@@ -15,7 +15,7 @@ import (
 // fixture. Native lifetime/permission is not established by these tests.
 func TestNetworkReferenceCandidatePreservesOnlyTheExactAcceptedSource(t *testing.T) {
 	f, c, ctx, source := externalFixture(t)
-	ref, err := resolveNetworkReference(ctx, "tenant", "node-a", "shared-lan", NetworkBinding{"shared-lan", source})
+	ref, err := resolveNetworkReference(ctx, "tenant", srvA, "shared-lan", NetworkBinding{"shared-lan", source})
 	if err != nil {
 		t.Fatal(err)
 	}

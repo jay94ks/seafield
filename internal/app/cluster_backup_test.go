@@ -26,13 +26,9 @@ func backupFile(t *testing.T, ctx context.Context, m *managedVoters, i int, oper
 	done := make(chan error, 1)
 	started := false
 	_, err := m.client.ClusterBackup(ctx, m.Peer(i), m.session, operation, func(r userauth.ClusterBackupReply) error {
-		master, err := recipient.Open(r.Manifest.Cluster, operation, *r.Master)
-		if err != nil {
-			return err
-		}
 		started = true
 		go func() {
-			err := clusterbackup.Write(&file, key, clusterbackup.Contents{Manifest: *r.Manifest, Signature: r.Signature, Master: master}, pr)
+			err := clusterbackup.Write(&file, key, clusterbackup.Contents{Manifest: *r.Manifest, Signature: r.Signature, RecipientKey: recipient.KeptKey(*r.Manifest)}, pr)
 			_ = pr.CloseWithError(err)
 			done <- err
 		}()
@@ -48,7 +44,7 @@ func backupFile(t *testing.T, ctx context.Context, m *managedVoters, i int, oper
 }
 
 // A recorded cluster-backup operation lets the administrator fetch the
-// state and master key from any voter, and through a non-voter, which
+// state and its secret items from any voter, and through a non-voter, which
 // passes the request to the leader. The file verifies without a cluster,
 // and its snapshot is the cluster's own state.
 func TestClusterBackupFromEveryMember(t *testing.T) {
@@ -70,19 +66,6 @@ func TestClusterBackupFromEveryMember(t *testing.T) {
 		t.Fatal("unrecorded backup:", err)
 	}
 	m.Change(0, "backup-1", "cluster-backup", 0, control.ClusterBackupChange{Operation: "backup-1", Recipient: recipient.Public()})
-	// A voter that joined after genesis fetches the master key from the
-	// others in the background (advanceCertificateMaster); until then it
-	// answers "unavailable", which is right but not what this test checks.
-	for _, r := range m.Nodes[:2] {
-		for !r.certificateNative().HasMaster() {
-			if ctx.Err() != nil {
-				t.Fatal("voter never received the master key")
-			}
-			time.Sleep(50 * time.Millisecond)
-		}
-	}
-
-	var masters [][]byte
 	for i := range m.Nodes {
 		file, err := backupFile(t, ctx, m, i, "backup-1", recipient, key)
 		if err != nil {
@@ -115,17 +98,9 @@ func TestClusterBackupFromEveryMember(t *testing.T) {
 		if _, ok := records.Record("backup-1"); !ok {
 			t.Fatal("backup record missing from its snapshot", i)
 		}
-		masters = append(masters, c.Master)
-	}
-	if !bytes.Equal(masters[0], masters[1]) || !bytes.Equal(masters[0], masters[2]) {
-		t.Fatal("voters sent different master keys")
+		clear(c.RecipientKey)
 	}
 
-	// Another one-time key cannot open what was sealed for this one.
-	other, _ := clusterbackup.NewRecipient()
-	if _, err := backupFile(t, ctx, m, 1, "backup-1", other, key); err == nil {
-		t.Fatal("other recipient opened the master key")
-	}
 	if _, err := clusterbackup.Verify(bytes.NewReader([]byte("not a backup")), key); err == nil {
 		t.Fatal("garbage verified")
 	}

@@ -22,6 +22,8 @@ func account(id string, admin bool) access.User {
 }
 
 type fixture struct {
+	// exits: a Task others wait to complete reports its exit, not health.
+	exits          bool
 	t              *testing.T
 	cluster        [32]byte
 	c              access.Catalog
@@ -69,7 +71,7 @@ func makeFixtureCluster(t *testing.T, cluster [32]byte) *fixture {
 			t.Fatal(e)
 		}
 		v, _ := c.Tenant(id)
-		c, e = c.SetNodes("admin", id, v.Revision, []string{"node-a", "node-b"})
+		c, e = c.SetNodes("admin", id, v.Revision, []string{srvA, srvB})
 		if e != nil {
 			t.Fatal(e)
 		}
@@ -119,7 +121,7 @@ func makeFixtureCluster(t *testing.T, cluster [32]byte) *fixture {
 	if e != nil {
 		t.Fatal(e)
 	}
-	volume, e := volumes.New(c, "alice", volumes.Scope{Cluster: f.cluster, Tenant: "tenant", App: "php-mysql", ID: "mysql-data", Generation: 8}, volumes.Owner{Node: "node-b", Key: public(f.nb), Native: "sfc-mysql-original"}, 2)
+	volume, e := volumes.New(c, "alice", volumes.Scope{Cluster: f.cluster, Tenant: "tenant", App: "php-mysql", ID: "mysql-data", Generation: 8}, volumes.Owner{Node: srvB, Key: public(f.nb), Native: "sfc-mysql-original"}, 2)
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -127,13 +129,13 @@ func makeFixtureCluster(t *testing.T, cluster [32]byte) *fixture {
 	return f
 }
 func (f *fixture) web() Needs {
-	return Needs{Consumer: "web-task", Generation: 4, Use: secrets.Use{Tenant: "tenant", User: "alice", App: "php-mysql", Deployment: "deploy", Service: "web", Node: "node-a", RequesterKey: public(private(30)), NodeKey: public(f.na)}, Sources: []Source{{Realm: "tenant", Object: "defaults"}, {Realm: "tenant", Object: "common"}, {Realm: "tenant", Object: "overrides"}}, Files: []Projection{{Key: "DB_PASSWORD", Target: "/run/secrets/db-password", UID: 10001, GID: 10001, Mode: 0400}, {Key: "DB_HOST", Target: "/run/secrets/db-host", UID: 10001, GID: 10001, Mode: 0400}}}
+	return Needs{Consumer: "web-task", Generation: 4, Use: secrets.Use{Tenant: "tenant", User: "alice", App: "php-mysql", Deployment: "deploy", Service: "web", Node: srvA, RequesterKey: public(private(30)), NodeKey: public(f.na)}, Sources: []Source{{Realm: "tenant", Object: "defaults"}, {Realm: "tenant", Object: "common"}, {Realm: "tenant", Object: "overrides"}}, Files: []Projection{{Key: "DB_PASSWORD", Target: "/run/secrets/db-password", UID: 10001, GID: 10001, Mode: 0400}, {Key: "DB_HOST", Target: "/run/secrets/db-host", UID: 10001, GID: 10001, Mode: 0400}}}
 }
 func (f *fixture) db() Needs {
 	n := f.web()
 	n.Consumer = "db-task"
 	n.Use.Service = "db"
-	n.Use.Node = "node-b"
+	n.Use.Node = srvB
 	n.Use.NodeKey = public(f.nb)
 	n.Sources = []Source{{Realm: "tenant", Object: "defaults"}, {Realm: "tenant", Object: "common"}, {Realm: "tenant", Object: "db-admin"}}
 	n.Volumes = []VolumeNeed{{"tenant/php-mysql/mysql-data", true}}
@@ -390,7 +392,7 @@ func TestAppInputsFailurePublishesNeitherSecretPinsNorSecondWriter(t *testing.T)
 	before, _ := f.a.Encode()
 	original := f.v[db.Volumes[0].Key]
 	for _, change := range []func(*Needs, map[string]volumes.State){
-		func(n *Needs, _ map[string]volumes.State) { n.Use.Node = "node-a"; n.Use.NodeKey = public(f.na) },
+		func(n *Needs, _ map[string]volumes.State) { n.Use.Node = srvA; n.Use.NodeKey = public(f.na) },
 		func(n *Needs, _ map[string]volumes.State) { n.Use.NodeKey = public(f.na) },
 		func(n *Needs, v map[string]volumes.State) { delete(v, n.Volumes[0].Key) },
 		func(n *Needs, _ map[string]volumes.State) { n.Volumes[0].Key = "other/php-mysql/mysql-data" },
@@ -413,7 +415,7 @@ func TestAppInputsFailurePublishesNeitherSecretPinsNorSecondWriter(t *testing.T)
 	b := r.Bindings[0]
 	volume := f.v[db.Volumes[0].Key]
 	owner, rev := volume.Owner()
-	target := volumes.Owner{Node: "node-a", Key: public(f.na), Native: "move-stage"}
+	target := volumes.Owner{Node: srvA, Key: public(f.na), Native: "move-stage"}
 	volume, e = volume.Prepare(f.c, "alice", volume.Revision(), rev, "move", target, [32]byte{5}, 1<<20)
 	if e != nil {
 		t.Fatal(e)
@@ -423,7 +425,7 @@ func TestAppInputsFailurePublishesNeitherSecretPinsNorSecondWriter(t *testing.T)
 	_, e = f.bindings.Reserve(f.bindings.Revision(), f.c, f.trees, f.a, f.v, []Needs{db}, 100, nil)
 	deny(t, e)
 	// Existing original pin remains for cleanup; a move/Drain cannot restart it.
-	if owner.Node != "node-b" || len(volume.Consumers()) != 1 || volume.Consumers()[0] != b.Pins()[0].Consumer {
+	if owner.Node != srvB || len(volume.Consumers()) != 1 || volume.Consumers()[0] != b.Pins()[0].Consumer {
 		t.Fatal("old writer reference lost")
 	}
 }
@@ -610,7 +612,7 @@ func TestAppInputsAllSourcesRemainAuthorizedAndOnlyCurrentNodeStarts(t *testing.
 		t.Fatal("overwritten denied source exposed partial material")
 	}
 	tenant, _ := f.c.Tenant("tenant")
-	f.c, e = f.c.SetNodes("admin", "tenant", tenant.Revision, []string{"node-b"})
+	f.c, e = f.c.SetNodes("admin", "tenant", tenant.Revision, []string{srvB})
 	if e != nil {
 		t.Fatal(e)
 	}

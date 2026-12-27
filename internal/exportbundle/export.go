@@ -3,6 +3,7 @@
 package exportbundle
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -54,6 +55,10 @@ type SealedBox struct {
 	// mixed in silently.
 	OldRevision uint64
 	Box         []byte
+	// Tag is the content tag of the value the old cluster sealed (ContentTag),
+	// which it put into the box's associated data; every voter must answer the
+	// same one.
+	Tag string
 }
 
 // Sealer asks the old cluster to open the values with its master key and seal
@@ -78,16 +83,21 @@ func (e *ErrChanged) Error() string {
 var ErrSource = errors.New("exportbundle: cannot read the old cluster")
 
 // Export reads every kind from src and returns the bundle, with every value
-// sealed by the old cluster to recipient. It also returns the facts it read,
+// sealed by the old cluster once for each voter of rec, to that voter's own
+// seal key. It also returns the facts it read,
 // which is what the one-to-one check compares the bundle with: reading the
 // facts and building the items are separate steps on purpose, so the check
 // cannot agree with a bug in the builder.
-func Export(ctx context.Context, src Source, sealer Sealer, bundleID string, recipient [32]byte) (Bundle, []Fact, error) {
+func Export(ctx context.Context, src Source, sealer Sealer, bundleID string, rec Recipients) (Bundle, []Fact, error) {
+	if err := rec.Check(); err != nil {
+		return Bundle{}, nil, err
+	}
+	bound := BoundID(bundleID, rec.Cluster, rec.Epoch)
 	index, at, err := src.Taken(ctx)
 	if err != nil {
 		return Bundle{}, nil, fmt.Errorf("%w: snapshot: %v", ErrSource, err)
 	}
-	b := Bundle{ID: bundleID, SnapshotIndex: index, SnapshotAt: at}
+	b := Bundle{ID: bundleID, SnapshotIndex: index, SnapshotAt: at, ImportCluster: rec.Cluster, ImportEpoch: rec.Epoch}
 	var facts []Fact
 	var changed []Fact
 	for _, kind := range Kinds {
@@ -96,25 +106,35 @@ func Export(ctx context.Context, src Source, sealer Sealer, bundleID string, rec
 			return Bundle{}, nil, fmt.Errorf("%w: %s: %v", ErrSource, kind, err)
 		}
 		items := make([]Item, len(recs))
-		var reqs []SealRequest
 		var at []int
 		for i, r := range recs {
 			items[i] = Item{Kind: kind, OldID: r.OldID, OldRevision: r.OldRevision, Data: slices.Clone(r.Data), Depth: r.Depth}
 			facts = append(facts, Fact{kind, r.OldID})
 			if r.HasSecret {
-				reqs = append(reqs, SealRequest{kind, r.OldID, AAD(items[i], bundleID, recipient)})
 				at = append(at, i)
 			}
 		}
-		for from := 0; from < len(reqs); from += MaxSealBatch {
-			to := min(from+MaxSealBatch, len(reqs))
-			boxes, err := sealer.Seal(ctx, recipient, reqs[from:to])
-			if err != nil {
-				return Bundle{}, nil, fmt.Errorf("%w: sealing %s failed: %v", ErrSource, kind, err)
+		for _, v := range rec.Voters {
+			reqs := make([]SealRequest, len(at))
+			for j, i := range at {
+				// Asked without a tag: the old cluster adds it to the AAD itself.
+				bare := items[i]
+				bare.Tag = ""
+				reqs[j] = SealRequest{kind, items[i].OldID, AAD(bare, bound, v.Seal)}
 			}
-			if err := placeBoxes(kind, reqs[from:to], at[from:to], boxes, items, &changed); err != nil {
-				return Bundle{}, nil, err
+			for from := 0; from < len(reqs); from += MaxSealBatch {
+				to := min(from+MaxSealBatch, len(reqs))
+				boxes, err := sealer.Seal(ctx, v.Seal, reqs[from:to])
+				if err != nil {
+					return Bundle{}, nil, fmt.Errorf("%w: sealing %s for a voter failed: %v", ErrSource, kind, err)
+				}
+				if err := placeBoxes(kind, v.Key, reqs[from:to], at[from:to], boxes, items, &changed); err != nil {
+					return Bundle{}, nil, err
+				}
 			}
+		}
+		for _, i := range at {
+			slices.SortFunc(items[i].Boxes, func(a, b Box) int { return bytes.Compare(a.Voter[:], b.Voter[:]) })
 		}
 		b.Items = append(b.Items, items...)
 	}
@@ -127,7 +147,7 @@ func Export(ctx context.Context, src Source, sealer Sealer, bundleID string, rec
 // placeBoxes matches the answer to the requests by (kind, old ID), never by
 // position: every request is answered exactly once, nothing else is answered,
 // and no box is empty.
-func placeBoxes(kind string, reqs []SealRequest, at []int, boxes []SealedBox, items []Item, changed *[]Fact) error {
+func placeBoxes(kind string, voter [32]byte, reqs []SealRequest, at []int, boxes []SealedBox, items []Item, changed *[]Fact) error {
 	want := make(map[[2]string]int, len(reqs))
 	for j, r := range reqs {
 		want[[2]string{r.Kind, r.OldID}] = j
@@ -145,10 +165,15 @@ func placeBoxes(kind string, reqs []SealRequest, at []int, boxes []SealedBox, it
 			return fmt.Errorf("%w: sealing %s answered %s/%s twice", ErrSource, kind, bx.Kind, bx.OldID)
 		case len(bx.Box) == 0:
 			return fmt.Errorf("%w: sealing %s/%s returned no box", ErrSource, bx.Kind, bx.OldID)
+		case len(bx.Tag) != TagSize:
+			return fmt.Errorf("%w: sealing %s/%s came back without a content tag: a server of the old cluster runs a build that does not make them; update every voter and export again", ErrSource, bx.Kind, bx.OldID)
+		case items[at[j]].Tag != "" && items[at[j]].Tag != bx.Tag:
+			return fmt.Errorf("%w: sealing %s/%s gave different content tags for the same value: the voters do not share one master key, or the value changed; export again", ErrSource, bx.Kind, bx.OldID)
 		}
+		items[at[j]].Tag = bx.Tag
 		done[j] = true
-		items[at[j]].Sealed = bx.Box
-		if bx.OldRevision != items[at[j]].OldRevision {
+		items[at[j]].Boxes = append(items[at[j]].Boxes, Box{Voter: voter, Sealed: bx.Box})
+		if bx.OldRevision != items[at[j]].OldRevision && !slices.Contains(*changed, Fact{bx.Kind, bx.OldID}) {
 			*changed = append(*changed, Fact{bx.Kind, bx.OldID})
 		}
 	}

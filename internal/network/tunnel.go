@@ -184,6 +184,19 @@ func ownTunnel(link netlink.Link, id tunnelIdentity) bool {
 	return ok && tun.Mode == netlink.TUNTAP_MODE_TUN && !tun.NonPersist && link.Attrs().Name == id.name && link.Attrs().Alias == id.alias
 }
 
+// unlabelledTunnelLeftover says link is what an interrupted create of id leaves:
+// a persistent TUN of exactly this name that has no alias, is down and holds no
+// address. Anything else with this name (another alias, an address, another
+// type) is foreign and is never touched.
+func unlabelledTunnelLeftover(link netlink.Link, id tunnelIdentity) bool {
+	tun, ok := link.(*netlink.Tuntap)
+	if !ok || tun.Mode != netlink.TUNTAP_MODE_TUN || tun.NonPersist || link.Attrs().Name != id.name || link.Attrs().Alias != "" || link.Attrs().Flags&net.FlagUp != 0 {
+		return false
+	}
+	addresses, err := netlink.AddrList(link, netlink.FAMILY_ALL)
+	return err == nil && len(addresses) == 0
+}
+
 // notOwnTunnel says why link is not the TUN id names, for the log.
 func notOwnTunnel(link netlink.Link, id tunnelIdentity) string {
 	tun, ok := link.(*netlink.Tuntap)
@@ -367,14 +380,21 @@ func (d *TunnelDriver) run(ctx context.Context, key string, op reconcile.Operati
 	if err != nil && !missingLink(err) {
 		return reconcile.EffectUnknown, err
 	}
+	// A Recover of an Apply may find the device its own interrupted create
+	// left: made, but not yet labelled (the alias cannot be given in the same
+	// call as the create). It finishes the label; nothing is deleted.
+	leftover := false
 	if err == nil && !ownTunnel(link, id) {
-		return reconcile.EffectUnknown, fmt.Errorf("%w: %s", ErrKernelOwnership, notOwnTunnel(link, id))
+		if create || op.Kind != reconcile.Apply || !unlabelledTunnelLeftover(link, id) {
+			return reconcile.EffectUnknown, fmt.Errorf("%w: %s", ErrKernelOwnership, notOwnTunnel(link, id))
+		}
+		leftover = true
 	}
 	selectorRule, selectorGuard, selectorErr := inspectRouteSelector(s, link)
 	if selectorErr != nil {
 		return reconcile.EffectUnknown, selectorErr
 	}
-	if create && op.Kind == reconcile.Apply && link == nil && (selectorRule || selectorGuard) {
+	if op.Kind == reconcile.Apply && link == nil && (selectorRule || selectorGuard) {
 		return reconcile.EffectUnknown, fmt.Errorf("%w: TUN %s is missing but its route selector rule (%v) or guard (%v) is left", ErrKernelOwnership, id.name, selectorRule, selectorGuard)
 	}
 	if op.Kind == reconcile.Remove {
@@ -426,11 +446,17 @@ func (d *TunnelDriver) run(ctx context.Context, key string, op reconcile.Operati
 			delete(d.files, key)
 		}
 	} else if op.Kind == reconcile.Apply {
-		if link == nil && !create {
-			return reconcile.EffectUnknown, nil
-		}
+		// No device by this name: a kernel create is a plain call, so a device
+		// that is absent was never made (or is gone), and the same create goes
+		// again, also when this is a Recover. A device of this name that is not
+		// ours is refused above, never adopted.
 		if err = d.attach(key, id, link == nil); err != nil {
 			return reconcile.EffectUnknown, err
+		}
+		if leftover {
+			if err = netlink.LinkSetAlias(link, id.alias); err != nil {
+				return reconcile.EffectUnknown, err
+			}
 		}
 		link, err = netlink.LinkByName(id.name)
 		if err != nil || !ownTunnel(link, id) {

@@ -102,7 +102,7 @@ func TestVPSSSHInstallAndJoin(t *testing.T) {
 	// The service is enabled and started whatever the join said: the join
 	// command never ends the script.
 	join, after, ok := strings.Cut(last, "|| rc=$?;")
-	if !ok || strings.Contains(join, "exit") || !strings.Contains(after, "systemctl daemon-reload; systemctl enable --now sfcd; echo sfc-join-exit=$rc;") || strings.Contains(after, "; exit") {
+	if !ok || strings.Contains(join, "exit") || !strings.Contains(after, vpsEnable+"; echo sfc-join-exit=$rc;") || strings.Contains(after, "; exit") {
 		t.Fatal("sfcd must start regardless of the join", last)
 	}
 	// Its output stays on the server for 'sfcli vps logs'.

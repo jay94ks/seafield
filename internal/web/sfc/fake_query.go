@@ -382,7 +382,7 @@ func (c *fakeConn) NodeSummary(ctx context.Context, tenant, node, after string) 
 		rows = append(rows, w.summaryRow(s, tenant, counts[s.Node], now))
 	}
 	p := paginate(rows, func(r NodeSummaryView) string { return r.Node }, after, c.f.pageSize, w.root)
-	return NodeSummaryPage{Nodes: append([]NodeSummaryView{}, p.Items...), Next: p.Next, RootRevision: w.keyRoot(control.MembersKey), CanAcceptChanges: true}, nil
+	return NodeSummaryPage{Nodes: append([]NodeSummaryView{}, p.Items...), Next: p.Next, RootRevision: w.keyRoot(control.MembersKey), CanAcceptChanges: true, Lost: slices.Clone(w.lostSecrets)}, nil
 }
 
 // summaryRow: the real node-summary row of a seed summary (seconds → Unix
@@ -800,7 +800,7 @@ func (c *fakeConn) Events(ctx context.Context, q EventQuery) (EventsPage, error)
 func eventItem(e FixtureEvent) EventItem {
 	it := EventItem{ID: "ev-" + e.Cursor, Cursor: e.Cursor, SourceNode: e.Node, Event: eventlog.Event{Kind: e.Kind, Scope: e.Scope, At: uint64(max(e.Time, 0)) * 1000,
 		Target: eventlog.Target{Tenant: e.Tenant, App: e.App, Node: e.Node, Network: e.Network, PairID: e.PairID},
-		Detail: eventlog.Detail{Reason: e.Detail}}}
+		Detail: eventlog.Detail{Reason: e.Detail, ExitCode: e.ExitCode, Code: e.Code}}}
 	// The seed's target text carries the task ("tenant/app/service/
 	// instance") or a node filesystem ("node:mount").
 	if parts := strings.Split(e.Target, "/"); len(parts) == 4 && e.Tenant != "" && parts[0] == e.Tenant && parts[1] == e.App {
@@ -1033,6 +1033,7 @@ func (c *fakeConn) AppOperation(ctx context.Context, tenant, app, id string) (Ap
 	}
 	op := *a.ops[id]
 	op.Steps = append([]string(nil), op.Steps...)
+	op.Failures = append([]string(nil), op.Failures...)
 	op.TagMoved = append([]TagMove(nil), op.TagMoved...)
 	return op, nil
 }

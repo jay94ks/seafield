@@ -6,7 +6,7 @@
 - [sfcli app](app.md): Deploy apps from app.yaml and look after their containers
 - [sfcli approval](approval.md): List pending approvals and approve or deny them
 - [sfcli backup-store](backup-store.md): List and manage the places Volume backups are kept
-- [sfcli build](build.md): Image builds: contexts, drafts, runs, logs, cache and policy
+- [sfcli build](build.md): Build images: a folder, or contexts with their runs, logs, cache and policy
 - [sfcli cd](cd.md): Deploy apps from a Git branch
 - [sfcli certificate](certificate.md): Manage the cluster's TLS certificates for ingress
 - [sfcli cluster](cluster.md): Check and maintain the running cluster

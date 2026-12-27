@@ -56,9 +56,13 @@ func (r *Runtime) stageImageBuildSecrets(ctx context.Context, spec imagebuild.Jo
 	defer cancel()
 	stop := context.AfterFunc(r.ctx, cancel)
 	defer stop()
-	work, err := r.imageBuildSecretInputs(ctx, spec)
-	if err != nil {
-		return nil, err
+	// A folder build takes no Secrets, so there is no job to ask about.
+	var work control.ImageBuildSecretInputs
+	var err error
+	if spec.Folder == nil {
+		if work, err = r.imageBuildSecretInputs(ctx, spec); err != nil {
+			return nil, err
+		}
 	}
 	var fetched []secrets.Fetched
 	defer func() {
@@ -97,9 +101,11 @@ func (r *Runtime) stageImageBuildSecrets(ctx context.Context, spec imagebuild.Jo
 			return nil, sfcp.ErrAdmission
 		}
 	}
-	latest, err := r.imageBuildSecretInputs(ctx, spec)
-	if err != nil || latest.Inputs.ReadSet != work.Inputs.ReadSet {
-		return nil, sfcp.ErrAdmission
+	if spec.Folder == nil {
+		latest, err := r.imageBuildSecretInputs(ctx, spec)
+		if err != nil || latest.Inputs.ReadSet != work.Inputs.ReadSet {
+			return nil, sfcp.ErrAdmission
+		}
 	}
 	var masks []containerops.RedactionValue
 	for _, value := range values {

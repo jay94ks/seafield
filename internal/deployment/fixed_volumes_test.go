@@ -28,15 +28,15 @@ func fixedAppFixture(t *testing.T) (*fixture, Compose, PlanningContext, volumes.
 	keep := true
 	input.Volumes["mysql-data"] = ComposeVolume{Name: "registered-data", External: true, Sfc: VolumeExtension{Driver: "local", Access: "single-writer", Retain: &keep, Quota: "observe"}}
 	scope := volumes.Scope{Cluster: f.cluster, Tenant: "tenant", ID: "registered-data", Generation: 3}
-	rootRef := nodestorage.Reference{Cluster: f.cluster, Node: "node-b", Key: public(f.nb), ID: "disk", Generation: 2, Path: "/owned-test-disk"}
+	rootRef := nodestorage.Reference{Cluster: f.cluster, Node: srvB, Key: public(f.nb), ID: "disk", Generation: 2, Path: "/owned-test-disk"}
 	directory := nodestorage.Directory{Filesystem: "ext4", FilesystemPath: "/", UUID: [16]byte{1}, HandleType: 1, Handle: bytes.Repeat([]byte{2}, 8), Inode: 2, DeviceMajor: 8, DeviceMinor: 1, Boot: [32]byte{3}, Namespace: [32]byte{4}, MountID: 5}
 	root := nodestorage.RootFact{Schema: 1, Root: rootRef, Directory: directory}
 	root.Signature = ed25519.Sign(f.nb, nodestorage.RootFactBytes(root))
 	directory.FilesystemPath, directory.Inode, directory.Handle = "/data", 3, bytes.Repeat([]byte{3}, 8)
 	fixed := nodestorage.FixedDirectory{Root: root, RootDirectory: root.Directory, Path: rootRef.Path + "/data", Directory: directory}
 	selection := fixed.Selection().Digest()
-	spec := volumes.NativeSpec{Schema: 1, Scope: scope, Node: "node-b", NodeKey: public(f.nb), Retain: true, Kind: "node-fixed", FixedDigest: hex.EncodeToString(selection[:])}
-	ready := volumes.NativeReady{Schema: 1, Spec: spec, Generation: 3, Owner: volumes.Owner{Node: "node-b", Key: public(f.nb), Native: volumes.FixedNativeName(scope)}, Fixed: &fixed}
+	spec := volumes.NativeSpec{Schema: 1, Scope: scope, Node: srvB, NodeKey: public(f.nb), Retain: true, Kind: "node-fixed", FixedDigest: hex.EncodeToString(selection[:])}
+	ready := volumes.NativeReady{Schema: 1, Spec: spec, Generation: 3, Owner: volumes.Owner{Node: srvB, Key: public(f.nb), Native: volumes.FixedNativeName(scope)}, Fixed: &fixed}
 	ready.Signature = ed25519.Sign(f.nb, volumes.NativeReadyBytes(ready))
 	if err := ready.Verify(); err != nil {
 		t.Fatal("invalid simulated original native fact", err)
@@ -98,11 +98,11 @@ func TestFixedAppBorrowsOriginalRegistrationThroughExistingBindingAndTaskRecipe(
 	if restored, err := DecodeBinding(encoded); err != nil || restored.Digest() != bound.Digest() {
 		t.Fatal("original Binding encoding", err)
 	}
-	netID := PoolID("tenant", "php-mysql", "app", "node-b")
+	netID := PoolID("tenant", "php-mysql", "app", srvB)
 	owner := engine.Owner(f.cluster, public(f.nb))
 	bridge := network.BridgeSpec{Schema: 1, Network: netID, Owner: owner, MTU: 1280, Internal: true, Pools: []network.Pool{{ID: "pool", Network: netID, Owner: owner, Prefix: netip.MustParsePrefix("10.240.20.0/24"), Gateway: netip.MustParseAddr("10.240.20.1"), MTU: 1280}}}
 	projection := projectionReference(bound)
-	material := TaskMaterial{Binding: bound, Projection: &projection, Volumes: []volumes.NativeReady{ready}, Network: ObjectRef{ResourceKey("bridge", "tenant", "php-mysql", "app/node-b"), 10, 10}, Bridge: bridge}
+	material := TaskMaterial{Binding: bound, Projection: &projection, Volumes: []volumes.NativeReady{ready}, Network: ObjectRef{ResourceKey("bridge", "tenant", "php-mysql", "app/"+srvB), 10, 10}, Bridge: bridge}
 	_, task, err := b.taskRecipe("db", material, owner)
 	nativeDigest := needs.FixedVolumes[ready.Spec.Scope.Key()].Native
 	if err != nil || len(task.Volumes) != 1 || task.Volumes[0].Scope != ready.Spec.Scope || task.Volumes[0].NativeKey != volumes.NativeKey(ready.Spec) || task.Volumes[0].NativeBinding != hex.EncodeToString(nativeDigest[:]) {
@@ -159,7 +159,7 @@ func TestFixedAppRejectsMissingUnpermittedRetargetedAndMutableReferences(t *test
 				ctx.FixedVolumes = nil
 			case "node":
 				service := input.Services["db"]
-				service.Sfc.Node = "node-a"
+				service.Sfc.Node = srvA
 				input.Services["db"] = service
 			case "uid":
 				v := input.Volumes["mysql-data"]
@@ -220,16 +220,16 @@ func TestFixedAppReadOnlyAliasesShareOneOriginalVolumeWithoutWriterBypass(t *tes
 
 func TestParsedAppNamedNetworkAndFixedVolumeCreateOnlyAppConsumers(t *testing.T) {
 	f, _, ctx, ready := fixedAppFixture(t)
-	document := "name: php-mysql\nservices:\n  db:\n    image: docker.io/library/mysql@sha256:" + strings.Repeat("a", 64) + "\n    command: [mysqld]\n    networks: {app: {ipv4_address: 10.240.20.10}}\n    volumes: [database:/data]\n    x-sfc: {node: node-b}\nnetworks:\n  app: {name: shared-lan}\nvolumes:\n  database: {external: true, name: registered-data}\n"
+	document := "name: php-mysql\nservices:\n  db:\n    image: docker.io/library/mysql@sha256:" + strings.Repeat("a", 64) + "\n    command: [mysqld]\n    networks: {app: {ipv4_address: 10.240.20.10}}\n    volumes: [database:/data]\n    x-sfc: {node: " + srvB + "}\nnetworks:\n  app: {name: shared-lan}\nvolumes:\n  database: {external: true, name: registered-data}\n"
 	input, err := ParseApp([]byte(document))
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx.Networks, err = ctx.Networks.Create(f.c, "alice", ctx.Networks.Revision(), tenancy.Network{Tenant: "tenant", ID: "shared-lan", Node: "node-b", Owner: public(f.nb), Pools: []tenancy.Subnet{{ID: "pool", Prefix: mustPrefix("10.240.20.0/24"), Gateway: mustAddr("10.240.20.1"), MTU: 1280}}})
+	ctx.Networks, err = ctx.Networks.Create(f.c, "alice", ctx.Networks.Revision(), tenancy.Network{Tenant: "tenant", ID: "shared-lan", Node: srvB, Owner: public(f.nb), Pools: []tenancy.Subnet{{ID: "pool", Prefix: mustPrefix("10.240.20.0/24"), Gateway: mustAddr("10.240.20.1"), MTU: 1280}}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	source := ResourceKey("bridge", "tenant", "shared-app", "lan/node-b")
+	source := ResourceKey("bridge", "tenant", "shared-app", "lan/"+srvB)
 	owner := engine.Owner(f.cluster, public(f.nb))
 	bridge := network.BridgeSpec{Schema: 1, Network: "shared-lan", Owner: owner, MTU: 1280, Pools: []network.Pool{{ID: "pool", Network: "shared-lan", Owner: owner, Prefix: mustPrefix("10.240.20.0/24"), Gateway: mustAddr("10.240.20.1"), MTU: 1280}}}
 	raw, _ := json.Marshal(bridge)
@@ -278,7 +278,7 @@ func TestSharedFixedVolumeOnAnotherServer(t *testing.T) {
 		t.Fatal(err)
 	}
 	needs, err := b.Inputs("web", "web", 11, public(private(31)))
-	if err != nil || needs.Use.Node != "node-a" || needs.FixedVolumes[ready.Spec.Scope.Key()].Share != volumes.ShareSingleWriter {
+	if err != nil || needs.Use.Node != srvA || needs.FixedVolumes[ready.Spec.Scope.Key()].Share != volumes.ShareSingleWriter {
 		t.Fatalf("remote needs %+v %v", needs.Use, err)
 	}
 	f.approveAll(needs)
@@ -296,7 +296,7 @@ func TestSharedFixedVolumeOnAnotherServer(t *testing.T) {
 		t.Fatal(err)
 	}
 	pin := r.Bindings[0].Pins()[0].Consumer
-	if !pin.Remote() || pin.Runner != "node-a" || pin.Owner != ready.Owner || pin.Writable {
+	if !pin.Remote() || pin.Runner != srvA || pin.Owner != ready.Owner || pin.Writable {
 		t.Fatalf("remote pin %+v", pin)
 	}
 	raw, err := r.Bindings[0].Encode()
@@ -310,11 +310,11 @@ func TestSharedFixedVolumeOnAnotherServer(t *testing.T) {
 	// The Task recipe on node-a carries the remote mount with node-b's
 	// current key as the home; no local fixed mount.
 	bound := r.Bindings[0]
-	netID := PoolID("tenant", "php-mysql", "app", "node-a")
+	netID := PoolID("tenant", "php-mysql", "app", srvA)
 	owner := engine.Owner(f.cluster, public(f.na))
 	bridge := network.BridgeSpec{Schema: 1, Network: netID, Owner: owner, MTU: 1280, Internal: true, Pools: []network.Pool{{ID: "pool", Network: netID, Owner: owner, Prefix: netip.MustParsePrefix("10.240.10.0/24"), Gateway: netip.MustParseAddr("10.240.10.1"), MTU: 1280}}}
 	projection := projectionReference(bound)
-	material := TaskMaterial{Binding: bound, Projection: &projection, Volumes: []volumes.NativeReady{ready}, Network: ObjectRef{ResourceKey("bridge", "tenant", "php-mysql", "app/node-a"), 10, 10}, Bridge: bridge}
+	material := TaskMaterial{Binding: bound, Projection: &projection, Volumes: []volumes.NativeReady{ready}, Network: ObjectRef{ResourceKey("bridge", "tenant", "php-mysql", "app/"+srvA), 10, 10}, Bridge: bridge}
 	_, task, err := b.taskRecipe("web", material, owner)
 	if err != nil || len(task.Volumes) != 0 || len(task.RemoteVolumes) != 1 {
 		t.Fatalf("remote task recipe %v %+v", err, task.RemoteVolumes)

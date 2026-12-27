@@ -50,6 +50,18 @@ func TestActivityMethodsActualWire(t *testing.T) {
 	if p, err := f.client.OwnSessions(f.ctx, peer, session); err != nil || len(p.Items) != 0 {
 		t.Fatal("own-sessions", err)
 	}
+	if p, err := f.client.UserSessions(f.ctx, peer, session, "bob"); err != nil || len(p.Items) != 0 || asked.User != "bob" {
+		t.Fatal("user-sessions", asked, err)
+	}
+	// A session without the cluster management scope reads no other account.
+	narrow := session
+	narrow.Scopes = []access.Scope{{Tenant: "*", Actions: []access.Action{access.Read}}}
+	narrow.Signature = ed25519.Sign(f.nodes[0].Private, access.SessionBytes(narrow))
+	asked = loginlog.Query{}
+	var denied *Error
+	if _, err := f.client.UserSessions(f.ctx, peer, narrow, "bob"); !errors.As(err, &denied) || denied.Code != "denied" || asked.User != "" {
+		t.Fatal("user-sessions beyond scope", asked, err)
+	}
 	if p, err := f.client.EventsPage(f.ctx, peer, session, eventlog.Query{Limit: 10}); err != nil || p.Cursor != "c1" {
 		t.Fatal("events", err)
 	}

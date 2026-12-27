@@ -89,6 +89,9 @@ type Directory struct {
 	// export (adoption.go).
 	Adoptions []NodeAdoption `json:",omitempty"`
 	Runtime   *RuntimeState  `json:",omitempty"`
+	// Lost and LostKinds: secrets a force removal accepted losing (lost.go).
+	Lost      []LostSecret `json:",omitempty"`
+	LostKinds []LostKind   `json:",omitempty"`
 	Schema    uint8
 	Cluster   [32]byte
 	Genesis   config.Peer
@@ -334,7 +337,7 @@ func (d Directory) Issuers() [][32]byte {
 }
 
 // VoterKey reports whether key is an active installed Raft voter (the same
-// set as SessionIssuers). Only voters hold the certificate master key.
+// set as SessionIssuers). Only voters hold the secret data keys.
 func (d Directory) VoterKey(key [32]byte) bool {
 	return slices.Contains(d.SessionIssuers(), key)
 }
@@ -596,7 +599,7 @@ func (d Directory) Validate() error {
 	if d.validateIdentityRotations() != nil || d.validateDrains() != nil {
 		return ErrMember
 	}
-	if d.validateCordons() != nil || d.validateAdoptions() != nil {
+	if d.validateCordons() != nil || d.validateAdoptions() != nil || d.validateLost() != nil {
 		return ErrMember
 	}
 	if d.Schema != 1 || d.Cluster == ([32]byte{}) || d.Revision == 0 || len(d.Entries) == 0 || len(d.Entries) > 1024 || !validPeer(d.Genesis) || !d.Genesis.Voter {

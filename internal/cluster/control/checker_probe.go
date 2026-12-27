@@ -176,11 +176,11 @@ func (p Policy) CheckerProbePermit(s state.State, caller [32]byte, q CheckerProb
 			if ref != q.Task || owner != consumer {
 				return deny()
 			}
-			if claim, ok := apps.Claim(n.Use.Tenant, n.Use.App, ref); !ok || claim.Observation != nil && claim.Observation.Native != "" && claim.Observation.Native != target.NativeID {
+			if claim, ok := apps.observedClaim(n.Use.Tenant, n.Use.App, ref); !ok || claim.Observation != nil && claim.Observation.Native != "" && claim.Observation.Native != target.NativeID {
 				return deny()
 			}
 		} else {
-			claim, ok := apps.Claim(n.Use.Tenant, n.Use.App, ref)
+			claim, ok := apps.observedClaim(n.Use.Tenant, n.Use.App, ref)
 			o := claim.Observation
 			if !ok || claim.Removed || o == nil || o.Released || o.Cluster != p.Cluster || o.Key != ref.Key || o.Generation != ref.Generation || o.Revision != ref.Revision || o.Owner != owner || o.Native != target.NativeID || o.OwnerBoot != target.OwnerBoot || o.StartedAt != stamp.UnixNano() || !o.Live(uint64(q.At/1000)) || !ed25519.Verify(owner[:], deployment.ObservationBytes(*o), o.Signature) {
 				return deny()

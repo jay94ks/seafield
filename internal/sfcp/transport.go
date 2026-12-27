@@ -12,7 +12,9 @@ import (
 	"github.com/jay94ks/seafield/internal/cluster/nodeid"
 	"github.com/jay94ks/seafield/internal/identity"
 	"github.com/jay94ks/seafield/internal/logsub"
+	"github.com/jay94ks/seafield/internal/sfcp/forward"
 	quic "github.com/quic-go/quic-go"
+	"io"
 	"net"
 	"net/netip"
 	"slices"
@@ -85,7 +87,11 @@ type Transport struct {
 	next               atomic.Uint64
 	packetsDelivered   atomic.Uint64
 	peerLost           []*peerLostFn // every OnPeerLost, in order
+	peerShutdown       []func(Peer)  // every OnPeerShutdown, in order
 	peerFound          []func(Peer)  // every OnPeerConnected, in order
+	memberStarted      []func(Peer)  // every OnMemberSession, in order
+	// forwarding is the node's side of IngressConnect.
+	forwarding ingressForwarding
 	// contacts holds, per member ID, when any packet from it last arrived.
 	contacts          sync.Map // string -> *peerContact
 	packetsDropped    atomic.Uint64
@@ -187,7 +193,7 @@ func (t *Transport) Listen(address string) error {
 	if err != nil {
 		return err
 	}
-	underlay := &quic.Transport{Conn: socket, ConnContext: acceptPath}
+	underlay := t.newUnderlay(socket)
 	ln, err := underlay.Listen(t.serverTLS(), quicConfig())
 	if err != nil {
 		_ = underlay.Close()
@@ -271,11 +277,54 @@ const (
 	keepAlivePeriod = 10 * time.Second
 	idleTimeout     = 30 * time.Second
 	shutdownMessage = "shutdown"
+	// streamWindow is what a stream may have sent and not yet been read while
+	// its reader is not keeping up; one that is read as fast as it arrives
+	// grows to maxStreamWindow. The connection window holds streamWindow for
+	// every stream at once, from the start (a window that is already full
+	// does not grow), so streams nobody reads never stop the others.
+	streamWindow    = 256 << 10
+	maxStreamWindow = 2 << 20
+	// minConnectionWindow keeps a session's throughput when the streams
+	// alone would give less.
+	minConnectionWindow = 32 << 20
 )
 
-func quicConfig() *quic.Config {
-	return &quic.Config{HandshakeIdleTimeout: 5 * time.Second, MaxIdleTimeout: idleTimeout, KeepAlivePeriod: keepAlivePeriod, MaxIncomingStreams: 64, MaxIncomingUniStreams: -1, InitialStreamReceiveWindow: 256 << 10, MaxStreamReceiveWindow: 2 << 20, InitialConnectionReceiveWindow: 2 << 20, MaxConnectionReceiveWindow: 8 << 20, EnableDatagrams: true, Tracer: pathTrace}
+// topicStreams is the room kept for topic subscriptions, which take no
+// stream permits.
+const topicStreams = 128
+
+// incomingStreams is how many streams a peer may have open on one channel:
+// what every purpose lets one peer hold, the topic room and the handshake.
+// A peer at the limit of its streams waits to open the next one, so the room
+// must cover all of them together.
+func incomingStreams() int64 {
+	n := int64(topicStreams + 1)
+	for _, s := range purposes {
+		if s.shape == ShapeDatagram || s.unlimited {
+			continue
+		}
+		share := s.perPeer
+		if share == 0 {
+			share = s.limit
+		}
+		n += int64(share)
+	}
+	return n
 }
+
+// quicConfig is a channel, dialed or accepted.
+func quicConfig() *quic.Config {
+	streams := incomingStreams()
+	window := max(uint64(streams)*streamWindow, minConnectionWindow)
+	return &quic.Config{HandshakeIdleTimeout: 5 * time.Second, MaxIdleTimeout: idleTimeout, KeepAlivePeriod: keepAlivePeriod, MaxIncomingStreams: streams, MaxIncomingUniStreams: -1, InitialStreamReceiveWindow: streamWindow, MaxStreamReceiveWindow: maxStreamWindow, InitialConnectionReceiveWindow: window, MaxConnectionReceiveWindow: window, EnableDatagrams: true, Tracer: pathTrace}
+}
+
+// SetMemoryBound bounds what the unread data of all backend connections may
+// take to an eighth of the daemons' memory bound. Call it before serving.
+func (t *Transport) SetMemoryBound(bytes uint64) {
+	t.forwarding.budget.Store(forward.NewBudget(int64(max(bytes/8, minForwardMemory))))
+}
+
 func (t *Transport) Addr() net.Addr {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -364,6 +413,7 @@ func (t *Transport) dialPath(ctx context.Context, peer Peer, via *Peer) (*Sessio
 			}
 		}
 		wait := make(chan struct{})
+		directOnly := via == nil && ctx.Value(directOnlyKey{}) != nil
 		path := newConnectionPath()
 		if via != nil {
 			path = newFixedPath()
@@ -382,7 +432,7 @@ func (t *Transport) dialPath(ctx context.Context, peer Peer, via *Peer) (*Sessio
 			}
 			record.viaDial[via.Key] = wait
 		} else {
-			record.dial, record.abort = wait, abort
+			record.dial, record.abort, record.directOnly = wait, abort, directOnly
 		}
 		t.wg.Add(1)
 		t.mu.Unlock()
@@ -424,7 +474,7 @@ func (t *Transport) dialPath(ctx context.Context, peer Peer, via *Peer) (*Sessio
 				t.transit.mu.Lock()
 				inner := t.transit.transport
 				t.transit.mu.Unlock()
-				c, err = inner.Dial(handshake, transitAddr{peer.Key, via.Key}, verify, transitQUICConfig())
+				c, err = inner.Dial(handshake, transitAddr{peer.Key, via.Key}, verify, t.transitQUICConfig())
 			} else {
 				address, resolveErr := resolveUDP(handshake, peer.Endpoint)
 				err = resolveErr
@@ -437,7 +487,7 @@ func (t *Transport) dialPath(ctx context.Context, peer Peer, via *Peer) (*Sessio
 				} else if t.underlay == nil {
 					t.socket, err = net.ListenUDP("udp", nil)
 					if err == nil {
-						t.underlay = &quic.Transport{Conn: t.socket, ConnContext: acceptPath}
+						t.underlay = t.newUnderlay(t.socket)
 					}
 				}
 				underlay := t.underlay
@@ -500,7 +550,7 @@ func (t *Transport) dialPath(ctx context.Context, peer Peer, via *Peer) (*Sessio
 		}
 		// The adopted channel can be the peer's inbound session rather than
 		// the one just dialed; the dial may also have been aborted for it.
-		if s.live() {
+		if s.live() && (s.via == "" || !directOnly) {
 			return s, nil
 		}
 		if dialErr == nil {
@@ -582,9 +632,9 @@ func (t *Transport) serve(s *Session) {
 			}()
 			defer stream.CancelRead(0)
 			defer stream.Close()
-			ctx, cancel := context.WithTimeout(t.ctx, 30*time.Second)
+			ctx, cancel := context.WithTimeout(t.ctx, streamRequestTimeout)
 			defer cancel()
-			if err := stream.SetDeadline(time.Now().Add(30 * time.Second)); err != nil {
+			if err := stream.SetDeadline(time.Now().Add(streamRequestTimeout)); err != nil {
 				t.serverFailure("quic", "deadline", s.peer.Key, Frame{}, err)
 			}
 			first, err := ReadFrame(stream, MaxBody)
@@ -641,6 +691,10 @@ func (t *Transport) serve(s *Session) {
 	}
 }
 
+// streamRequestTimeout bounds reading and answering one request stream. A
+// handler whose stream goes on after its answer clears the deadline itself.
+var streamRequestTimeout = 30 * time.Second
+
 // adoptSession makes an authenticated QUIC session, inbound or outbound, a
 // channel Dial reuses for its peer. SFCP is a mesh: whichever node connects
 // first carries traffic both ways, so a public node never dials a node behind
@@ -670,9 +724,71 @@ func (t *Transport) adoptSession(s *Session) {
 	if current := p.channel; !current.live() || preferSession(s, current, t.LocalKey()) {
 		p.channel = s
 	}
-	if p.abort != nil && !s.outbound {
+	t.askOlder(p, s)
+	// A dial that wants the direct path goes on beside a session through a
+	// relay.
+	if p.abort != nil && !s.outbound && (s.via == "" || !p.directOnly) {
 		p.abort()
 	}
+}
+
+// staleAnswerLimit is how long an older session has to answer before it is
+// taken as lost.
+const staleAnswerLimit = 2 * time.Second
+
+// askOlder asks the member's older sessions for any answer once s is
+// authenticated: a peer whose process restarted connects again while its old
+// connection still looks alive, and keeps winning preferSession until it times
+// out. A session that does not answer is closed, so the next one takes over.
+// One question runs per peer at a time. Caller holds t.mu.
+func (t *Transport) askOlder(p *peerState, s *Session) {
+	if p.asking || !s.peer.Member && !s.peer.Replicate {
+		return
+	}
+	var older []*Session
+	for other := range p.sessions {
+		if other != s && other.live() && other.conn != s.conn && other.authenticatedAt <= s.authenticatedAt {
+			older = append(older, other)
+		}
+	}
+	if len(older) == 0 {
+		return
+	}
+	p.asking = true
+	t.wg.Add(1)
+	go func() {
+		defer t.wg.Done()
+		for _, old := range older {
+			if old.live() && !old.answers(staleAnswerLimit) && t.ctx.Err() == nil {
+				logsub.Infof(logsub.SFCP, "SFCP peer %s connected again and its older connection does not answer: closing it", nodeid.Label(old.peer.ID))
+				_ = old.conn.CloseWithError(1, "no answer on an older connection")
+			}
+		}
+		t.mu.Lock()
+		p.asking = false
+		t.mu.Unlock()
+	}()
+}
+
+// answers reports whether the peer still answers on the session: it closes one
+// empty stream and waits up to limit for the peer to answer it. A session with
+// no stream left to open is not judged and counts as answering; if it is dead,
+// its idle timeout ends it.
+func (s *Session) answers(limit time.Duration) bool {
+	stream, err := s.conn.OpenStream()
+	var full *quic.StreamLimitReachedError
+	if errors.As(err, &full) {
+		return true
+	}
+	if err != nil {
+		return false
+	}
+	defer stream.CancelRead(0)
+	_ = stream.SetDeadline(time.Now().Add(limit))
+	_ = stream.Close()
+	_, err = stream.Read(make([]byte, 1))
+	var reset *quic.StreamError
+	return err == nil || errors.Is(err, io.EOF) || errors.As(err, &reset) && reset.Remote
 }
 
 // releaseSession forgets an ended session and hands its peer's channel to the
@@ -749,6 +865,17 @@ func (t *Transport) OnPeerLost(f func(Peer)) (release func()) {
 // release removes.
 type peerLostFn struct{ f func(Peer) }
 
+// OnPeerShutdown adds f to run when the last connection to a peer ends because
+// the peer said it is shutting down (a restart or a stop on purpose), as
+// opposed to a connection that was cut or timed out. It runs on its own
+// goroutine, for every peer that was a cluster member or replica, and also
+// when OnPeerLost does.
+func (t *Transport) OnPeerShutdown(f func(Peer)) {
+	t.mu.Lock()
+	t.peerShutdown = append(t.peerShutdown, f)
+	t.mu.Unlock()
+}
+
 // sessionStarted counts a live session. The first one to a peer starts its
 // unbroken-link time (ConnectedSince) and, for a cluster member, reports
 // OnPeerConnected.
@@ -759,15 +886,38 @@ func (t *Transport) sessionStarted(s *Session) {
 	if p.live == 1 {
 		p.since = time.Now()
 	}
-	connected := false
-	if s.peer.Member || s.peer.Replicate {
+	connected, member := false, s.peer.Member || s.peer.Replicate
+	if member {
 		connected = t.countMember(p, s, s.peer)
+	}
+	var started []func(Peer)
+	if member && !t.closed && len(t.memberStarted) != 0 {
+		started = t.memberStarted // append-only: safe to read after unlock
+		t.wg.Add(1)
 	}
 	t.mu.Unlock()
 	debugSession("started", s, nil)
 	if connected {
 		t.peerConnected(s.peer)
 	}
+	if started != nil {
+		go func() {
+			defer t.wg.Done()
+			for _, f := range started {
+				f(s.peer)
+			}
+		}()
+	}
+}
+
+// OnMemberSession adds f to run whenever a connection with a cluster member
+// starts, also while an earlier one is still counted: a member whose process
+// restarted connects again before its old connection has timed out. f runs
+// on its own goroutine and must be cheap, since one member can connect often.
+func (t *Transport) OnMemberSession(f func(Peer)) {
+	t.mu.Lock()
+	t.memberStarted = append(t.memberStarted, f)
+	t.mu.Unlock()
 }
 
 // memberSession counts s as a cluster member's session once a purpose
@@ -910,9 +1060,19 @@ func (t *Transport) sessionEnded(s *Session, cause error) {
 		member = s.peer.Member || s.peer.Replicate
 	}
 	f := t.peerLost
+	said := t.peerShutdown
 	closed := t.closed
 	t.mu.Unlock()
 	debugSession("ended", s, cause)
+	if len(said) != 0 && !closed && member && remoteShutdown(cause) {
+		t.wg.Add(1)
+		go func() {
+			defer t.wg.Done()
+			for _, f := range said {
+				f(peer)
+			}
+		}()
+	}
 	// Only cluster members matter to Raft; CLI and other client sessions end
 	// all the time.
 	if len(f) != 0 && !closed && member && peerWentAway(cause) {
@@ -1102,6 +1262,7 @@ func (t *Transport) Close() error {
 		connections = append(connections, c)
 	}
 	t.mu.Unlock()
+	t.forwarding.close()
 	if ln != nil {
 		_ = ln.Close()
 	}

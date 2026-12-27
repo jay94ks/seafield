@@ -600,7 +600,15 @@ type VolumeArchiveView struct {
 	Compression         volumearchive.Compression
 	DataBytes, TarBytes uint64 `json:",omitempty"`
 	Failure             string `json:",omitempty"`
+	// Waiting is a live reason the owner reports (observation, never in Raft):
+	// an ArchiveWaitCodes code, or ArchiveOwnerSilent when the owner has not
+	// reported lately. Empty when nothing is known to wait.
+	Waiting string `json:",omitempty"`
 }
+
+// ArchiveOwnerSilent is the Waiting text of a Restoring archive whose owner
+// server has no fresh report: nothing is known about why it waits.
+const ArchiveOwnerSilent = "OWNER_NOT_REPORTED"
 
 func (v Volumes) ArchivePage(c access.Catalog, actor, tenant, after string) ([]VolumeArchiveView, string, error) {
 	if tenant == "" {

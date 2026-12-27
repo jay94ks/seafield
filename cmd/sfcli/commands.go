@@ -58,7 +58,7 @@ func newRoot(g *globals) *cli.Command {
 			versionCommand(g),
 			logsCommand(g),
 			appCommand(g),
-			cli.OpCommand(openOps, &g.output, handlers(g)),
+			cli.OpCommand(openOps, &g.output, handlers(g), func() string { return g.tenant }),
 			tenantCommand(g),
 			userCommand(g),
 			vpnCommand(g),

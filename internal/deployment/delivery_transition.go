@@ -100,7 +100,7 @@ func (d Delivery) BeginTransition(expected uint64, c access.Catalog, ctx Plannin
 	if expected != d.Revision() || !d.baseScope(c, ctx) || !d.transitionAccess(c, actor) || d.d.Transition != nil || d.d.Candidate == nil || !identifier(id) || submitter == "" || len(submitter) > 256 || epoch == 0 || len(d.d.Transitions) >= 128 || d.usedTransitionID(id) || len(d.d.Inventory.History) >= 127 || epoch < d.d.Inventory.MinEpoch[submitter] {
 		return d, ErrInputs
 	}
-	a := d.Inventory()
+	a := d.planningInventory(ctx)
 	if e, ok := a.Execution(); ok && e.d.Operation == id {
 		return d, ErrInputs
 	}
@@ -150,11 +150,11 @@ func (d Delivery) BeginTransition(expected uint64, c access.Catalog, ctx Plannin
 			if at < 0 || a.d.Claims[at].Removed || deliveryDesiredMatches(step, Blueprint{candidate.Plan}, ctx) {
 				continue
 			}
-			if IngressRuntimeUpdateWith(a.d.Claims[at], step, ctx.Features[FeatureIngressSharedRuntime]) || TaskAliasRuntimeUpdate(a.d.Claims[at], step) || TaskNetworkRuntimeUpdate(a.d.Claims[at], step) || TaskSecretSocketRuntimeUpdate(a.d.Claims[at], step) || TaskSettingsRuntimeUpdate(a.d.Claims[at], step) {
+			if IngressRuntimeUpdateSet(a.d.Claims[at], step, ctx.Features[FeatureIngressSharedRuntime], ctx.Features[FeatureIngressRouteSet], ctx.Features[FeatureIngressServiceSet] && ctx.Features[FeatureIngressRouteSet]) || TaskAliasRuntimeUpdate(a.d.Claims[at], step) || TaskNetworkRuntimeUpdate(a.d.Claims[at], step) || TaskSecretSocketRuntimeUpdate(a.d.Claims[at], step) || TaskSettingsRuntimeUpdate(a.d.Claims[at], step) {
 				continue
 			}
 			switch step.Kind {
-			case "dns", "namespace", "delivery", "volume":
+			case "dns", "namespace", "delivery", "volume", stopOldKind, fetchImagesKind:
 			default:
 				keys = append(keys, step.Key)
 			}
@@ -169,6 +169,9 @@ func (d Delivery) BeginTransition(expected uint64, c access.Catalog, ctx Plannin
 	slices.Sort(keys)
 	keys = slices.Compact(keys)
 	retirement := transitionRetirementID(id)
+	if ctx.Features[FeatureSurgeDown] {
+		a = a.WithSurgeDown()
+	}
 	updated, err := a.Retire(a.Revision(), c, actor, retirement, submitter, epoch, keys, down)
 	if err != nil {
 		return d, err
@@ -314,7 +317,7 @@ func (d Delivery) ContinueTransition(expected uint64, c access.Catalog, ctx Plan
 		return n, nil
 	}
 	if t.Mode == DeliveryRecreate {
-		a := d.Inventory()
+		a := d.planningInventory(ctx)
 		b, err := (Blueprint{t.Selection.Candidate.Plan}).Rebase(c, ctx)
 		if err != nil {
 			return d, err
@@ -349,7 +352,7 @@ func (d Delivery) ContinueTransition(expected uint64, c access.Catalog, ctx Plan
 	if !sameDeliveryIntent(Blueprint{t.Selection.Candidate.Plan}, Blueprint{candidate.Plan}) {
 		return d, inputError("CD_TARGET_REPLAN_REQUIRED", "transition")
 	}
-	a := d.Inventory()
+	a := d.planningInventory(ctx)
 	updated, err := a.Begin(a.Revision(), c, ctx.withAction(t.Selection.Action), Blueprint{candidate.Plan}, t.Selection.Operation, t.Selection.Submitter, t.Selection.Epoch, d.d.Policy.Sync.Prune)
 	if err != nil {
 		return d, fmt.Errorf("continue CD original inventory: %w", err)

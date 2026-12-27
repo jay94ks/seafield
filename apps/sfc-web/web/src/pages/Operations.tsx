@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { reasonWithCode } from '../lib/reasonText';
+import { downloadText } from '../lib/download';
 import { nodeName } from '../lib/nodeNames';
 import { useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
@@ -31,6 +32,15 @@ export function OperationsPage() {
 }
 
 function DesktopOperations() {
+  const [requestError, setRequestError] = useState<unknown>();
+  const saveRequest = async (id: string) => {
+    setRequestError(undefined);
+    try {
+      downloadText(`request-${id.slice(0, 8)}.json`, JSON.stringify(await api.get(`/ops/${encodeURIComponent(id)}/request`), null, 2), 'application/json');
+    } catch (e) {
+      setRequestError(e);
+    }
+  };
   const [params, setParams] = useSearchParams();
   const focus = params.get('focus') ?? '';
   const [filter, setFilter] = useState<Filter>('all');
@@ -103,6 +113,12 @@ function DesktopOperations() {
                   [tr('마지막 갱신'), fmtTime(selected.updatedAt)],
                 ]}
               />
+              <div className="row">
+                <button type="button" className="btn sm" onClick={() => void saveRequest(selected.id)}>
+                  {tr('원 요청 내려받기')}
+                </button>
+              </div>
+              {requestError !== undefined && <span className="small" style={{ color: 'var(--er)' }}>{tr('원 요청을 받지 못했습니다')}</span>}
               {canRevert(selected) && (
                 <div className="row">
                   <button type="button" className="btn" onClick={() => setReverting(selected)}>

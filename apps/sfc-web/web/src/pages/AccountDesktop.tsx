@@ -2,6 +2,7 @@
 
 // 내 계정 (UI-04 · UI-05, 캔버스 v215 Account · AccountIx): 계정 · 접근 가능한 테넌트 · 내 로그인 수단(한 표) · 열린 세션 ·
 // 최근 로그인 · 이 브라우저에 저장된 키 · 화면 설정. 열린 세션 · 최근 로그인은 /me/sessions · /me/logins(#621). 로그인 수단 이름 바꾸기 · 비밀번호 바꾸기는 데몬 API가 생기면 채운다.
+import { downloadText } from '../lib/download';
 import { useEffect, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { api, newOpId, noEndpoint } from '../api/client';
@@ -10,7 +11,7 @@ import { clientText, LOGIN_METHOD, ownLogins, ownSessions, sessionPath, type Own
 import { accountScope } from '../api/endpoints';
 import { currentSessionKey, useAuth, useSession } from '../auth/session';
 import type { OwnCredentials, UserCredential } from '../api/types';
-import { ed25519Supported, listKeys, markRegistered, removeKey, setKeyUser, shortKey, type StoredKey } from '../auth/keystore';
+import { ed25519Supported, exportKeyPem, listKeys, markRegistered, removeKey, setKeyUser, shortKey, type StoredKey } from '../auth/keystore';
 import { Badge, Card, Field, HelpBox, KV, PageHeader } from '../components/ui';
 import { CardApproveNote, CardStatusBadge } from '../components/RecoveryCard';
 import { issuedDay } from '../lib/recoveryCard';
@@ -30,6 +31,7 @@ import { ImportKeyDialog, ReloginDialog } from './Login';
 import { CompatCard } from '../components/CompatPasswords';
 import { VpnKeysCard } from '../components/VpnKeys';
 import { FederationCard } from '../components/CompatFederations';
+import { useClusterFeatureSet } from '../components/compatShared';
 import { PasswordDialog } from '../components/PasswordDialog';
 import { tr } from '../i18n';
 import { NodeName, nodeName } from '../lib/nodeNames';
@@ -54,6 +56,8 @@ export function AccountDesktop({ creds }: { creds: Creds }) {
   const refresh = () => (reloadLocal(), creds.refresh());
   const rev = creds.data?.accountRevision ?? session.user.revision;
   const sq = usePoll((s) => ownSessions(s), [], 0, ownAccountLive(session.user.id));
+  // 두 외부 도구 카드가 함께 쓴다(기능 목록은 한 번만 읽는다)
+  const features = useClusterFeatureSet();
   return (
     <>
       <PageHeader title={tr('내 계정')} ids="UI-04 · UI-05" />
@@ -65,8 +69,8 @@ export function AccountDesktop({ creds }: { creds: Creds }) {
       </div>
       <CredentialsCard creds={creds} local={local} onImport={() => setImporting(true)} onCreate={() => setCreating(true)} createDisabled={supported === false} onChange={refresh} />
       {creds.data && <VpnKeysCard own={creds.data} onChange={refresh} />}
-      {creds.data && <CompatCard own={creds.data} onChange={refresh} />}
-      {creds.data && <FederationCard own={creds.data} onChange={refresh} />}
+      {creds.data && <CompatCard own={creds.data} onChange={refresh} features={features} />}
+      {creds.data && <FederationCard own={creds.data} onChange={refresh} features={features} />}
       <div className="main-side">
         <SessionsCard sq={sq} creds={creds.data} local={local} />
         <LoginsCard creds={creds.data} local={local} />
@@ -632,6 +636,7 @@ function LoginsCard({ creds, local }: { creds?: OwnCredentials; local: StoredKey
 function BrowserKeysCard({ local, creds, rev, onChange }: { local: StoredKey[]; creds?: OwnCredentials; rev: number; onChange: () => void }) {
   const session = useSession();
   const [user, setUser] = useState<StoredKey>();
+  const [exp, setExp] = useState<StoredKey>();
   const [del, setDel] = useState<StoredKey>();
   const [reg, setReg] = useState<StoredKey>();
   const mine = (k: StoredKey) => !!creds?.credentials.some((c) => c.kind === 'key' && c.enabled && c.publicKey === k.publicKey);
@@ -664,7 +669,7 @@ function BrowserKeysCard({ local, creds, rev, onChange }: { local: StoredKey[]; 
                       items={[
                         { label: tr('기본 사용자 바꾸기…'), onSelect: () => setUser(k) },
                         ...(creds && !mine(k) ? [{ label: tr('이 계정에 등록…'), onSelect: () => setReg(k) }] : []),
-                        { label: tr('내보내기…'), hint: tr('암호화된 PEM'), disabledReason: tr('아직 지원하지 않습니다') },
+                        { label: tr('내보내기…'), hint: tr('암호화된 PEM'), onSelect: () => setExp(k) },
                         { label: '', sep: true },
                         { label: tr('이 브라우저에서 지우기…'), danger: true, onSelect: () => setDel(k) },
                       ]}
@@ -678,6 +683,7 @@ function BrowserKeysCard({ local, creds, rev, onChange }: { local: StoredKey[]; 
       )}
       <span className="small muted">{tr('같은 키를 여러 사용자가 쓸 수 있습니다. 기본 사용자는 로그인 화면에서 이름 칸이 비어 있을 때 채우는 이름입니다. 브라우저 저장소를 지우면 이 키들도 사라지니, 다른 수단을 남겨 두세요.')}</span>
       {user && <KeyUserDialog k={user} onClose={() => setUser(undefined)} onDone={onChange} />}
+      {exp && <ExportKeyDialog k={exp} onClose={() => setExp(undefined)} />}
       {del && <RemoveKeyDialog k={del} registered={mine(del)} onClose={() => setDel(undefined)} onDone={onChange} />}
       {reg && <RegisterKeyDialog k={reg} rev={rev} onClose={() => setReg(undefined)} onDone={onChange} />}
     </Card>
@@ -704,6 +710,62 @@ function KeyUserDialog({ k, onClose, onDone }: { k: StoredKey; onClose: () => vo
       <Field label={tr('기본 사용자')} hint={tr('로그인 화면에서 이 키를 고르고 이름 칸이 비어 있으면 채웁니다. 이 브라우저에만 저장합니다.')}>
         <input value={name} onChange={(e) => setName(e.target.value)} autoComplete="off" />
       </Field>
+    </Dialog>
+  );
+}
+
+function ExportKeyDialog({ k, onClose }: { k: StoredKey; onClose: () => void }) {
+  const [pass, setPass] = useState('');
+  const [same, setSame] = useState(true);
+  const [f1, setF1] = useState('');
+  const [f2, setF2] = useState('');
+  const [error, setError] = useState<string>();
+  const [busy, setBusy] = useState(false);
+  const ready = !!pass && (same || (f1.length >= 8 && f1 === f2)) && !busy;
+  const save = async () => {
+    setBusy(true);
+    setError(undefined);
+    try {
+      downloadText(`${k.label.replace(/[^A-Za-z0-9._-]+/g, '-') || 'sfc-key'}.pem`, await exportKeyPem(k, pass, same ? pass : f1), 'application/x-pem-file');
+      onClose();
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <Dialog
+      title={tr('{label} 키 내보내기', { label: k.label })}
+      width={420}
+      onClose={onClose}
+      footer={
+        <>
+          <button type="button" className="btn" onClick={onClose}>
+            {tr('취소')}</button>
+          <button type="button" className="btn primary" disabled={!ready} onClick={() => void save()}>
+            {busy ? tr('암호화하는 중…') : tr('내려받기')}</button>
+        </>
+      }
+    >
+      <p className="small note wa">{tr('파일은 암호로 잠깁니다. 파일과 암호 문구를 함께 가진 사람은 이 계정으로 로그인할 수 있습니다.')}</p>
+      <p className="small muted">{tr('sfcli에서 가져오려면 내려받은 파일에 먼저 chmod 600을 하세요.')}</p>
+      <Field label={tr('암호 문구')} error={error}>
+        <input type="password" value={pass} onChange={(e) => setPass(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && ready && void save()} autoComplete="off" />
+      </Field>
+      <label className="check">
+        <input type="checkbox" checked={same} onChange={(e) => setSame(e.target.checked)} /> {tr('이 키의 암호 문구를 그대로 쓰기')}
+      </label>
+      {!same && (
+        <div className="row2">
+          <Field label={tr('파일의 암호 문구')} hint={tr('8자 이상')}>
+            <input type="password" value={f1} onChange={(e) => setF1(e.target.value)} autoComplete="new-password" />
+          </Field>
+          <Field label={tr('암호 문구 확인')} error={f2 && f1 !== f2 ? tr('두 암호 문구가 다릅니다') : undefined}>
+            <input type="password" value={f2} onChange={(e) => setF2(e.target.value)} autoComplete="new-password" />
+          </Field>
+        </div>
+      )}
     </Dialog>
   );
 }

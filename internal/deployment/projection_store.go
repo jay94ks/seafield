@@ -344,11 +344,18 @@ func (m *ProjectionStore) Ready(ctx context.Context, ref workload.InputRef) (boo
 		return false, nil
 	}
 	b, err := m.scope(r.State.Applied.Spec)
-	if err != nil || projectionReference(b) != ref {
-		return false, ErrProjectionStore
+	if err != nil {
+		return false, fmt.Errorf("applied scope: %w", err)
+	}
+	// The record still holds an older generation: ref is not published yet,
+	// and Publish parks or replaces that generation.
+	if held := projectionReference(b); held.Key == ref.Key && held.Generation < ref.Generation {
+		return false, nil
+	} else if held != ref {
+		return false, fmt.Errorf("applied generation %d binding %x, expected generation %d binding %x: %w", held.Generation, held.Binding[:4], ref.Generation, ref.Binding[:4], ErrProjectionStore)
 	}
 	if r.State.Pending != nil || !r.State.Desired.Present || r.State.Desired.Resource != r.State.Applied {
-		return false, ErrProjectionStore
+		return false, fmt.Errorf("record not settled (pending=%t desired=%d applied=%d): %w", r.State.Pending != nil, r.State.Desired.Resource.Generation, r.State.Applied.Generation, ErrProjectionStore)
 	}
 	if err = m.gate(ctx, b); err != nil {
 		return false, err

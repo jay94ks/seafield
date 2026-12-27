@@ -122,6 +122,18 @@ func PartialZIPSaves(db Transactions, root nodestorage.Reference, tenant, contex
 	return out, err
 }
 
+// KeptZIPSaves are the plans of a context whose file completed.
+func KeptZIPSaves(db Transactions, root nodestorage.Reference, tenant, context string) ([]ZIPSavePlan, error) {
+	var out []ZIPSavePlan
+	err := eachZIPSave(db, root, func(_ *bolt.Bucket, h nativeZIPSave) error {
+		if h.Plan.Tenant == tenant && h.Plan.Context == context && h.Scope != nil {
+			out = append(out, h.Plan)
+		}
+		return nil
+	})
+	return out, err
+}
+
 // DropPartialZIP removes an incomplete save: its file and its record.
 func (s *Spool) DropPartialZIP(plan ZIPSavePlan) error {
 	s.mu.Lock()

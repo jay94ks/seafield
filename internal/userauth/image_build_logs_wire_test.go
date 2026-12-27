@@ -9,6 +9,7 @@ import (
 	"github.com/jay94ks/seafield/internal/userauth/api"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -68,10 +69,16 @@ func TestBuildLogsActualUserWireRejectsCorruptPages(t *testing.T) {
 					out.Page.Offset = 0
 				}
 				after := ""
+				// The server's handler reads q, after and out from its own
+				// goroutine while the test changes them for the follow-up read.
+				var mu sync.Mutex
 				binding := Service{Self: node, Mesh: server, Policy: control.Policy{Cluster: client.Cluster}}
 				done := make(chan error, 1)
 				if err := server.OnManagement(sfcp.User, func(ctx context.Context, conn *sfcp.Session, stream sfcp.Stream, frame sfcp.Frame) error {
 					serve := func() error {
+						mu.Lock()
+						q, after, out := q, after, out
+						mu.Unlock()
 						envelope, err := schema.Decode[Envelope](frame.Fields[0].Value)
 						if err != nil {
 							return err
@@ -135,6 +142,7 @@ func TestBuildLogsActualUserWireRejectsCorruptPages(t *testing.T) {
 					t.Fatal("sender did not finish", ctx.Err())
 				}
 				if mode == "tail" {
+					mu.Lock()
 					q.Tail = false
 					after = got.Next
 					read.Query, read.After = q, after
@@ -142,6 +150,7 @@ func TestBuildLogsActualUserWireRejectsCorruptPages(t *testing.T) {
 					if err != nil {
 						t.Fatal(err)
 					}
+					mu.Unlock()
 					follow, err := client.ImageBuildLogs(ctx, peer, session, "tenant", q, after)
 					if err != nil || string(follow.Page.Data) != "new" || follow.Page.Offset != 400<<10 {
 						t.Fatal("tail cursor did not follow appended bytes", err)

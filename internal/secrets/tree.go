@@ -167,6 +167,10 @@ func ownObject(o Object) Object {
 	if o.Adopted != nil {
 		a := *o.Adopted
 		a.Order = slices.Clone(a.Order)
+		if a.ACL != nil {
+			acl := ownACL(*a.ACL)
+			a.ACL = &acl
+		}
 		o.Adopted = &a
 	}
 	return o

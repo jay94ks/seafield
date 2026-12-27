@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Package clusterbackup is the cluster backup file: one FSM snapshot and the
-// cluster master key, encrypted as a whole with a key the administrator keeps
+// secret items, encrypted as a whole with a key the administrator keeps
 // (devel/design/cluster-backup-and-recovery.md B1). The backup key is only
 // ever used here, in the CLI; servers never see it.
 package clusterbackup
@@ -17,6 +17,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"io"
 	"strings"
 
@@ -26,6 +27,52 @@ import (
 // ErrBackup is every failure to read a backup file: a wrong key, a damaged
 // or truncated file, or a format this build does not know.
 var ErrBackup = errors.New("invalid cluster backup file")
+
+// ErrOldBackup is a file of an older format: it is named as one, never opened
+// as a current file. OldVersion tells which format it is.
+var ErrOldBackup = fmt.Errorf("%w: an older format", ErrBackup)
+
+// oldError is ErrOldBackup with the header version of the file.
+type oldError struct{ version uint32 }
+
+func (e oldError) Error() string { return fmt.Sprintf("%v (format %d)", ErrOldBackup, e.version) }
+func (e oldError) Unwrap() error { return ErrOldBackup }
+
+// OldVersion is the header version of an older file, or 0.
+func OldVersion(err error) uint32 {
+	var e oldError
+	if errors.As(err, &e) {
+		return e.version
+	}
+	return 0
+}
+
+// fileVersion is the header version of a backup file. 2 added the secret items
+// and the kept recipient key; 3 dropped the cluster master, which a backup no
+// longer carries. The sealed volume packages share the header and stay at
+// version 1: their layout did not change, and 0.1.2.x packages must still open.
+const (
+	fileVersion   = 3
+	sealedVersion = 1
+)
+
+// OpenFailure says why a backup file did not open or verify, in words for the
+// person who ran the command: an older file is named as one, with the way to
+// restore it, anything else is the wrong key or damage (the two look the same
+// by design).
+func OpenFailure(err error) error {
+	switch OldVersion(err) {
+	case 0:
+		if errors.Is(err, ErrOldBackup) {
+			return errors.New("the backup file was made by an older version of sfc and this version cannot read it")
+		}
+		return errors.New("wrong backup key, or the file is damaged")
+	case 1:
+		return errors.New("the backup file was made by sfc 0.1.x and this version cannot read it; export the old cluster read-only and import that into a new cluster instead")
+	default:
+		return errors.New("the backup file was made by a 0.2 development build that kept a cluster master in the file (format 2); this version never reads a master and does not open it: restore it with the sfcd of that build, or make a new backup")
+	}
+}
 
 const (
 	magic       = "MDBK"
@@ -102,7 +149,11 @@ type header struct {
 func (h header) encode() []byte {
 	b := make([]byte, 0, headerSize)
 	b = append(b, magic...)
-	b = binary.LittleEndian.AppendUint32(b, 1)
+	version := uint32(fileVersion)
+	if h.kdf == kdfSealed {
+		version = sealedVersion
+	}
+	b = binary.LittleEndian.AppendUint32(b, version)
 	b = append(b, h.kdf)
 	b = append(b, h.salt[:]...)
 	b = binary.LittleEndian.AppendUint32(b, h.memory)
@@ -113,7 +164,14 @@ func (h header) encode() []byte {
 
 func decodeHeader(b []byte) (header, error) {
 	var h header
-	if len(b) != headerSize || string(b[:4]) != magic || binary.LittleEndian.Uint32(b[4:8]) != 1 {
+	if len(b) != headerSize || string(b[:4]) != magic {
+		return h, ErrBackup
+	}
+	switch v := binary.LittleEndian.Uint32(b[4:8]); {
+	case b[8] == kdfSealed && v == sealedVersion, v == fileVersion && b[8] != kdfSealed:
+	case (v == 1 || v == 2) && b[8] != kdfSealed:
+		return h, oldError{v}
+	default:
 		return h, ErrBackup
 	}
 	h.kdf = b[8]
@@ -276,17 +334,21 @@ func (d *decryptor) Read(p []byte) (int, error) {
 type Contents struct {
 	Manifest  Manifest
 	Signature []byte
-	Master    []byte
+	// RecipientKey is the one-time recipient's private key (32 bytes), kept
+	// in the file so the secret items the backup carries can be opened at
+	// restore; all zero when the backup has none.
+	RecipientKey []byte
 }
 
 const plainMagic = "MDBP"
 
-// Write encrypts one backup to w: the signed manifest, the master key and
-// the MDS1 snapshot read from snapshot, followed by the sealed certificate
-// bodies (exactly Manifest.SnapshotSize + Manifest.CertificatesSize bytes).
+// Write encrypts one backup to w: the signed manifest and
+// the kept recipient key and the MDS1 snapshot read from snapshot, followed by the sealed certificate
+// bodies and the secret-items section (exactly Manifest.SnapshotSize + CertificatesSize +
+// SecretsSize bytes).
 func Write(w io.Writer, key Key, c Contents, snapshot io.Reader) error {
 	raw, err := c.Manifest.encode()
-	if err != nil || len(c.Signature) != 64 || len(c.Master) != 32 {
+	if err != nil || len(c.Signature) != 64 || len(c.RecipientKey) != 32 || (c.Manifest.SecretsSize == 0) != (string(c.RecipientKey) == string(make([]byte, 32))) {
 		return ErrBackup
 	}
 	h := header{kdf: key.kind}
@@ -310,7 +372,7 @@ func Write(w io.Writer, key Key, c Contents, snapshot io.Reader) error {
 	e := &encryptor{w: w, aead: aead, h: h, head: head, buf: make([]byte, 0, chunkSize)}
 	defer clear(e.buf[:cap(e.buf)])
 	prefix := append([]byte(plainMagic), binary.LittleEndian.AppendUint32(nil, uint32(len(raw)))...)
-	for _, part := range [][]byte{prefix, raw, c.Signature, c.Master} {
+	for _, part := range [][]byte{prefix, raw, c.Signature, c.RecipientKey} {
 		if _, err := e.Write(part); err != nil {
 			return err
 		}
@@ -319,7 +381,7 @@ func Write(w io.Writer, key Key, c Contents, snapshot io.Reader) error {
 	if err != nil {
 		return err
 	}
-	if uint64(n) != c.Manifest.SnapshotSize+c.Manifest.CertificatesSize {
+	if uint64(n) != c.Manifest.SnapshotSize+c.Manifest.CertificatesSize+c.Manifest.SecretsSize {
 		return ErrBackup
 	}
 	return e.Close()
@@ -354,18 +416,18 @@ func Open(r io.Reader, key Key) (Contents, io.Reader, error) {
 	}
 	raw := make([]byte, size)
 	sig := make([]byte, 64)
-	master := make([]byte, 32)
-	for _, part := range [][]byte{raw, sig, master} {
+	recipient := make([]byte, 32)
+	for _, part := range [][]byte{raw, sig, recipient} {
 		if _, err := io.ReadFull(d, part); err != nil {
 			return Contents{}, nil, ErrBackup
 		}
 	}
 	m, err := decodeManifest(raw)
-	if err != nil {
-		clear(master)
-		return Contents{}, nil, err
+	if err != nil || (m.SecretsSize == 0) != (string(recipient) == string(make([]byte, 32))) {
+		clear(recipient)
+		return Contents{}, nil, ErrBackup
 	}
-	return Contents{Manifest: m, Signature: sig, Master: master}, &exact{r: d, left: m.SnapshotSize + m.CertificatesSize}, nil
+	return Contents{Manifest: m, Signature: sig, RecipientKey: recipient}, &exact{r: d, left: m.SnapshotSize + m.CertificatesSize + m.SecretsSize}, nil
 }
 
 // exact yields exactly left bytes, then requires the stream's end.

@@ -43,6 +43,10 @@ func (r *Runtime) resolveDeployImages(app control.AppView, e deployment.Executio
 		report := r.newAppProgress(v, latest, "resolve-images", "", nil)
 		report.Images = images
 		report.IngressShared = r.Engine().ClusterFeatures().Has(buildinfo.AppIngressSharedRuntimeV1)
+		report.HoldPlan = r.Engine().ClusterFeatures().Has(buildinfo.AppTagHoldPlanV1)
+		report.FailedBase = r.Engine().ClusterFeatures().Has(buildinfo.AppFailedBaseV1)
+		report.RouteSet = r.Engine().ClusterFeatures().Has(buildinfo.AppIngressRouteSetV1)
+		report.LineClose = r.Engine().ClusterFeatures().Has(buildinfo.AppIngressLineCloseV1)
 		report.BindingNeeds = r.Engine().ClusterFeatures().Has(buildinfo.AppBindingNeedsV1)
 		if err = r.sendAppProgress(ctx, report); err != nil {
 			logsub.Warnf(logsub.Registry, "deploy %s/%s: image tag resolutions not recorded: %v", app.Tenant, app.App, err)

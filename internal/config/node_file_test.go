@@ -151,3 +151,33 @@ cluster_apps:
 		t.Fatal("plain refusal", err)
 	}
 }
+
+func TestNodeFileStandbyRoundTripsAndIsOffByDefault(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "node.yaml")
+	write := func(extra string) Node {
+		t.Helper()
+		if err := os.WriteFile(path, []byte("version: 1\nname: node-a\ndata: /var/lib/sfc-new\nlisten: 192.0.2.10:7444\n"+extra), 0600); err != nil {
+			t.Fatal(err)
+		}
+		c, err := LoadNode(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+	if write("").Standby {
+		t.Fatal("standby is on without being asked")
+	}
+	c := write("standby: true\ncontainers: {enabled: true}\n")
+	if !c.Standby || !c.Containers.Enabled || !c.Modules["workload"].Enabled {
+		t.Fatalf("standby keeps the file's final settings: %+v", c)
+	}
+	out, err := yaml.Marshal(c)
+	if err != nil || !strings.Contains(string(out), "standby: true") {
+		t.Fatalf("written file lost standby: %s, %v", out, err)
+	}
+	off, _ := yaml.Marshal(write(""))
+	if strings.Contains(string(off), "standby") {
+		t.Fatalf("an off standby is written: %s", off)
+	}
+}

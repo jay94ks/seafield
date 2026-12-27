@@ -9,10 +9,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/jay94ks/seafield/internal/logsub"
 	"github.com/jay94ks/seafield/internal/rolebudget"
 	"github.com/jay94ks/seafield/internal/storage"
 	"net/http"
 	"net/netip"
+	"path/filepath"
 	"slices"
 	"sort"
 	"strings"
@@ -35,32 +37,61 @@ type instanceRecord struct {
 	Balances             map[string]BalanceJournal
 	Gone                 bool
 	Native               string `json:",omitempty"`
+	// Leaving is, per service the listener's service list dropped while a
+	// request still runs on it, when that began and how long it counts.
+	// Node-local, kept across a restart.
+	Leaving map[string]leaveStamp `json:",omitempty"`
+	// Joining and Held: a move that adds services and drops others first lets
+	// the added ones join and become healthy while the dropped ones (Held) go
+	// on serving; only then do they leave.
+	Joining, Held []string `json:",omitempty"`
 }
 type Observation struct {
-	Backends              []BackendObservation `json:",omitempty"`
-	DrainedBackends       []BackendObservation `json:",omitempty"`
+	Backends        []BackendObservation `json:",omitempty"`
+	DrainedBackends []BackendObservation `json:",omitempty"`
+	// HeldBackends are all generations the listener still keeps, serving,
+	// failing or draining: one that is not among them left it for good.
+	HeldBackends          []BackendObservation `json:",omitempty"`
 	Revision, Generation  uint64
 	Ready, Draining, Gone bool
 	Started               bool `json:",omitempty"`
-	Requests              int
-	Listeners             map[string]string
-	Error                 string
-	ProxyFailures         uint64                   `json:",omitempty"`
-	LastProxyFailure      string                   `json:",omitempty"`
-	LastProxyFailureMS    int64                    `json:",omitempty"`
-	HealthFailures        uint64                   `json:",omitempty"`
-	LastHealthFailure     string                   `json:",omitempty"`
-	LastHealthFailureMS   int64                    `json:",omitempty"`
-	Certificates          []CertificateObservation `json:",omitempty"`
+	// Updating: a pending membership update is not finished (backends being
+	// acquired, requests still pinned to a service or backend that leaves).
+	Updating            bool `json:",omitempty"`
+	Requests            int
+	Listeners           map[string]string
+	Error               string
+	ProxyFailures       uint64                   `json:",omitempty"`
+	LastProxyFailure    string                   `json:",omitempty"`
+	LastProxyFailureMS  int64                    `json:",omitempty"`
+	HealthFailures      uint64                   `json:",omitempty"`
+	LastHealthFailure   string                   `json:",omitempty"`
+	LastHealthFailureMS int64                    `json:",omitempty"`
+	Certificates        []CertificateObservation `json:",omitempty"`
+	// Serving is Ready without the services' backends, Unready the services
+	// that have no healthy one.
+	Serving bool
+	Unready []string
 }
 type BackendObservation struct {
 	Task                 string
 	Generation, Revision uint64
 }
 type Manager struct {
+	// realtimeLeave replaces the default leave wait in tests (0 = default).
+	realtimeLeave time.Duration
+	// leaveLongest and stopLongest replace the constants of the same names.
+	leaveLongest, stopLongest time.Duration
 	// health is the node's shared check state (health_hub.go).
-	health                  healthHub
-	trafficHolds            atomic.Pointer[map[string]string]
+	health healthHub
+	// restarts are the nodes that said they shut down (restart_hold.go).
+	restarts     restartBook
+	trafficHolds atomic.Pointer[map[string]string]
+	// treeLast is, per tree slot address, the candidate that last served it from a
+	// listener that moves its service list (live, node-local): a path whose
+	// entry moves to a service that has no healthy backend here yet keeps
+	// going to it until the new one is up.
+	treeLast                sync.Map
 	controls                []RuntimeControl
 	controlRevision         uint64
 	controlsInitialized     bool
@@ -112,9 +143,19 @@ type Manager struct {
 	// listens there (sharedGateway.listenAddress).
 	bindHost atomic.Pointer[netip.Addr]
 	// limits are node.yaml modules.ingress.limits (SetLimits).
-	limits   atomic.Pointer[Limits]
-	tree     atomic.Pointer[treeRouter]
-	treeOpen atomic.Bool
+	limits atomic.Pointer[Limits]
+	// realtime is the open realtime connections of all instances.
+	realtime  atomic.Int64
+	spool     *spoolStore
+	tree      atomic.Pointer[treeRouter]
+	appLimits atomic.Pointer[map[AppSlot]RouteLimits]
+	// appGateways is the gateway kind of the apps' own ingress lines
+	// (SetAppGateways).
+	appGateways atomic.Pointer[map[AppEntry]string]
+	// unnamed are the app.yaml slots no line names (noteUnnamed).
+	unnamedMu sync.Mutex
+	unnamed   map[string]string
+	treeOpen  atomic.Bool
 	// domainCert is ingress-domain-cert-v1 (SetDomainCert).
 	domainCert atomic.Bool
 	// treeReadyCh closes on the first installed and open tree (tree_ready.go).
@@ -140,6 +181,11 @@ func Open(ctx context.Context, path string, deps Dependencies) (*Manager, error)
 		return nil, err
 	}
 	m := &Manager{db: db, ctx: ctx, deps: deps, instances: map[string]*instance{}, gone: map[string]goneStub{}, management: NewManagement(), gateways: map[string]*sharedGateway{}, openedAt: time.Now()}
+	// Without the directory a slow receiver only holds its sender back.
+	if m.spool, err = openSpoolStore(filepath.Join(filepath.Dir(path), "spool")); err != nil {
+		logsub.Warnf(logsub.Ingress, "ingress: long-lived connections are not spooled to disk: %v", err)
+		m.spool = nil
+	}
 	rows, err := db.Scan("instance/")
 	if err == nil {
 		for key, b := range rows {
@@ -271,7 +317,7 @@ func validateRecordFor(key string, r instanceRecord) error {
 		}
 		for _, v := range j.Backends {
 			b, ok := backendByID(Spec{Services: []Service{svc}}, v.Spec.ID, v.Spec.Generation)
-			if !ok || v.Spec.Weight != b.Weight || v.Spec.Capacity != b.Capacity || v.Spec.Draining != backendDraining(r, b) || r.Gone && len(v.Pins.Active) != 0 {
+			if !ok || v.Spec.Weight != b.Weight || v.Spec.Capacity != b.Capacity || v.Spec.Draining != backendDraining(r, b) && !(v.Spec.Draining && successorEntering(r, b)) || r.Gone && len(v.Pins.Active) != 0 {
 				return refuse("service %s backend %s generation %d: in spec=%v, journal weight/capacity/draining %d/%d/%v vs spec %d/%d/%v, retired with %d requests pinned", svc.ID, v.Spec.ID, v.Spec.Generation, ok, v.Spec.Weight, v.Spec.Capacity, v.Spec.Draining, b.Weight, b.Capacity, backendDraining(r, b), len(v.Pins.Active))
 			}
 		}
@@ -284,7 +330,7 @@ func validateRecordFor(key string, r instanceRecord) error {
 
 // sourceRefusal says why Reconcile refuses source s over the kept record
 // old, "" when it does not.
-func sourceRefusal(old instanceRecord, revision, generation uint64, s Spec, dynamic, annotations bool) string {
+func sourceRefusal(key string, old instanceRecord, revision, generation uint64, s Spec, dynamic, annotations bool) string {
 	switch {
 	case revision < old.Revision:
 		return fmt.Sprintf("revision %d is older than the kept %d", revision, old.Revision)
@@ -292,11 +338,17 @@ func sourceRefusal(old instanceRecord, revision, generation uint64, s Spec, dyna
 		return fmt.Sprintf("generation %d is older than the kept %d", generation, old.Generation)
 	case revision == old.Revision && marshal(s) != marshal(old.Spec) && !dynamic && !annotations:
 		return fmt.Sprintf("revision %d changed its source", revision)
-	case generation == old.Generation && nativeSpec(s) != nativeSpec(old.Spec):
+	case revision == old.Revision && generation == old.Generation && !sameServiceIDs(s, withoutLeaving(old)):
+		return fmt.Sprintf("revision %d changed its service list", revision)
+	case generation > old.Generation && s.Continues != "":
+		return fmt.Sprintf("generation %d continues native %q of generation %d: a new generation starts its own identity", generation, s.Continues, old.Generation)
+	case generation == old.Generation && !sameNative(s, old.Spec):
 		if s.Owner != old.Spec.Owner {
 			return fmt.Sprintf("generation %d changed its owner", generation)
 		}
 		return fmt.Sprintf("generation %d changed its native source", generation)
+	case generation == old.Generation && continuesRefusal(key, generation, old.Spec, s) != "":
+		return continuesRefusal(key, generation, old.Spec, s)
 	case generation == old.Generation && old.Spec.Lifecycle.Drain && !s.Lifecycle.Drain:
 		return fmt.Sprintf("generation %d drains and cannot serve again", generation)
 	case generation > old.Generation && !old.Gone:
@@ -305,7 +357,72 @@ func sourceRefusal(old instanceRecord, revision, generation uint64, s Spec, dyna
 	return ""
 }
 
+// withoutLeaving is the kept spec without the services the list dropped and
+// that only a running request holds.
+func withoutLeaving(r instanceRecord) Spec {
+	s := r.Spec
+	s.Services = slices.DeleteFunc(slices.Clone(s.Services), func(service Service) bool {
+		_, leaving := r.Leaving[service.ID]
+		return leaving || slices.Contains(r.Held, service.ID)
+	})
+	return s
+}
+
 func marshal(v any) string { b, _ := json.Marshal(v); return string(b) }
+
+// sameNative says a and b are one native listener. With ServiceSet on either
+// side the service list is not compared: it is the part allowed to move.
+func sameNative(a, b Spec) bool {
+	if a.ServiceSet || b.ServiceSet {
+		return nativeSpec(withoutServices(a)) == nativeSpec(withoutServices(b))
+	}
+	return nativeSpec(a) == nativeSpec(b)
+}
+
+// sameServiceIDs says a and b list the same services: the list is a committed
+// decision, so one revision never names two of them.
+func sameServiceIDs(a, b Spec) bool {
+	if len(a.Services) != len(b.Services) {
+		return false
+	}
+	ids := map[string]bool{}
+	for _, v := range a.Services {
+		ids[v.ID] = true
+	}
+	for _, v := range b.Services {
+		if !ids[v.ID] {
+			return false
+		}
+	}
+	return true
+}
+
+func withoutServices(s Spec) Spec {
+	s.Services, s.ServiceSet, s.Continues = nil, false, ""
+	return s
+}
+
+// continuesRefusal says why s may not carry on the kept record old: a spec
+// with ServiceSet must name the native the record runs under (the kept
+// Continues, or the ID the unmarked record has), and a marked record never
+// goes back to an unmarked spec.
+func continuesRefusal(key string, generation uint64, old Spec, s Spec) string {
+	switch {
+	case old.ServiceSet && !s.ServiceSet:
+		return fmt.Sprintf("generation %d drops the service set mark of its native", generation)
+	case !s.ServiceSet:
+		return ""
+	}
+	want := old.Continues
+	if !old.ServiceSet {
+		want = ManagedNativeID(key, generation, old)
+	}
+	if s.Continues != want {
+		return fmt.Sprintf("generation %d continues native %q, not the kept %q", generation, s.Continues, want)
+	}
+	return ""
+}
+
 func nativeSpec(s Spec) string {
 	s.Lifecycle.Proof = nil
 	s.Lifecycle.Drain = false
@@ -409,14 +526,14 @@ func (m *Manager) Reconcile(ctx context.Context, key string, revision, generatio
 	if i != nil {
 		i.mu.Lock()
 		old := i.record
-		dynamic := s.DynamicBackends && old.Spec.DynamicBackends && generation == old.Generation && nativeSpec(*s) == nativeSpec(old.Spec) && !old.Spec.Lifecycle.Drain && !s.Lifecycle.Drain
+		dynamic := s.DynamicBackends && old.Spec.DynamicBackends && generation == old.Generation && sameNative(*s, old.Spec) && !old.Spec.Lifecycle.Drain && !s.Lifecycle.Drain
 		annotations := generation == old.Generation && annotationSpec(*s) == annotationSpec(old.Spec)
 		// A draining dynamic instance keeps only the source's lifecycle and
 		// binding revision (see the save below), so the same revision read
 		// again differs from the kept spec in its backends. That is the
 		// record's own shape, not a changed source.
-		draining := s.DynamicBackends && old.Spec.DynamicBackends && generation == old.Generation && nativeSpec(*s) == nativeSpec(old.Spec) && old.Spec.Lifecycle.Drain && s.Lifecycle.Drain
-		if reason := sourceRefusal(old, revision, generation, *s, dynamic || draining, annotations); reason != "" {
+		draining := s.DynamicBackends && old.Spec.DynamicBackends && generation == old.Generation && sameNative(*s, old.Spec) && old.Spec.Lifecycle.Drain && s.Lifecycle.Drain
+		if reason := sourceRefusal(key, old, revision, generation, *s, dynamic || draining, annotations); reason != "" {
 			i.mu.Unlock()
 			return fmt.Errorf("%w: %s %s", ErrRoute, key, reason)
 		}
@@ -555,8 +672,17 @@ func (m *Manager) Observe(key string) (Observation, error) {
 	o.Started = i.started
 	o.ProxyFailures, o.LastProxyFailure, o.LastProxyFailureMS = i.proxyFailures, i.lastProxyFailure, i.lastProxyFailureMS
 	o.HealthFailures, o.LastHealthFailure, o.LastHealthFailureMS = i.healthFailures, i.lastHealthFailure, i.lastHealthFailureMS
+	if o.LastHealthFailure != "" {
+		o.LastHealthFailure += " (backend " + i.lastHealthFailureOn + ")"
+	}
+	i.clearJoining(uint64(time.Now().UnixMilli()))
+	o.Updating = i.moving(time.Now())
+	for id, n := range i.leaveExpired(time.Now()) {
+		logsub.Changed(logsub.Ingress, "service-leave/"+key+"/"+id, "ingress %s: service %s left the list; its leave limit passed with %d request(s) still running, the move is reported done and its backends are returned when they end", key, id, n)
+	}
 	o.Draining = o.Draining || i.controlDraining.Load()
 	o.Ready = i.started && !o.Draining && i.failed == nil
+	o.Serving = o.Ready
 	type taskEvidence struct {
 		row                   BackendObservation
 		available, allDrained bool
@@ -564,7 +690,7 @@ func (m *Manager) Observe(key string) (Observation, error) {
 	// One row per Task generation: during a same-node surge the successor
 	// serves while the older generation of the same Task drains.
 	tasks := map[BackendObservation]taskEvidence{}
-	for _, j := range i.record.Balances {
+	for service, j := range i.record.Balances {
 		healthy := false
 		for _, b := range j.Backends {
 			declared, exists := backendByID(i.record.Spec, b.Spec.ID, b.Spec.Generation)
@@ -582,8 +708,13 @@ func (m *Manager) Observe(key string) (Observation, error) {
 			}
 		}
 		o.Ready = o.Ready && healthy
+		if !healthy {
+			o.Unready = append(o.Unready, service)
+		}
 	}
+	slices.Sort(o.Unready)
 	for _, evidence := range tasks {
+		o.HeldBackends = append(o.HeldBackends, evidence.row)
 		if evidence.available {
 			o.Backends = append(o.Backends, evidence.row)
 		}
@@ -599,6 +730,7 @@ func (m *Manager) Observe(key string) (Observation, error) {
 	}
 	slices.SortFunc(o.Backends, byTask)
 	slices.SortFunc(o.DrainedBackends, byTask)
+	slices.SortFunc(o.HeldBackends, byTask)
 	if i.failed != nil {
 		o.Error = i.failed.Error()
 	}

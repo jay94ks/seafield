@@ -1102,9 +1102,26 @@ func rq7ExerciseBlocks(t *testing.T, ctx context.Context, a, b *Runtime, root st
 			return false
 		})
 		leastBefore := counts()
+		// The number of requests in flight is live, not a fact: it moves with
+		// every request here and must not make one app observation write.
+		observeWrites := func() (n uint64) {
+			for _, node := range []*Runtime{a, b} {
+				writes, _ := node.Engine().WriteCounts()
+				for _, w := range writes {
+					if w.Kind == "report control/apps observe" {
+						n += w.Count
+					}
+				}
+			}
+			return n
+		}
+		writesBefore := observeWrites()
 		for range 20 {
 			request(shopClient, external, "shop.example", "/tenant", "same-user", 200)
 			settleRequests(1, leastDone)
+		}
+		if got := observeWrites(); got != writesBefore {
+			t.Fatal("requests in flight made app observations write to Raft", writesBefore, got)
 		}
 		if leastAfter := counts(); leastAfter[slowBackend] != leastBefore[slowBackend] {
 			t.Fatal("least-request kept assigning work to the slow native backend")

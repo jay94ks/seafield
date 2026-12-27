@@ -51,11 +51,6 @@ func (r *Runtime) standaloneConnection(task string, delta int) {
 		delete(r.standaloneDisconnected, task)
 	}
 }
-func (r *Runtime) standaloneConnectionCount(task string) int {
-	r.standaloneMu.Lock()
-	defer r.standaloneMu.Unlock()
-	return r.standaloneConnections[task]
-}
 
 // standaloneConnectionsChanged reports whether the stored connection count
 // or last disconnect differs from this node's. Only a change is reported:

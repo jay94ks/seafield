@@ -5,6 +5,7 @@ package network
 import (
 	"os"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/vishvananda/netlink"
@@ -58,8 +59,32 @@ func TestRealBoundaryRemoveIdleForeignDevices(t *testing.T) {
 			}
 		}
 	}()
-	removed, kept, err := RemoveIdleForeignDevices(func() map[string]bool { return map[string]bool{"mt0000000000a1": true} })
-	if err != nil || !slices.Equal(removed, []string{"md0000000000c3", "mt0000000000b2"}) || len(kept) != 1 || kept[0][:14] != "md0000000000d4" {
+	// TUN only: the bridges stay, and the removal is recorded first.
+	var recorded []RemovedDevice
+	record := func(d RemovedDevice) error { recorded = append(recorded, d); return nil }
+	// A TUN a process holds has a carrier: its sfcd still runs, and it stays.
+	held := &netlink.Tuntap{LinkAttrs: netlink.LinkAttrs{Name: "mt0000000000e5"}, Mode: netlink.TUNTAP_MODE_TUN, Flags: netlink.TUNTAP_NO_PI | netlink.TUNTAP_ONE_QUEUE, Queues: 1}
+	if err := netlink.LinkAdd(held); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		for _, f := range held.Fds {
+			_ = f.Close()
+		}
+		_ = netlink.LinkDel(held)
+	}()
+	if err := netlink.LinkSetAlias(held, tunnelAliasPrefix+"held"); err != nil {
+		t.Fatal(err)
+	}
+	if err := netlink.LinkSetUp(held); err != nil {
+		t.Fatal(err)
+	}
+	removed, stillHeld, err := RemoveIdleForeignDevices(func() map[string]bool { return map[string]bool{"mt0000000000a1": true} }, true, record)
+	if err != nil || len(stillHeld) != 1 || !strings.HasPrefix(stillHeld[0], "mt0000000000e5 ") || !slices.Equal(removed, []string{"mt0000000000b2"}) || len(recorded) != 1 || recorded[0].Name != "mt0000000000b2" || recorded[0].Alias != tunnelAliasPrefix+"mt0000000000b2" {
+		t.Fatal(removed, recorded, err)
+	}
+	removed, kept, err := RemoveIdleForeignDevices(func() map[string]bool { return map[string]bool{"mt0000000000a1": true} }, false, nil)
+	if err != nil || !slices.Equal(removed, []string{"md0000000000c3"}) || len(kept) != 2 || kept[0][:14] != "md0000000000d4" {
 		t.Fatal(removed, kept, err)
 	}
 	for _, name := range []string{"mt0000000000a1", "md0000000000d4", "sfctestport0"} {
@@ -67,7 +92,7 @@ func TestRealBoundaryRemoveIdleForeignDevices(t *testing.T) {
 			t.Fatal("removed", name, err)
 		}
 	}
-	if removed, _, err = RemoveIdleForeignDevices(func() map[string]bool { return map[string]bool{"mt0000000000a1": true} }); err != nil || removed != nil {
+	if removed, _, err = RemoveIdleForeignDevices(func() map[string]bool { return map[string]bool{"mt0000000000a1": true} }, false, nil); err != nil || removed != nil {
 		t.Fatal("second pass", removed, err)
 	}
 }

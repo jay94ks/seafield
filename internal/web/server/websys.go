@@ -198,8 +198,15 @@ func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request, ws *w
 	if !s.requireAdmin(w, r, ws) {
 		return
 	}
-	v := s.settings()
 	_, restoreErr := os.Stat(filepath.Join(s.opt.DataDir, RestoreFile))
+	pending := s.opt.DataDir != "" && restoreErr == nil
+	// The app shell asks this on every screen: the web's own file only,
+	// without the sfcd version probe.
+	if r.URL.Query().Get("only") == "restore" {
+		writeJSON(w, http.StatusOK, map[string]any{"info": map[string]any{"restorePending": pending}})
+		return
+	}
+	v := s.settings()
 	connected, ver := s.backendVersion(r.Context())
 	writeJSON(w, http.StatusOK, map[string]any{
 		"settings": v,
@@ -213,7 +220,7 @@ func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request, ws *w
 			"socket":         s.opt.Socket,
 			"connected":      connected,
 			"sfcdVersion":    ver,
-			"restorePending": s.opt.DataDir != "" && restoreErr == nil,
+			"restorePending": pending,
 		},
 		"seal": s.sealSummary(),
 	})

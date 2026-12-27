@@ -66,7 +66,7 @@ func (r *Runtime) retireImageBuildCache(ctx context.Context, native *imagebuild.
 	if err != nil {
 		return err
 	}
-	pin, held, err := r.nodeRoots.RecordedPin(spec.Scope.Root, consumer)
+	pin, held, err := r.nodeRoots.RecordedPin(spec.Root(), consumer)
 	if err != nil {
 		return err
 	}
@@ -78,7 +78,7 @@ func (r *Runtime) retireImageBuildCache(ctx context.Context, native *imagebuild.
 	}
 	fd := -1
 	if held && !hold.Returning {
-		pin, err = r.nodeRoots.OpenRecordedPin(spec.Scope.Root, consumer)
+		pin, err = r.nodeRoots.OpenRecordedPin(spec.Root(), consumer)
 		if err != nil || pin.Directory == nil {
 			if pin.Directory != nil {
 				err = errors.Join(err, pin.Directory.Close())

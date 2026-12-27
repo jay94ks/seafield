@@ -49,6 +49,7 @@ import (
 
 	"github.com/google/go-containerregistry/pkg/v1/layout"
 	"github.com/jay94ks/seafield/internal/clusterapp"
+	"github.com/jay94ks/seafield/internal/releaselist"
 )
 
 func main() {
@@ -245,20 +246,10 @@ func readSigned(file string, trust clusterapp.Trust) ([]byte, error) {
 // digest of every executable the packages install. The release key signs
 // its exact bytes like SHA256SUMS (sign-file), so the binaries on a node can
 // be checked against the release without the package files.
-type Binaries struct {
-	Schema  int      `json:"schema"`  // 1
-	Kind    string   `json:"kind"`    // "binaries"
-	Version string   `json:"version"` // release, e.g. 0.1.0
-	OS      string   `json:"os"`      // linux
-	Arch    string   `json:"arch"`    // amd64, arm64
-	Files   []Binary `json:"files"`   // by name
-}
-
-// Binary is one executable by file name and sha256 digest.
-type Binary struct {
-	Name   string `json:"name"`
-	Digest string `json:"digest"` // sha256:<hex>
-}
+type (
+	Binaries = releaselist.List
+	Binary   = releaselist.File
+)
 
 func binaries(args []string) error {
 	fs := flag.NewFlagSet("binaries", flag.ExitOnError)

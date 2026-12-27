@@ -3,6 +3,7 @@
 package ingress
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -11,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/jay94ks/seafield/internal/logsub"
 )
@@ -32,7 +34,9 @@ func backendToken(b BackendSpec) string {
 func backendSource(b BackendSpec) BackendSpec {
 	b.Revision, b.Draining, b.Suspended = 0, false, false
 	b.Node, b.Version = "", ""
-	b.Labels = nil
+	// Action names the Raft order that minted the generation, not the
+	// endpoint: a backend that only gains it is the same backend.
+	b.Labels, b.Action = nil, nil
 	return b
 }
 
@@ -59,7 +63,24 @@ func backendDraining(r instanceRecord, b BackendSpec) bool {
 	}
 	if r.Update != nil {
 		wanted, exists := backendByID(r.Update.Target, b.ID, b.Generation)
-		return !exists || !sameBackend(b, wanted) || wanted.Draining
+		return !exists || !sameBackend(b, wanted) || wanted.Draining && !successorEntering(r, b)
+	}
+	return false
+}
+
+// successorEntering says whether the pending update adds the newer generation
+// that takes over from b. Until that one is in the balancer, b keeps serving.
+func successorEntering(r instanceRecord, b BackendSpec) bool {
+	if r.Update == nil {
+		return false
+	}
+	for _, service := range r.Update.Target.Services {
+		for _, next := range service.Backends {
+			if next.ID == b.ID && next.Task == b.Task && next.Generation > b.Generation && !next.Draining && !next.Suspended {
+				_, held := backendByID(r.Spec, next.ID, next.Generation)
+				return !held
+			}
+		}
 	}
 	return false
 }
@@ -68,6 +89,19 @@ func backendDraining(r instanceRecord, b BackendSpec) bool {
 // generations (an app's ingress step): a generation there is the task's, so
 // it can come back, unlike a pool that takes a new generation each time.
 func taskBound(key string) bool { return strings.HasPrefix(key, "ingress/app/") }
+
+// returnedBackend says whether b, a backend the pending update lets go only
+// because its target does not list it, may serve again: the instance follows
+// Raft task generations and nothing ordered that generation to drain. A
+// generation its owner or a newer one drains stays drained: the stop of its
+// Task may already rest on that.
+func returnedBackend(key string, r instanceRecord, b BackendSpec) bool {
+	if !taskBound(key) || b.Task == "" || b.Draining || r.Update == nil || r.Spec.Lifecycle.Drain || r.Update.Target.Lifecycle.Drain {
+		return false
+	}
+	_, listed := backendByID(r.Update.Target, b.ID, b.Generation)
+	return !listed
+}
 
 func membershipValue(s Spec) string { s.BindingRevision = 0; return marshal(s) }
 
@@ -85,7 +119,7 @@ func validateBackendUpdate(key string, r instanceRecord) error {
 		return refuse("%s: pending backend update target is not dynamic", key)
 	case !r.Spec.Lifecycle.Drain && u.Target.BindingRevision < r.Spec.BindingRevision:
 		return refuse("%s: pending backend update binding revision %d is below the kept %d", key, u.Target.BindingRevision, r.Spec.BindingRevision)
-	case nativeSpec(u.Target) != nativeSpec(r.Spec):
+	case !sameNative(u.Target, r.Spec):
 		return refuse("%s: pending backend update changes more than the backends (the source part of the spec differs from the kept one)", key)
 	}
 	if _, err := decodeFor(key, marshal(u.Target)); err != nil {
@@ -120,8 +154,90 @@ func backendConsumer(key string, generation uint64, s Spec, b BackendSpec) strin
 	return consumer(key, generation, b.ID+"/"+strconv.FormatUint(b.Generation, 10))
 }
 
+// withLeaving adds to desired, as draining, every backend of the kept spec that
+// desired drops while a request is still pinned to it, so the rest of the
+// move goes on without waiting for it. It reports the services that hold one.
+func withLeaving(desired Spec, r instanceRecord) (Spec, []string) {
+	var leaving []string
+	if !desired.ServiceSet {
+		return desired, nil
+	}
+	services := slices.Clone(desired.Services)
+	for _, service := range r.Spec.Services {
+		if slices.ContainsFunc(desired.Services, func(s Service) bool { return s.ID == service.ID }) {
+			// A backend leaving a service that stays still waits for its
+			// requests before the move goes on, as before.
+			continue
+		}
+		for _, old := range service.Backends {
+			if wanted, exists := backendByID(desired, old.ID, old.Generation); exists && sameBackend(old, wanted) {
+				continue
+			}
+			pinned := false
+			for _, record := range r.Balances[service.ID].Backends {
+				pinned = pinned || record.Spec.ID == old.ID && record.Spec.Generation == old.Generation && len(record.Pins.Active) != 0
+			}
+			if !pinned {
+				continue
+			}
+			old.Draining = true
+			at := slices.IndexFunc(services, func(s Service) bool { return s.ID == service.ID })
+			if at < 0 {
+				kept := service
+				kept.Backends = nil
+				services = append(services, kept)
+				at = len(services) - 1
+			} else {
+				services[at].Backends = slices.Clone(services[at].Backends)
+			}
+			services[at].Backends = append(services[at].Backends, old)
+			if !slices.Contains(leaving, service.ID) {
+				leaving = append(leaving, service.ID)
+			}
+		}
+	}
+	if len(leaving) != 0 {
+		desired.Services = services
+	}
+	return desired, leaving
+}
+
 func (m *Manager) reconcileBackends(ctx context.Context, i *instance, revision, generation uint64, desired Spec) error {
 	i.mu.Lock()
+	given := desired
+	// A service the list dropped keeps its pinned backends as draining ones;
+	// the rest of the move does not wait for them.
+	heldBefore := i.record.Held
+	desired, leaving, err := i.effective(desired)
+	if err != nil {
+		i.mu.Unlock()
+		return err
+	}
+	if len(leaving) != 0 {
+		now := time.Now().UnixMilli()
+		stamped := false
+		for _, id := range leaving {
+			// A clock that stepped back restarts the wait from now, so a step
+			// cannot lengthen it by more than the limit.
+			stamped = stamped || i.record.Leaving[id].StartedMS == 0 || i.record.Leaving[id].StartedMS > now
+		}
+		if stamped {
+			r := i.copyRecord()
+			if r.Leaving == nil {
+				r.Leaving = map[string]leaveStamp{}
+			}
+			limit := m.leaveLimit(i, desired)
+			for _, id := range leaving {
+				if at := r.Leaving[id]; at.StartedMS == 0 || at.StartedMS > now {
+					r.Leaving[id] = leaveStamp{StartedMS: now, LimitMS: limit}
+				}
+			}
+			if err := i.save(r); err != nil {
+				i.mu.Unlock()
+				return err
+			}
+		}
+	}
 	// A completed request may have retained its exact return after a local DB
 	// write failed. Settle it before checking whether a drained backend is busy;
 	// otherwise a pending membership update would bypass Reconcile's retry.
@@ -129,26 +245,69 @@ func (m *Manager) reconcileBackends(ctx context.Context, i *instance, revision, 
 		i.mu.Unlock()
 		return err
 	}
-	for _, journal := range i.record.Balances {
+	released := false
+	for name, journal := range i.record.Balances {
+		if _, leaving := i.record.Leaving[name]; leaving {
+			// A service the list dropped and then names again serves over its
+			// open streams: it left only for their sake, it was never drained.
+			continue
+		}
 		for _, current := range journal.Backends {
 			old, known := backendByID(i.record.Spec, current.Spec.ID, current.Spec.Generation)
 			wanted, exists := backendByID(desired, current.Spec.ID, current.Spec.Generation)
 			if known && exists && current.Spec.Draining && sameBackend(old, wanted) && !wanted.Draining {
+				if returnedBackend(i.key, i.record, old) {
+					released = released || slices.Contains(i.record.Update.Released, backendToken(old))
+					continue
+				}
 				i.mu.Unlock()
 				// A drained generation cannot become a serving generation again.
 				return fmt.Errorf("%w: %s backend %s generation %d drained and cannot serve again", ErrRoute, i.key, wanted.ID, wanted.Generation)
 			}
 		}
 	}
-	if desired.BindingRevision < i.record.Spec.BindingRevision || desired.BindingRevision == i.record.Spec.BindingRevision && membershipValue(desired) != membershipValue(i.record.Spec) {
+	if released {
+		// The source of a returned backend is given back already: the pending
+		// update ends first, then the backend joins again.
+		pending, kept := i.record.Update.Target, i.record.Revision
+		i.mu.Unlock()
+		if err := m.reconcileBackends(ctx, i, kept, generation, pending); err != nil {
+			return err
+		}
+		i.mu.Lock()
+		ended := i.record.Update == nil
+		i.mu.Unlock()
+		if !ended {
+			return nil
+		}
+		return m.reconcileBackends(ctx, i, revision, generation, given)
+	}
+	if desired.BindingRevision < i.record.Spec.BindingRevision || desired.BindingRevision == i.record.Spec.BindingRevision && membershipValue(desired) != membershipValue(i.record.Spec) && membershipValue(desired) != membershipValue(withoutLeaving(i.record)) && len(heldBefore) == 0 {
 		i.mu.Unlock()
 		return fmt.Errorf("%w: %s binding revision %d changed backends without moving past the kept %d", ErrRoute, i.key, desired.BindingRevision, i.record.Spec.BindingRevision)
 	}
 	if i.record.Update == nil && membershipValue(desired) == membershipValue(i.record.Spec) {
+		// The revision moves with the spec as kept, which may hold services
+		// the given one no longer lists: saved here so the caller does not
+		// replace the kept spec with the given one.
+		var err error
+		if revision != i.record.Revision {
+			r := i.copyRecord()
+			r.Revision, r.Spec = revision, desired
+			err = i.save(r)
+		}
 		i.mu.Unlock()
-		return nil
+		return err
 	}
 	r := i.copyRecord()
+	comeBack := map[string]bool{}
+	for _, service := range r.Spec.Services {
+		for _, b := range service.Backends {
+			if wanted, exists := backendByID(desired, b.ID, b.Generation); exists && sameBackend(b, wanted) && !wanted.Draining && returnedBackend(i.key, r, b) {
+				comeBack[backendToken(b)] = true
+			}
+		}
+	}
 	if r.Update == nil {
 		r.Update = &backendUpdate{Target: desired}
 	} else if membershipValue(r.Update.Target) != membershipValue(desired) {
@@ -198,7 +357,16 @@ func (m *Manager) reconcileBackends(ctx context.Context, i *instance, revision, 
 		for _, record := range journal.Backends {
 			b, _ := backendByID(r.Spec, record.Spec.ID, record.Spec.Generation)
 			v := record.Spec
-			v.Draining = backendDraining(r, b)
+			v.Draining = v.Draining || backendDraining(r, b)
+			if comeBack[backendToken(b)] && record.Spec.Draining && balancer.Resume(record.Spec.ID, record.Spec.Generation) {
+				v.Draining = false
+				logsub.Infof(logsub.Ingress, "%s: backend %s generation %d is listed again before its requests ended; it serves again", i.key, b.ID, b.Generation)
+			}
+			if _, leaving := r.Leaving[name]; leaving && v.Draining && record.Spec.Draining {
+				if wanted, exists := backendByID(r.Update.Target, b.ID, b.Generation); exists && sameBackend(b, wanted) && !wanted.Draining && balancer.Resume(record.Spec.ID, record.Spec.Generation) {
+					v.Draining = false
+				}
+			}
 			if wanted, exists := backendByID(r.Update.Target, b.ID, b.Generation); exists && wanted.Suspended {
 				if v.Healthy {
 					logsub.Infof(logsub.Ingress, "ingress: %s/%s backend %s %s:%d held down: its owner is lost (suspended)", r.Update.Target.Tenant, r.Update.Target.App, b.ID, b.where(), b.Port)
@@ -297,7 +465,10 @@ func (m *Manager) reconcileBackends(ctx context.Context, i *instance, revision, 
 		for _, record := range journal.Backends {
 			old, _ := backendByID(r.Spec, record.Spec.ID, record.Spec.Generation)
 			wanted, exists := backendByID(r.Update.Target, old.ID, old.Generation)
-			if exists && old.Suspended && !wanted.Suspended && sameBackend(old, wanted) {
+			// A backend that came back, or one listed again under a changed
+			// source, starts from a new check: the hub's earlier verdict was
+			// applied to what the balancer held before.
+			if exists && (old.Suspended && !wanted.Suspended || !sameBackend(old, wanted)) {
 				returned = append(returned, healthTargetKey(wanted))
 			}
 			if !exists || !sameBackend(old, wanted) {
@@ -310,8 +481,18 @@ func (m *Manager) reconcileBackends(ctx context.Context, i *instance, revision, 
 			if service.ID != name {
 				continue
 			}
-			for _, wanted := range service.Backends {
+			// The older generation of an ID gives it up before its successor
+			// takes it.
+			ordered := slices.Clone(service.Backends)
+			slices.SortStableFunc(ordered, func(a, b BackendSpec) int { return cmp.Compare(a.Generation, b.Generation) })
+			for _, wanted := range ordered {
 				v := Backend{ID: wanted.ID, Generation: wanted.Generation, Weight: wanted.Weight, Capacity: wanted.Capacity, Draining: wanted.Draining, TaskBound: taskBound(i.key) && wanted.Task != ""}
+				if older, held := balancer.older(wanted.ID, wanted.Generation); held && older.spec.Healthy && !wanted.Draining && !wanted.Suspended {
+					// The view lists a successor beside its original only once
+					// its owner found it healthy: it serves from the switch on,
+					// and this gateway's own check follows.
+					v.Healthy, v.ObservedAt = true, older.spec.ObservedAt
+				}
 				if prior, held := balancer.entry(wanted.ID, wanted.Generation); held {
 					v = prior.spec
 					v.Draining = wanted.Draining
@@ -326,7 +507,42 @@ func (m *Manager) reconcileBackends(ctx context.Context, i *instance, revision, 
 		}
 		r.Balances[name] = balancer.Checkpoint()
 	}
+	// A service that joined gets its balancer from the acquired backends; one
+	// that left is gone once its backends are (the wait above held until no
+	// request was pinned to them).
+	for _, service := range r.Update.Target.Services {
+		if _, held := r.Balances[service.ID]; held {
+			continue
+		}
+		balancer, err := NewBalancer(uint64(r.Update.Target.HealthIntervalMS*3 + r.Update.Target.DialTimeoutMS + r.Update.Target.ResponseHeaderTimeoutMS))
+		if err != nil {
+			return err
+		}
+		ordered := slices.Clone(service.Backends)
+		slices.SortStableFunc(ordered, func(a, b BackendSpec) int { return cmp.Compare(a.Generation, b.Generation) })
+		for _, wanted := range ordered {
+			if err := balancer.Update(Backend{ID: wanted.ID, Generation: wanted.Generation, Weight: wanted.Weight, Capacity: wanted.Capacity, Draining: wanted.Draining}); err != nil {
+				return err
+			}
+		}
+		r.Balances[service.ID] = balancer.Checkpoint()
+	}
+	for name := range r.Balances {
+		if !slices.ContainsFunc(r.Update.Target.Services, func(s Service) bool { return s.ID == name }) {
+			delete(r.Balances, name)
+		}
+	}
 	r.Spec, r.Revision, r.Update = r.Update.Target, revision, nil
+	for id := range r.Leaving {
+		if !slices.ContainsFunc(r.Spec.Services, func(s Service) bool {
+			return s.ID == id && len(s.Backends) != 0 && !slices.ContainsFunc(s.Backends, func(b BackendSpec) bool { return !b.Draining })
+		}) {
+			delete(r.Leaving, id)
+		}
+	}
+	if len(r.Leaving) == 0 {
+		r.Leaving = nil
+	}
 	return i.save(r)
 }
 

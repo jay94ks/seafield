@@ -11,6 +11,7 @@ import (
 	"github.com/jay94ks/seafield/internal/access"
 	"github.com/jay94ks/seafield/internal/cluster/state"
 	"github.com/jay94ks/seafield/internal/eventlog"
+	"github.com/jay94ks/seafield/internal/exportbundle"
 	"github.com/jay94ks/seafield/internal/registry"
 )
 
@@ -70,6 +71,7 @@ type tenantRegistrySourcesCheckpoint struct {
 	Revision uint64
 	Records  map[string]TenantRegistrySources `json:",omitempty"`
 	Last     *TenantRegistrySourcesLast       `json:",omitempty"`
+	Adopted  []settingProvenance              `json:",omitempty"`
 }
 
 func validClusterSourceRef(ref string) bool {
@@ -102,13 +104,25 @@ func (p Policy) tenantRegistrySources(s state.State) (tenantRegistrySourcesCheck
 			}
 		}
 	}
-	if last := disk.Last; last != nil {
-		var c TenantRegistrySourcesChange
-		if last.To == 0 || last.To > revision || last.Origin.VerifyOriginal(p.Cluster) != nil || last.Origin.Change.Action != TenantRegistrySourcesAction || last.Origin.Change.Expected != last.From || canonical(last.Origin.Change.Payload, &c) != nil || c.Tenant != last.Tenant {
-			return tenantRegistrySourcesCheckpoint{}, ErrCatalog
-		}
+	if last := disk.Last; last != nil && !validTenantRegistrySourcesLast(*last, p.Cluster, revision) {
+		return tenantRegistrySourcesCheckpoint{}, ErrCatalog
 	}
 	return disk, nil
+}
+
+func validTenantRegistrySourcesLast(last TenantRegistrySourcesLast, cluster [32]byte, revision uint64) bool {
+	if last.To == 0 || last.To > revision || last.Origin.VerifyOriginal(cluster) != nil {
+		return false
+	}
+	switch last.Origin.Change.Action {
+	case TenantRegistrySourcesAction:
+		var c TenantRegistrySourcesChange
+		return last.Origin.Change.Expected == last.From && canonical(last.Origin.Change.Payload, &c) == nil && c.Tenant == last.Tenant
+	case AdoptTenantRegistrySourcesAction:
+		var a exportbundle.Adoption
+		return canonical(last.Origin.Change.Payload, &a) == nil && a.OldID == TenantRegistrySourcesPrefix+last.Tenant
+	}
+	return false
 }
 
 // TenantRegistrySources is tenant's record; revision 0 and nothing off
@@ -200,8 +214,11 @@ func (p Policy) reduceTenantRegistrySources(s state.State, cmd state.Command) (m
 		return nil, state.Invalid
 	}
 	op, err := p.Operation(users, cmd, false)
-	if err != nil || op.Change.Action != TenantRegistrySourcesAction || p.authorizeChange(s, users, op) != nil {
+	if err != nil || op.Change.Action != TenantRegistrySourcesAction && op.Change.Action != AdoptTenantRegistrySourcesAction || p.authorizeChange(s, users, op) != nil {
 		return nil, state.Forbidden
+	}
+	if op.Change.Action == AdoptTenantRegistrySourcesAction {
+		return p.adoptTenantRegistrySources(s, users, op)
 	}
 	var c TenantRegistrySourcesChange
 	if canonical(op.Change.Payload, &c) != nil {
@@ -269,21 +286,25 @@ func tenantRegistrySourcesGone(p Policy, s state.State, c access.Catalog) (map[s
 	if err != nil {
 		return nil, state.Invalid
 	}
-	records := maps.Clone(disk.Records)
-	for t := range disk.Records {
-		if row, exists := c.Tenant(t); !exists || row.Phase == access.TenantDeleted {
-			delete(records, t)
-		}
+	gone := func(t string) bool {
+		row, exists := c.Tenant(t)
+		return !exists || row.Phase == access.TenantDeleted
 	}
-	if len(records) == len(disk.Records) {
+	records := maps.Clone(disk.Records)
+	maps.DeleteFunc(records, func(t string, _ TenantRegistrySources) bool { return gone(t) })
+	adopted := slices.DeleteFunc(slices.Clone(disk.Adopted), func(r settingProvenance) bool { return gone(r.Target) })
+	if len(records) == len(disk.Records) && len(adopted) == len(disk.Adopted) {
 		return nil, state.Applied
 	}
-	disk.Records, disk.Revision = records, disk.Revision+1
+	disk.Records, disk.Adopted, disk.Revision = records, adopted, disk.Revision+1
 	return p.writeTenantRegistrySources(s, disk)
 }
 
 // authorizeTenantRegistrySources: the workspace's registry manager.
-func authorizeTenantRegistrySources(p Policy, _ state.State, c access.Catalog, op UserOperation) error {
+func authorizeTenantRegistrySources(p Policy, s state.State, c access.Catalog, op UserOperation) error {
+	if op.Change.Action == AdoptTenantRegistrySourcesAction {
+		return authorizeSystemCluster(p, s, c, op)
+	}
 	var v TenantRegistrySourcesChange
 	if canonical(op.Change.Payload, &v) != nil || !validID(v.Tenant) {
 		return access.ErrInvalid
@@ -302,7 +323,15 @@ func tenantRegistrySourcesEvents(p Policy, before, after state.State, emit event
 	}
 	last := next.Last
 	var c TenantRegistrySourcesChange
-	_ = canonical(last.Origin.Change.Payload, &c)
+	if last.Origin.Change.Action == AdoptTenantRegistrySourcesAction {
+		// The imported list replaces what was off before.
+		was, now := old.Records[last.Tenant].Disabled, next.Records[last.Tenant].Disabled
+		c.Tenant = last.Tenant
+		c.Disable = slices.DeleteFunc(slices.Clone(now), func(r string) bool { return slices.Contains(was, r) })
+		c.Enable = slices.DeleteFunc(slices.Clone(was), func(r string) bool { return slices.Contains(now, r) })
+	} else {
+		_ = canonical(last.Origin.Change.Payload, &c)
+	}
 	detail := eventlog.Detail{Operation: last.Origin.RequestID, FromVersion: last.From, ToVersion: last.To}
 	eventReason(&detail, last.Origin)
 	detail.OperatorReason, detail.Reason = detail.Reason, TenantRegistrySourcesSummary(c)
@@ -325,7 +354,7 @@ func TenantRegistrySourcesSummary(c TenantRegistrySourcesChange) string {
 // tenantRegistrySourcesBook is the TenantRegistrySourcesKey book (books.go).
 var tenantRegistrySourcesBook = Book{
 	Key:        TenantRegistrySourcesKey,
-	Actions:    []string{TenantRegistrySourcesAction},
+	Actions:    []string{TenantRegistrySourcesAction, AdoptTenantRegistrySourcesAction},
 	Reduce:     Policy.reduceTenantRegistrySources,
 	Authorize:  authorizeTenantRegistrySources,
 	Events:     rootEvents(tenantRegistrySourcesEvents),

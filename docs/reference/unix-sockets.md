@@ -1,14 +1,5 @@
 # Unix 소켓 끝점과 관리 프로토콜
 
-이미지 ZIP part의 내부 member `image-build-part-permit`는
-`{Session,Tenant,Upload,Expected,Index,Proof,At}`의 canonical metadata-only current quorum 조회다.
-Data 혼입은 거부하며 원 사용자 proof/Session Approval·scope/root/CAS·현재 권한을
-기존 fullData permit와 같은 코어로 검사한다. 큰 Session에 새 16KiB 제한을 두지 않는다.
-User `build-zip-transfer`/member `image-build-owner`는 실제 Data 길이/SHA와 Spool receipt를
-계속 검사하며 이 조회로 native 쓰기·seal·publish가 발생하지 않는다. seal과 기존 fullData
-`image-build-io-permit`도 유지한다. 기존 frame/관리 입력 상한·목적/스키마1을 사용하며
-[SFCP 계약](../protocol/sfcp.md)의 동일한 내부 경계를 따른다.
-
 User `image-builds Part:"cache-prunes"`와 member `image-build-cache-prune-work`는
 [수동 정리 수락·대기 형식](image-build-jobs/14-section.md)을 사용한다.
 수락/Allowed는 실행 완료가 아니다. Unix도 같은 현재 사용자 권한·quorum을 사용한다.

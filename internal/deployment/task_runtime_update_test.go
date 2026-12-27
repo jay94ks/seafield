@@ -112,7 +112,7 @@ func attachSetup(t *testing.T, f *fixture, input *Compose, ctx *PlanningContext,
 	{
 		quotas, _ := tenancy.NewQuotas(f.cluster)
 		for _, scope := range []string{"", "tenant"} {
-			for _, node := range []string{"node-a", "node-b"} {
+			for _, node := range []string{srvA, srvB} {
 				var err error
 				quotas, err = quotas.Set(f.c, "admin", 0, tenancy.NodeLimit{Tenant: scope, Node: node, Owner: ctx.Nodes[node].Key, Networks: 4, Capacity: workload.Resources{CPU: 4e9, Memory: 4 << 30}, MaxConsumers: 8, PacketQueuePackets: 8, PacketQueueBytes: 16384}, ctx.Networks)
 				if err != nil {
@@ -121,7 +121,7 @@ func attachSetup(t *testing.T, f *fixture, input *Compose, ctx *PlanningContext,
 			}
 		}
 		d := tenancy.TUNDefinition{Tenant: "tenant", Name: "extra-services"}
-		for i, node := range []string{"node-a", "node-b"} {
+		for i, node := range []string{srvA, srvB} {
 			prefix := netip.MustParsePrefix(fmt.Sprintf("10.99.%d.0/24", i+1))
 			d.Members = append(d.Members, tenancy.TUNNode{Node: node, Owner: ctx.Nodes[node].Key, Pools: []tenancy.Subnet{{ID: "pool", Prefix: prefix, Gateway: prefix.Addr().Next(), MTU: 1400}}})
 		}
@@ -145,7 +145,7 @@ func attachSetup(t *testing.T, f *fixture, input *Compose, ctx *PlanningContext,
 		ctx.Current[services.ManagedDNSKey("tenant", d.Name)] = state.Object{Present: true, Generation: 61, Revision: 63, Value: string(raw)}
 		input.Networks["extra"] = ComposeNetwork{External: true, Name: d.Name}
 		web := input.Services["web"]
-		web.Sfc.Node, web.Sfc.Nodes, web.Sfc.PerNode = "node-a", nil, 0
+		web.Sfc.Node, web.Sfc.Nodes, web.Sfc.PerNode = srvA, nil, 0
 		input.Services["web"] = web
 	}
 }

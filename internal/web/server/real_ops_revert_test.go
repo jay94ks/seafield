@@ -23,7 +23,7 @@ func TestRealServerOpRevert(t *testing.T) {
 	if code, out := keyLogin(f, "alice", alice.Private); code != 200 {
 		t.Fatalf("alice login: %d %v", code, out)
 	}
-	if code, out := f.do("POST", "/api/v1/t/shop/networks", map[string]any{"opId": op(), "kind": "tun", "name": "mesh", "members": []map[string]any{{"node": "node-0", "cidr": "10.50.1.0/24"}}}); opState(t, code, out) != "applied" {
+	if code, out := f.do("POST", "/api/v1/t/shop/networks", map[string]any{"opId": op(), "kind": "tun", "name": "mesh", "members": []map[string]any{{"node": srv0, "cidr": "10.50.1.0/24"}}}); opState(t, code, out) != "applied" {
 		t.Fatalf("tun: %d %v", code, out)
 	}
 	dnsURL := "/api/v1/t/shop/networks/mesh/dns"
@@ -145,7 +145,7 @@ func TestRealServerOpRevert(t *testing.T) {
 	}
 
 	// what is not reverted here says why
-	if code, out := f.do("POST", "/api/v1/t/shop/networks", map[string]any{"opId": op(), "kind": "tun", "name": "mesh", "members": []map[string]any{{"node": "node-0", "cidr": "10.50.2.0/24"}}}); opState(t, code, out) != "failed" {
+	if code, out := f.do("POST", "/api/v1/t/shop/networks", map[string]any{"opId": op(), "kind": "tun", "name": "mesh", "members": []map[string]any{{"node": srv0, "cidr": "10.50.2.0/24"}}}); opState(t, code, out) != "failed" {
 		t.Fatalf("duplicate network: %d %v", code, out)
 	} else if p := plan(out["op"].(map[string]any)["id"].(string)); p["revert"] != "no" || p["reason"] != "not-applied" {
 		t.Fatalf("failed op plan: %v", p)
@@ -202,7 +202,7 @@ func TestRealServerOpRevertManage(t *testing.T) {
 		return fmt.Sprint(base("set-nodes", map[string]any{"Tenant": "shop"})["current"].(map[string]any)["AllowedNodes"])
 	}
 	start := nodes()
-	one := submit("set-nodes", map[string]any{"Tenant": "shop", "Remove": []string{"node-1"}})
+	one := submit("set-nodes", map[string]any{"Tenant": "shop", "Remove": []string{srv1}})
 	_, p := f.do("GET", "/api/v1/ops/"+one+"/revert", nil)
 	if fs := p["fields"].([]any); len(fs) != 1 || fs[0].(map[string]any)["kind"] != "set" {
 		t.Fatalf("set-nodes plan: %v", p)
@@ -252,7 +252,7 @@ func TestRealServerTrashDNSRecord(t *testing.T) {
 	if code, out := keyLogin(f, "alice", alice.Private); code != 200 {
 		t.Fatalf("alice login: %d %v", code, out)
 	}
-	if code, out := f.do("POST", "/api/v1/t/shop/networks", map[string]any{"opId": op(), "kind": "tun", "name": "mesh", "members": []map[string]any{{"node": "node-0", "cidr": "10.50.1.0/24"}}}); opState(t, code, out) != "applied" {
+	if code, out := f.do("POST", "/api/v1/t/shop/networks", map[string]any{"opId": op(), "kind": "tun", "name": "mesh", "members": []map[string]any{{"node": srv0, "cidr": "10.50.1.0/24"}}}); opState(t, code, out) != "applied" {
 		t.Fatalf("tun: %d %v", code, out)
 	}
 	rev := func() float64 {

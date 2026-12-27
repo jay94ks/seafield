@@ -116,9 +116,10 @@ func TestHsimComputeReplaceAllImageChange(t *testing.T) {
 	if refused.Code != state.NotMet || !strings.Contains(refused.Reason, "ROLLING_DEPENDENCY_CONFLICT") {
 		t.Fatalf("a rolling deploy of an all-services image change: code=%d %q", refused.Code, refused.Reason)
 	}
-	// With the replace-all request the whole closure retires first.
+	// With the replace-all request the whole closure retires first, once its
+	// servers have the new images.
 	phase, result := run.replace(changed, true, features, opts)
-	if result.Code != state.Applied || phase != "retiring" {
+	if result.Code != state.Applied || phase != "fetching" {
 		t.Fatalf("replace-all: code=%d %q phase=%q", result.Code, result.Reason, phase)
 	}
 }

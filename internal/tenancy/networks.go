@@ -72,6 +72,9 @@ type Network struct {
 	// Adopted is where the network came from when it was re-registered from
 	// an export of an older cluster (AdoptTUN); nil for any other network.
 	Adopted *Adopted `json:",omitempty"`
+	// Left is what the adoption or the last replacement left of an adopted
+	// member (AdoptedLeft); nil for a network that was not adopted.
+	Left *AdoptedLeft `json:",omitempty"`
 }
 
 // SystemNetwork is the name of the cluster-owned TUN network all cluster apps
@@ -145,6 +148,12 @@ func ownNetwork(n Network) Network {
 		a := *n.Adopted
 		n.Adopted = &a
 	}
+	if n.Left != nil {
+		l := *n.Left
+		l.Toggles = slices.Clone(l.Toggles)
+		l.PacketQueue = clonePacketQueue(l.PacketQueue)
+		n.Left = &l
+	}
 	return n
 }
 func (n Networks) Revision() uint64  { return n.revision }
@@ -152,6 +161,15 @@ func (n Networks) Cluster() [32]byte { return n.cluster }
 func (n Networks) Network(tenant, id string) (Network, bool) {
 	v, ok := n.networks[key(tenant, id)]
 	return ownNetwork(v), ok
+}
+
+// All lists every network, in no order.
+func (n Networks) All() []Network {
+	out := make([]Network, 0, len(n.networks))
+	for _, v := range n.networks {
+		out = append(out, v)
+	}
+	return out
 }
 
 // LogicalName is a member network's logical name, the member ID for a plain

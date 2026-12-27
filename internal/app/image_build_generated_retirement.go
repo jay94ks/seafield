@@ -5,6 +5,7 @@ package app
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"time"
 
 	"github.com/jay94ks/seafield/internal/cluster/control"
@@ -53,6 +54,11 @@ func (r *Runtime) reclaimImageBuildGenerated(ctx context.Context, g imagebuild.G
 		return imagebuild.ErrInvalid
 	}
 	a := g.Artifact
+	if a.ZIP != nil {
+		if err := r.dropKeptZIPStore(*a.ZIP); err != nil {
+			return err
+		}
+	}
 	original, err := imagebuild.GeneratedArchiveState(r.reports, a)
 	if err != nil {
 		return err
@@ -117,7 +123,13 @@ func (r *Runtime) reclaimImageBuildGenerated(ctx context.Context, g imagebuild.G
 			return err
 		}
 	}
-	return imagebuild.FinishGeneratedRetirement(r.reports, a, lease)
+	if err := imagebuild.FinishGeneratedRetirement(r.reports, a, lease); err != nil {
+		return err
+	}
+	if a.ZIP != nil {
+		slog.Info("removed a context ZIP that was kept but not published before it expired", "tenant", a.ZIP.Tenant, "context", a.ZIP.Context, "upload", a.ZIP.ID, "expired", a.ZIP.ExpiresAt)
+	}
+	return nil
 }
 
 // zipSaveConsumer is the storage root consumer of a kept ZIP save, the one its

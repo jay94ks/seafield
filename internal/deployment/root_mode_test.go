@@ -60,9 +60,9 @@ func TestCompileRootModeNeedsGrant(t *testing.T) {
 	if _, err := Compile(input, f.c, ctx); err == nil || !strings.Contains(err.Error(), "ROOT_GRANT_REQUIRED") {
 		t.Fatal("root service planned without a grant", err)
 	}
-	node := ctx.Nodes["node-a"]
+	node := ctx.Nodes[srvA]
 	node.RootGranted = true
-	ctx.Nodes["node-a"] = node
+	ctx.Nodes[srvA] = node
 	if _, err := Compile(input, f.c, ctx); err != nil {
 		t.Fatal("granted root service", err)
 	}

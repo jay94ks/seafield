@@ -11,6 +11,7 @@ import (
 	"github.com/jay94ks/seafield/internal/userauth/api"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -193,6 +194,25 @@ func TestRealManagedLedgerWindowPreservesResourcesPendingAndSameDB(t *testing.T)
 		t.Fatal(st, err)
 	}
 	index := view.State.Index()
+	// An expired request must not append an entry. The index would also move
+	// for any other write of the running runtime, so ask what was written of
+	// the kinds these requests and the rotation would write (the label of a
+	// write names its action), and print every count when it fails.
+	writes := func() (mine, all map[string]uint64) {
+		mine, all = map[string]uint64{}, map[string]uint64{}
+		counts, _ := runtime.Engine().WriteCounts()
+		for _, w := range counts {
+			all[w.Kind] = w.Count
+			if strings.HasPrefix(w.Kind, "rotate-ledger") || strings.Contains(w.Kind, " reserve-task") || strings.Contains(w.Kind, " create-tenant") || strings.Contains(w.Kind, " revoke-session") {
+				mine[w.Kind] = w.Count
+			}
+		}
+		return
+	}
+	writesBefore, allBefore := writes()
+	if len(writesBefore) == 0 {
+		t.Fatal("no write of the watched kinds is counted, so this check would see nothing", allBefore)
+	}
 	for _, op := range []control.UserOperation{original, unsent, pendingLogout} {
 		for _, mode := range []string{"result", "resume", "submit"} {
 			var reply api.OperationReply
@@ -211,8 +231,8 @@ func TestRealManagedLedgerWindowPreservesResourcesPendingAndSameDB(t *testing.T)
 			}
 		}
 	}
-	if read().State.Index() != index {
-		t.Fatal("expired edge request submitted new Raft command")
+	if got, all := writes(); !reflect.DeepEqual(got, writesBefore) {
+		t.Fatal("an expired request appended an entry", "before", writesBefore, "after", got, "all before", allBefore, "all after", all)
 	}
 	if err = userauth.SettleLogout(home, *admin, pendingLogout, state.Result{Code: state.Expired, Index: index}); err == nil {
 		t.Fatal("expiry cleared local pending logout")
@@ -228,8 +248,11 @@ func TestRealManagedLedgerWindowPreservesResourcesPendingAndSameDB(t *testing.T)
 		t.Fatal("rotation result lost", err)
 	}
 	recovered, err = admin.Resume(ctx, peer, adminSession, rotate)
-	if err != nil || recovered.Result == nil || *recovered.Result != witness || read().State.Index() != index {
+	if err != nil || recovered.Result == nil || *recovered.Result != witness {
 		t.Fatal("rotation resume re-executed", err)
+	}
+	if got, all := writes(); !reflect.DeepEqual(got, writesBefore) {
+		t.Fatal("rotation resume appended an entry", "before", writesBefore, "after", got, "all before", allBefore, "all after", all)
 	}
 	conflict := rotate
 	conflict.Change.Payload, _ = json.Marshal(control.LedgerWindow{NextEpoch: 9})
@@ -257,8 +280,20 @@ func TestRealManagedLedgerWindowPreservesResourcesPendingAndSameDB(t *testing.T)
 		t.Fatal(err)
 	}
 	restored := read()
-	if restored.State.Index() != beforeRestart || restored.State.ModuleEpoch() != 2 || restored.State.Object(control.ResourcesKey) != heldRoot || !reflect.DeepEqual(resources(), heldResources) {
-		t.Fatal("same DB/Snapshot lost floor/ownership")
+	// The index may move on (any other write of the runtime counts); the
+	// epoch, the held root and the resources must stay exactly as they were.
+	// Each part is named, so a failure says which one differed.
+	if restored.State.Index() < beforeRestart {
+		t.Fatalf("same DB/Snapshot lost the index: %d, before the restart %d", restored.State.Index(), beforeRestart)
+	}
+	if restored.State.ModuleEpoch() != 2 {
+		t.Fatalf("same DB/Snapshot lost the floor: epoch %d", restored.State.ModuleEpoch())
+	}
+	if restored.State.Object(control.ResourcesKey) != heldRoot {
+		t.Fatal("same DB/Snapshot lost the held resources root")
+	}
+	if !reflect.DeepEqual(resources(), heldResources) {
+		t.Fatal("same DB/Snapshot lost the held resources")
 	}
 	recovered, err = admin.Result(ctx, peer, adminSession, rotate)
 	if err != nil || recovered.Result == nil || *recovered.Result != witness {

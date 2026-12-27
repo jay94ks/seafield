@@ -45,7 +45,7 @@ func (d Delivery) Status(c access.Catalog, ctx PlanningContext, now uint64) (Del
 	if !d.scope(c, ctx) {
 		return out, ErrInputs
 	}
-	a := d.Inventory()
+	a := d.planningInventory(ctx)
 	if e, ok := a.Execution(); ok {
 		out.Operation = e.Status()
 		out.Health = e.Health(now)
@@ -89,6 +89,9 @@ func (d Delivery) Status(c access.Catalog, ctx PlanningContext, now uint64) (Del
 			if change.Action == "Remove" {
 				out.Sync = "OutOfSync"
 			}
+		}
+		if _, drift := bindingDrift(changes); drift {
+			out.Sync = "OutOfSync"
 		}
 		if out.Sync != "InSync" {
 			out.Source = "ChangeAvailable"

@@ -49,6 +49,12 @@ func (r *Runtime) CollectAppTaskClosure(ctx context.Context, request control.App
 		claim, ok = a.CarryingClaim(b.Needs().Use.Tenant, b.Needs().Use.App, request.Task)
 	} else {
 		claim, ok = a.Claim(b.Needs().Use.Tenant, b.Needs().Use.App, request.Task)
+		// A generation a takeover left behind has its own claim.
+		if inventory, found := a.Inventory(b.Needs().Use.Tenant, b.Needs().Use.App); found {
+			if left, abandoned := inventory.AbandonedClaim(request.Task); abandoned {
+				claim, ok = left, true
+			}
+		}
 	}
 	stage := deployment.StageRecord{Key: claim.Step.Key, Command: &claim.Command, Result: &claim.Result, Observation: claim.Observation}
 	if !ok || stage.Command == nil || stage.Result == nil || stage.Result.Code != state.Applied || stage.Result.Generation != request.Task.Generation || !request.Carried && stage.Result.Revision != request.Task.Revision || request.Carried && stage.Result.Revision <= request.Task.Revision {

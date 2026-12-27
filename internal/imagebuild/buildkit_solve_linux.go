@@ -105,7 +105,7 @@ func buildKitSolveOptions(ctx context.Context, spec JobSpec, inputs []FrozenSour
 	if err != nil {
 		return bkclient.SolveOpt{}, ErrSourceFetch
 	}
-	attrs := map[string]string{"filename": spec.Scope.Dockerfile, "platform": strings.Join(spec.Context.Platforms, ",")}
+	attrs := map[string]string{"filename": spec.Dockerfile(), "platform": strings.Join(spec.Context.Platforms, ",")}
 	for key, value := range spec.Context.Arguments {
 		attrs["build-arg:"+key] = value
 	}

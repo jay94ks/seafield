@@ -75,6 +75,11 @@ func servicePlacements(name string, service ComposeService, defaultNode string) 
 	return out, nil
 }
 
+// ServicePlacements is where the planner puts the Tasks of one service.
+func ServicePlacements(name string, service ComposeService, defaultNode string) ([]TaskInstance, error) {
+	return servicePlacements(name, service, defaultNode)
+}
+
 func planServicePlacements(c Compose, defaultNode string) (map[string][]TaskInstance, error) {
 	out := map[string][]TaskInstance{}
 	count := 0

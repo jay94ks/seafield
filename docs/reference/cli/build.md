@@ -5,9 +5,21 @@
 ## sfcli build
 
 ```text
-Usage: sfcli build COMMAND [options]
+Usage: sfcli build FOLDER -t REPOSITORY[:TAG] [options]
 
-Image builds: contexts, drafts, runs, logs, cache and policy
+'sfcli build FOLDER -t shop/web:1.2' sends the folder to a builder node,
+builds its Dockerfile there and pushes the image to the registry of the
+tenant's build policy. The build output goes to standard error and the built
+image's reference to standard output.
+
+The files that <Dockerfile>.dockerignore, or else .dockerignore, excludes are
+not sent, and the builder node asks only for content it does not hold from
+this repository's last build. A send that stops part way is continued by
+running the same command again. Stopping the command cancels the build,
+unless its image is already being pushed. The build is not listed by
+'sfcli build list'.
+
+A folder with the name of a command below is given as ./NAME.
 
 Commands:
   context  Build contexts and their versions
@@ -20,6 +32,13 @@ Commands:
   delete   Delete a finished build's record
   cache    Build cache on the build nodes
   policy   Where and with how much the tenant's builds run
+
+Options:
+  --build-arg NAME=VALUE  set the build argument NAME=VALUE (repeat); it is not a place for secrets
+  --dockerfile path       path of the Dockerfile inside the folder (default Dockerfile)
+  --node node             builder node, when the build policy has several
+  --platform OS/ARCH      build for OS/ARCH (repeat; default: every platform of the build policy)
+  -t REPOSITORY[:TAG]     name the image REPOSITORY[:TAG] (repeat for more tags of the same repository; TAG default latest)
 
 Global options:
   --context context   use this context instead of the current one

@@ -230,6 +230,36 @@ func registrySourceReadInputs(spec images.Source, reads []AppInputRead) ([]Regis
 	return entries, nil
 }
 
+// PrefetchCredentials reports whether a pull of image can be authorised with
+// a Task binding that names sources: an image of a cluster registry or of a
+// source without credentials always can, one of an external registry with
+// credentials only when the binding holds exactly those.
+func (p Policy) PrefetchCredentials(s state.State, tenant, image string, sources []deployment.Source) (bool, error) {
+	pinned, err := access.PinImage(image)
+	if err != nil {
+		return false, err
+	}
+	book, err := p.Registries(s)
+	if err != nil {
+		return false, err
+	}
+	for _, entry := range book.Entries() {
+		if entry.Spec.Authority == pinned.Registry || entry.Active != nil && entry.Active.Spec.Authority == pinned.Registry {
+			return true, nil
+		}
+	}
+	external, err := p.ExternalRegistryForImage(s, tenant, pinned)
+	if err != nil || external == nil {
+		return err == nil, err
+	}
+	for i, ref := range external.References() {
+		if i >= len(sources) || sources[i] != (deployment.Source{Realm: ref.Realm, Object: ref.ID}) {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
 // plannedTaskImage reports whether the active deploy of goal's app plans
 // image for the Task key on caller's node.
 func plannedTaskImage(apps Apps, goal deployment.GoalCommand, key string, caller [32]byte, image string) bool {

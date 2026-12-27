@@ -204,7 +204,7 @@ func (s *Server) handleDNSDomains(w http.ResponseWriter, r *http.Request, ws *we
 	defer cancel()
 	var cd *clusterDomains
 	if err := ws.do(ctx, func(ctx context.Context, c sfc.Conn) (err error) {
-		cd, err = readClusterDomains(ctx, c, true)
+		cd, err = readClusterDomains(ctx, c, false) // the rows name no user
 		return err
 	}); err != nil {
 		s.writeBackendError(w, ws, err)

@@ -16,7 +16,8 @@ import (
 // declaration fills its defaults) and stays within the ingress caps below;
 // tenant quotas are checked where the route is declared.
 type RouteLimits struct {
-	// TimeoutMS bounds the whole request, from the first byte to the last.
+	// TimeoutMS bounds the whole request, from the first byte to the last. Time
+	// spent waiting for the client to take the answer is added, up to clientGrace.
 	TimeoutMS int64
 	// IdleMS ends a request when no byte moved either way for this long.
 	IdleMS int64

@@ -21,14 +21,19 @@ import (
 	"github.com/jay94ks/seafield/internal/cluster/lifecycle"
 	"github.com/jay94ks/seafield/internal/clusterbackup"
 	"github.com/jay94ks/seafield/internal/config"
+	"github.com/jay94ks/seafield/internal/credentials"
 	"github.com/jay94ks/seafield/internal/identity"
+	"github.com/jay94ks/seafield/internal/reconcile"
+	"github.com/jay94ks/seafield/internal/secrets"
 	"github.com/jay94ks/seafield/internal/sfcp"
+	"github.com/jay94ks/seafield/internal/userauth"
+	"github.com/jay94ks/seafield/internal/vps"
 )
 
 // Every voter is lost. A new server restores the cluster backup: it is the
 // only voter of the same cluster, the old members are retired by the
-// restore, the backed-up state and master key are there, the administrator
-// logs in again with the same key, and the cluster grows the usual way.
+// restore, the backed-up state and the secret items are there (no
+// cluster-wide key exists), the administrator logs in again with the same key, and the cluster grows the usual way.
 func TestRestoreClusterFromBackupOnNewServer(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
 	defer cancel()
@@ -40,6 +45,18 @@ func TestRestoreClusterFromBackupOnNewServer(t *testing.T) {
 	m.Change(0, "before", "create-tenant", 0, control.TenantID{ID: "before"})
 	// A certificate that cannot be issued again: its body travels in the backup.
 	certRecord, oldID, der := adoptedFixtureCertificate(t, ctx, m)
+	// And a credential verifier: the backup carries its data key and sealed
+	// payload as a secret item; this server never held a key of the old voters.
+	credRecord := adoptedFixtureCredential(t, ctx, m)
+	// And a provider account key: a VPS vendor token sealed by a voter, whose
+	// data key and payload the backup carries as a provider-key item.
+	sealedProvider, err := m.client.SealProviderCredential(ctx, m.Peer(0), m.session, userauth.ProviderCredentialInput{Request: "provider-1", Account: "hs", Vendor: "hostinger", AccessKey: []byte("TOKEN-1234")})
+	if err != nil {
+		t.Fatal("the provider key was not sealed", err)
+	}
+	m.Change(0, "provider-1", control.PutProviderAccountAction, 0, control.ProviderAccountPut{Name: "hs", Vendor: "hostinger", Features: []string{control.ProviderDNS}, Credential: &sealedProvider})
+	// And a secret value of the builtin vault, written through the writer.
+	writeBuiltinSecret(t, ctx, m, "before", "data", []byte("restored-secret-value"))
 	key, _ := clusterbackup.KeyFromFile(bytes.Repeat([]byte{5}, 32))
 	recipient, err := clusterbackup.NewRecipient()
 	if err != nil {
@@ -122,11 +139,12 @@ func TestRestoreClusterFromBackupOnNewServer(t *testing.T) {
 		t.Fatal("start after restore", err)
 	}
 	// The sealed body is back in the new server's live store, and its key
-	// opens with the master key the restore installed.
+	// comes from the secret item the backup carried, kept as a box of this
+	// server's own: a node that wrote none of it.
 	if held, err := node.certLive().Get(certRecord.ID); err != nil || held.Version != 1 || held.Certificate.Metadata.ID != oldID {
 		t.Fatalf("the certificate body did not come back: %+v %v", held, err)
 	} else if opened, err := certstore.OpenMaterial(held.Certificate, mustVoterKey(t, node, oldID)); err != nil {
-		t.Fatal("the restored body does not open with the master key", err)
+		t.Fatal("the restored body does not open with its restored key", err)
 	} else {
 		if block, _ := pem.Decode(opened.Chain); block == nil || !bytes.Equal(block.Bytes, der) {
 			t.Fatal("the restored chain is not the adopted one")
@@ -162,11 +180,37 @@ func TestRestoreClusterFromBackupOnNewServer(t *testing.T) {
 	if c := topology.Configuration(); len(c.Members) != 1 || c.Members[0].ID != "node-9" || topology.Generation() != 1 || !d.Restored("restore-1") {
 		t.Fatal("restored configuration", c)
 	}
-	master, err := node.certificateMaster()
-	if err != nil || !bytes.Equal(master, b.master) {
-		t.Fatal("master key not resealed to the new server", err)
+	// The credential's data key and payload are this server's own too, and open
+	// the verifier the old cluster's voters held.
+	credKey, err := node.openDataKey(ctx, credentialKeyItem(credRecord.ID), credRecord.KeyID)
+	if err != nil {
+		t.Fatal("the restored server holds no credential key", err)
 	}
-	clear(master)
+	credRecord.Sealed, err = node.dataPayload(ctx, credentialKeyItem(credRecord.ID), credRecord.Digest)
+	if err != nil {
+		t.Fatal("the restored server holds no credential payload", err)
+	}
+	if got, err := credentials.OpenBuiltin(credKey, credRecord); err != nil || string(got) != "verifier-material" {
+		t.Fatal("the restored credential does not open to its verifier", err)
+	}
+	clear(credKey)
+	// The secret value reads on this server, which did not write it.
+	if got := readBuiltinSecret(t, ctx, node, "before", "data"); string(got) != "restored-secret-value" {
+		t.Fatalf("the restored secret reads %q", got)
+	}
+	// The provider key opens the same way, on a server that never sealed it.
+	provKey, err := node.openDataKey(ctx, providerKeyItem(sealedProvider.KeyID), sealedProvider.KeyID)
+	if err != nil {
+		t.Fatal("the restored server holds no provider key", err)
+	}
+	sealedProvider.Box, err = node.dataPayload(ctx, providerKeyItem(sealedProvider.KeyID), sealedProvider.Digest)
+	if err != nil {
+		t.Fatal("the restored server holds no provider payload", err)
+	}
+	if got, err := vps.Open(sealedProvider, provKey); err != nil || got.AccessKey != "TOKEN-1234" {
+		t.Fatal("the restored provider key does not open its credential", err)
+	}
+	clear(provKey)
 	view, err := node.Engine().Read(ctx, true)
 	if err != nil {
 		t.Fatal(err)
@@ -227,4 +271,74 @@ func keepOnlyFirstSnapshot(t *testing.T, dir string) {
 			}
 		}
 	}
+}
+
+// writeBuiltinSecret creates the tree of tenant with one builtin secret and
+// writes value to its key "key", in the steps the CLI takes.
+func writeBuiltinSecret(t *testing.T, ctx context.Context, m *managedVoters, tenant, name string, value []byte) {
+	t.Helper()
+	tree := func() (secrets.Tree, bool) {
+		view, err := m.Nodes[0].currentView(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		v, err := m.Nodes[0].controlPolicy.Vault(view.State)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out, ok := v.Trees[tenant]
+		return out, ok
+	}
+	m.Change(0, "vault-init", "vault-init", 0, control.VaultRealm{Realm: tenant, Root: "root"})
+	current, _ := tree()
+	m.Change(0, "vault-create", "vault-create", current.Revision(), control.VaultObject{Realm: tenant, Object: secrets.Object{ID: name, Parent: "root", Kind: secrets.Secret, Reference: secrets.Reference{Profile: secrets.BuiltinProfile, Keys: []string{"key"}}}})
+	q := control.VaultWritePlanRequest{Realm: tenant, ID: "write-1", Object: name, Kind: secrets.ValueWrite}
+	plan := func() control.VaultWritePlan {
+		p, err := m.client.PlanVaultWrite(ctx, m.Peer(0), m.session, q)
+		if err != nil {
+			t.Fatal("plan the write", err)
+		}
+		return p
+	}
+	first := plan()
+	m.Change(0, "vault-prepare", "vault-prepare-write", first.TreeRevision, control.VaultWrite{Realm: tenant, Request: first.Request})
+	q = control.VaultWritePlanRequest{Realm: tenant, ID: "write-1"}
+	m.Change(0, "vault-dispatch", "vault-dispatch-write", plan().TreeRevision, control.VaultWriteAction{Realm: tenant, ID: "write-1", Epoch: first.Request.Epoch})
+	reply, err := m.client.WriteVault(ctx, m.Peer(0), m.session, userauth.SecretRequest{Realm: tenant, ID: "write-1", Mode: "execute", Values: map[string][]byte{"key": value}})
+	if err != nil || reply.VaultObservation == nil || reply.VaultObservation.Outcome != reconcile.EffectApplied {
+		t.Fatal("the writer did not store the value", err, reply.Code, reply.VaultObservation)
+	}
+	m.Change(0, "vault-observe", "vault-observe-write", plan().TreeRevision, control.VaultObserve{Observation: *reply.VaultObservation})
+	stored := plan()
+	m.Change(0, "vault-publish", "vault-publish-write", stored.TreeRevision, control.VaultWriteAction{Realm: tenant, ID: "write-1", Epoch: first.Request.Epoch, ObjectRevision: stored.Write.ExpectedObjectRevision})
+}
+
+// readBuiltinSecret opens the published revision of a builtin secret from
+// node's own store, as an app input read does.
+func readBuiltinSecret(t *testing.T, ctx context.Context, node *Runtime, tenant, name string) []byte {
+	t.Helper()
+	view, err := node.currentView(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	vault, err := node.controlPolicy.Vault(view.State)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tree := vault.Trees[tenant]
+	object, ok := tree.Object(name)
+	if !ok {
+		t.Fatal("no secret " + name)
+	}
+	holding, ok := tree.BuiltinHolding(secrets.ValueWrite, object.Reference.Object, object.Reference.Revision)
+	if !ok {
+		t.Fatal("no holding of " + name)
+	}
+	node.life.RLock()
+	defer node.life.RUnlock()
+	got, err := node.openBuiltinLeaf(control.AppInputFetchPermit{Realm: tenant, Builtin: &holding, Leaf: secrets.Leaf{Secret: name, Reference: object.Reference}})
+	if err != nil {
+		t.Fatal("the restored server cannot read the value", err)
+	}
+	return got.Values["key"]
 }

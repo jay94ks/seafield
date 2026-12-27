@@ -51,7 +51,7 @@ func (p Policy) nodeActivity(s state.State, owner [32]byte) (lifecycle.Activity,
 		}
 	}
 	for _, r := range builds.Uploads {
-		if matches(r.Scope.Root.Key) && r.Reclaimed == nil && (!r.Closed || !builds.ArtifactReferenced(r)) {
+		if matches(r.Scope.Root.Key) && r.Reclaimed == nil && !builds.ArtifactReferenced(r) {
 			activity.Resources++
 		}
 	}

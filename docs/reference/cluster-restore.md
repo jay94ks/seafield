@@ -13,10 +13,10 @@ sfcli context trust ...   # 새 노드의 키를 CLI context에 더한다
 ```
 
 1. node.yaml은 새 노드의 것이다. `id`는 백업에 없는 **새 이름**이어야 한다(옛 이름은 기록에 남아 다시 쓰지 않는다). `listen`은 옛 노드의 주소여도 된다. `data`는 비어 있어야 하고(`data/identity`의 신원 파일만 허용), 신원 디렉터리가 비어 있으면 새 신원을 만든다.
-2. 명령은 백업 파일 전체를 풀어 `sfcli cluster backup verify`와 같은 검사(서명, 마스터 키, snapshot 바인딩·digest·엄격한 decode)를 한다. 키는 `--backup-key-file` 또는 `--backup-password-file`(mode 0600)로 준다.
+2. 명령은 백업 파일 전체를 풀어 `sfcli cluster backup verify`와 같은 검사(서명, snapshot 바인딩·digest·엄격한 decode)를 한다. 키는 `--backup-key-file` 또는 `--backup-password-file`(mode 0600)로 준다.
 3. 클러스터 ID, 백업 정보, 잃을 노드 목록, 이 노드가 유일한 voter가 된다는 것을 보여 준다. 클러스터 ID 앞 8자리를 입력해 확인한다. 터미널이 없거나 `SFC_NONINTERACTIVE=1`이면 `--confirm-cluster XXXXXXXX`를 준다.
 4. 설치 기록(intent `restore`)을 쓰고, snapshot과 서명한 계획을 `control/`에 둔 뒤 runtime을 한 번 연다. engine이 Raft를 시작하기 전에 계획을 실행한다(아래 "실행").
-5. 구성을 설치 기록에 남기고, 백업의 마스터 키를 이 노드 신원으로 봉인해 저장한 뒤, 백업의 인증서 구간(봉인된 본문)을 이 노드의 live 저장소에 되돌리고 닫는다. 복원된 상태에 레코드가 없는 본문, 백업 멤버가 서명하지 않은 본문은 받지 않고 이유를 로그에 남긴다. 새 voter는 마스터 키가 있으므로 옛 멤버가 서명한 본문을 새로 서명한다.
+5. 구성을 설치 기록에 남기고, 백업의 비밀 항목(인증서 키, 볼트 값과 확인값, credential과 공급자 키)을 백업 수신 키로 열어 이 노드의 봉인 키로 다시 봉인해 저장하고, 백업의 인증서 구간(봉인된 본문)을 이 노드의 live 저장소에 되돌리고 닫는다. 항목이 복원된 상태의 기록과 맞지 않으면 건너뛰고 종류별 수로 알린다. 복원된 상태에 레코드가 없는 본문, 백업 멤버가 서명하지 않은 본문은 받지 않고 이유를 로그에 남긴다. 새 voter는 인증서 키를 가지므로 옛 멤버가 서명한 본문을 새로 서명한다.
 6. `sfcd`를 시작하면 이 노드 혼자 리더가 된다. 관리자는 같은 wallet으로 다시 로그인한다. 다른 노드는 평소대로 `invite`·`join`·`promote`한다.
 
 같은 `--request-id`로 다시 실행하면 이미 끝난 단계는 건너뛴다.

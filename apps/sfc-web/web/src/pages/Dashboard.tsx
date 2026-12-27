@@ -5,7 +5,8 @@ import { Pick } from '../components/Selector';
 import { useState } from 'react';
 import { usePhone } from '../lib/viewport';
 import { MHome } from '../mobile/MHome';
-import { Link } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
+import { MCards, MTiles, useReadOnlyTop } from '../mobile/ReadOnly';
 import { appPath, dashboard, opsList } from '../api/endpoints';
 import { useScope } from '../layout/TopBar';
 import { opsLive } from '../lib/liveTopics';
@@ -82,7 +83,46 @@ function TenantFilter({ value, onChange }: { value: string; onChange: (v: string
 }
 
 export function DashboardPage() {
-  return usePhone() ? <MHome /> : <DesktopDashboard />;
+  const phone = usePhone();
+  const scope = useScope();
+  if (!phone) return <DesktopDashboard />;
+  return scope?.kind === 'cluster' ? <MClusterOverview /> : <MHome />;
+}
+
+/** 휴대폰 클러스터 개요: 노드·컨테이너·주의 요약과 노드 목록 (보기만) */
+function MClusterOverview() {
+  const navigate = useNavigate();
+  const d = usePoll((s) => dashboard(undefined, s), [], DEFAULT_POLL_MS, dashboardLive);
+  useReadOnlyTop(tr('개요'), tr('클러스터'), tr('노드 관리와 바꾸기는 넓은 화면에서'));
+  return (
+    <Load q={d} what={tr('대시보드를 불러오지 못했습니다')}>
+      {(v) => {
+        const ready = v.nodes.filter((n) => n.phase === 'ready').length;
+        return (
+          <>
+            <MTiles
+              items={[
+                { label: tr('노드'), value: tr('{ready} / {length} 준비됨', { ready, length: v.nodes.length }), warn: ready !== v.nodes.length },
+                { label: tr('컨테이너'), value: tr('{containers}개', { containers: v.nodes.reduce((a, n) => a + (n.containers ?? 0), 0) }) },
+                { label: tr('주의'), value: tr('{length}건', { length: v.attention.length }), warn: v.attention.length > 0 },
+              ]}
+            />
+            <MCards
+              empty={tr('노드가 없습니다')}
+              items={v.nodes.map((n) => ({
+                key: n.id,
+                title: nodeName(n.id),
+                badge: n.phase === 'ready' ? ['ok', tr('준비됨')] : ['wa', tr('준비 안 됨')],
+                lines: [tr('컨테이너 {n}개', { n: n.containers ?? 0 }) + (n.disk?.total ? tr(' · 디스크 {p}%', { p: pct(n.disk.used, n.disk.total) }) : '')],
+                tone: n.phase === 'ready' ? undefined : 'wa',
+                onOpen: () => navigate(`/c/nodes/${encodeURIComponent(n.id)}`),
+              }))}
+            />
+          </>
+        );
+      }}
+    </Load>
+  );
 }
 
 function DesktopDashboard() {

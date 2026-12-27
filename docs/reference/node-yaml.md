@@ -25,6 +25,7 @@ containers:
 | `bind` | Address to open when the server does not have `listen` itself (behind NAT). | `listen`; after 30 seconds, all interfaces on the same port |
 | `socket` | Local management socket. | `/run/sfcdp.sock` |
 | `dial` | `false`: never connect to other servers, only use the connections they open. For a public server in front of servers behind NAT. | `true` |
+| `standby` | `true`: this sfcd waits beside another cluster's sfcd on the same server. It starts only its own data folder, port and Raft, and holds off the engine, devices, ingress, firewall, web and shell and every job that writes outside this cluster. The rest of the file holds the final settings: turn `standby` off and restart to use them. While a standby sfcd has started, `sfcd cutover close` must be run after the old cluster's networks, volumes and apps are adopted; until then the sweep of idle sfc devices and engine networks stays off. Volume work recorded while the node waited (backups, restores, volume creations and deletions of this node) is carried out when standby is turned off; the first pass after that logs how much of each waits. | `false` |
 
 ## Containers and ingress
 
@@ -79,6 +80,11 @@ See [ingress gateways](ingress-gateways.md).
 | `ingress.limits.l4Connections` | Connections of a TCP, UDP or passthrough port. Default 1024. | up to 1048576 |
 | `ingress.limits.l4PerClient` | The same, per client. Default 64. | up to 65536 |
 | `ingress.limits.udpFlows` | UDP flows. Default 4096. | up to 1048576 |
+| `ingress.limits.realtimeMemoryMiB` | Memory the open realtime connections (event streams, upgraded connections) may take; each counts as 128 KiB. Default 64. | up to 4096 |
+| `ingress.limits.realtimeDiskMiB` | Disk that holds what realtime receivers have not taken. Default 512. | up to 65536 |
+| `ingress.limits.realtimeConnectionDiskKiB` | The same for one connection, both directions together. Default 1024. | up to 65536 |
+| `ingress.limits.ordinaryStreams` | Most streams that carry backend connection data between this server and another. Default 8. | up to 16 |
+| `ingress.limits.realtimeStreams` | Most streams that carry the data of event streams and upgraded connections between this server and another. Default 2. | up to 8 |
 | `ingress.limits.udpPPS` | UDP packets per second per flow. Default 2000. | up to 1048576 |
 
 ## Resources

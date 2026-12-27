@@ -59,6 +59,9 @@ func (p Policy) deletedUserCredentials(s state.State, user string) (map[string][
 // catalogEvents records an account delete (user-deleted): the account's ID
 // and name, the operator and the operation. No credential material.
 func catalogEvents(p Policy, e EventInput, emit eventEmitter) error {
+	if vpsCreateTimeoutEvents(e, emit) {
+		return nil
+	}
 	if e.Action != DeleteUserAction || e.Origin == nil || !e.rootChanged() {
 		return nil
 	}
@@ -86,10 +89,10 @@ func catalogEvents(p Policy, e EventInput, emit eventEmitter) error {
 // the records keep naming its ID (never given again) and stay until
 // removed on their own. An account delete's plan shows them.
 type UserLeftovers struct {
-	Standalone, BuildUploads, BuildJobs int
+	Standalone, BuildJobs int
 }
 
-func (l UserLeftovers) Total() int { return l.Standalone + l.BuildUploads + l.BuildJobs }
+func (l UserLeftovers) Total() int { return l.Standalone + l.BuildJobs }
 
 // UserLeftovers counts user's leftovers in s.
 func (p Policy) UserLeftovers(s state.State, user string) (UserLeftovers, error) {
@@ -106,11 +109,6 @@ func (p Policy) UserLeftovers(s state.State, user string) (UserLeftovers, error)
 	builds, err := p.ImageBuilds(s)
 	if err != nil {
 		return out, err
-	}
-	for _, r := range builds.Uploads {
-		if r.Scope.Creator == user && !r.Closed {
-			out.BuildUploads++
-		}
 	}
 	for _, r := range builds.Jobs {
 		if r.Origin.Session.User == user && !r.Deleted {

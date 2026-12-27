@@ -26,6 +26,7 @@ import (
 
 	"github.com/jay94ks/seafield/internal/errorpage"
 	"github.com/jay94ks/seafield/internal/logsub"
+	"github.com/quic-go/quic-go"
 )
 
 type completedRequest struct {
@@ -34,8 +35,14 @@ type completedRequest struct {
 }
 type instance struct {
 	// queue holds the requests waiting for a free slot (limits.go).
-	queue           slotQueue
+	queue slotQueue
+	// restart holds the requests waiting for a node that said it shuts
+	// down (restart_hold.go).
+	restart         restartHolds
 	controlDraining atomic.Bool
+	// treeSince is when each dropped service began to stay for the tree
+	// (tree_needs.go); under mu.
+	treeSince map[string]time.Time
 	// lastRequest is when a request last reached the instance (unix ns):
 	// a backend still down after its recheck waits for one (health()).
 	lastRequest atomic.Int64
@@ -55,6 +62,9 @@ type instance struct {
 	failed               error
 	returns              map[string]completedRequest
 	routeRequests        map[string]int // concurrent requests per route with Limits
+	routeRealtime        map[string]int // open realtime connections per route
+	realtime             int            // open realtime connections
+	realtimeFull         bool           // the last one asking was refused
 	workers, handlers    sync.WaitGroup
 	connections          atomic.Int64
 	transport            *backendTransports
@@ -68,8 +78,11 @@ type instance struct {
 	lastHealthFailure   string
 	saves               uint64 // record writes, for tests that check an idle instance stays idle
 	lastHealthFailureMS int64
+	lastHealthFailureOn string // the backend of that check
 	flows               map[uint64]activeFlow
 	flowSequence        uint64
+	leaving             map[pinnedTo]*leavingNote
+	cutNoted            map[pinnedTo]bool // leaving backends whose cut is logged
 	availability        map[string]bool
 	certificateFailures map[string]string
 	// acquired and unacquired are backends (backendKey) this instance has
@@ -110,6 +123,28 @@ func (i *instance) save(r instanceRecord) error {
 // 1-2s (lab 2026-12-08, x8app redeploys).
 func (i *instance) keepLeases(r instanceRecord) { i.record = r }
 
+// acquireLocked takes a lease for service from its balancer; kind names the
+// step that failed. i.mu is held.
+func (i *instance) acquireLocked(service string, policy Balance, selection Selection, kind *string) (BackendLease, error) {
+	candidate := i.copyRecord()
+	bal, err := RestoreBalancer(candidate.Balances[service])
+	if err != nil {
+		return BackendLease{}, err
+	}
+	*kind = "backends-empty"
+	pin, err := bal.AcquireWith(uint64(time.Now().UnixMilli()), policy, selection)
+	if err != nil {
+		return BackendLease{}, err
+	}
+	candidate.Balances[service] = bal.Checkpoint()
+	i.keepLeases(candidate)
+	return pin, nil
+}
+
+// busy is the requests that hold a request slot: every pinned one but the
+// realtime connections.
+func (i *instance) busy() int { return i.requests() - i.realtime }
+
 func (i *instance) requests() int {
 	n := 0
 	for _, j := range i.record.Balances {
@@ -146,11 +181,11 @@ func (p *copyPool) Get() []byte {
 	if v := p.buffers.Get(); v != nil {
 		return v.([]byte)
 	}
-	return make([]byte, 32<<10)
+	return make([]byte, copyBufferBytes)
 }
 func (p *copyPool) Put(b []byte) {
-	if cap(b) == 32<<10 {
-		p.buffers.Put(b[:32<<10])
+	if cap(b) == copyBufferBytes {
+		p.buffers.Put(b[:copyBufferBytes])
 	}
 }
 
@@ -247,6 +282,7 @@ func (i *instance) probeBackend(s Spec, b BackendSpec) (healthy, known bool) {
 		}
 		changed := i.lastHealthFailure != reason
 		i.lastHealthFailure, i.lastHealthFailureMS = reason, time.Since(started).Milliseconds()
+		i.lastHealthFailureOn = b.ID + " " + net.JoinHostPort(b.where(), strconv.Itoa(int(b.Port)))
 		i.mu.Unlock()
 		if changed {
 			// A failed check of a backend that is down already changes no
@@ -271,14 +307,15 @@ func (i *instance) recordHealth(svc Service, b BackendSpec, healthy bool) {
 		healthy = false
 	}
 	bal, e := RestoreBalancer(r.Balances[svc.ID])
-	was := false
+	was, draining := false, backendDraining(r, current)
 	if e == nil {
 		if prior, ok := bal.entry(b.ID, b.Generation); ok {
+			draining = draining || prior.spec.Draining
 			// Never observed counts as healthy: a first failed check is
 			// news, a first good one is not.
 			was = prior.spec.Healthy || prior.spec.ObservedAt == 0
 		}
-		e = bal.ObserveHealth(Backend{ID: b.ID, Generation: b.Generation, Weight: b.Weight, Capacity: b.Capacity, Healthy: healthy, Draining: backendDraining(r, current), ObservedAt: uint64(time.Now().UnixMilli())}, true)
+		e = bal.ObserveHealth(Backend{ID: b.ID, Generation: b.Generation, Weight: b.Weight, Capacity: b.Capacity, Healthy: healthy, Draining: draining, ObservedAt: uint64(time.Now().UnixMilli())}, true)
 	}
 	if e == nil {
 		r.Balances[svc.ID] = bal.Checkpoint()
@@ -289,6 +326,9 @@ func (i *instance) recordHealth(svc Service, b BackendSpec, healthy bool) {
 		return
 	}
 	i.healthEvent(r.Spec, current, "health check", was, healthy)
+	if healthy {
+		i.restart.wake()
+	}
 }
 
 // healthEvent tells the event log a backend went down or came back, so
@@ -327,12 +367,13 @@ func (i *instance) markDown(service string, pin BackendLease) {
 		why += ", right after the path to its node changed: retried at the check interval"
 	}
 	bal, e := RestoreBalancer(r.Balances[service])
-	was := false
+	was, draining := false, backendDraining(r, current)
 	if e == nil {
 		if prior, ok := bal.entry(current.ID, current.Generation); ok {
+			draining = draining || prior.spec.Draining
 			was = prior.spec.Healthy || prior.spec.ObservedAt == 0
 		}
-		e = bal.ObserveHealth(Backend{ID: current.ID, Generation: current.Generation, Weight: current.Weight, Capacity: current.Capacity, Healthy: false, Draining: backendDraining(r, current), ObservedAt: uint64(time.Now().UnixMilli())}, true)
+		e = bal.ObserveHealth(Backend{ID: current.ID, Generation: current.Generation, Weight: current.Weight, Capacity: current.Capacity, Healthy: false, Draining: draining, ObservedAt: uint64(time.Now().UnixMilli())}, true)
 	}
 	if e == nil {
 		r.Balances[service] = bal.Checkpoint()
@@ -377,6 +418,8 @@ func (i *instance) health() {
 		}
 		i.manager.expireCertificateCache()
 		i.mu.Lock()
+		i.endLeaving(time.Now())
+		i.noteLeaving(time.Now())
 		s := i.record.Spec
 		i.mu.Unlock()
 		now := time.Now()
@@ -471,6 +514,10 @@ func (i *instance) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		event.DurationMS = uint64(time.Since(started).Milliseconds())
 		event.SentBytes = observed.sent
 		event.ReceivedBytes = body.read
+		if u := observed.upgraded; u != nil {
+			event.SentBytes += u.sent.Load()
+			event.ReceivedBytes += u.received.Load()
+		}
 		if i.manager.management != nil {
 			i.manager.management.Record(i.key, event)
 		}
@@ -488,12 +535,12 @@ func (i *instance) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		unavailable(w, r, "ingress unavailable")
 		return
 	}
-	if limit := i.manager.maxRequests(s); i.requests() >= limit {
+	if limit := i.manager.maxRequests(s); i.busy() >= limit {
 		// Full: wait for a slot (the node's queue), then look again.
 		i.mu.Unlock()
 		ok, why := i.waitSlot(r.Context(), func() bool {
 			i.mu.Lock()
-			if i.started && !i.closing && i.failed == nil && !i.record.Spec.Lifecycle.Drain && !i.controlDraining.Load() && i.requests() < i.manager.maxRequests(i.record.Spec) {
+			if i.started && !i.closing && i.failed == nil && !i.record.Spec.Lifecycle.Drain && !i.controlDraining.Load() && i.busy() < i.manager.maxRequests(i.record.Spec) {
 				return true
 			}
 			i.mu.Unlock()
@@ -584,8 +631,6 @@ func (i *instance) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		errorpage.Error(w, r, "ingress unavailable", http.StatusServiceUnavailable)
 		return
 	}
-	candidate := i.copyRecord()
-	bal, err := RestoreBalancer(candidate.Balances[route.Service])
 	policy := Balance{}
 	selection := requestSelection(r, s)
 	selection.Node = i.manager.node
@@ -619,13 +664,15 @@ func (i *instance) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// restore, no backend to take the request, a lease that is not saved.
 	var pin BackendLease
 	kind := "balance-restore"
-	if err == nil {
-		kind = "backends-empty"
-		pin, err = bal.AcquireWith(uint64(time.Now().UnixMilli()), policy, selection)
-	}
-	if err == nil {
-		candidate.Balances[route.Service] = bal.Checkpoint()
-		i.keepLeases(candidate)
+	for {
+		kind = "balance-restore"
+		pin, err = i.acquireLocked(route.Service, policy, selection, &kind)
+		// A node that said it shuts down is back within seconds: the request
+		// waits for it instead of answering 503 (restart_hold.go).
+		if err != nil && kind == "backends-empty" && i.holdForRestart(r.Context(), route.Service, started.Add(budget.timeout), BackendLease{}, false, shared.Turned) {
+			continue
+		}
+		break
 	}
 	if err != nil {
 		failed(kind)
@@ -649,6 +696,9 @@ func (i *instance) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	i.routeRequests[counter]++
 	i.handlers.Add(1)
+	// realtime is set once the response turns out to be long lived: the
+	// request has then given its slot back.
+	realtime := false
 	parent := i.ctx
 	transport := i.transport
 	buffers := i.buffer
@@ -657,7 +707,9 @@ func (i *instance) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer func() {
 		i.mu.Lock()
 		defer i.mu.Unlock()
-		if i.routeRequests[counter]--; i.routeRequests[counter] <= 0 {
+		if realtime {
+			i.leaveRealtime(counter)
+		} else if i.routeRequests[counter]--; i.routeRequests[counter] <= 0 {
 			delete(i.routeRequests, counter)
 		}
 		if pin.Backend == "" {
@@ -669,11 +721,13 @@ func (i *instance) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			i.failed = e
 		}
 	}()
-	deadline, cancelDeadline := context.WithTimeout(r.Context(), budget.timeout)
-	defer cancelDeadline()
-	ctx, cancelCause := context.WithCancelCause(deadline)
+	client := r.Context()
+	ctx, cancelCause := context.WithCancelCause(client)
 	cancel := func() { cancelCause(nil) }
 	defer cancel()
+	clock := newRouteClock(budget.timeout, cancelCause)
+	defer clock.stop()
+	observed.clock = clock
 	idle := newIdleWatch(budget.idle, cancelCause)
 	defer idle.stop()
 	observed.idle, body.idle = idle, idle
@@ -684,7 +738,16 @@ func (i *instance) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	i.flowSequence++
 	flowID := i.flowSequence
 	target.Backend = pin.Backend
-	i.flows[flowID] = activeFlow{target: target, cancel: func() { cancel(); _ = http.NewResponseController(w).SetWriteDeadline(time.Now()) }}
+	// cut ends a request of a leaving backend and leaves the answer writable;
+	// reading an upload that is still coming ends with it.
+	hasBody := r.ContentLength != 0
+	cut := func() {
+		cancelCause(errLeaveLimit)
+		if hasBody {
+			_ = http.NewResponseController(w).SetReadDeadline(time.Now())
+		}
+	}
+	i.flows[flowID] = activeFlow{turned: shared.Turned, cut: cut, target: target, at: pinnedTo{route.Service, pin.Backend, pin.Lease.Generation}, started: started, cancel: func() { cancel(); _ = http.NewResponseController(w).SetWriteDeadline(time.Now()) }}
 	if i.controlDrain.Draining && uint64(time.Now().Unix()) >= i.controlDrain.Deadline || i.backendControlExpired(target.Backend, uint64(time.Now().Unix())) {
 		i.flows[flowID].cancel()
 	}
@@ -692,7 +755,8 @@ func (i *instance) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer func() { i.mu.Lock(); delete(i.flows, flowID); i.mu.Unlock() }()
 	stop := context.AfterFunc(parent, cancel)
 	defer stop()
-	r = r.WithContext(withBackendServer(context.WithValue(ctx, upstreamTargetKey{}, upstreamTarget{key: i.key, route: route.ID, backend: pin.Backend}), selected))
+	backendConn := &connClass{}
+	r = r.WithContext(withBackendServer(context.WithValue(backendConn.trace(ctx), upstreamTargetKey{}, upstreamTarget{key: i.key, route: route.ID, backend: pin.Backend}), selected))
 	r.Body = http.MaxBytesReader(w, r.Body, budget.body)
 	var timed http.RoundTripper = transport
 	if budget.response < longestResponse(s) {
@@ -711,65 +775,195 @@ func (i *instance) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return response, err
 		})
 	}
-	var proxyTransport http.RoundTripper = timed
-	if policy.Retry > 0 && (r.Method == http.MethodGet || r.Method == http.MethodHead) && r.ContentLength == 0 {
-		excluded := selection.Exclude
-		proxyTransport = roundTripFunc(func(request *http.Request) (*http.Response, error) {
-			for attempt := 0; ; attempt++ {
-				response, err := timed.RoundTrip(request)
-				var operation *net.OpError
-				if err == nil || attempt >= policy.Retry || !errors.As(err, &operation) || operation.Op != "dial" || ctx.Err() != nil {
-					return response, err
-				}
-				i.mu.Lock()
-				id := fmt.Sprintf("%s/%s/%d", route.Service, pin.Backend, pin.Lease.Token)
-				i.returns[id] = completedRequest{route.Service, pin}
-				if releaseErr := i.retryReturns(); releaseErr != nil {
-					i.failed = releaseErr
-					i.mu.Unlock()
-					return nil, releaseErr
-				}
-				excluded[pin.Backend] = true
-				pin = BackendLease{}
-				candidate := i.copyRecord()
-				next, e := RestoreBalancer(candidate.Balances[route.Service])
-				selection.Exclude = excluded
-				if e == nil {
-					pin, e = next.AcquireWith(uint64(time.Now().UnixMilli()), policy, selection)
-				}
-				if e == nil {
-					candidate.Balances[route.Service] = next.Checkpoint()
-					i.keepLeases(candidate)
+	// A GET or HEAD whose connection fails is sent again as often as the
+	// route's policy says. A request whose grant is refused, or whose
+	// connection is never made, reached no backend: it is sent once to another
+	// one, whatever its method, unless its body was read. The backend that was
+	// not reached goes down when another takes the request.
+	dialRetries := 0
+	if (r.Method == http.MethodGet || r.Method == http.MethodHead) && r.ContentLength == 0 {
+		dialRetries = policy.Retry
+	}
+	excluded := selection.Exclude
+	// unreached is the backend that was not reached when no other one could
+	// take the request; it goes down below like any backend a dial failed on.
+	var unreached BackendLease
+	// lost names the backend a request last went to when no other could take
+	// it over: its lease is returned, and the failure log still says which.
+	var lost BackendLease
+	proxyTransport := http.RoundTripper(roundTripFunc(func(request *http.Request) (*http.Response, error) {
+		var body *unreadBody
+		if request.Body != nil && request.Body != http.NoBody {
+			body = &unreadBody{ReadCloser: request.Body}
+			request.Body = body
+		}
+		moved, heldOnce := false, false
+		for attempt := 0; ; attempt++ {
+			response, err := timed.RoundTrip(request)
+			if err == nil || ctx.Err() != nil {
+				return response, err
+			}
+			var operation *net.OpError
+			var grant *GrantError
+			refused := errors.As(err, &grant)
+			unconnected := errors.As(err, &operation) && operation.Op == "dial"
+			retried := unconnected && attempt < dialRetries
+			once := !retried && (!moved || heldOnce) && (refused || unconnected) && (body == nil || !body.read.Load())
+			if !retried && !once {
+				return response, err
+			}
+			i.mu.Lock()
+			last := pin
+			id := fmt.Sprintf("%s/%s/%d", route.Service, pin.Backend, pin.Lease.Token)
+			i.returns[id] = completedRequest{route.Service, pin}
+			if releaseErr := i.retryReturns(); releaseErr != nil {
+				i.failed = releaseErr
+				i.mu.Unlock()
+				return nil, releaseErr
+			}
+			if excluded == nil {
+				excluded = map[string]bool{}
+			}
+			excluded[pin.Backend] = true
+			pin = BackendLease{}
+			candidate := i.copyRecord()
+			next, e := RestoreBalancer(candidate.Balances[route.Service])
+			selection.Exclude = excluded
+			if e == nil {
+				pin, e = next.AcquireWith(uint64(time.Now().UnixMilli()), policy, selection)
+			}
+			if e == nil {
+				candidate.Balances[route.Service] = next.Checkpoint()
+				i.keepLeases(candidate)
+			}
+			if e != nil && (refused || unconnected) && (body == nil || !body.read.Load()) {
+				// Nothing else can take it and it reached no backend: when
+				// the node said it shuts down, or is about to say so, wait
+				// for the backend. A grant that was denied or is off is an
+				// answer of the cluster, not a node going away: it is not
+				// waited for; a dial the owner could not make, or an owner
+				// that could not be reached, is.
+				delete(excluded, last.Backend)
+				for e != nil && i.holdForRestart(ctx, route.Service, started.Add(budget.timeout), last, refusalMayBeRestart(err), shared.Turned) {
+					heldOnce = true
+					var held string
+					pin, e = i.acquireLocked(route.Service, policy, selection, &held)
 				}
 				if e != nil {
-					pin = BackendLease{}
-					i.mu.Unlock()
-					return nil, e
+					excluded[last.Backend] = true
 				}
-				selected = selection.Backends[pin.Backend]
-				event.Backend = pin.Backend
-				if flow, ok := i.flows[flowID]; ok {
-					flow.target.Backend = pin.Backend
-					i.flows[flowID] = flow
-				}
-				i.mu.Unlock()
-				copy := request.Clone(withBackendServer(context.WithValue(request.Context(), upstreamTargetKey{}, upstreamTarget{key: i.key, route: route.ID, backend: pin.Backend}), selected))
-				url := *request.URL
-				upstream := backendURL(selected)
-				url.Scheme, url.Host = upstream.Scheme, upstream.Host
-				copy.URL = &url
-				request = copy
 			}
-		})
-	}
+			if e != nil {
+				pin, lost = BackendLease{}, last
+				i.mu.Unlock()
+				if once {
+					if !refused {
+						unreached = last
+					}
+					return response, err
+				}
+				return nil, e
+			}
+			if heldOnce && pin.Backend == last.Backend && pin.Lease.Generation == last.Lease.Generation {
+				// It waited for the same backend, which answers again.
+				moved = true
+			} else if once {
+				moved = true
+				reason := "was not reached"
+				if refused {
+					reason = "refused the request's connection (grant-" + grant.Code + ")"
+				}
+				if line, suppressed := i.proxyFailureLog.allow(time.Now()); line {
+					logsub.Infof(logsub.Ingress, "ingress: %s/%s backend %s generation %d %s, sent to %s instead%s", s.Tenant, s.App, last.Backend, last.Lease.Generation, reason, pin.Backend, suppressed)
+				}
+				i.markDown(route.Service, last)
+			}
+			selected = selection.Backends[pin.Backend]
+			event.Backend = pin.Backend
+			if flow, ok := i.flows[flowID]; ok {
+				flow.target.Backend = pin.Backend
+				flow.at = pinnedTo{route.Service, pin.Backend, pin.Lease.Generation}
+				i.flows[flowID] = flow
+			}
+			i.mu.Unlock()
+			copy := request.Clone(withBackendServer(context.WithValue(request.Context(), upstreamTargetKey{}, upstreamTarget{key: i.key, route: route.ID, backend: pin.Backend}), selected))
+			url := *request.URL
+			upstream := backendURL(selected)
+			url.Scheme, url.Host = upstream.Scheme, upstream.Host
+			copy.URL = &url
+			request = copy
+		}
+	}))
 	proxyStarted := time.Now()
-	proxy := &httputil.ReverseProxy{Transport: proxyTransport, BufferPool: buffers, FlushInterval: -1, ErrorLog: log.New(io.Discard, "", 0), Rewrite: func(p *httputil.ProxyRequest) {
+	unblock := func() {}
+	defer func() { unblock() }()
+	responseCopy := &responseBuffers{large: buffers}
+	// A response that breaks off after its headers reaches no ErrorHandler:
+	// the proxy aborts the handler. The body is watched so the cut is logged.
+	var upstream *cutBody
+	proxy := &httputil.ReverseProxy{Transport: proxyTransport, BufferPool: responseCopy, FlushInterval: -1, ErrorLog: log.New(io.Discard, "", 0), Rewrite: func(p *httputil.ProxyRequest) {
 		p.SetURL(backendURL(selected))
 		p.Out.URL.Path = p.In.URL.Path
 		p.Out.URL.RawPath = ""
 		p.Out.Host = r.Host
 		p.SetXForwarded()
+	}, ModifyResponse: func(resp *http.Response) error {
+		// An upgraded connection's body must stay a ReadWriteCloser.
+		responseCopy.realtime = eventStream(resp)
+		if responseCopy.realtime || resp.StatusCode == http.StatusSwitchingProtocols {
+			routeLimit := 0
+			if limits != nil {
+				routeLimit = budget.requests
+			}
+			if err := i.enterRealtime(counter, routeLimit, pin); err != nil {
+				return err
+			}
+			realtime = true
+			backendConn.realtime()
+			i.mu.Lock()
+			if flow, ok := i.flows[flowID]; ok {
+				flow.realtime = true
+				i.flows[flowID] = flow
+			}
+			i.mu.Unlock()
+			// One HTTP/1 connection carries only this until it ends.
+			if conn, ok := r.Context().Value(gatewayConnectionKey{}).(*gatewayConn); ok && r.ProtoMajor == 1 {
+				conn.leave(i)
+			}
+		}
+		if realtime {
+			clock.hold()
+			if conn, ok := resp.Body.(io.ReadWriteCloser); ok && resp.StatusCode == http.StatusSwitchingProtocols {
+				resp.Body = spoolUpgrade(i.spoolConn(), conn)
+			} else if resp.StatusCode != http.StatusSwitchingProtocols {
+				resp.Body = spoolBody(i.spoolConn(), resp.Body)
+			}
+		}
+		// However the request ends (idle limit, time limit, drain), a write
+		// blocked on a receiver that takes nothing ends with it.
+		var hijacked net.Conn
+		if conn, ok := r.Context().Value(gatewayConnectionKey{}).(*gatewayConn); ok && resp.StatusCode == http.StatusSwitchingProtocols && r.ProtoMajor == 1 {
+			hijacked = conn
+		}
+		unblock = unblockWrites(ctx, w, hijacked)
+		if resp.StatusCode == http.StatusSwitchingProtocols {
+			observed.upgraded = watchUpgrade(resp, idle)
+		} else {
+			// Outside the spool, so the error is read where it is looked at.
+			upstream = &cutBody{ReadCloser: resp.Body}
+			resp.Body = upstream
+		}
+		return nil
 	}, ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
+		// No slot for a long-lived response is this node's limit, not a
+		// failure of the backend.
+		if errors.Is(err, errRealtimeFull) {
+			i.mu.Lock()
+			failed("realtime-limit")
+			i.mu.Unlock()
+			unavailable(w, r, "ingress unavailable")
+			return
+		}
 		i.mu.Lock()
 		if i.proxyFailures != ^uint64(0) {
 			i.proxyFailures++
@@ -777,12 +971,20 @@ func (i *instance) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		i.lastProxyFailure = proxyFailureKind(ctx, err)
 		failed(i.lastProxyFailure)
 		i.lastProxyFailureMS = time.Since(proxyStarted).Milliseconds()
+		if pin.Backend == "" {
+			pin = unreached
+			defer func() { pin = BackendLease{} }()
+		}
 		dial := i.lastProxyFailure == "upstream-dial" || i.lastProxyFailure == "upstream-dial-timeout"
 		// One line per failed request names the backend generation it went
 		// to, so a replacement's hangs and 503s can be laid on its timeline
 		// (lab 2026-12-08: x8app surge, five 10s hangs nobody could place).
 		if line, suppressed := i.proxyFailureLog.allow(time.Now()); line {
-			logsub.Infof(logsub.Ingress, "ingress: %s/%s request to backend %s generation %d %s failed after %dms: %s%s", s.Tenant, s.App, pin.Backend, pin.Lease.Generation, net.JoinHostPort(selected.where(), strconv.Itoa(int(selected.Port))), i.lastProxyFailureMS, i.lastProxyFailure, suppressed)
+			tried := pin
+			if tried.Backend == "" {
+				tried = lost
+			}
+			logsub.Infof(logsub.Ingress, "ingress: %s/%s request to backend %s generation %d %s failed after %dms: %s%s", s.Tenant, s.App, tried.Backend, tried.Lease.Generation, net.JoinHostPort(selected.where(), strconv.Itoa(int(selected.Port))), i.lastProxyFailureMS, i.lastProxyFailure, suppressed)
 		}
 		if dial {
 			// The backend cannot be reached: down now, 503, and its
@@ -790,19 +992,117 @@ func (i *instance) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			i.markDown(route.Service, pin)
 		}
 		i.mu.Unlock()
+		if errors.Is(context.Cause(ctx), errLeaveLimit) {
+			unavailable(w, r, "ingress unavailable")
+			return
+		}
 		code := http.StatusBadGateway
 		if dial {
 			code = http.StatusServiceUnavailable
 		}
 		var max *http.MaxBytesError
-		if cause := context.Cause(ctx); errors.Is(ctx.Err(), context.DeadlineExceeded) || errors.Is(cause, errIdleTimeout) || errors.Is(cause, errResponseTimeout) {
+		if cause := context.Cause(ctx); errors.Is(cause, context.DeadlineExceeded) || errors.Is(cause, errIdleTimeout) || errors.Is(cause, errResponseTimeout) {
 			code = http.StatusGatewayTimeout
 		} else if errors.As(err, &max) {
 			code = http.StatusRequestEntityTooLarge
 		}
 		errorpage.Error(w, r, http.StatusText(code), code)
 	}}
+	defer func() {
+		aborted := recover()
+		// An upgraded connection the gateway or the node connection ended
+		// is a cut too; either side closing it is not.
+		var cut bool
+		var cause error
+		if upstream != nil && (aborted != nil || upstream.failed != nil) {
+			cut, cause = true, upstream.failed
+		} else if u := observed.upgraded; u != nil {
+			if lost := u.lost.Load(); lost != nil {
+				cause = *lost
+			}
+			cut = cause != nil || ctx.Err() != nil
+		}
+		if cut {
+			kind := cutKind(ctx, client, cause)
+			i.mu.Lock()
+			event.Failure = kind
+			// A client that leaves is not a failure: counted, not logged.
+			if kind != cutClientGone {
+				if line, suppressed := i.proxyFailureLog.allow(time.Now()); line {
+					logsub.Infof(logsub.Ingress, "ingress: %s/%s route %s response from backend %s generation %d cut after %dms: %s%s", s.Tenant, s.App, route.ID, pin.Backend, pin.Lease.Generation, time.Since(proxyStarted).Milliseconds(), kind, suppressed)
+				}
+			}
+			i.mu.Unlock()
+		}
+		if aborted != nil {
+			panic(aborted)
+		}
+	}()
 	proxy.ServeHTTP(w, r)
+}
+
+// unreadBody is a request body that survives a refused connection: the
+// transport's Close leaves it for the next attempt (the server closes the
+// original when the handler ends), and read says whether any of it was taken.
+type unreadBody struct {
+	io.ReadCloser
+	read atomic.Bool
+}
+
+func (b *unreadBody) Read(p []byte) (int, error) {
+	b.read.Store(true)
+	return b.ReadCloser.Read(p)
+}
+
+func (b *unreadBody) Close() error { return nil }
+
+// cutBody keeps the error that broke off a backend's response body.
+type cutBody struct {
+	io.ReadCloser
+	failed error
+}
+
+func (b *cutBody) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	if err != nil && err != io.EOF {
+		b.failed = err
+	}
+	return n, err
+}
+
+const cutClientGone = "client-gone"
+
+// nodeConnectionLost reports whether err is the connection to the backend's
+// node ending, rather than the backend.
+func nodeConnectionLost(err error) bool {
+	var app *quic.ApplicationError
+	var idle *quic.IdleTimeoutError
+	var transport *quic.TransportError
+	var reset *quic.StatelessResetError
+	return errors.As(err, &app) || errors.As(err, &idle) || errors.As(err, &transport) || errors.As(err, &reset)
+}
+
+// cutKind says why a response stopped after its headers. upstream is the
+// error reading the backend's body, nil when the write to the client failed.
+func cutKind(ctx, client context.Context, upstream error) string {
+	switch {
+	case errors.Is(context.Cause(ctx), errLeaveLimit):
+		return "leave-limit"
+	case errors.Is(context.Cause(ctx), errIdleTimeout):
+		return "response-idle"
+	case errors.Is(context.Cause(ctx), context.DeadlineExceeded):
+		return "route-timeout"
+	case client.Err() != nil:
+		return cutClientGone
+	case ctx.Err() != nil:
+		// A drain, a block or the listener closing.
+		return "closed-by-gateway"
+	case nodeConnectionLost(upstream):
+		return "node-connection-lost"
+	case upstream != nil:
+		return "backend-closed"
+	}
+	return cutClientGone
 }
 
 type roundTripFunc func(*http.Request) (*http.Response, error)
@@ -852,11 +1152,13 @@ func proxyFailureKind(ctx context.Context, err error) string {
 	var op *net.OpError
 	var grant *GrantError
 	switch cause := context.Cause(ctx); {
+	case errors.Is(cause, errLeaveLimit):
+		return "leave-limit"
 	case errors.Is(cause, errIdleTimeout):
 		return "request-idle"
 	case errors.Is(cause, errResponseTimeout), errors.Is(cause, errDefaultResponseTimeout):
 		return "upstream-timeout"
-	case errors.Is(ctx.Err(), context.DeadlineExceeded):
+	case errors.Is(cause, context.DeadlineExceeded):
 		return "request-deadline"
 	case errors.Is(ctx.Err(), context.Canceled):
 		return "request-canceled"

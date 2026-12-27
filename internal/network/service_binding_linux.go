@@ -13,6 +13,7 @@ import (
 	"syscall"
 
 	"github.com/jay94ks/seafield/internal/engine"
+	"github.com/jay94ks/seafield/internal/reconcile"
 	"github.com/moby/moby/client"
 	"github.com/vishvananda/netlink"
 	"golang.org/x/sys/unix"
@@ -86,7 +87,7 @@ func (m *Manager) ServiceBinding(ctx context.Context, lease BridgeLease) (*Servi
 	if err != nil {
 		return nil, err
 	}
-	id, err := m.driver.Engine.Identity("bridge", l.Key, r.State.Applied)
+	_, id, err := m.driver.parameters(l.Key, reconcile.Operation{Target: r.State.Applied})
 	if err != nil {
 		return nil, err
 	}

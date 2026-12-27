@@ -20,7 +20,7 @@ func TestNodesPublishTheirSealKeys(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
-	c := NewIsolated(t, ctx, 3)
+	c := NewIsolatedIDs(t, ctx, ServerIDs(3))
 	seen := map[[32]byte]int{}
 	c.Wait("every node published its seal key", func() bool {
 		st := c.State()

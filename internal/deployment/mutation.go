@@ -4,6 +4,8 @@ package deployment
 
 import (
 	"encoding/json"
+	"strconv"
+	"strings"
 
 	"github.com/jay94ks/seafield/internal/cluster/state"
 	"github.com/jay94ks/seafield/internal/reconcile"
@@ -16,6 +18,44 @@ type Mutation struct {
 	Journal reconcile.State
 	Result  *state.Result
 	Replay  *MutationReplay `json:",omitempty"`
+	// A refused removal command never ran, so it is made again under a new
+	// request ID. Attempt numbers the ID and only grows; Tries counts the
+	// commands since the last `down` and LastRefused the code of the latest.
+	Attempt     uint32     `json:",omitempty"`
+	Tries       uint8      `json:",omitempty"`
+	LastRefused state.Code `json:",omitempty"`
+}
+
+// removalTries bounds the commands one `down` makes for a refused phase.
+const removalTries = 3
+
+// is reports whether the mutation's command is want, at its own attempt.
+func (m Mutation) is(want state.Command) bool {
+	want.RequestID = attemptID(want.RequestID, m.Attempt)
+	return m.Command == want
+}
+
+func attemptID(id string, attempt uint32) string {
+	id, _, _ = strings.Cut(id, "~")
+	if attempt == 0 {
+		return id
+	}
+	return id + "~" + strconv.FormatUint(uint64(attempt), 10)
+}
+
+// again is the mutation's next command, not yet sent.
+func (m Mutation) again(revision uint64) (Mutation, error) {
+	cmd := m.Command
+	cmd.RequestID = attemptID(cmd.RequestID, m.Attempt+1)
+	n, err := newMutation(cmd, revision)
+	n.Attempt, n.Tries, n.LastRefused = m.Attempt+1, m.Tries, m.LastRefused
+	return n, err
+}
+
+// retries reports whether a refusal with code is answered by another command:
+// not the same code twice, and not past removalTries.
+func (m Mutation) retries(code state.Code) bool {
+	return code != state.Applied && code != m.LastRefused && m.Tries+1 < removalTries
 }
 
 // MutationReplay is a single explicit authorization to send the SAME immutable
@@ -79,9 +119,19 @@ func (m Mutation) uncertain() (Mutation, error) {
 	n.Journal = j
 	return n, nil
 }
-func (m Mutation) settle(shared state.State) (Mutation, error) {
-	r, found := shared.LookupResult(m.Command)
-	if !found || !validResult(r) {
+
+// settle closes the mutation with the result its object records, or, for a
+// command that did not apply, with the refusal the owner was answered.
+func (m Mutation) settle(shared state.State, refused *state.Code) (Mutation, error) {
+	r, applied := AppliedResult(shared, m.Command)
+	if applied && refused != nil {
+		return m, ErrInputs
+	}
+	if !applied && refused != nil {
+		o := shared.Object(m.Command.Key)
+		r = state.Result{Code: *refused, Index: shared.Index(), Revision: o.Revision, Generation: o.Generation}
+	}
+	if !applied && (refused == nil || *refused == state.Applied) || !validResult(r) {
 		return m, inputError("ORIGINAL_RESULT_UNKNOWN", m.Command.Key)
 	}
 	if m.Result != nil {

@@ -19,9 +19,13 @@ func TestImportAdoptsANetworkAndADomainEndToEnd(t *testing.T) {
 	n := newCLINode(t, "lab")
 	t.Setenv("SFC_NONINTERACTIVE", "1")
 	dir := filepath.Join(t.TempDir(), "bundle")
-	net := `{"Tenant":"lab","Name":"lan","Members":[{"Node":"node","Pools":[{"ID":"pool","Prefix":"10.82.0.0/24","Gateway":"10.82.0.1","MTU":1280}]}]}`
+	net := `{"Tenant":"lab","Name":"lan","Members":[{"Node":"00000000000000a1","Pools":[{"ID":"pool","Prefix":"10.82.0.0/24","Gateway":"10.82.0.1","MTU":1280}]}]}`
 	dom := `{"Op":"domain-add","Address":"example.org","Value":{"Owner":{"Kind":"tenant","Tenant":"lab"}}}`
+	// The bundle carries the node, which the old cluster knew by an id that is
+	// not the one of this cluster: a network names it by that old id.
+	node := `{"Name":"node","OldNodeID":"00000000000000a1","OldOwners":["` + strings.Repeat("a", 64) + "/" + strings.Repeat("b", 64) + `"]}`
 	b := exportbundle.Bundle{ID: "b1", Items: []exportbundle.Item{
+		{Kind: "nodes", OldID: "node", OldRevision: 1, Data: []byte(node)},
 		{Kind: "networks", OldID: "lab/lan", OldRevision: 4, Data: []byte(net)},
 		{Kind: "domains", OldID: "example.org", OldRevision: 2, Data: []byte(dom)},
 	}}

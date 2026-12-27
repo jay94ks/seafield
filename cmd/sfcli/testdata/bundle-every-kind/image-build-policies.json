@@ -1,0 +1,31 @@
+[
+ {
+  "kind": "image-build-policies",
+  "oldId": "shop",
+  "oldRevision": 1,
+  "data": {
+   "Tenant": "shop",
+   "Nodes": [
+    {
+     "Node": "node-a",
+     "Root": "data"
+    }
+   ],
+   "Concurrency": 1,
+   "Seconds": 1800,
+   "CPUMillis": 1000,
+   "MemoryBytes": 536870912,
+   "WorkspaceBytes": 1073741824,
+   "CacheBytes": 1073741824,
+   "Registry": "shop-registry",
+   "Platforms": [
+    "linux/amd64"
+   ],
+   "BuilderImage": "docker.io/moby/buildkit:v0.35",
+   "Cleanup": {
+    "HighWaterPercent": 80,
+    "UnusedDays": 14
+   }
+  }
+ }
+]

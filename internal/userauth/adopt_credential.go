@@ -7,13 +7,14 @@ import (
 
 	"github.com/jay94ks/seafield/internal/access"
 	"github.com/jay94ks/seafield/internal/cluster"
+	"github.com/jay94ks/seafield/internal/exportbundle"
 	"github.com/jay94ks/seafield/internal/logsub"
 	"github.com/jay94ks/seafield/internal/sfcp"
 	"github.com/jay94ks/seafield/internal/userauth/api"
 )
 
 func validAdoptCredential(q api.AdoptCredentialQuery) bool {
-	return q.OldID != "" && len(q.OldID) <= 256 && q.BundleID != "" && len(q.BundleID) <= 128 && len(q.Data) > 0 && len(q.Data) <= 4<<10 && len(q.Sealed) > 0 && len(q.Sealed) <= 32<<10
+	return q.OldID != "" && len(q.OldID) <= 256 && q.BundleID != "" && len(q.BundleID) <= 128 && len(q.Data) > 0 && len(q.Data) <= exportbundle.MaxAdoptData["user-credentials"] && validBoxes(q.ImportCluster, q.ImportEpoch, q.Boxes)
 }
 
 var _ = define(api.AdoptCredentialMethod, false, func(ctx context.Context, s Service, view cluster.View, session access.Session, q api.AdoptCredentialQuery) (api.AdoptCredentialReply, string) {

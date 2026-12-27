@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
+import { home, type HomeView } from '../api/home';
+import { homeAsk, homeMoves, mergeHome } from './homeSections';
 import { ApiError } from '../api/client';
 import { tenantOne } from '../api/endpoints';
 import type * as V from '../api/types';
@@ -74,8 +76,14 @@ export const serverLive = (id: string | undefined): LiveTopic<never> => ({ match
 /** 대시보드: 보이는 것이 거의 모든 것을 모아 만든 값이라 내 작업 기록·알림 말고는 다 다시 읽는다 */
 export const dashboardLive: LiveTopic<never> = { match: (r) => r.kind !== 'op' && r.kind !== 'notification' };
 /** 홈 대시보드 요약 (GET /home, web-api 59): 이 ref가 오면 요약을 다시 읽는다 */
-const HOME_KINDS = new Set(['node', 'node-observation', 'node-measured', 'app', 'tenant', 'engine.container', 'ingress', 'certificate', 'vps', 'notification']);
-export const homeLive: LiveTopic<never> = { match: (r) => HOME_KINDS.has(r.kind) };
+export const homeLive: LiveTopic<HomeView> = {
+  match: homeMoves,
+  spaced: true,
+  patch: async (now, refs, signal) => {
+    const ask = homeAsk(refs);
+    return mergeHome(now, await home(signal, ask), ask);
+  },
+};
 
 // 테넌트 자원. 앱은 앱 기록과 그 앱 작업의 노드 관측(상태가 바뀜)으로 다시 읽는다.
 const appObs = (r: LiveRef, tenant: string, app?: string) =>
@@ -155,6 +163,19 @@ const ingressRef = (r: LiveRef, tenant?: string) =>
  * 주기를 남기고(measured), 설정이 바뀌면 바로 다시 읽는다.
  */
 export const ingressLive = (tenant?: string): LiveTopic<never> => ({ match: (r) => ingressRef(r, tenant), measured: true });
+/**
+ * 긴급 차단 목록. 차단이 바뀌거나 노드가 들고 나면 다시 읽는다. 앱·분산·배출의 변화는 차단 목록을 바꾸지 않는다.
+ * 노드별 적용 상태는 잰 값이라 주기를 남긴다(measured)
+ */
+export const ingressBlocksLive = (tenant?: string): LiveTopic<never> => ({
+  match: (r) => r.kind === 'node' || (r.kind === 'ingress' && r.name.startsWith('block/') && ingressRef(r, tenant)),
+  measured: true,
+});
+
+/** 도메인 화면의 인그레스 노드 카드: 노드와 그 게이트웨이 설정, 앱 경로가 바뀔 때만. 분산·차단·배출은 카드를 바꾸지 않는다 */
+export const ingressServersLive: LiveTopic<never> = {
+  match: (r) => r.kind === 'node' || r.kind === 'app' || (r.kind === 'ingress' && r.name.startsWith('gateway/')),
+};
 /** 인그레스 트리 기록(mappable·slot)이 바뀌면 */
 export const ingressTreeLive: LiveTopic<never> = { match: (r) => r.kind === 'ingress-point' || r.kind === 'ingress-slot' };
 /** 공개 변경 이력 (새 기록이 붙으면 history가 바뀐다) */
@@ -239,7 +260,82 @@ export const dnsUpstreamLive = (tenant?: string): LiveTopic<never> => ({
 });
 
 /** 승인 대기 (GET /approvals, 62-approvals.md 실시간): 웹 항목은 ref approval, sfcd 항목은 그 기록의 ref(host-grant · network · app)로 다시 읽는다 */
-export const approvalsLive: LiveTopic<never> = { match: (r) => ['approval', 'host-grant', 'network', 'app', 'incident', 'bridge'].includes(r.kind) };
+/**
+ * 참조 종류마다 승인 목록(GET /approvals)이 달라질 수 있는지. 표에 없는 종류는 다시 읽는다.
+ * 새 참조 종류를 더하면 여기에도 적는다(liveTopics.test.ts가 확인한다).
+ */
+export const APPROVAL_REFS: Record<string, boolean> = {
+  approval: true,
+  app: true,
+  bridge: true,
+  book: true,
+  'host-grant': true,
+  incident: true,
+  'ingress-point': true,
+  'ingress-slot': true,
+  network: true,
+  'node-shell': true,
+  route: true,
+  tenant: true,
+  'tenant-members': true,
+  'acme-account': false,
+  'acme-auto': false,
+  'acme-cert': false,
+  'acme-responder': false,
+  'ai-conversation': false,
+  'archived-app': false,
+  audit: false,
+  'auto-backup': false,
+  build: false,
+  'build-cache': false,
+  'build-context': false,
+  'build-policy': false,
+  'build-upload': false,
+  'cd-check': false,
+  certificate: false,
+  'cluster-name': false,
+  diagnostic: false,
+  dns: false,
+  'dns-domain': false,
+  'dns-provider': false,
+  'dns-records': false,
+  domain: false,
+  'engine.container': false,
+  'engine.node': false,
+  guide: false,
+  ingress: false,
+  'login-record': false,
+  'mcp-oauth': false,
+  'mcp-server': false,
+  node: false,
+  'node-measured': false,
+  'node-observation': false,
+  'node-report': false,
+  'node-shell-session': false,
+  notification: false,
+  op: false,
+  'ops-alert': false,
+  'own-account': false,
+  'port-permit': false,
+  'transit-permit': false,
+  'provider-account': false,
+  'raft-compact': false,
+  registry: false,
+  'registry-maintenance': false,
+  settings: false,
+  standalone: false,
+  'tenant-limit': false,
+  trash: false,
+  user: false,
+  volume: false,
+  vps: false,
+  'vps-dns-hold': false,
+  'web-record': false,
+  webhook: false,
+  'webhook-delivery': false,
+  'webhook-link': false,
+};
+export const approvalsLive: LiveTopic<never> = { match: (r) => APPROVAL_REFS[r.kind] !== false };
 
 /** 운영 경보 (GET /ops-alerts). 열림·풀림마다 시스템 관리자에게 알림도 가서, 알림 바뀜에도 다시 읽는다 */
 export const opsAlertsLive: LiveTopic<never> = { match: (r) => r.kind === 'ops-alert' || r.kind === 'notification' };

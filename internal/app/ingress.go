@@ -4,58 +4,12 @@ package app
 
 import (
 	"context"
-	"errors"
 	"fmt"
-	"github.com/jay94ks/seafield/internal/cluster"
-	"github.com/jay94ks/seafield/internal/desired"
 	"github.com/jay94ks/seafield/internal/ingress"
 	"github.com/jay94ks/seafield/internal/network"
 	"github.com/jay94ks/seafield/internal/reconcile"
 	"strings"
 )
-
-func (r *Runtime) reconcileIngress(v cluster.View, g desired.Graph) error {
-	if err := r.reconcileCertificates(r.ctx, v); err != nil {
-		return err
-	}
-	if r.ingress != nil {
-		if err := r.applyIngressBlocks(r.ctx, v); err != nil {
-			return err
-		}
-	}
-	keys := map[string]bool{}
-	for key, s := range g.Ingress {
-		if s.Owner == r.owner && !s.Lifecycle.Released() {
-			keys[key] = true
-		}
-	}
-	if r.ingress == nil {
-		if len(keys) != 0 {
-			return errors.New("committed ingress requires enabled module")
-		}
-		return nil
-	}
-	for _, key := range r.ingress.Keys() {
-		if !clusterAppIngressKey(key) {
-			keys[key] = true
-		}
-	}
-	var result error
-	for _, key := range desired.Sorted(keys) {
-		o := v.State.Object(key)
-		s, known := g.Ingress[key]
-		if o.Revision == 0 || known && s.Owner != r.owner {
-			result = errors.Join(result, errors.New("unbound ingress journal"))
-			continue
-		}
-		var target *ingress.Spec
-		if known {
-			target = &s
-		}
-		result = errors.Join(result, r.ingress.Reconcile(r.ctx, key, o.Revision, o.Generation, target))
-	}
-	return result
-}
 
 type ingressDependencies struct{ r *Runtime }
 

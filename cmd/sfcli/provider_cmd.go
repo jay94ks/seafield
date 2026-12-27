@@ -89,6 +89,9 @@ func providerAccountListCommand(g *globals) *cli.Command {
 				if a.KeyHint != "" {
 					row.KeyHint = "…" + a.KeyHint
 				}
+				if a.KeyLost {
+					row.KeyHint = cmpOr(row.KeyHint, "-") + " (lost: replace the key)"
+				}
 				if a.TokenExpires > 0 {
 					row.TokenExpires = time.Unix(a.TokenExpires, 0).UTC().Format(time.RFC3339)
 				}
@@ -276,6 +279,7 @@ the web reminds the account's owner 14, 3 and 1 days before.`,
 			}
 			op := id.Get()
 			in.Request = op
+			in.Revision, in.RevisionKnown = r.Page.Revision, true
 			ctx, cancel := g.Deadline(c)
 			sealed, err := s.Client.SealProviderCredential(ctx, s.Target, s.Stored.Session, in)
 			cancel()

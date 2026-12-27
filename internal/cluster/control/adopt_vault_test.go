@@ -78,10 +78,17 @@ func TestAdoptVaultGroupsAndSecrets(t *testing.T) {
 	if _, r := f.try("admin", AdoptSecretAction, 0, other); r.Code != state.NotMet || !strings.Contains(r.Reason, "already exists") {
 		t.Fatalf("another item for a taken ID: %v %q", r.Code, r.Reason)
 	}
-	bad := db
-	bad.Digest = strings.Repeat("0", 64)
-	if _, r := f.try("admin", AdoptSecretAction, 0, bad); r.Code != state.NotMet || !strings.Contains(r.Reason, "digest") {
-		t.Fatalf("a wrong digest: %v %q", r.Code, r.Reason)
+	// The command of a secret carries no boxes (they are sealed values and stay
+	// out of the Raft log) and is recorded under the digest as sent.
+	boxed := vaultAdoption(t, "secrets", VaultAdoption{Realm: "", ID: "boxed", Parent: "shop", Kind: "secret", Keys: []string{"K"}}, 2)
+	boxed.Boxes = []exportbundle.Box{{Voter: [32]byte{1}, Sealed: []byte("sealed")}}
+	if _, r := f.try("admin", AdoptSecretAction, 0, boxed); r.Code != state.NotMet || !strings.Contains(r.Reason, "must not carry the sealed boxes") {
+		t.Fatalf("a secret command with boxes: %v %q", r.Code, r.Reason)
+	}
+	short := vaultAdoption(t, "secrets", VaultAdoption{Realm: "", ID: "short", Parent: "shop", Kind: "secret", Keys: []string{"K"}}, 3)
+	short.Digest = "00"
+	if _, r := f.try("admin", AdoptSecretAction, 0, short); r.Code != state.NotMet || !strings.Contains(r.Reason, "digest") {
+		t.Fatalf("a secret with no digest: %v %q", r.Code, r.Reason)
 	}
 	liar := vaultAdoption(t, "secrets", VaultAdoption{Realm: "", ID: "mail", Parent: "shop", Kind: "secret", Keys: []string{"TOKEN"}}, 2)
 	liar.OldID = "/other"
@@ -102,5 +109,62 @@ func TestAdoptVaultGroupsAndSecrets(t *testing.T) {
 	}
 	if f.s.Object(VaultKey).Revision != revision {
 		t.Fatal("a refused adoption changed the vault")
+	}
+}
+
+// The second import replaces an adopted group with the later export's item and
+// takes away what the later export no longer carries: a secret first, then its
+// emptied group. The same item again, an item that does not replace what is
+// recorded, and a group that still holds a secret each answer with their own
+// reason; nothing is written by a refusal.
+func TestAdoptVaultReplacesAndRemoves(t *testing.T) {
+	f := newNodeStorageFixture(t)
+	root := vaultAdoption(t, "group", VaultAdoption{Realm: "", ID: "root", Kind: "group"}, 3)
+	shop := vaultAdoption(t, "group", VaultAdoption{Realm: "", ID: "shop", Parent: "root", Kind: "group", Order: []string{"db"}}, 5)
+	db := vaultAdoption(t, "secrets", VaultAdoption{Realm: "", ID: "db", Parent: "shop", Kind: "secret", Keys: []string{"USER"}}, 7)
+	f.apply("admin", AdoptGroupAction, 0, root, state.Applied)
+	f.apply("admin", AdoptGroupAction, 0, shop, state.Applied)
+	f.apply("admin", AdoptSecretAction, 0, db, state.Applied)
+
+	later := vaultAdoption(t, "group", VaultAdoption{Realm: "", ID: "shop", Parent: "root", Kind: "group", ACL: secrets.ACL{Users: []string{"admin"}}, Order: []string{"db"}}, 9)
+	later.Replaces = shop.Digest
+	f.apply("admin", AdoptGroupAction, 0, later, state.Applied)
+	v, err := f.p.Vault(f.s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if o, _ := v.Trees[""].Object("shop"); o.Adopted.ExportDigest != later.Digest || o.Adopted.OldRevision != 9 || !slices.Equal(o.ACL.Users, []string{"admin"}) {
+		t.Fatalf("the replaced group: %+v", o)
+	}
+	if _, r := f.try("admin", AdoptGroupAction, 0, later); r.Code != state.NotMet || !strings.Contains(r.Reason, "already adopted") {
+		t.Fatalf("the same replacement again: %v %q", r.Code, r.Reason)
+	}
+	wrong := later
+	wrong.Replaces = strings.Repeat("0", 64)
+	wrong.OldRevision = 10
+	wrong.Digest = exportbundle.AdoptionDigest(wrong)
+	if _, r := f.try("admin", AdoptGroupAction, 0, wrong); r.Code != state.NotMet || !strings.Contains(r.Reason, "does not replace") {
+		t.Fatalf("an item that replaces another adoption: %v %q", r.Code, r.Reason)
+	}
+
+	gone := func(kind string, of exportbundle.Adoption) exportbundle.Adoption {
+		a := exportbundle.Adoption{Kind: kind, OldID: of.OldID, BundleID: "bundle-2", Replaces: of.Digest}
+		a.Digest = exportbundle.AdoptionDigest(a)
+		return a
+	}
+	revision := f.s.Object(VaultKey).Revision
+	if _, r := f.try("admin", AdoptGroupAction, 0, gone("group", later)); r.Code != state.NotMet || !strings.Contains(r.Reason, "not taken away") {
+		t.Fatalf("a group that still holds a secret: %v %q", r.Code, r.Reason)
+	}
+	if _, r := f.try("admin", AdoptSecretAction, 0, gone("secrets", shop)); r.Code != state.NotMet {
+		t.Fatalf("a secret removal that names a group's adoption: %v", r.Code)
+	}
+	if f.s.Object(VaultKey).Revision != revision {
+		t.Fatal("a refusal changed the vault")
+	}
+	f.apply("admin", AdoptSecretAction, 0, gone("secrets", db), state.Applied)
+	f.apply("admin", AdoptGroupAction, 0, gone("group", later), state.Applied)
+	if _, r := f.try("admin", AdoptSecretAction, 0, gone("secrets", db)); r.Code != state.NotMet || !strings.Contains(r.Reason, "none is recorded") {
+		t.Fatalf("a removal again: %v %q", r.Code, r.Reason)
 	}
 }

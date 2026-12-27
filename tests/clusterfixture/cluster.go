@@ -15,6 +15,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/jay94ks/seafield/internal/userauth/api"
+	"github.com/vishvananda/netns"
 	"io"
 	"net"
 	"os"
@@ -29,6 +30,7 @@ import (
 	"github.com/jay94ks/seafield/internal/app"
 	"github.com/jay94ks/seafield/internal/cluster/control"
 	"github.com/jay94ks/seafield/internal/cluster/membership"
+	"github.com/jay94ks/seafield/internal/cluster/nodeid"
 	"github.com/jay94ks/seafield/internal/cluster/state"
 	"github.com/jay94ks/seafield/internal/config"
 	"github.com/jay94ks/seafield/internal/identity"
@@ -39,6 +41,9 @@ import (
 
 // Node is one sfcd of the cluster.
 type Node struct {
+	// kept is the child's network namespace, held across RestartDaemon so the
+	// next child runs in it; 0 when the next one gets a namespace of its own.
+	kept    netns.NsHandle
 	ID      string
 	Config  config.Node
 	Runtime *app.Runtime
@@ -56,6 +61,8 @@ type Node struct {
 	// without are the features a child node's build leaves out (Without):
 	// it stands in for an older build of the same major.
 	without []string
+	// lateListener: see ListenerStepAfterSurge.
+	lateListener bool
 }
 
 // Without makes child node id run as a build without the named features
@@ -66,6 +73,17 @@ func Without(id string, features ...string) Option {
 	return func(n *Node) {
 		if n.ID == id {
 			n.without = features
+		}
+	}
+}
+
+// ListenerStepAfterSurge makes child node id prepare a listener step of a
+// deploy of two waves only once the second wave surges: the listener waits,
+// with its old service list, for the wave that waits for its report.
+func ListenerStepAfterSurge(id string) Option {
+	return func(n *Node) {
+		if n.ID == id {
+			n.lateListener = true
 		}
 	}
 }
@@ -127,7 +145,7 @@ type Option func(*Node)
 // in the test process.
 func New(t *testing.T, ctx context.Context, count int, opts ...Option) *Cluster {
 	t.Helper()
-	return newCluster(t, ctx, count, false, opts)
+	return newCluster(t, ctx, nodeNames(count), false, opts)
 }
 
 // NewIsolated starts a cluster like New, but node-1 onward each run as a
@@ -137,10 +155,40 @@ func New(t *testing.T, ctx context.Context, count int, opts ...Option) *Cluster 
 // must call Main. A child node's Runtime is nil.
 func NewIsolated(t *testing.T, ctx context.Context, count int, opts ...Option) *Cluster {
 	t.Helper()
-	return newCluster(t, ctx, count, true, opts)
+	return newCluster(t, ctx, nodeNames(count), true, opts)
 }
 
-func newCluster(t *testing.T, ctx context.Context, count int, isolated bool, opts []Option) *Cluster {
+// NewIsolatedIDs is NewIsolated with the nodes' ids given: server ids (16 hex
+// digits, most of which start with a digit), as installed servers have.
+func NewIsolatedIDs(t *testing.T, ctx context.Context, ids []string, opts ...Option) *Cluster {
+	t.Helper()
+	return newCluster(t, ctx, ids, true, opts)
+}
+
+// ServerIDs is count server ids as installed servers have (16 hex digits),
+// the same on every run. Some start with a digit and some with a letter.
+func ServerIDs(count int) []string {
+	return []string{"60e93a50684ef960", "c4a1f0d2b7e98351", "19a3a8746b2aa125", "e7d20b9c41f6a083", "3b58c1e9a04d7f62"}[:count]
+}
+
+// ServerID is server i of ServerIDs.
+func ServerID(i int) string { return ServerIDs(i + 1)[i] }
+
+// NewIDs is New with the nodes' ids given.
+func NewIDs(t *testing.T, ctx context.Context, ids []string, opts ...Option) *Cluster {
+	t.Helper()
+	return newCluster(t, ctx, ids, false, opts)
+}
+
+func nodeNames(count int) []string {
+	var out []string
+	for i := range count {
+		out = append(out, fmt.Sprintf("node-%d", i))
+	}
+	return out
+}
+
+func newCluster(t *testing.T, ctx context.Context, ids []string, isolated bool, opts []Option) *Cluster {
 	t.Helper()
 	// Unix socket paths are limited to 107 bytes; t.TempDir can be longer.
 	root, err := os.MkdirTemp("", "cf")
@@ -180,7 +228,7 @@ func newCluster(t *testing.T, ctx context.Context, count int, isolated bool, opt
 		}
 	})
 
-	first := c.node(root, "node-0")
+	first := c.node(root, ids[0])
 	initialized, err := app.Initialize(ctx, first.Config, admin.Public, "init-cluster")
 	if err != nil {
 		t.Fatal("init", err)
@@ -209,8 +257,8 @@ func newCluster(t *testing.T, ctx context.Context, count int, isolated bool, opt
 		t.Fatal("admin login", err)
 	}
 
-	for i := 1; i < count; i++ {
-		n, target := c.Prepare(fmt.Sprintf("node-%d", i))
+	for i := 1; i < len(ids); i++ {
+		n, target := c.Prepare(ids[i])
 		c.Change(0, "invite-"+n.ID, "invite-node", 0, control.NodeInvitation{Peer: target, JoinID: "join-" + n.ID})
 		var inv membership.Invitation
 		c.Wait("invitation "+n.ID, func() bool {
@@ -245,7 +293,7 @@ func (c *Cluster) Prepare(id string) (*Node, config.Peer) {
 		c.t.Fatal(err)
 	}
 	clear(key.Private)
-	return n, config.Peer{ID: n.ID, Key: key.Actor(), Endpoint: n.Config.Node.Listen}
+	return n, config.Peer{ID: n.ID, Name: n.Config.Node.Name, Key: key.Actor(), Endpoint: n.Config.Node.Listen}
 }
 
 // Join starts a prepared node with its invitation; it then waits as a
@@ -302,6 +350,9 @@ func (c *Cluster) node(root, id string) *Node {
 	n := &Node{ID: id, Engine: engine, Socket: filepath.Join(dir, "sfcdp.sock")}
 	n.Config = engine.Node()
 	n.Config.Node.ID, n.Config.Node.Listen, n.Config.Node.ManagementSocket = id, address, n.Socket
+	if nodeid.Text(id) {
+		n.Config.Node.Name = nodeid.Name(fmt.Sprintf("node-%d", len(c.Nodes)))
+	}
 	n.Config.Node.StateDir, n.Config.Node.IdentityDir = filepath.Join(dir, "state"), filepath.Join(dir, "node-key")
 	for _, opt := range c.opts {
 		opt(n)

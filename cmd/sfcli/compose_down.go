@@ -76,8 +76,25 @@ func runComposeDown(ctx context.Context, o composeOptions, tenant, home string, 
 	if err != nil {
 		return userFailure(diagnostic, err)
 	}
+	output := map[string]any{"schema": 1, "operation": payload.Operation, "tenant": tenant, "app": payload.App, "status": "retirement-accepted", "observed": current, "local_intent_preserved": true}
 	if !found || current.Retirement == nil || current.Retirement.ID != payload.Operation {
-		return failure(diagnostic, errors.New("original down receipt retained; current retirement is no longer this operation"), 4)
+		earlier, ok := takenUpDown(payload, current)
+		if !found || !ok {
+			return failure(diagnostic, errors.New("original down receipt retained; current retirement is no longer this operation"), 4)
+		}
+		// Follow that ID with 'compose wait --condition retired'.
+		output["retirement"] = earlier
 	}
-	return userOutput(out, diagnostic, map[string]any{"schema": 1, "operation": payload.Operation, "tenant": tenant, "app": payload.App, "status": "retirement-accepted", "observed": current, "local_intent_preserved": true})
+	return userOutput(out, diagnostic, output)
+}
+
+// takenUpDown is the earlier down this request took up: an unfinished down
+// keeps the ID it began with. It must be a down of the same deployment the
+// request was made for, not a replacement's or a delivery's retirement.
+func takenUpDown(request control.AppDown, current control.AppView) (string, bool) {
+	r := current.Retirement
+	if r == nil || current.Replacement != nil || current.CD != nil && current.CD.Transition != nil || request.Target == nil || current.DownTarget == nil || *request.Target != *current.DownTarget {
+		return "", false
+	}
+	return r.ID, true
 }

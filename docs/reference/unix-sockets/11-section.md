@@ -76,3 +76,8 @@ node 간 Management의 raw `submit/get/plan`은 활성 정책에서 거부한다
 복합 계획/관측 응답은 [앱 계획](../../../internal/cluster/control/app_plan.go), [Vault 승인](../../../internal/cluster/control/vault_approval.go), [Vault 쓰기](../../../internal/cluster/control/vault_write_plan.go), [checker artifact](../../../internal/workload/lifecycle/artifact.go)의 공개 metadata 타입을 그대로 직렬화한다. 이는 Secret 원문을 반환하는 API가 아니다.
 
 이관 계획의 StoragePreflight는 target node의 기존 서명 디스크 측정을 공개 숫자로 투영한 값이다. 현재 tenant의 ManageVolumes/Deploy와 installed key를 확인하고 오래됨/누락을 구분한다. 측정은 자원 예약·native 준비/실행 승인이나 transfer staging 공간 보장이 아니며, 실제 대상 준비에서 공간을 재확인한다. StoragePreflight가 없는 기존 저장 계획과 원 signed Begin/Artifact는 유지한다. [상세 CLI 계약](../../cli/volume.md#다른-노드로-옮기기)을 따른다.
+
+`ingress-health-list`(`Params:{Node,After}`)와 `node-drains`(`Params:{}`)는 여러 노드를 한 번에 읽는다. 모든 member에 `member-health-list-v1`이 있을 때만 받고, 이 method를 모르는 server는 `invalid`로 거절한다.
+
+- `ingress-health-list`는 받은 server가 자기 committed state로 노드를 고른다. cluster 관리자는 모든 active member, 그 외 계정은 볼 수 있는 ingress가 있는 노드다(`Limited:true`, down 행이 있는 노드만 응답). 노드마다 member Management `ingress-health-observe`를 동시에 최대16개 호출하고 owner도 session을 다시 검사한다. session이 없는 노드는 기다리지 않고(`disconnected`), 1초 안에 답이 없으면 `no-answer`로 `Silent`에 남는다. 응답은 `Nodes[]`(ingress-health 결과), 112KiB를 넘으면 `Next`(응답에 든 마지막 노드)이며, 노드 하나가 넘으면 `Down`을 줄이고 `Truncated`에 이름을 남긴다. 담당 노드의 응답은96KiB 이하다. 넘으면 앞의 `Down`부터 들어가는 만큼 담고 그 노드도 `Truncated`에 남는다. 거절과 답이 없는 노드는 사유를 로그에 남기고 Raft에 쓰지 않는다.
+- `node-drains`는 시스템 관리자가 읽으며 drain이 있는 노드마다 `{Node,Operation,State}` 하나를 답한다. 고르는 규칙은 `node-drain-status`에 Operation을 비워 보낸 것과 같다.

@@ -5,6 +5,7 @@ package control
 import (
 	"crypto/ed25519"
 	"encoding/json"
+	"strings"
 	"testing"
 
 	"github.com/jay94ks/seafield/internal/cluster/state"
@@ -167,6 +168,16 @@ func TestVolumeArchiveHoldsVolumeUntilRestored(t *testing.T) {
 	// Nothing else may take the Volume while it is held.
 	f.apply("manager", "acquire-volume", f.core().Revision(), VolumeAcquire{f.scope, "writer", 1, true}, state.NotMet)
 	f.begin("a-2", "hdd", state.NotMet)
+	// A move of the volume is refused for the same reason, before anything else
+	// about the move is judged.
+	ready := f.view().entries[volumeKey(f.scope)].Native
+	target := ready.Spec
+	target.Materialization = "m-move"
+	_, ownerRevision := f.core().Owner()
+	_, moved := f.try("admin", "begin-volume-move", f.core().Revision(), VolumeMoveBegin{Scope: f.scope, ID: "move", OwnerRevision: ownerRevision, Target: target, Compatibility: [32]byte{7}, MaxBytes: 65536, MaxEntries: 16, CapacityBytes: 65536, ExpiresAt: 1000})
+	if moved.Code != state.NotMet || !strings.Contains(moved.Reason, "archive is active") {
+		t.Fatal("a move of an archived volume was not refused for its archive", moved.Code, moved.Reason)
+	}
 	f.apply("admin", "delete-volume", f.core().Revision(), f.scope, state.NotMet)
 
 	// A manifest that is not this binding's is refused.

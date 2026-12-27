@@ -4,12 +4,14 @@ package control
 
 import (
 	"bytes"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/jay94ks/seafield/internal/cluster/membership"
 	"github.com/jay94ks/seafield/internal/cluster/state"
 	"github.com/jay94ks/seafield/internal/vps"
 )
@@ -155,5 +157,53 @@ func TestProviderVendorsMatchVPSVendors(t *testing.T) {
 		if ProviderACMEVendor(vendor) && ok {
 			t.Error(vendor, "is both an ACME CA and a VPS vendor")
 		}
+	}
+}
+
+// An account whose key a force removal accepted losing says so in the page, for
+// the digest the mark was made for only.
+func TestProviderAccountPageSaysTheKeyWasLost(t *testing.T) {
+	f := newNodeStorageFixture(t)
+	f.apply("admin", PutProviderAccountAction, 0, ProviderAccountPut{Name: "hs", Vendor: "hostinger", Features: []string{ProviderDNS}, Credential: providerCredential(t, f, "hs", vps.Credential{AccessKey: "TOKEN-0001"})}, state.Applied)
+	read := func() ProviderPublicAccount {
+		t.Helper()
+		page, err := f.p.ProviderAccountsPage(f.s, f.sessions["admin"], 3, ProviderAccountsQuery{})
+		if err != nil || len(page.Accounts) != 1 {
+			t.Fatal(page, err)
+		}
+		return page.Accounts[0]
+	}
+	if read().KeyLost {
+		t.Fatal("an account was lost before any removal")
+	}
+	accounts, err := f.p.ProviderAccounts(f.s)
+	if err != nil || len(accounts.Accounts) != 1 {
+		t.Fatal(accounts, err)
+	}
+	cred := accounts.Accounts[0].Credential
+	mark := func(digest [32]byte) {
+		t.Helper()
+		d, err := f.p.Members(f.s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		d.Revision++
+		d.Lost = nil
+		d = d.MarkLost([]membership.LostSecret{{Kind: HolderProvider, ID: hex.EncodeToString(cred.KeyID[:]), Digest: digest}})
+		writes, code := f.p.memberCheckpoint(f.s, d)
+		if code != state.Applied {
+			t.Fatal(code)
+		}
+		if f.s, _, err = state.ApplyReduced(f.s, f.s.Index()+1, state.Command{Kind: state.Module, Actor: "anchor", Epoch: f.s.ModuleEpoch(), RequestID: fmt.Sprintf("mark-%d", d.Revision), Key: MembersKey, Expected: f.s.Object(MembersKey).Revision, Value: "fixture"}, nil, func(state.State, state.Command) (map[string][]byte, state.Code) { return writes, state.Applied }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mark([32]byte{7})
+	if read().KeyLost {
+		t.Fatal("a mark for another digest counted")
+	}
+	mark(cred.Digest)
+	if !read().KeyLost {
+		t.Fatal("the lost key was not shown")
 	}
 }

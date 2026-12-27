@@ -81,6 +81,22 @@ curl -fsS "https://CLUSTER_HOST/.well-known/sfc/node/install.sh?name=NAME" | sh
 - 30분 안에 가입하지 않으면 `failed`·`TIMEOUT`이 된다. VPS는 그대로 남는다. `detach` 뒤 다시 붙이면 새로 시작한다.
 - 다시 실행해도 된다. 키가 이미 있으면 그 키를 쓰고, 다른 키가 먼저 가입했으면 409로 멈춘다.
 
+## 컨테이너 엔진
+
+직접 설치 스크립트와 SSH 설치 모두, 리더는 자기에게 설치된 `sfcd`, `sfed`, `sfe-runc`, `sfe-init`, `containerd`, `containerd-shim-runc-v2`, `runc`와 유닛 파일을 deb와 같은 위치(`/usr/lib/sfc/bin`, `/usr/lib/systemd/system`)에 넣고 `sfed`와 `sfcd`를 켠다. 그 뒤에 같은 버전의 deb를 덮어 설치할 수 있다. 직접 설치 스크립트는 이 묶음을 `GET /.well-known/sfc/node/engine?name=NAME`에서 받는다.
+
+- 보내기 전에 일곱 파일이 리더 버전·아키텍처의 **서명된 릴리스 목록**과 같은지 확인하고, 새 서버에서도 SHA-256을 다시 확인한다. 유닛 파일은 `sfcd`에 들어 있다.
+- 목록은 `/usr/lib/sfc/release/`에서 먼저 찾고, 없으면 그 버전의 공개 릴리스에서 내려받아 리더의 상태 폴더에 둔다. 읽을 때마다 서명, 버전, 아키텍처를 확인한다.
+- 목록이 없거나 파일이 다르거나 아키텍처가 다르거나 서버에 이미 `sfcd` 패키지가 있으면 **sfcd만** 넣는다. 이유는 리더 로그와 `sfcli vps status`, `sfcli vps owned status`에 나온다(리더 메모리에만 있다).
+- `sfcli`, 설명서, 예시 파일, 오류 페이지 그림 파일은 넣지 않는다. 그림은 `sfcd`에 들어 있다. deb의 postinst가 처음 설치에서 하는 일은 `systemctl daemon-reload`뿐이고 그것도 한다.
+
+목록의 형식은 `{"schema":1,"kind":"binaries","version":"0.1.2.50","os":"linux","arch":"amd64","files":[{"name":"sfcd","digest":"sha256:<hex>"}, …]}`이고, 파일 이름은 `sfc-binaries_v<버전>_linux_<arch>.json`, 서명은 같은 이름에 `.sig`(정확한 바이트의 Ed25519 서명, hex)를 붙인다. 만드는 명령(`DIR`은 패키지에 넣는 바이너리 폴더):
+
+```sh
+go run ./tools/clusterapp-bundle binaries -version v0.1.2.50 -arch amd64 -dir DIR -out sfc-binaries_v0.1.2.50_linux_amd64.json
+go run ./tools/clusterapp-bundle sign-file -key-env SFC_RELEASE_KEY -file sfc-binaries_v0.1.2.50_linux_amd64.json
+```
+
 ## SSH로 설치 (`--script` 없이 만든 서버)
 
 외부 접속 경로가 없는 클러스터용이다. 사용자 스크립트를 쓰지 않고, 리더가 계정 SSH 키로 들어가 같은 일을 한다.
@@ -92,7 +108,7 @@ curl -fsS "https://CLUSTER_HOST/.well-known/sfc/node/install.sh?name=NAME" | sh
    - `sfcd identity create`(다시 시도할 때는 `identity show`)로 키를 얻는다.
    - 자기가 그 주소에서 받은 키라고 `vps-enroll`을 보낸다.
 4. 초대에 서명한 뒤 같은 연결 방식으로 초대 파일, 위 node.yaml, 서비스 파일을 쓰고 `sfcd join`을 한 뒤 서비스를 켠다. 실패하면 2분 뒤 다시 시도한다.
-5. 새 서버의 호스트 키는 미리 알 수 없어서 처음 접속은 응답한 키를 그대로 믿는다. 그 뒤로 리더는 서버 이름과 공인 IP별로 그 키를 메모리에 기억하고, 다른 키가 응답하면 접속을 끊는다. 리더가 바뀌면 새 리더는 다시 처음 접속부터 믿는다. 중간에서 가로챈 쪽이 얻을 수 있는 것은 투표권 없는 가입 하나뿐이고, 클러스터 마스터 키나 공급자 키는 얻지 못한다. 그래서 SSH로 설치하는 서버는 투표 서버가 될 수 없다(`--script` 없이 `--voter`는 거절된다). 이상하면 `sfcli node remove`로 뺀다.
+5. 새 서버의 호스트 키는 미리 알 수 없어서 처음 접속은 응답한 키를 그대로 믿는다. 그 뒤로 리더는 서버 이름과 공인 IP별로 그 키를 메모리에 기억하고, 다른 키가 응답하면 접속을 끊는다. 리더가 바뀌면 새 리더는 다시 처음 접속부터 믿는다. 중간에서 가로챈 쪽이 얻을 수 있는 것은 투표권 없는 가입 하나뿐이고, 인증서 키나 공급자 키는 얻지 못한다. 그래서 SSH로 설치하는 서버는 투표 서버가 될 수 없다(`--script` 없이 `--voter`는 거절된다). 이상하면 `sfcli node remove`로 뺀다.
 
 ## 지우면 안 되는 패키지
 

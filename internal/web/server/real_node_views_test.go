@@ -72,26 +72,26 @@ func TestRealServerNodeViews(t *testing.T) {
 			row := it.(map[string]any)
 			rows[row["node"].(string)] = row
 		}
-		return code == 200 && len(rows) == 2 && rows["node-0"]["status"] == "ready" && rows["node-1"]["status"] == "ready"
+		return code == 200 && len(rows) == 2 && rows[srv0]["status"] == "ready" && rows[srv1]["status"] == "ready"
 	})
-	if r := rows["node-0"]; r["role"] != "leader" || r["memTotal"].(float64) <= 0 || r["observedAt"].(float64) > 1e11 {
-		t.Fatalf("node-0 row: %v", r)
+	if r := rows[srv0]; r["role"] != "leader" || r["memTotal"].(float64) <= 0 || r["observedAt"].(float64) > 1e11 {
+		t.Fatalf(srv0+" row: %v", r)
 	}
 	code, out := f.do("GET", "/api/v1/raft", nil)
 	servers, _ := out["servers"].([]any)
-	if code != 200 || out["leader"] != "node-0" || out["voters"] != float64(2) || out["quorum"] != float64(2) || len(servers) != 2 || servers[0].(map[string]any)["role"] != "leader" || servers[0].(map[string]any)["suffrage"] != "voter" || out["observedAt"].(float64) > 1e11 {
+	if code != 200 || out["leader"] != srv0 || out["voters"] != float64(2) || out["quorum"] != float64(2) || len(servers) != 2 || servers[0].(map[string]any)["role"] != "leader" || servers[0].(map[string]any)["suffrage"] != "voter" || out["observedAt"].(float64) > 1e11 {
 		t.Fatalf("raft: %d %v", code, out)
 	}
-	if el := out["elections"].([]any); len(el) == 0 || el[len(el)-1].(map[string]any)["leader"] != "node-0" {
+	if el := out["elections"].([]any); len(el) == 0 || el[len(el)-1].(map[string]any)["leader"] != srv0 {
 		t.Fatalf("elections: %v", el)
 	}
-	code, out = f.do("GET", "/api/v1/nodes/node-0/disks", nil)
+	code, out = f.do("GET", "/api/v1/nodes/"+srv0+"/disks", nil)
 	disks, _ := out["items"].([]any)
 	if code != 200 || len(disks) == 0 || disks[0].(map[string]any)["fsType"] == nil || disks[0].(map[string]any)["observedAt"].(float64) > 1e11 {
 		t.Fatalf("node disks: %d %v", code, out)
 	}
 	// the device inventory of the server; the system disk holds "/"
-	if devices, _ := out["devices"].(map[string]any); devices == nil || devices["node"] != "node-0" {
+	if devices, _ := out["devices"].(map[string]any); devices == nil || devices["node"] != srv0 {
 		t.Fatalf("node devices: %v", out)
 	}
 	c.Wait("mesh link observed", func() bool {
@@ -99,7 +99,7 @@ func TestRealServerNodeViews(t *testing.T) {
 		items, _ := out["items"].([]any)
 		return len(items) == 1 && items[0].(map[string]any)["state"] != "pending"
 	})
-	if l := out["items"].([]any)[0].(map[string]any); l["id"] != "node-0/node-1" || l["observedAt"].(float64) > 1e11 {
+	if l := out["items"].([]any)[0].(map[string]any); l["id"] != srv0+"/"+srv1 || l["observedAt"].(float64) > 1e11 {
 		t.Fatalf("mesh link: %v", l)
 	}
 

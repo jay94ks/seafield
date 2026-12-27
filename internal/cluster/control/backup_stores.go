@@ -35,7 +35,7 @@ const (
 	RemoveBackupStoreAction = "remove-backup-store"
 )
 
-var backupStoreActions = []string{AddBackupStoreAction, RemoveBackupStoreAction, SetBackupStoreAction}
+var backupStoreActions = []string{AddBackupStoreAction, RemoveBackupStoreAction, SetBackupStoreAction, AdoptBackupStoreAction}
 
 const (
 	// BackupStoreNodePath is the only 0.1.0 kind. "s3" comes in 0.1.1.
@@ -62,6 +62,8 @@ type BackupStore struct {
 	// Ready backup past it deletes the oldest (retention). 0 keeps all.
 	Keep     uint32 `json:",omitempty"`
 	Revision uint64
+	// Adopted is the export item the store was made from.
+	Adopted *settingProvenance `json:",omitempty"`
 }
 
 // Ref names the store as a backup binding records it.
@@ -245,7 +247,7 @@ func (p Policy) backupStores(s state.State) (BackupStores, BackupStoreChange, er
 		return BackupStores{Stores: []BackupStore{}}, BackupStoreChange{}, nil
 	}
 	var disk backupStoresCheckpoint
-	if canonical(raw, &disk) != nil || disk.Schema != 1 || disk.Cluster != p.Cluster || disk.Revision != revision || disk.Last.To != revision || disk.Last.From+1 != revision || len(disk.Stores) > MaxBackupStores || disk.Last.Origin.VerifyOriginal(p.Cluster) != nil || !slices.Contains(backupStoreActions, disk.Last.Origin.Change.Action) || disk.Last.Origin.Change.Expected != disk.Last.From {
+	if canonical(raw, &disk) != nil || disk.Schema != 1 || disk.Cluster != p.Cluster || disk.Revision != revision || disk.Last.To != revision || disk.Last.From+1 != revision || len(disk.Stores) > MaxBackupStores || disk.Last.Origin.VerifyOriginal(p.Cluster) != nil || !slices.Contains(backupStoreActions, disk.Last.Origin.Change.Action) || disk.Last.Origin.Change.Action != AdoptBackupStoreAction && disk.Last.Origin.Change.Expected != disk.Last.From {
 		return BackupStores{}, BackupStoreChange{}, ErrCatalog
 	}
 	for i, x := range disk.Stores {
@@ -281,6 +283,43 @@ func backupStoreOf(b VolumeBackupBinding) [2]string {
 	return [2]string{b.Store.Node, b.Store.Name}
 }
 
+// checkNewBackupStore is what a store has to satisfy to be added.
+func (p Policy) checkNewBackupStore(s state.State, cmd state.Command, users access.Catalog, members membership.Directory, book BackupStores, q BackupStoreAdd) (map[string][]byte, state.Code) {
+	if q.Kind != BackupStoreNodePath || !lifecycle.ValidID(q.Node) || !validBackupStoreName(q.Name) || q.Name == DefaultBackupStore || !ValidBackupStorePath(q.Path) || nodestorage.DiskPath(q.Path) && !cmd.Uses(buildinfo.From(buildinfo.StorageDiskNamesV1)) || q.Keep > MaxBackupStoreKeep || !validBackupStoreTenants(q.Tenants) || q.AllTenants && len(q.Tenants) != 0 {
+		return nil, state.Invalid
+	}
+	if e, ok := members.Entry(q.Node); !ok || !membership.FullMember(e) {
+		return state.Refuse("the node is not a full member")
+	}
+	if _, ok := book.Store(members, q.Node, q.Name); ok || len(book.Stores) >= MaxBackupStores {
+		return state.Refuse("the store exists or the stores are full")
+	}
+	for _, t := range q.Tenants {
+		if _, ok := users.Tenant(t); !ok {
+			return state.Refuse("a listed tenant does not exist")
+		}
+	}
+	roots, err := p.NodeStorage(s)
+	if err != nil {
+		return nil, state.Invalid
+	}
+	var paths []string
+	for _, r := range roots.Roots() {
+		if r.Definition.Node == q.Node {
+			paths = append(paths, r.Definition.Path)
+		}
+	}
+	for _, x := range book.Stores {
+		if x.Node == q.Node && x.Path != "" {
+			paths = append(paths, x.Path)
+		}
+	}
+	if BackupStorePathReserved(q.Path, paths) {
+		return nil, state.BackupStorePathReserved
+	}
+	return nil, state.Applied
+}
+
 func (p Policy) reduceBackupStores(s state.State, cmd state.Command) (map[string][]byte, state.Code) {
 	// A window on this key is the storage module's (Policy.Reduce's
 	// fallthrough).
@@ -310,7 +349,7 @@ func (p Policy) reduceBackupStores(s state.State, cmd state.Command) (map[string
 	if err != nil {
 		return nil, state.Invalid
 	}
-	if op.Change.Expected != book.Revision || book.Revision == ^uint64(0) {
+	if op.Change.Action != AdoptBackupStoreAction && op.Change.Expected != book.Revision || book.Revision == ^uint64(0) {
 		return nil, state.ConditionFailed
 	}
 	next := book.Revision + 1
@@ -321,37 +360,17 @@ func (p Policy) reduceBackupStores(s state.State, cmd state.Command) (map[string
 		if canonical(op.Change.Payload, &q) != nil || q.Kind != BackupStoreNodePath || !lifecycle.ValidID(q.Node) || !validBackupStoreName(q.Name) || q.Name == DefaultBackupStore || !ValidBackupStorePath(q.Path) || nodestorage.DiskPath(q.Path) && !cmd.Uses(buildinfo.From(buildinfo.StorageDiskNamesV1)) || q.Keep > MaxBackupStoreKeep || !validBackupStoreTenants(q.Tenants) || q.AllTenants && len(q.Tenants) != 0 {
 			return nil, state.Invalid
 		}
-		if e, ok := members.Entry(q.Node); !ok || !membership.FullMember(e) {
-			return state.Refuse("the node is not a full member")
-		}
-		if _, ok := book.Store(members, q.Node, q.Name); ok || len(book.Stores) >= MaxBackupStores {
-			return state.Refuse("the store exists or the stores are full")
-		}
-		for _, t := range q.Tenants {
-			if _, ok := users.Tenant(t); !ok {
-				return state.Refuse("a listed tenant does not exist")
-			}
-		}
-		roots, err := p.NodeStorage(s)
-		if err != nil {
-			return nil, state.Invalid
-		}
-		var paths []string
-		for _, r := range roots.Roots() {
-			if r.Definition.Node == q.Node {
-				paths = append(paths, r.Definition.Path)
-			}
-		}
-		for _, x := range book.Stores {
-			if x.Node == q.Node && x.Path != "" {
-				paths = append(paths, x.Path)
-			}
-		}
-		if BackupStorePathReserved(q.Path, paths) {
-			return nil, state.BackupStorePathReserved
+		if w, code := p.checkNewBackupStore(s, cmd, users, members, book, q); code != state.Applied {
+			return w, code
 		}
 		book.Stores = append(book.Stores, BackupStore{Kind: q.Kind, Node: q.Node, Name: q.Name, Path: q.Path, AllTenants: q.AllTenants, Tenants: slices.Clone(q.Tenants), Keep: q.Keep, Revision: next})
 		node, name = q.Node, q.Name
+	case AdoptBackupStoreAction:
+		var w map[string][]byte
+		var code state.Code
+		if node, name, w, code = p.adoptBackupStore(s, cmd, users, members, &book, op, next); code != state.Applied {
+			return w, code
+		}
 	case SetBackupStoreAction:
 		var q BackupStoreSet
 		if canonical(op.Change.Payload, &q) != nil || !lifecycle.ValidID(q.Node) || !validBackupStoreName(q.Name) || q.AllTenants == nil && len(q.AddTenants) == 0 && len(q.RemoveTenants) == 0 && q.Keep == nil || !validBackupStoreTenants(q.AddTenants) || !validBackupStoreTenants(q.RemoveTenants) || q.Keep != nil && *q.Keep > MaxBackupStoreKeep {
@@ -473,6 +492,15 @@ func backupStoresEvents(p Policy, before, after state.State, emit eventEmitter) 
 		return err
 	}
 	change := map[string]string{AddBackupStoreAction: "added", SetBackupStoreAction: "changed", RemoveBackupStoreAction: "removed"}[last.Origin.Change.Action]
+	if last.Origin.Change.Action == AdoptBackupStoreAction {
+		change = "added"
+		switch {
+		case !next.recorded(last.Node, last.Name):
+			change = "removed"
+		case old.recorded(last.Node, last.Name):
+			change = "changed"
+		}
+	}
 	detail := eventlog.Detail{Operation: last.Origin.RequestID, FromVersion: last.From, ToVersion: last.To, Resource: last.Name, State: change}
 	eventReason(&detail, last.Origin)
 	emit("backup-stores-changed", "cluster", eventlog.Target{Node: last.Node}, detail)

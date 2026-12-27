@@ -216,6 +216,8 @@ export interface NodeView {
   failingSince?: string;
   /** 관리자만: 맞추기 실패 원인(대상·하위 코드가 있는 것만, #1038) */
   failureCauses?: import('./dto').DFailureCause[];
+  /** 노드는 정상인데 앱 단계가 실패하고 있음(관리자만) */
+  appStepFailed?: boolean;
   voter: boolean;
   leader: boolean;
   /** 테넌트 보기라 역할을 받지 못함(데몬 #373) */
@@ -464,6 +466,8 @@ export interface PlanReply {
   changes: { action: string; key: string; reason?: string; interruption?: string }[];
   /** 아직 승인을 기다리는 route host. 예전 데몬이면 빈 배열 */
   waitingHosts: string[];
+  /** 파일의 x-sfc.cd가 뺀 서비스를 지울지 정한다 */
+  followsGit?: boolean;
   /** 배포가 바꾸는 인그레스 트리 slot. 예전 데몬이면 빈 배열 */
   ingressSlots: PlanIngressSlot[];
   /** 교체 계획. blockedCode가 있으면 배포가 거절된다. 예전 데몬이면 없음 */
@@ -543,6 +547,9 @@ export interface NetworkView {
   standalones?: number;
 }
 export interface VolumeView {
+  /** 원격 접근 설정. shareRevision이 없으면 이 서버의 sfcd가 알려 주지 않는다 */
+  mode?: string;
+  shareRevision?: number;
   key: string;
   name: string;
   kind: 'shared' | 'fixed';

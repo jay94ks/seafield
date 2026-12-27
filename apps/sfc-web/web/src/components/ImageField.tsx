@@ -1,22 +1,22 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { useEffect, useState } from 'react';
-import { API_MODE, ApiError } from '../api/client';
-import { images, registries, resolveImage } from '../api/endpoints';
-import type { ImageResolveView, ImageView, Page } from '../api/types';
+import { loadImageCatalog } from '../lib/imageCatalog';
+import { ApiError } from '../api/client';
+import { resolveImage } from '../api/endpoints';
+import type { ImageResolveView, ImageView } from '../api/types';
 import { usePoll } from '../lib/usePoll';
-import { ago, hhmmss, middle } from '../lib/format';
+import { ago, middle } from '../lib/format';
 import { Dialog } from './Dialog';
 import { Badge, Field, Segmented } from './ui';
 import { Empty, Load } from './states';
-import { registriesLive } from '../lib/liveTopics';
 import { tr } from '../i18n';
 
 /**
  * 고른 이미지를 원문에 쓸 이름으로: 저장소 주소/repo:tag. 태그를 digest로 바꿔 고정하지 않는다(Jay 2026-11-28:
  * digest 고정은 이미 만들어진 컨테이너에만 해당). 태그가 없는 이미지만 digest로 적는다.
  */
-export function imageRef(i: ImageView, endpoint: string | undefined): string {
+export function imageRef(i: Pick<ImageView, 'repo' | 'tag' | 'digest'>, endpoint: string | undefined): string {
   const host = endpoint ? `${endpoint.replace(/\/+$/, '')}/` : '';
   return i.tag ? `${host}${i.repo}:${i.tag}` : `${host}${i.repo}@${i.digest}`;
 }
@@ -52,7 +52,6 @@ export function rememberImage(ref: string, note?: string) {
   }
 }
 
-const emptyPage = (): Page<ImageView> => ({ items: [], next: '', revision: 0, asOf: new Date().toISOString() });
 type Tab = 'list' | 'manual' | 'recent';
 
 /** 이미지 참조 확인 실패 코드(#237, sfcd image-resolve) */
@@ -134,19 +133,27 @@ function ResolveSteps({ problem, r, waiting, failed }: { problem?: string; r?: I
   );
 }
 
+interface PickRow {
+  key: string;
+  registry: string;
+  external: boolean;
+  repo: string;
+  tag: string;
+  pushedAt?: number;
+  ref: string;
+}
+
 /**
  * 이미지 고르기 다이얼로그(캔버스 UI-3F 눌렀을 때): 목록에서 고르기 / 직접 입력 / 최근 사용. 고른 참조를 그대로 넣는다.
- * 목록은 이미지 관리(UI-84)와 같은 웹 캐시이고 sfcd 목록 조회 전까지 목업에만 있다.
+ * 목록은 이미지 관리(UI-84)와 같은 웹 캐시다.
  */
 export function ImagePickDialog({ tenant, current = '', onPick, onClose }: { tenant: string; current?: string; onPick: (ref: string) => void; onClose: () => void }) {
-  const listReady = API_MODE === 'mock';
-  const [tab, setTab] = useState<Tab>(listReady ? 'list' : 'manual');
+  const [tab, setTab] = useState<Tab>('list');
   // 목록
-  const list = usePoll((s) => (listReady ? images(tenant, s) : Promise.resolve(emptyPage())), [tenant], 0);
-  const regs = usePoll((s) => registries(tenant, s), [tenant], 0, registriesLive(tenant));
+  const list = usePoll((s) => loadImageCatalog(tenant, false, s), [tenant], 0);
   const [find, setFind] = useState('');
   const [reg, setReg] = useState('');
-  const [sel, setSel] = useState<ImageView>();
+  const [sel, setSel] = useState<PickRow>();
   // 직접 입력
   const [manual, setManual] = useState(current);
   const [checked, setChecked] = useState<string>();
@@ -185,16 +192,29 @@ export function ImagePickDialog({ tenant, current = '', onPick, onClose }: { ten
     }
   }, [manual, checked]);
 
-  const endpoint = (name: string) => regs.data?.items.find((r) => r.name === name)?.endpoint;
   const result: string | undefined =
-    tab === 'list' ? (sel ? imageRef(sel, endpoint(sel.registry)) : undefined) : tab === 'recent' ? recentSel : problem ? undefined : manual;
+    tab === 'list' ? sel?.ref : tab === 'recent' ? recentSel : problem ? undefined : manual;
   const use = () => {
     if (!result) return;
     rememberImage(result);
     onPick(result);
     onClose();
   };
-  const regName = (n: string) => (n === 'builtin' ? tr('내장') : tr('외부 {n}', { n }));
+  const rowsAll: PickRow[] = (list.data?.groups ?? []).flatMap((g) =>
+    (g.page?.items ?? []).flatMap((i) =>
+      (i.tags.length ? i.tags : ['']).map((tag) => ({
+        key: `${g.reg.id}/${i.repository}@${i.digest}:${tag}`,
+        registry: g.reg.id,
+        external: g.external,
+        repo: i.repository,
+        tag,
+        pushedAt: i.pushedAt,
+        ref: imageRef({ repo: i.repository, tag, digest: i.digest }, g.reg.endpoint),
+      })),
+    ),
+  );
+  const regName = (id: string, external: boolean) => (external ? tr('외부 {n}', { n: id }) : id === 'builtin' ? tr('내장') : id);
+  const broken = (list.data?.groups ?? []).filter((g) => g.error || g.page?.code);
 
   return (
     <Dialog
@@ -222,11 +242,7 @@ export function ImagePickDialog({ tenant, current = '', onPick, onClose }: { ten
           ]}
         />
       </div>
-      {tab === 'list' &&
-        (!listReady ? (
-          <Empty kind="scope" title={tr('서버 기능 대기')}>
-            {tr('이미지 목록은 sfcd 이미지 목록 조회가 들어오면 이미지 관리와 같은 캐시로 보여 줍니다. 지금은 직접 입력을 쓰세요.')}</Empty>
-        ) : (
+      {tab === 'list' && (
           <div className="col" style={{ gap: 8 }}>
             <div className="row small">
               <Field label={tr('찾기')}>
@@ -234,20 +250,22 @@ export function ImagePickDialog({ tenant, current = '', onPick, onClose }: { ten
               </Field>
               <Field label={tr('저장소')}>
                 <select value={reg} onChange={(e) => setReg(e.target.value)}>
-                  <option value="">
-                    {tr('전체 (')}{(regs.data?.items ?? []).map((r) => (r.name === 'builtin' ? tr('내장') : r.name)).join(' · ') || '…'})
-                  </option>
-                  {(regs.data?.items ?? []).map((r) => (
-                    <option key={r.id} value={r.name}>
-                      {regName(r.name)}
+                  <option value="">{tr('전체')}</option>
+                  {(list.data?.groups ?? []).map((g) => (
+                    <option key={g.reg.id} value={g.reg.id}>
+                      {regName(g.reg.id, g.external)}
                     </option>
                   ))}
                 </select>
               </Field>
             </div>
+            {broken.map((g) => (
+              <div key={g.reg.id} className="note wa small">{tr('{id} 저장소의 목록을 읽지 못했습니다({code})', { id: regName(g.reg.id, g.external), code: g.page?.code ?? (g.error instanceof ApiError ? g.error.code : tr('연결 오류')) })}</div>
+            ))}
+            {!!list.data?.unread.length && <span className="small muted">{tr('읽는 노드가 없어 목록에 없는 외부 저장소: {names}', { names: list.data.unread.join(', ') })}</span>}
             <Load q={list}>
-              {(p) => {
-                const rows = p.items.filter((i) => (!reg || i.registry === reg) && (!find || `${i.repo}:${i.tag}`.toLowerCase().includes(find.toLowerCase())));
+              {() => {
+                const rows = rowsAll.filter((i) => (!reg || i.registry === reg) && (!find || `${i.repo}:${i.tag}`.toLowerCase().includes(find.toLowerCase())));
                 return rows.length === 0 ? (
                   <Empty kind={find || reg ? 'filtered' : 'first'} title={find || reg ? tr('찾는 이미지가 없습니다') : tr('이 테넌트에 이미지가 없습니다')} />
                 ) : (
@@ -258,18 +276,16 @@ export function ImagePickDialog({ tenant, current = '', onPick, onClose }: { ten
                           <th>{tr('이미지 · 태그')}</th>
                           <th>{tr('저장소')}</th>
                           <th>{tr('올린 때')}</th>
-                          <th>{tr('신뢰')}</th>
                         </tr>
                       </thead>
                       <tbody>
                         {rows.map((i) => (
-                          <tr key={i.registry + i.repo + i.tag} className={sel === i ? 'selected' : undefined} onClick={() => setSel(i)} onDoubleClick={() => (setSel(i), setTimeout(use))} style={{ cursor: 'pointer' }} aria-selected={sel === i}>
+                          <tr key={i.key} className={sel?.key === i.key ? 'selected' : undefined} onClick={() => setSel(i)} onDoubleClick={() => (rememberImage(i.ref), onPick(i.ref), onClose())} style={{ cursor: 'pointer' }} aria-selected={sel?.key === i.key}>
                             <td>
-                              <code>{`${i.repo}:${i.tag}`}</code>
+                              <code>{i.tag ? `${i.repo}:${i.tag}` : i.repo}</code>
                             </td>
-                            <td>{regName(i.registry)}</td>
-                            <td>{ago(i.pushedAt)}</td>
-                            <td>{i.trusted === false ? <Badge tone="er">{tr('신뢰 안 함')}</Badge> : <Badge tone="ok">{tr('신뢰함')}</Badge>}</td>
+                            <td>{regName(i.registry, i.external)}</td>
+                            <td>{i.pushedAt ? ago(new Date(i.pushedAt).toISOString()) : '—'}</td>
                           </tr>
                         ))}
                       </tbody>
@@ -279,12 +295,12 @@ export function ImagePickDialog({ tenant, current = '', onPick, onClose }: { ten
               }}
             </Load>
             <span className="small muted">
-              {tr('이미지 관리와 같은 목록(웹 캐시,')}{' '}{list.asOf ? tr('{p0} 기준', { p0: hhmmss(list.asOf) }) : tr('읽는 중')} ·{' '}
+              {tr('이미지 관리와 같은 목록입니다.')}{' '}
               <button type="button" className="btn ghost sm" onClick={() => list.refreshByUser()}>
                 {tr('↻ 새로고침')}</button>
-              {tr(')입니다. 신뢰하지 않는 이미지는 고를 수 있지만 실행 전 확인에서 막힙니다.')}</span>
+              {' '}{tr('신뢰 여부는 실행 전 확인에서 검사합니다.')}</span>
           </div>
-        ))}
+        )}
       {tab === 'manual' && (
         <div className="col" style={{ gap: 10 }}>
           <Field group label={tr('이미지 참조')} hint={tr('저장소/이름:태그 또는 @sha256:… 형식')} error={manual && problem}>

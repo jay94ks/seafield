@@ -4,12 +4,7 @@ package app
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
-	"fmt"
-	"slices"
-	"strings"
-	"sync"
 	"time"
 
 	"github.com/jay94ks/seafield/internal/access"
@@ -18,8 +13,6 @@ import (
 	"github.com/jay94ks/seafield/internal/cluster"
 	"github.com/jay94ks/seafield/internal/cluster/control"
 	"github.com/jay94ks/seafield/internal/cluster/membership"
-	"github.com/jay94ks/seafield/internal/cluster/state"
-	"github.com/jay94ks/seafield/internal/exportseal"
 	"github.com/jay94ks/seafield/internal/identity"
 	"github.com/jay94ks/seafield/internal/ingress"
 	"github.com/jay94ks/seafield/internal/logsub"
@@ -29,44 +22,8 @@ import (
 	"github.com/jay94ks/seafield/internal/userauth"
 )
 
-// certificateUnseal bounds wallet-KDF memory for master unseals across every
-// runtime in the process (retained original owners included).
-var certificateUnseal sync.Mutex
-
 func (r *Runtime) certificateNative() certstore.Native {
 	return certstore.Native{DB: r.reports, Cluster: r.controlPolicy.Cluster, Identity: r.Identity.Private}
-}
-
-// certificateMaster is this node's certificate master key, from the current
-// identity's native store or a retained original one (storage.ErrMissing
-// when it has none). The caller clears it. Unsealing runs the wallet KDF
-// (Argon2id, 64 MiB), so one unseal runs at a time per process; concurrent
-// key requests wait instead of each allocating its own KDF memory.
-func (r *Runtime) certificateMaster() ([]byte, error) {
-	certificateUnseal.Lock()
-	defer certificateUnseal.Unlock()
-	for _, owner := range r.physicalOwners() {
-		if owner != r {
-			owner.life.RLock()
-		}
-		if owner.closed || owner.reports == nil {
-			if owner != r {
-				owner.life.RUnlock()
-			}
-			continue
-		}
-		key, err := owner.certificateNative().Master()
-		if owner != r {
-			owner.life.RUnlock()
-		}
-		if err == nil {
-			return key, nil
-		}
-		if !errors.Is(err, storage.ErrMissing) {
-			return nil, err
-		}
-	}
-	return nil, storage.ErrMissing
 }
 
 func (r *Runtime) recoverCertificate(ctx context.Context, user, request string) (certstore.Certificate, error) {
@@ -188,11 +145,9 @@ func certificateMaterialInput(q userauth.CertificateInput) certstore.Material {
 	return certstore.Material{Chain: q.Chain, Key: q.Key}
 }
 
-// certificateRequest is the CertificateMaterial body: exactly one of an
-// ingress read of a stored certificate's key, a seal request for an upload
-// (by a member that is not a voter), or a voter asking for the master key.
+// certificateRequest is the CertificateMaterial body: exactly one of a pull or
+// push of live certificate bodies or of per-node sealed data keys.
 type certificateRequest struct {
-	Master *certificateMasterRequest `json:",omitempty"`
 	// Pull and Push move live certificate bodies between members
 	// (certificate_sync.go).
 	Pull *certBodyRequest `json:",omitempty"`
@@ -202,24 +157,10 @@ type certificateRequest struct {
 	KeyPull *certKeyPull `json:",omitempty"`
 	KeyPush *certKeyPush `json:",omitempty"`
 }
-type certificateMasterRequest struct {
-	Schema         uint8
-	Cluster, Voter [32]byte
-	At             int64
-}
-
-// certificateKeyReply carries a derived certificate key (Certificate is the
-// read receipt digest or the sealed ID) or, for a master request, the
-// master key (Certificate zero).
-type certificateKeyReply struct {
-	Schema      uint8
-	Certificate [32]byte
-	Key         []byte
-}
 
 func (q certificateRequest) one() bool {
 	n := 0
-	for _, set := range []bool{q.Master != nil, q.Pull != nil, q.Push != nil, q.KeyPull != nil, q.KeyPush != nil} {
+	for _, set := range []bool{q.Pull != nil, q.Push != nil, q.KeyPull != nil, q.KeyPush != nil} {
 		if set {
 			n++
 		}
@@ -229,52 +170,6 @@ func (q certificateRequest) one() bool {
 
 // certificateVoterWait bounds the dial and the answer of one voter.
 const certificateVoterWait = 5 * time.Second
-
-// askVoters sends one request to the current voters until one answers
-// with a 32-byte key for want.
-func (r *Runtime) askVoters(ctx context.Context, s state.State, q certificateRequest, want [32]byte) ([]byte, error) {
-	members, err := r.controlPolicy.Members(s)
-	if err != nil {
-		return nil, err
-	}
-	body, err := json.Marshal(q)
-	if err != nil {
-		return nil, err
-	}
-	peers := []sfcp.Peer{}
-	for _, entry := range members.Entries {
-		key, err := identity.ParseKey(entry.CurrentPeer().Key)
-		if err != nil || key == r.commandIdentity().Public || !members.VoterKey(key) {
-			continue
-		}
-		if peer, ok := r.Mesh.Peer(sfcp.Identity(key)); ok && peer.Member {
-			peers = append(peers, peer)
-		}
-	}
-	slices.SortFunc(peers, func(a, b sfcp.Peer) int { return strings.Compare(a.ID, b.ID) })
-	for _, peer := range peers {
-		// One voter that cannot be reached must not use up the whole read.
-		peerCtx, cancel := context.WithTimeout(ctx, certificateVoterWait)
-		session, err := r.Mesh.Dial(peerCtx, peer)
-		if err != nil {
-			cancel()
-			continue
-		}
-		raw, err := session.FetchCertificateMaterial(peerCtx, body)
-		cancel()
-		if err != nil {
-			continue
-		}
-		reply, err := schema.Decode[certificateKeyReply](raw)
-		clear(raw)
-		if err != nil || reply.Schema != 1 || reply.Certificate != want || len(reply.Key) != 32 {
-			clear(reply.Key)
-			continue
-		}
-		return reply.Key, nil
-	}
-	return nil, certstore.ErrCertificate
-}
 
 func (r *Runtime) serveCertificateMaterial() error {
 	return r.Mesh.OnCertificateMaterial(func(ctx context.Context, s *sfcp.Session, body []byte) ([]byte, error) {
@@ -302,72 +197,8 @@ func (r *Runtime) serveCertificateMaterial() error {
 		if q.KeyPull != nil || q.KeyPush != nil {
 			return r.serveCertificateKeys(view, caller, q)
 		}
-		// Only the master key is still asked of a voter here, until the other
-		// kinds that use it (secret values, verifiers, VPS secrets, volume
-		// archives) are sealed to node keys too; certificate keys are not.
-		now := time.Now().Unix()
-		members, err := r.controlPolicy.Members(view.State)
-		m := q.Master
-		if m == nil || err != nil || m.Schema != 1 || m.Cluster != r.controlPolicy.Cluster || m.Voter != caller || !access.Recent(m.At, now, 60) || !members.VoterKey(caller) || !members.VoterKey(r.commandIdentity().Public) {
-			return nil, sfcp.ErrAdmission
-		}
-		key, err := r.certificateMaster()
-		if err != nil {
-			return nil, sfcp.ErrAdmission
-		}
-		reply := certificateKeyReply{Schema: 1, Key: key}
-		defer clear(reply.Key)
-		// The answer stands only while this node is still a voter.
-		latest, err := r.physicalOwners()[0].currentView(ctx)
-		if err != nil || latest.Local {
-			return nil, sfcp.ErrAdmission
-		}
-		members, err = r.controlPolicy.Members(latest.State)
-		if err != nil || !members.VoterKey(r.commandIdentity().Public) {
-			return nil, sfcp.ErrAdmission
-		}
-		return json.Marshal(reply)
+		return nil, sfcp.ErrAdmission
 	})
-}
-
-// advanceCertificateMaster keeps the master key on exactly the current
-// voters: a voter without it asks another voter; a node whose own entry is
-// committed as not a voter, or that was removed, erases it.
-// It reports an error only when this voter lacks the master and no voter
-// gave it, so the member loop backs off and asks again.
-func (r *Runtime) advanceCertificateMaster(ctx context.Context, view cluster.View, members membership.Directory) error {
-	if r.historicalOwner || r.reports == nil {
-		return nil
-	}
-	// The local applied state is enough to decide; the voter that answers
-	// checks the current quorum view.
-	self := r.commandIdentity().Public
-	// Presence only: opening the envelope on every loop tick would run the
-	// wallet key derivation each time.
-	has := false
-	for _, owner := range r.physicalOwners() {
-		has = has || owner.reports != nil && owner.certificateNative().HasMaster()
-	}
-	if members.VoterKey(self) {
-		if has {
-			return nil
-		}
-		key, err := r.askVoters(ctx, view.State, certificateRequest{Master: &certificateMasterRequest{Schema: 1, Cluster: r.controlPolicy.Cluster, Voter: self, At: time.Now().Unix()}}, [32]byte{})
-		if err != nil {
-			return fmt.Errorf("certificate master: %w", err)
-		}
-		defer clear(key)
-		return r.certificateNative().InstallMaster(key)
-	}
-	if !has || !certificateNonVoter(members, self) {
-		return nil
-	}
-	for _, owner := range r.physicalOwners() {
-		if owner.reports != nil {
-			_ = owner.certificateNative().EraseMaster()
-		}
-	}
-	return nil
 }
 
 // certificateNonVoter is true only when the committed directory says so
@@ -468,6 +299,11 @@ func (r *Runtime) openLiveCertificate(ctx context.Context, pick certstore.Pick, 
 	}
 	defer clear(key)
 	if err != nil || len(key) != 32 {
+		// Looked at only after opening failed: a holder back from a backup
+		// still opens the key.
+		if r.controlPolicy.LostSecret(view.State, control.HolderCertKey, pick.Record.ID.String(), control.CertKeyNeedDigest(pick.Record.ID)) {
+			logsub.Changed(logsub.Engine, "cert-key-lost/"+pick.Record.ID.String(), "certificate %s: its key was lost when a node was removed; issue or upload the certificate again", pick.Record.ID.String())
+		}
 		return ingress.CertificateVersion{}, certstore.ErrCertificate
 	}
 	pair, err := certstore.Open(c, key)
@@ -646,15 +482,4 @@ func reusableIngressCertificate(v certstore.Certificate, previous []ingress.Cert
 		}
 	}
 	return ingress.CertificateVersion{}, false
-}
-
-// deriveImportKey makes the receiving key of an import epoch from this
-// voter's master key; every voter derives the same one and none stores it.
-func (r *Runtime) deriveImportKey(_ context.Context, epoch uint64) (*exportseal.PrivateKey, error) {
-	master, err := r.certificateMaster()
-	if err != nil {
-		return nil, err
-	}
-	defer clear(master)
-	return exportseal.DeriveKey(master, r.controlPolicy.Cluster, epoch)
 }

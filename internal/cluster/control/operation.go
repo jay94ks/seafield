@@ -41,7 +41,7 @@ type UserOperation struct {
 // exact upload revision. App acceptance and native/resource commands cannot
 // use this mode; app acceptance has its own optional signed intent target.
 func UploadCASAllowed(action string) bool {
-	return action == "begin-app-upload" || action == "put-app-part" || action == "abort-app-upload" || action == "put-build-zip-part" || action == "abort-build-zip-upload" || action == "upload-build-zip"
+	return action == "begin-app-upload" || action == "put-app-part" || action == "abort-app-upload"
 }
 
 func AppDownCASAllowed(change Change) bool {
@@ -329,7 +329,7 @@ func (p Policy) authorizeChange(s state.State, c access.Catalog, op UserOperatio
 		return p.authorizeCompat(c, op)
 	case AddVPNKeyAction, DeleteVPNKeyAction:
 		return p.authorizeVPNKey(c, op)
-	case "put-user", DeleteUserAction, "set-account-scope", ClockSkewAction, AccessPolicyAction, "create-tenant", AdoptTenantAction, AdoptUserAction, "begin-tenant-retirement", "finish-tenant-retirement", "set-nodes", "rotate-node-identity", "set-node-endpoint", "drain-node", "cordon-node", "uncordon-node", AdoptNodeAction, "invite-node", "cancel-node-invite", "abort-node-join", "promote-node", "demote-node", "rotate-ledger", "isolate-node", "restore-node", "remove-node", "force-remove-node", "resume-node-operation", "rotate-node-operations":
+	case "put-user", DeleteUserAction, "set-account-scope", ClockSkewAction, StandbyNoteImportAction, AccessPolicyAction, VPSCreateTimeoutAction, "create-tenant", AdoptTenantAction, AdoptUserAction, AdoptAccessSettingAction, "begin-tenant-retirement", "finish-tenant-retirement", "set-nodes", "rotate-node-identity", "set-node-endpoint", "drain-node", "cordon-node", "uncordon-node", AdoptNodeAction, "invite-node", "cancel-node-invite", "abort-node-join", "promote-node", "demote-node", "rotate-ledger", "isolate-node", "restore-node", "remove-node", "force-remove-node", "resume-node-operation", "rotate-node-operations":
 	case "set-membership":
 		var v access.Membership
 		if canonical(op.Change.Payload, &v) != nil {

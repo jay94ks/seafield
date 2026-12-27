@@ -38,6 +38,7 @@ import {
   type AcmeCA,
   type AcmeCert,
   type AcmeOrder,
+  type AcmeIssued,
 } from '../api/acme';
 import { dnsDomains, dnsRecords, type DnsDomain } from '../api/dns';
 import { automation, automationKeyAdds, rawUser } from '../api/endpoints';
@@ -58,6 +59,7 @@ import { CERT_STATE, certChainUrl, certificates, deletable, issuerName, short, t
 import { ingress, ingressMissing } from '../api/ingress';
 import { DeleteCertDialog, DisableCertDialog, RevokeDialog, RsaWarn, UploadCertDialog } from './CertDetail';
 import { randomUUID } from '../lib/cryptoCompat';
+import { CertUsageNote } from './CertUsageNote';
 import { acmeLive, certStoreLive, domainListLive, ingressLive, kindsLive } from '../lib/liveTopics';
 import { tr } from '../i18n';
 import { NodeName, nodeName } from '../lib/nodeNames';
@@ -297,6 +299,7 @@ function DesktopCertsPage() {
                           </td>
                           <td className="mono el" title={(c?.names ?? d?.names ?? []).join(', ')}>
                             {(c?.names ?? d?.names ?? []).join(', ')}
+                            {current && d && <CertUsageNote brief names={d.names} ca={caOf(d.account)?.id ?? ''} issued={q.data?.issued ?? []} accounts={aq.data ?? []} />}
                           </td>
                           <td>
                             {keyLabel(kt)}
@@ -423,7 +426,7 @@ function DesktopCertsPage() {
           />
         </Card>
       </div>
-      {dlg?.kind === 'issue' && <IssueDialog domains={dq.data ?? []} accounts={aq.data ?? []} cas={cq.data ?? []} taken={defs.map((c) => c.name)} onClose={() => setDlg(undefined)} onChanged={() => q.refresh()} onAccount={() => nav('/system/providers')} />}
+      {dlg?.kind === 'issue' && <IssueDialog domains={dq.data ?? []} accounts={aq.data ?? []} cas={cq.data ?? []} issued={q.data?.issued ?? []} taken={defs.map((c) => c.name)} onClose={() => setDlg(undefined)} onChanged={() => q.refresh()} onAccount={() => nav('/system/providers')} />}
       {dlg?.kind === 'upload' && <UploadCertDialog onClose={() => setDlg(undefined)} onDone={(id) => (vq.refresh(), nav(`/system/domains/certs/${id}`))} />}
       {dlg?.kind === 'certDelete' && <DeleteCertDialog c={dlg.c} all={vq.data ?? []} onClose={() => setDlg(undefined)} onDone={() => vq.refresh()} />}
       {dlg?.kind === 'disable' && <DisableCertDialog c={dlg.c} all={vq.data ?? []} def={dlg.def} onClose={() => setDlg(undefined)} onDone={() => (vq.refresh(), q.refresh())} />}
@@ -537,7 +540,7 @@ export function MethodPicker({ names, domains, picked, onChange }: { names: stri
 }
 
 /** UI-58: ① 이름 → ② 인증 기관·키 → ③ 사전 검사 → ④ 발급(뒤에서 계속) */
-function IssueDialog({ domains, accounts, cas, taken, onClose, onChanged, onAccount }: { domains: DnsDomain[]; accounts: AcmeAccount[]; cas: AcmeCA[]; taken: string[]; onClose: () => void; onChanged: () => void; onAccount: () => void }) {
+function IssueDialog({ domains, accounts, cas, issued, taken, onClose, onChanged, onAccount }: { domains: DnsDomain[]; accounts: AcmeAccount[]; cas: AcmeCA[]; issued: AcmeIssued[]; taken: string[]; onClose: () => void; onChanged: () => void; onAccount: () => void }) {
   const [step, setStep] = useState(1);
   const [name, setName] = useState('');
   const [names, setNames] = useState<string[]>([]);
@@ -810,6 +813,7 @@ function IssueDialog({ domains, accounts, cas, taken, onClose, onChanged, onAcco
       )}
       {step === 3 && (
         <>
+          {ca && <CertUsageNote names={names} ca={ca.id} issued={issued} accounts={accounts} />}
           <b>{tr('사전 검사 결과')}</b>
           {!checks ? (
             <span className="small muted">{tr('검사하는 중…')}</span>

@@ -38,7 +38,7 @@ func TestServerAddressIsSharedByEveryNetworkOnTheServer(t *testing.T) {
 	if n, err = n.CreateSystemTUN(q, n.Revision(), TUNDefinition{Name: SystemNetwork, System: true, GatewayMode: network.ManagedGatewayMode, Members: []TUNNode{member}}); err != nil {
 		t.Fatal(err)
 	}
-	if v := n.SystemMembers(); v[0].TunnelAddresses[0] != b || v[0].Pools[0].Prefix != netip.MustParsePrefix("10.254.1.0/24") {
+	if v := n.SystemMembers(); v[0].TunnelAddresses[0] != b || v[0].Pools[0].Prefix != netip.MustParsePrefix("10.254.239.0/24") {
 		t.Fatalf("system member on node-b: %+v", v[0])
 	}
 	named := copyTUN(d)

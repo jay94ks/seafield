@@ -28,24 +28,66 @@ func CurrentIngressNative(claim Claim, source ObjectRef, value string) (string, 
 // listener and backend dependency recipe. It is not a generic hot mutation
 // grant and never creates or selects a replacement native identity.
 func IngressRuntimeUpdate(claim Claim, step Step) bool {
-	return ingressRuntimeUpdate(claim, step, false)
+	return ingressRuntimeUpdate(claim, step, false, false, false)
 }
 
 // IngressRuntimeUpdateWith is IngressRuntimeUpdate where shared (the
 // ingress-shared-runtime feature) also accepts a change of only the shared
-// gateway listeners: the runtime spec never reads Listeners.
-func IngressRuntimeUpdateWith(claim Claim, step Step, shared bool) bool {
-	return ingressRuntimeUpdate(claim, step, shared)
+// gateway listeners: the runtime spec never reads Listeners. routeSet (the
+// app-ingress-route-set feature) also accepts routes added, removed or
+// reordered while every backend the ingress follows stays the same.
+func IngressRuntimeUpdateWith(claim Claim, step Step, shared, routeSet bool) bool {
+	return ingressRuntimeUpdate(claim, step, shared, routeSet, false)
 }
 
-func ingressRuntimeUpdate(claim Claim, step Step, shared bool) bool {
-	if claim.Removed || claim.Retained || claim.Native == "" || claim.Result.Code != state.Applied || claim.Step.Kind != "ingress" || step.Kind != "ingress" || claim.Step.Key != step.Key || claim.Step.Node != step.Node || claim.Step.Owner != step.Owner || !bytes.Equal(goal(claim.Step.Dependencies), goal(step.Dependencies)) || !slices.Equal(claim.Step.Identity, step.Identity) || !bytes.Equal(goal(claim.Step.Activation), goal(step.Activation)) {
-		return false
+// IngressRuntimeUpdateSet is IngressRuntimeUpdateWith where serviceSet (the
+// app-ingress-service-set feature, which needs routeSet) also accepts a step
+// the planner marked ServiceSet: services joined or left, the services it
+// kept unchanged.
+func IngressRuntimeUpdateSet(claim Claim, step Step, shared, routeSet, serviceSet bool) bool {
+	return ingressRuntimeUpdate(claim, step, shared, routeSet, serviceSet)
+}
+
+func ingressRuntimeUpdate(claim Claim, step Step, shared, routeSet, serviceSet bool) bool {
+	return len(ingressUpdateDiffs(claim, step, shared, routeSet, serviceSet)) == 0
+}
+
+// IngressUpdateDiffs names what keeps an ingress step from being a
+// RuntimeUpdate of its claim (empty when it is one), for a refusal that says
+// what differs.
+func IngressUpdateDiffs(claim Claim, step Step, shared, routeSet bool) []string {
+	return ingressUpdateDiffs(claim, step, shared, routeSet, false)
+}
+
+// IngressUpdateDiffsSet is IngressUpdateDiffs with the service-set verdict.
+func IngressUpdateDiffsSet(claim Claim, step Step, shared, routeSet, serviceSet bool) []string {
+	return ingressUpdateDiffs(claim, step, shared, routeSet, serviceSet)
+}
+
+func ingressUpdateDiffs(claim Claim, step Step, shared, routeSet, serviceSet bool) []string {
+	if claim.Removed || claim.Retained || claim.Native == "" || claim.Result.Code != state.Applied || claim.Step.Kind != "ingress" || step.Kind != "ingress" || claim.Step.Key != step.Key || claim.Step.Node != step.Node || claim.Step.Owner != step.Owner {
+		return []string{"the ingress has no applied native to update"}
+	}
+	var diffs []string
+	// A step the planner marked ServiceSet may differ in the services it
+	// reaches, so in the dependencies and tasks that belong to them.
+	setStep := serviceSet && routeSet && serviceSetMark(&claim, step, true)
+	if setStep {
+		diffs = append(diffs, serviceSetDependencyDiffs(claim, step)...)
+	}
+	if !setStep && !bytes.Equal(goal(claim.Step.Dependencies), goal(step.Dependencies)) {
+		diffs = append(diffs, "backend dependencies (a service the ingress did not reach before, or a network step)")
+	}
+	if !setStep && !slices.Equal(claim.Step.Identity, step.Identity) {
+		diffs = append(diffs, "followed backend tasks")
+	}
+	if !bytes.Equal(goal(claim.Step.Activation), goal(step.Activation)) {
+		diffs = append(diffs, "activation")
 	}
 	var original GoalCommand
 	var before, after IngressDeclaration
 	if json.Unmarshal([]byte(claim.Command.Value), &original) != nil || original.Kind != "ingress" || original.Node != step.Node || original.Owner != step.Owner || json.Unmarshal(original.Config, &before) != nil || json.Unmarshal(step.Goal, &after) != nil {
-		return false
+		return append(diffs, "the original ingress command")
 	}
 	listenerSame := bytes.Equal(goal(before.Listeners), goal(after.Listeners))
 	handoff := len(before.Listeners) == 1 && len(after.Listeners) == 1 && before.Listeners[0].Shared == "" && after.Listeners[0].Shared != ""
@@ -53,8 +95,38 @@ func ingressRuntimeUpdate(claim Claim, step Step, shared bool) bool {
 		after.Listeners = before.Listeners
 		listenerSame = true
 	}
-	if !listenerSame && !handoff || before.Node != after.Node || before.Runtime != after.Runtime || len(before.Routes) != len(after.Routes) {
-		return false
+	if !listenerSame && !handoff {
+		diffs = append(diffs, "listeners")
+	}
+	if before.Node != after.Node {
+		diffs = append(diffs, "node")
+	}
+	if before.Runtime != after.Runtime {
+		diffs = append(diffs, "runtime limits")
+	}
+	if handoff {
+		after.Listeners = before.Listeners
+	}
+	if routeSet {
+		if (len(before.Routes) > 0) != (len(after.Routes) > 0) {
+			// The backend pool's service ids differ between a single backend
+			// and a list of routes.
+			diffs = append(diffs, "routes against a single backend")
+		}
+		if setStep {
+			if !sameKeptServices(before, after) {
+				diffs = append(diffs, "route backends of a service the ingress keeps (port, network, health path, aliases or node)")
+			}
+		} else if !sameRouteSet(before, after) {
+			diffs = append(diffs, "route backends (service, port, network, health path, aliases or node of a route)")
+		}
+		if !bytes.Equal(goal(withoutRoutes(before)), goal(withoutRoutes(after))) {
+			diffs = append(diffs, "ingress settings")
+		}
+		return diffs
+	}
+	if len(before.Routes) != len(after.Routes) {
+		diffs = append(diffs, "number of routes")
 	}
 	normalize := func(i IngressDeclaration) IngressDeclaration {
 		i.Host, i.Gateway = "", ""
@@ -66,10 +138,47 @@ func ingressRuntimeUpdate(claim Claim, step Step, shared bool) bool {
 		}
 		return i
 	}
-	if handoff {
-		after.Listeners = before.Listeners
+	if len(before.Routes) == len(after.Routes) && !bytes.Equal(goal(normalize(before)), goal(normalize(after))) {
+		diffs = append(diffs, "routes or ingress settings")
 	}
-	return bytes.Equal(goal(normalize(before)), goal(normalize(after)))
+	return diffs
+}
+
+// routeBackend is what a route must keep for the ingress to stay the same
+// native: the backend it reaches. Its address (host, path, ports), balance,
+// weight, limits and placement are routing policy and may differ.
+type routeBackend struct {
+	Service    string
+	Network    string
+	Port       uint16
+	HealthPath string
+	Aliases    []string
+	Node       string
+}
+
+// sameRouteSet reports whether before and after reach the same set of
+// backends, whatever the number, order and addresses of their routes.
+func sameRouteSet(before, after IngressDeclaration) bool {
+	return slices.Equal(routeBackends(before), routeBackends(after))
+}
+
+func routeBackends(i IngressDeclaration) []string {
+	var out []string
+	for _, r := range IngressRoutes(i) {
+		out = append(out, string(goal(routeBackend{r.Service, r.Network, r.Port, r.HealthPath, r.Aliases, r.Node})))
+	}
+	slices.Sort(out)
+	return slices.Compact(out)
+}
+
+// withoutRoutes is the declaration with everything that routes decide cleared:
+// what is left is the ingress settings the update must keep.
+func withoutRoutes(i IngressDeclaration) IngressDeclaration {
+	i.Host, i.Gateway = "", ""
+	i.Balance = nil
+	i.Routes = nil
+	i.Backend.Service, i.Backend.Network, i.Backend.Port, i.Backend.HealthPath = "", "", 0, ""
+	return i
 }
 
 func allSharedListeners(l []ListenerDeclaration) bool {
@@ -87,12 +196,12 @@ func allSharedListeners(l []ListenerDeclaration) bool {
 func RetainedIngressNative(claim Claim, step Step, command state.Command, result state.Result) (string, bool) {
 	// A committed same-generation update was planned with the verdict of its
 	// begin entry; this only proves the evidence, so it accepts shared listeners.
-	if !ingressRuntimeUpdate(claim, step, true) || command.Key != step.Key || result.Code != state.Applied || result.Generation != claim.Result.Generation || result.Revision <= claim.Result.Revision || command.Expected != claim.Result.Revision {
+	if !ingressRuntimeUpdate(claim, step, true, true, true) || command.Key != step.Key || result.Code != state.Applied || result.Generation != claim.Result.Generation || result.Revision <= claim.Result.Revision || command.Expected != claim.Result.Revision {
 		return "", false
 	}
 	var original, current GoalCommand
 	_ = json.Unmarshal([]byte(claim.Command.Value), &original)
-	if json.Unmarshal([]byte(command.Value), &current) != nil || current.Kind != "ingress" || current.Node != step.Node || current.Owner != step.Owner || !bytes.Equal(current.Config, step.Goal) || current.Lifecycle != nil || !bytes.Equal(goal(current.Dependencies), goal(original.Dependencies)) || !slices.Equal(current.Follow, original.Follow) {
+	if json.Unmarshal([]byte(command.Value), &current) != nil || current.Kind != "ingress" || current.Node != step.Node || current.Owner != step.Owner || !bytes.Equal(current.Config, step.Goal) || current.Lifecycle != nil || (!current.ServiceSet && (!bytes.Equal(goal(current.Dependencies), goal(original.Dependencies)) || !slices.Equal(current.Follow, original.Follow))) || current.ServiceSet != serviceSetMark(&claim, step, current.ServiceSet) {
 		return "", false
 	}
 	return claim.Native, true
@@ -171,7 +280,7 @@ func (b Blueprint) SurgeInputs() bool { return b.d.SurgeInputs }
 // CarriedFeatures are the planning features the plan recorded, for a
 // recompile outside its begin-app entry (the pre-begin approval planning).
 func (b Blueprint) CarriedFeatures() map[string]bool {
-	return map[string]bool{
+	carried := map[string]bool{
 		FeatureIngressDomainPermit: b.d.DomainPermit,
 		FeatureMemoryBudget:        b.d.MemoryBudget,
 		FeatureIngressGatewayGrant: b.d.GatewayGrant,
@@ -183,6 +292,12 @@ func (b Blueprint) CarriedFeatures() map[string]bool {
 		FeatureIngressDefaults:     b.d.IngressDefaults,
 		FeatureSurgeInputs:         b.d.SurgeInputs,
 	}
+	// Set only when recorded: a caller copies every entry over the features
+	// of its entry, which has the line close of its own command.
+	if b.d.IngressKeptKeys {
+		carried[FeatureIngressLineClose] = true
+	}
+	return carried
 }
 
 // AuthNode is the node the progress, approval, drain and move paths check a

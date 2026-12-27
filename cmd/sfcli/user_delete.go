@@ -101,7 +101,7 @@ This cannot be undone.`,
 			}
 			fmt.Fprintf(c.Err, "Delete account %s (ID %s): its memberships, keys, passwords, tokens and recovery card go too. This cannot be undone.\n", username, u.ID)
 			if n := plan.Leftovers.Total(); n != 0 {
-				fmt.Fprintf(c.Err, "%d things this account made stay (standalone containers %d, build uploads %d, build jobs %d).\n", n, plan.Leftovers.Standalone, plan.Leftovers.BuildUploads, plan.Leftovers.BuildJobs)
+				fmt.Fprintf(c.Err, "%d things this account made stay (standalone containers %d, build jobs %d).\n", n, plan.Leftovers.Standalone, plan.Leftovers.BuildJobs)
 			}
 			if err = g.Prompter(c).Confirm("Delete " + username + "?"); err != nil {
 				return err

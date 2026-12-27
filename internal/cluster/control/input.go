@@ -106,20 +106,12 @@ func InputChange(raw []byte, principal string) (Change, error) {
 		}
 	case "delete-image-build-policy", "delete-build-context":
 		payload, err = normalizedPayload[ImageBuildSelection](d.Payload)
-	case "begin-build-zip-upload":
-		payload, err = normalizedPayload[ImageBuildUploadBegin](d.Payload)
-	case "put-build-zip-part":
-		payload, err = normalizedPayload[ImageBuildUploadPart](d.Payload)
-	case "abort-build-zip-upload":
-		payload, err = normalizedPayload[ImageBuildUploadSelection](d.Payload)
 	case "publish-build-draft":
 		payload, err = normalizedPayload[ImageBuildDraftPublish](d.Payload)
 	case "publish-build-zip":
 		payload, err = normalizedPayload[ImageBuildZIPPublish](d.Payload)
 	case "publish-build-git":
 		payload, err = normalizedPayload[ImageBuildGitPublish](d.Payload)
-	case "upload-build-zip":
-		payload, err = normalizedPayload[ImageBuildZIPConsume](d.Payload)
 	case "delete-registry-image", "gc-registry", RegistryPruneAction:
 		payload, err = normalizedPayload[RegistryMaintenanceChange](d.Payload)
 	case "put-external-registry":
@@ -334,16 +326,24 @@ func InputChange(raw []byte, principal string) (Change, error) {
 		payload, err = normalizedPayload[NodeCLIChange](d.Payload)
 	case "set-access-policy": // AccessPolicyAction
 		payload, err = normalizedPayload[access.AccessPolicyChange](d.Payload)
+	case "set-vps-create-timeout": // VPSCreateTimeoutAction
+		payload, err = normalizedPayload[access.VPSPolicyChange](d.Payload)
 	case "set-clock-skew": // ClockSkewAction
 		payload, err = normalizedPayload[ClockSkewChange](d.Payload)
+	case StandbyNoteImportAction:
+		payload, err = normalizedPayload[StandbyImportNote](d.Payload)
 	case "create-tenant":
 		payload, err = normalizedPayload[TenantID](d.Payload)
 	case AdoptAppAction:
 		payload, err = normalizedPayload[AppAdopt](d.Payload)
 	case AdoptVolumeAction:
 		payload, err = normalizedPayload[VolumeAdopt](d.Payload)
-	case AdoptTenantAction, AdoptUserAction, AdoptStorageAction, AdoptNetworkAction, AdoptDomainAction, AdoptRegistryAction, AdoptExternalRegistryAction, AdoptNodeAction, AdoptGroupAction, AdoptSecretAction:
+	case AdoptTenantAction, AdoptUserAction, AdoptStorageAction, AdoptNetworkAction, AdoptNetworkDNSAction, AdoptDNSRecordsAction, AdoptDNSUpstreamsAction, AdoptEgressAction, AdoptClusterFirewallAction, AdoptQuotaAction, AdoptDomainAction, AdoptRegistryAction, AdoptExternalRegistryAction, AdoptNodeAction, AdoptGroupAction, AdoptSecretAction, AdoptBackupStoreAction, AdoptDiagnosticsReadAction, AdoptImageMergeAction, AdoptNodeShellAction, AdoptCheckerPolicyAction, AdoptAccessSettingAction, AdoptTenantRegistrySourcesAction, AdoptVirtualAppAction, AdoptVPNAddressAction:
 		payload, err = normalizedPayload[exportbundle.Adoption](d.Payload)
+	case AdoptImageBuildPolicyAction:
+		payload, err = normalizedPayload[ImageBuildPolicyAdopt](d.Payload)
+	case AdoptImageBuildContextAction:
+		payload, err = normalizedPayload[ImageBuildContextAdopt](d.Payload)
 	case "begin-tenant-retirement", "finish-tenant-retirement":
 		payload, err = normalizedPayload[TenantRetirementSelection](d.Payload)
 	case "set-nodes":

@@ -256,7 +256,7 @@ func TestCatalogFind(t *testing.T) {
 	}
 }
 
-func TestNativeReceiptUsesDerivedKeyAndSweeps(t *testing.T) {
+func TestNativeReceiptUsesTheGivenKeyAndSweeps(t *testing.T) {
 	db, err := storage.Open(filepath.Join(t.TempDir(), "node.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -264,70 +264,27 @@ func TestNativeReceiptUsesDerivedKeyAndSweeps(t *testing.T) {
 	defer db.Close()
 	identity := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{6}, 32))
 	n := Native{DB: db, Cluster: [32]byte{1}, Identity: identity}
-	if _, err = n.Master(); !errors.Is(err, storage.ErrMissing) {
-		t.Fatal("master invented", err)
-	}
-	if err = n.GenerateMaster(); err != nil {
-		t.Fatal(err)
-	}
-	master, err := n.Master()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer clear(master)
-	if err = n.InstallMaster(bytes.Repeat([]byte{9}, 32)); !errors.Is(err, ErrConflict) {
-		t.Fatal("a second master replaced the first", err)
-	}
 	m := certificateMaterial(t, []string{"shop.example"}, 10, 5000)
 	defer m.Clear()
 	in, err := Inspect(m.Chain, 20)
 	if err != nil {
 		t.Fatal(err)
 	}
-	key, err := Derive(master, in.Metadata.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer clear(key)
+	_ = in
+	key := bytes.Repeat([]byte{9}, 32)
 	v, err := n.Prepare("admin", "once", 20, m, key)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err = Open(v, key); err != nil {
-		t.Fatal("derived key does not open the receipt", err)
+		t.Fatal("the key does not open the receipt", err)
 	}
-	other, _ := Derive(master, ID{1})
-	if _, err = Open(v, other); err == nil {
-		t.Fatal("another certificate's key opened it")
+	if _, err = Open(v, bytes.Repeat([]byte{10}, 32)); err == nil {
+		t.Fatal("another key opened it")
 	}
 	recovered, err := n.Recover("admin", "once")
 	if err != nil || !bytes.Equal(v.Signature, recovered.Signature) || v.Digest() != recovered.Digest() {
 		t.Fatal("original receipt replaced", err)
-	}
-	// A second voter holding the same master derives the same key.
-	peerDB, err := storage.Open(filepath.Join(t.TempDir(), "peer.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer peerDB.Close()
-	peer := Native{DB: peerDB, Cluster: n.Cluster, Identity: ed25519.NewKeyFromSeed(bytes.Repeat([]byte{7}, 32))}
-	if err = peer.InstallMaster(master); err != nil {
-		t.Fatal(err)
-	}
-	peerMaster, err := peer.Master()
-	if err != nil || !bytes.Equal(peerMaster, master) {
-		t.Fatal("peer master", err)
-	}
-	foreign := peer
-	foreign.Identity = identity
-	if _, err = foreign.Master(); err == nil {
-		t.Fatal("master envelope opened with a foreign identity")
-	}
-	if err = peer.EraseMaster(); err != nil {
-		t.Fatal(err)
-	}
-	if _, err = peer.Master(); !errors.Is(err, storage.ErrMissing) {
-		t.Fatal("erased master survived", err)
 	}
 	if err = n.Sweep(NewRecordBook(n.Cluster), 200); err != nil {
 		t.Fatal(err)

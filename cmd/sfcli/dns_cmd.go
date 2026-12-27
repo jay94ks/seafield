@@ -27,6 +27,7 @@ func dnsCommandTree(g *globals) *cli.Command {
 		Sub: []*cli.Command{
 			dnsStatusCommand(g),
 			dnsFailuresCommand(g),
+			dnsRecordsCommand(g),
 		},
 	}
 }

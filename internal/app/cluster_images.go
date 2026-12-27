@@ -289,7 +289,7 @@ func (r *Runtime) openClusterImages(store control.ClusterImagesStore) error {
 	if err != nil {
 		return err
 	}
-	same := dir.Identity().MatchesOriginal(fixed.Directory)
+	same := nodestorage.SameDisk(dir.Identity(), fixed.Directory) == nil
 	_ = dir.Close()
 	if !same {
 		return volumes.ErrNativeVolume

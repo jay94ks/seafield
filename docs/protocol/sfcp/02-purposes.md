@@ -37,7 +37,7 @@
 | 25 | transit | datagram | 1 (65663B), 2 (65663B) | – |  |  |
 | 26 | topic | duplex | 1 (65600B), 2 (1KiB), 7 (65600B), 16 (65600B), 17 (65600B), 18 (65600B), 19 (64B), 20 (64B) | 한도 없음 |  | ○ |
 | 27 | node-key | unary | 1 (4KiB), 2 (4KiB) | 8 (4) |  |  |
-| 28 | ingress-connect | duplex | 1 (4KiB), 2 (4KiB) | 2048 (1024) |  | ○ |
+| 28 | ingress-connect | duplex | 1 (4KiB), 2 (4KiB) | 1024 (32) |  | ○ |
 | 29 | registry-push | bulk | 1 (128KiB), 2 (128KiB), 4 (24640B), 5 (8KiB) | 2 | ○ | ○ |
 | 42 | node-dirs | unary | 1 (64KiB), 2 (64KiB) | 8 (4) |  |  |
 | 43 | backend-sync | unary | 1 (256KiB), 2 (256KiB) | 64 (8) |  |  |

@@ -140,3 +140,16 @@ func TestReservationSettled(t *testing.T) {
 		}
 	}
 }
+
+func TestSliceDirNestsBySliceName(t *testing.T) {
+	for slice, want := range map[string]string{
+		"sfc.slice":           "/sys/fs/cgroup/sfc.slice",
+		DaemonsSlice:          "/sys/fs/cgroup/sfc.slice/sfc-daemons.slice",
+		WorkloadsSlice:        "/sys/fs/cgroup/sfc.slice/sfc-workloads.slice",
+		"sfc-daemons-x.slice": "/sys/fs/cgroup/sfc.slice/sfc-daemons.slice/sfc-daemons-x.slice",
+	} {
+		if got := SliceDir(slice); got != want {
+			t.Errorf("%s: %s, want %s", slice, got, want)
+		}
+	}
+}

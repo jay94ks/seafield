@@ -5,6 +5,7 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 
 	"github.com/jay94ks/seafield/internal/cluster"
 	"github.com/jay94ks/seafield/internal/cluster/control"
@@ -18,14 +19,14 @@ import (
 // server's, else asks that server over Management (as nodeLogs does).
 func (r *Runtime) nodeSfcdLogs(ctx context.Context, read control.NodeSfcdLogsRead) (control.NodeSfcdLogsPage, error) {
 	if !read.Valid() {
-		return control.NodeSfcdLogsPage{}, sfcp.ErrAdmission
+		return control.NodeSfcdLogsPage{}, fmt.Errorf("%w: the read request is not valid", sfcp.ErrAdmission)
 	}
 	if read.Read.Owner == r.Identity.Public {
 		return r.nodeSfcdLogsLocal(ctx, read)
 	}
 	peer, ok := r.Mesh.Peer(sfcp.Identity(read.Read.Owner))
 	if !ok || !peer.Member || peer.ID != read.Read.Node {
-		return control.NodeSfcdLogsPage{}, sfcp.ErrAdmission
+		return control.NodeSfcdLogsPage{}, fmt.Errorf("%w: this server has no member peer for %s (found %t, member %t, named %q)", sfcp.ErrAdmission, read.Read.Node, ok, peer.Member, peer.ID)
 	}
 	raw, _ := json.Marshal(read)
 	reply, err := cluster.CallManagement(ctx, r.Mesh, r.Identity, r.controlPolicy.Cluster, peer, cluster.ManagementRequest{Method: "node-sfcd-logs-owner", Input: raw})
@@ -33,8 +34,11 @@ func (r *Runtime) nodeSfcdLogs(ctx context.Context, read control.NodeSfcdLogsRea
 		return control.NodeSfcdLogsPage{}, err
 	}
 	page, err := schema.DecodeLenient[control.NodeSfcdLogsPage](reply.Data)
-	if err != nil || !page.Valid(read.Query) {
-		return page, sfcp.ErrAdmission
+	if err != nil {
+		return page, fmt.Errorf("%w: the answer of the log's server does not decode: %v", sfcp.ErrAdmission, err)
+	}
+	if err := page.Check(read.Query); err != nil {
+		return page, fmt.Errorf("%w: the answer of the log's server: %v", sfcp.ErrAdmission, err)
 	}
 	return page, nil
 }

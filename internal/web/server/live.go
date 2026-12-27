@@ -33,6 +33,27 @@ const (
 	liveRetryMax = 30 * time.Second
 )
 
+// liveAtHeader carries, on the answer of a read, the number the login's
+// watch stood at when the read began. A tab whose socket starts at the same
+// number holds that answer already. No header: nothing is known.
+const liveAtHeader = "X-SFC-Live-At"
+
+// markRead puts liveAtHeader on h. Call it before the read's first sfcd call.
+func (s *Server) markRead(h http.Header, ws *webSession) {
+	s.live.mu.Lock()
+	w := s.live.watches[ws]
+	s.live.mu.Unlock()
+	if w == nil {
+		return
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	// A watch that is not following sfcd right now misses changes.
+	if w.live {
+		h.Set(liveAtHeader, strconv.FormatUint(w.seq, 10))
+	}
+}
+
 // liveRef is one changed record as the browser sees it.
 //
 // A report notice (kinds "node-observation", "node-report", "diagnostic")
@@ -77,9 +98,10 @@ type liveBatch struct {
 
 // liveWatch is the change watch of one login.
 type liveWatch struct {
-	ws     *webSession
-	cancel context.CancelFunc
-	done   chan struct{}
+	ws      *webSession
+	changed func() // a change notice arrived
+	cancel  context.CancelFunc
+	done    chan struct{}
 
 	mu      sync.Mutex
 	sockets map[*liveSocket]struct{}
@@ -298,6 +320,9 @@ func liveRefs(b sfc.ChangeBatch) []liveRef {
 
 // receive takes one sfcd frame.
 func (w *liveWatch) receive(b sfc.ChangeBatch) {
+	if w.changed != nil {
+		w.changed() // before the tabs hear of it
+	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if !w.live {
@@ -522,7 +547,7 @@ func (s *Server) attachLive(ws *webSession, c *liveSocket, from uint64) (*liveWa
 		}
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	w := &liveWatch{ws: ws, cancel: cancel, done: make(chan struct{}), sockets: map[*liveSocket]struct{}{}, seq: uint64(time.Now().UnixMicro())}
+	w := &liveWatch{ws: ws, changed: s.flights.changed, cancel: cancel, done: make(chan struct{}), sockets: map[*liveSocket]struct{}{}, seq: uint64(time.Now().UnixMicro())}
 	release, ok := ws.hold(w)
 	if !ok {
 		cancel()
@@ -552,6 +577,7 @@ func (s *Server) attachLive(ws *webSession, c *liveSocket, from uint64) (*liveWa
 // to a tenant (incident, webhook, guide), to logins with a role there.
 // It must not block the writer, so the tenant check runs apart; the browser reads the record again whatever order refs arrive in.
 func (s *Server) storeChanged(c store.Change) {
+	s.flights.changed()
 	ref := liveRef{Kind: c.Kind, Tenant: c.Tenant, Name: c.ID, Deleted: c.Deleted}
 	s.live.mu.Lock()
 	var check []*liveWatch

@@ -5,6 +5,7 @@ package control
 import (
 	"encoding/json"
 	"errors"
+	"maps"
 	"net/netip"
 	"slices"
 	"strings"
@@ -53,11 +54,25 @@ type DNSUpstreamsLast struct {
 	From, To   uint64
 }
 
-func (l DNSUpstreamsLast) valid(cluster [32]byte) bool {
+func (l DNSUpstreamsLast) valid(cluster [32]byte, adopted map[string]PolicyAdopted) bool {
 	if l.TenantGone {
 		return l.Origin == nil && l.Tenant == ""
 	}
-	return l.Origin != nil && l.Origin.VerifyOriginal(cluster) == nil && l.Origin.Change.Action == DNSUpstreamsAction
+	if l.Origin == nil || l.Origin.VerifyOriginal(cluster) != nil {
+		return false
+	}
+	if l.Origin.Change.Action == AdoptDNSUpstreamsAction {
+		return policyAdoptOrigin(*l.Origin, dnsUpstreamsRecord(l.Tenant), adopted)
+	}
+	return l.Origin.Change.Action == DNSUpstreamsAction
+}
+
+// dnsUpstreamsRecord is the record name of a level (Tenant "" is the cluster).
+func dnsUpstreamsRecord(tenant string) string {
+	if tenant == "" {
+		return "cluster"
+	}
+	return "tenant/" + tenant
 }
 
 // The book is one checkpoint holding the records `cluster` and
@@ -69,7 +84,9 @@ type dnsUpstreamsCheckpoint struct {
 	Revision    uint64
 	Records     map[string]netpolicy.LevelRecord
 	FailureKeep string
-	Last        DNSUpstreamsLast
+	// Adopted is what an export's item made of a record, by record name.
+	Adopted map[string]PolicyAdopted `json:",omitempty"`
+	Last    DNSUpstreamsLast
 }
 
 // DNSUpstreams is the committed book.
@@ -78,6 +95,7 @@ type DNSUpstreams struct {
 	Global      netpolicy.LevelRecord
 	FailureKeep string
 	Tenants     map[string]netpolicy.LevelRecord
+	Adopted     map[string]PolicyAdopted
 }
 
 func (d DNSUpstreams) tenant(t string) netpolicy.LevelRecord { return d.Tenants[t] }
@@ -107,10 +125,10 @@ func (p Policy) dnsUpstreams(s state.State) (DNSUpstreams, DNSUpstreamsLast, err
 		return DNSUpstreams{Global: netpolicy.DefaultDNSCluster(), FailureKeep: DefaultDNSFailureKeep, Tenants: map[string]netpolicy.LevelRecord{}}, DNSUpstreamsLast{}, nil
 	}
 	var disk dnsUpstreamsCheckpoint
-	if canonical(raw, &disk) != nil || disk.Schema != 1 || disk.Cluster != p.Cluster || disk.Revision != revision || disk.Last.To != revision || disk.Last.From >= revision || !disk.Last.valid(p.Cluster) || !validFailureKeep(disk.FailureKeep) {
+	if canonical(raw, &disk) != nil || disk.Schema != 1 || disk.Cluster != p.Cluster || disk.Revision != revision || disk.Last.To != revision || disk.Last.From >= revision || !disk.Last.valid(p.Cluster, disk.Adopted) || !validFailureKeep(disk.FailureKeep) {
 		return DNSUpstreams{}, DNSUpstreamsLast{}, ErrCatalog
 	}
-	out := DNSUpstreams{Revision: revision, FailureKeep: disk.FailureKeep, Tenants: map[string]netpolicy.LevelRecord{}}
+	out := DNSUpstreams{Revision: revision, FailureKeep: disk.FailureKeep, Tenants: map[string]netpolicy.LevelRecord{}, Adopted: disk.Adopted}
 	global, ok := disk.Records["cluster"]
 	if !ok {
 		return DNSUpstreams{}, DNSUpstreamsLast{}, ErrCatalog
@@ -135,6 +153,11 @@ func (p Policy) dnsUpstreams(s state.State) (DNSUpstreams, DNSUpstreamsLast, err
 			out.Tenants[tenant] = r
 		}
 	}
+	for key := range disk.Adopted {
+		if t, found := strings.CutPrefix(key, "tenant/"); key != "cluster" && (!found || !validID(t)) {
+			return DNSUpstreams{}, DNSUpstreamsLast{}, ErrCatalog
+		}
+	}
 	out.Global = global
 	return out, disk.Last, nil
 }
@@ -147,7 +170,7 @@ func validFailureKeep(v string) bool {
 }
 
 func (p Policy) writeDNSUpstreams(s state.State, d DNSUpstreams, last DNSUpstreamsLast) (map[string][]byte, state.Code) {
-	raw, err := json.Marshal(dnsUpstreamsCheckpoint{Schema: 1, Cluster: p.Cluster, Revision: d.Revision, Records: d.records(), FailureKeep: d.FailureKeep, Last: last})
+	raw, err := json.Marshal(dnsUpstreamsCheckpoint{Schema: 1, Cluster: p.Cluster, Revision: d.Revision, Records: d.records(), FailureKeep: d.FailureKeep, Adopted: d.Adopted, Last: last})
 	if err != nil || len(raw) > 1<<20 {
 		return nil, state.ConditionFailed
 	}
@@ -167,8 +190,11 @@ func (p Policy) reduceDNSUpstreams(s state.State, cmd state.Command) (map[string
 		return nil, state.Invalid
 	}
 	op, err := p.Operation(users, cmd, false)
-	if err != nil || op.Change.Action != DNSUpstreamsAction || p.authorizeChange(s, users, op) != nil {
+	if err != nil || op.Change.Action != DNSUpstreamsAction && op.Change.Action != AdoptDNSUpstreamsAction || p.authorizeChange(s, users, op) != nil {
 		return nil, state.Forbidden
+	}
+	if op.Change.Action == AdoptDNSUpstreamsAction {
+		return p.adoptDNSUpstreams(s, users, op)
 	}
 	var change DNSUpstreamsChange
 	if canonical(op.Change.Payload, &change) != nil {
@@ -206,7 +232,7 @@ func (d DNSUpstreams) Apply(change DNSUpstreamsChange, expected uint64) (DNSUpst
 	if d.Revision == ^uint64(0) {
 		return d, ErrCatalog
 	}
-	next := DNSUpstreams{Revision: d.Revision + 1, Global: d.Global, FailureKeep: d.FailureKeep, Tenants: make(map[string]netpolicy.LevelRecord, len(d.Tenants)+1)}
+	next := DNSUpstreams{Revision: d.Revision + 1, Global: d.Global, FailureKeep: d.FailureKeep, Adopted: d.Adopted, Tenants: make(map[string]netpolicy.LevelRecord, len(d.Tenants)+1)}
 	for t, v := range d.Tenants {
 		next.Tenants[t] = v
 	}
@@ -264,6 +290,15 @@ func dnsUpstreamsTenantGone(p Policy, s state.State, c access.Catalog) (map[stri
 			changed = true
 		}
 	}
+	for k := range d.Adopted {
+		if t, ok := strings.CutPrefix(k, "tenant/"); ok {
+			if _, exists := c.Tenant(t); !exists {
+				d.Adopted = maps.Clone(d.Adopted)
+				delete(d.Adopted, k)
+				changed = true
+			}
+		}
+	}
 	if !changed {
 		return nil, state.Applied
 	}
@@ -277,7 +312,7 @@ func dnsUpstreamsTenantGone(p Policy, s state.State, c access.Catalog) (map[stri
 // dnsUpstreamsBook is the DNSUpstreamsKey Raft book (see book.go).
 var dnsUpstreamsBook = Book{
 	Key:        DNSUpstreamsKey,
-	Actions:    []string{DNSUpstreamsAction},
+	Actions:    []string{DNSUpstreamsAction, AdoptDNSUpstreamsAction},
 	Reduce:     Policy.reduceDNSUpstreams,
 	Authorize:  authorizeDNSUpstreams,
 	Events:     rootEvents(dnsUpstreamsEvents),
@@ -289,7 +324,13 @@ var dnsUpstreamsBook = Book{
 // its networks' DNS).
 func authorizeDNSUpstreams(p Policy, s state.State, c access.Catalog, op UserOperation) error {
 	var change DNSUpstreamsChange
-	if canonical(op.Change.Payload, &change) != nil {
+	if op.Change.Action == AdoptDNSUpstreamsAction {
+		scope, _, ok := adoptDNSUpstreamsPayload(op.Change.Payload)
+		if !ok {
+			return access.ErrDenied
+		}
+		change.Tenant = scope
+	} else if canonical(op.Change.Payload, &change) != nil {
 		return access.ErrDenied
 	}
 	if change.Tenant == "" {
@@ -307,8 +348,7 @@ func dnsUpstreamsEvents(p Policy, before, after state.State, emit eventEmitter) 
 	if err != nil || next.Revision == old.Revision || last.TenantGone {
 		return err
 	}
-	var change DNSUpstreamsChange
-	_ = canonical(last.Origin.Change.Payload, &change)
+	change := dnsUpstreamsLastChange(last)
 	detail := eventlog.Detail{Operation: last.Origin.RequestID, FromVersion: last.From, ToVersion: last.To}
 	eventReason(&detail, *last.Origin)
 	detail.OperatorReason, detail.Reason = detail.Reason, dnsChangeSummary(change)

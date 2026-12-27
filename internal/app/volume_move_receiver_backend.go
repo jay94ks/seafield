@@ -48,17 +48,6 @@ func (d runtimeMoveReceiver) Transfer(ctx context.Context, b moveReceiveIntent, 
 
 // Receiver files are local progress of the original shared move. Receiving an
 // archive is not a CopyProof: native inactive restore/verification must follow.
-func (r *Runtime) reconcileVolumeMoveTargets(ctx context.Context, view cluster.View) error {
-	if r.volume.backups == nil {
-		return nil
-	}
-	registry, err := r.controlPolicy.Volumes(view.State)
-	if err != nil {
-		return err
-	}
-	return r.reconcileVolumeMoveTargetsInView(ctx, view, registry)
-}
-
 func (r *Runtime) reconcileVolumeMoveTargetsInView(ctx context.Context, view cluster.View, registry control.Volumes) error {
 	if r.volume.backups == nil {
 		noteVolumeWork(ctx)

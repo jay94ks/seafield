@@ -4,7 +4,7 @@ import { useRef, useState } from 'react';
 import { Link, Route, Routes, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { useV1Path } from '../layout/Scope';
 import { api, ApiError, enc } from '../api/client';
-import { appPath, apps, opActionBase, limitPath, networks, nodesOverview, tenantLimits, tenantList, tenantMembers, tenantRetirement, users, volumes } from '../api/endpoints';
+import { appPath, apps, opActionBase, limitPath, networks, nodesOverview, tenantLimits, tenantList, tenantMembers, tenantRetirement, tenantSummaries, users, volumes } from '../api/endpoints';
 import { eulReul } from '../lib/josa';
 import type { OpView, TenantMember, TenantRetirement } from '../api/types';
 import type { DOp } from '../api/dto';
@@ -112,6 +112,9 @@ function DesktopTenants() {
   // 대시보드 시작하기 카드의 '만들기'는 ?new=1로 바로 연다
   const [sp] = useSearchParams();
   const [creating, setCreating] = useState(() => admin && sp.get('new') === '1');
+  const sums = usePoll((s) => tenantSummaries(s), [list.data], 0);
+  const sum = new Map((sums.data?.items ?? []).map((x) => [x.id, x]));
+  const count = (id: string, k: 'members' | 'nodes' | 'apps' | 'networks' | 'volumes') => sum.get(id)?.[k];
   const navigate = useNavigate();
   return (
     <>
@@ -131,6 +134,7 @@ function DesktopTenants() {
       <HelpBox terms={tr('테넌트 (tenant) · 구성원 (membership) · 허용 노드 (tenant nodes) · 테넌트 종료 (tenant retirement)')}>
         <b>{tr('이 화면은')}</b>  {tr('팀이나 서비스별로 앱·자원·권한을 나누는 단위인 테넌트를 만들고 구성원과 허용 노드를 정합니다.')}
       </HelpBox>
+      {sums.error !== undefined && <div className="note er small">{tr('테넌트별 개수를 불러오지 못했습니다')}</div>}
       <Load q={list}>
         {(items) => (
           <DataTable
@@ -141,6 +145,25 @@ function DesktopTenants() {
             columns={[
               { key: 'id', header: tr('테넌트'), value: (t) => t.id, render: (t) => <Link to={`/system/tenants/${t.id}`}>{t.id}</Link> },
               { key: 'role', header: tr('내 권한'), value: (t) => t.role, render: (t) => (t.role === 'manager' ? tr('관리') : tr('읽기')) },
+              {
+                key: 'state',
+                header: tr('상태'),
+                value: (t) => sum.get(t.id)?.phase ?? '',
+                render: (t) => {
+                  const x = sum.get(t.id);
+                  if (!x) return '—';
+                  return x.phase === 'retiring' ? <Badge tone="wa">{tr('종료 중')}</Badge> : x.enabled ? <Badge tone="ok">{tr('사용 중')}</Badge> : <Badge tone="un">{tr('꺼짐')}</Badge>;
+                },
+              },
+              ...(
+                [
+                  ['members', tr('구성원')],
+                  ['nodes', tr('허용 노드')],
+                  ['apps', tr('앱')],
+                  ['networks', tr('망')],
+                  ['volumes', tr('저장소')],
+                ] as const
+              ).map(([k, header]) => ({ key: k, header, value: (t: { id: string }) => count(t.id, k) ?? -1, render: (t: { id: string }) => count(t.id, k) ?? '—' })),
               { key: 'rev', header: tr('버전'), value: (t) => t.revision, render: (t) => t.revision },
             ]}
           />

@@ -25,20 +25,20 @@ func TestNodeInspectTopics(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
-	c := New(t, ctx, 2)
+	c := NewIDs(t, ctx, ServerIDs(2))
 	client, session := c.AdminSession()
-	status := control.NodeInspectQuery{Node: "node-1", Topic: control.InspectStatus}
+	status := control.NodeInspectQuery{Node: ServerID(1), Topic: control.InspectStatus}
 	if _, err := client.NodeInspect(ctx, c.Peer(0), session, status); err == nil || !strings.Contains(err.Error(), "NO_GRANT") {
 		t.Fatalf("inspect without a grant: %v", err)
 	}
-	c.Change(0, "diag-grant", control.DiagnosticsReadAction, 0, control.DiagnosticsReadDelta{Grant: []control.DiagnosticsReadGrant{{User: "u-admin", Nodes: []string{"node-1"}}}})
+	c.Change(0, "diag-grant", control.DiagnosticsReadAction, 0, control.DiagnosticsReadDelta{Grant: []control.DiagnosticsReadGrant{{User: "u-admin", Nodes: []string{ServerID(1)}}}})
 
 	reply, err := client.NodeInspect(ctx, c.Peer(0), session, status)
 	if err != nil || !reply.Valid(status) {
 		t.Fatalf("status = %+v, %v", reply, err)
 	}
 	var s api.InspectStatus
-	if err := json.Unmarshal(reply.Data, &s); err != nil || s.Schema != 1 || s.Node != "node-1" || s.Version == "" || s.Index == 0 || s.Leader == "" {
+	if err := json.Unmarshal(reply.Data, &s); err != nil || s.Schema != 1 || s.Node != ServerID(1) || s.Version == "" || s.Index == 0 || s.Leader == "" {
 		t.Fatalf("status = %s (%v)", reply.Data, err)
 	}
 	if d := time.Since(time.UnixMilli(s.NowMillis)).Abs(); d > time.Minute {
@@ -46,7 +46,7 @@ func TestNodeInspectTopics(t *testing.T) {
 	}
 
 	// The refusal above is in the refusal ring (one per process here).
-	refusals := control.NodeInspectQuery{Node: "node-1", Topic: control.InspectRefusals}
+	refusals := control.NodeInspectQuery{Node: ServerID(1), Topic: control.InspectRefusals}
 	reply, err = client.NodeInspect(ctx, c.Peer(0), session, refusals)
 	if err != nil {
 		t.Fatal(err)
@@ -67,15 +67,15 @@ func TestNodeInspectTopics(t *testing.T) {
 		t.Fatalf("refusals after the cursor = %s, %v", reply.Data, err)
 	}
 
-	events := control.NodeInspectQuery{Node: "node-1", Topic: control.InspectEvents}
+	events := control.NodeInspectQuery{Node: ServerID(1), Topic: control.InspectEvents}
 	reply, err = client.NodeInspect(ctx, c.Peer(1), session, events)
 	var e api.InspectEvents
-	if err != nil || json.Unmarshal(reply.Data, &e) != nil || e.Schema != 1 || e.Node != "node-1" || e.Events == nil {
+	if err != nil || json.Unmarshal(reply.Data, &e) != nil || e.Schema != 1 || e.Node != ServerID(1) || e.Events == nil {
 		t.Fatalf("events = %s, %v", reply.Data, err)
 	}
 
 	// journal lists the open reconcile journals without their specs.
-	journal := control.NodeInspectQuery{Node: "node-1", Topic: control.InspectJournal}
+	journal := control.NodeInspectQuery{Node: ServerID(1), Topic: control.InspectJournal}
 	reply, err = client.NodeInspect(ctx, c.Peer(0), session, journal)
 	var j api.InspectJournal
 	if err != nil || json.Unmarshal(reply.Data, &j) != nil || j.Schema != 1 || j.Rows == nil || j.Next != uint64(len(j.Rows)) || strings.Contains(string(reply.Data), `"Spec"`) {
@@ -86,7 +86,7 @@ func TestNodeInspectTopics(t *testing.T) {
 	// the host namespace through netlink.
 	g := logsub.New(os.Stderr, 0)
 	logsub.SetDefault(g)
-	netq := control.NodeInspectQuery{Node: "node-1", Topic: control.InspectNet}
+	netq := control.NodeInspectQuery{Node: ServerID(1), Topic: control.InspectNet}
 	if reply, err = client.NodeInspect(ctx, c.Peer(0), session, netq); err != nil || !reply.Off {
 		t.Fatalf("net with diagnostics off = %+v, %v", reply, err)
 	}
@@ -99,7 +99,7 @@ func TestNodeInspectTopics(t *testing.T) {
 
 	// nft reads the ruleset (the fixture's own namespace, so only check
 	// the shape: it answers, with tables or none).
-	nftq := control.NodeInspectQuery{Node: "node-1", Topic: control.InspectNft, Grep: "0x5fc0e9e5"}
+	nftq := control.NodeInspectQuery{Node: ServerID(1), Topic: control.InspectNft, Grep: "0x5fc0e9e5"}
 	reply, err = client.NodeInspect(ctx, c.Peer(0), session, nftq)
 	var nf api.InspectNft
 	if err != nil || reply.Off || json.Unmarshal(reply.Data, &nf) != nil || nf.Schema != 1 || nf.Tables == nil {
@@ -107,7 +107,7 @@ func TestNodeInspectTopics(t *testing.T) {
 	}
 
 	// conntrack answers with its stats (flows may be none here).
-	ctq := control.NodeInspectQuery{Node: "node-1", Topic: control.InspectConntrack, Conntrack: &diagnet.ConntrackFilter{Proto: "tcp"}}
+	ctq := control.NodeInspectQuery{Node: ServerID(1), Topic: control.InspectConntrack, Conntrack: &diagnet.ConntrackFilter{Proto: "tcp"}}
 	reply, err = client.NodeInspect(ctx, c.Peer(0), session, ctq)
 	var ct api.InspectConntrack
 	if err != nil || reply.Off || json.Unmarshal(reply.Data, &ct) != nil || ct.Schema != 1 || ct.Flows == nil {
@@ -115,7 +115,7 @@ func TestNodeInspectTopics(t *testing.T) {
 	}
 
 	// node-0 is not granted.
-	if _, err := client.NodeInspect(ctx, c.Peer(1), session, control.NodeInspectQuery{Node: "node-0", Topic: control.InspectStatus}); err == nil {
+	if _, err := client.NodeInspect(ctx, c.Peer(1), session, control.NodeInspectQuery{Node: ServerID(0), Topic: control.InspectStatus}); err == nil {
 		t.Fatal("inspect of an ungranted server")
 	}
 }

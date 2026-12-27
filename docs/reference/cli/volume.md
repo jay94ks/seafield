@@ -62,9 +62,9 @@ Show one volume
 ## sfcli volume usage
 
 ```text
-Usage: sfcli volume usage APP/VOLUME [options]
+Usage: sfcli volume usage APP/VOLUME|VOLUME [options]
 
-Asks the node that holds the volume to measure it. The result is a measurement, not a quota.
+Asks the node that holds the volume to measure it. The result is a measurement, not a quota. A registered volume has no app: use its name alone.
 ```
 
 ## sfcli volume users
@@ -467,8 +467,8 @@ Delete an archived volume's package; the volume stays empty
 ```text
 Usage: sfcli volume archive admin-key [options]
 
-Every new package is sealed to two keys: the cluster's own, which the
-voters derive from the cluster master key, and the administrator's, which
+Every new package is sealed to two keys: the owner node's, which only
+that node opens, and the administrator's, which
 opens packages when the whole cluster is lost. Without --key-file this
 prints both public keys.
 

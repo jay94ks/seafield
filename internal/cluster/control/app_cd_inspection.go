@@ -281,7 +281,13 @@ func (p Policy) AppDeliveryDiff(s state.State, session access.Session, at int64,
 	if !ok {
 		return AppCDSnapshotPart{}, ErrCatalog
 	}
-	out.Replacement, err = entry.Inventory.ReplacementPlan(blueprint, d.Policy().Sync.Prune)
+	apps, err := p.Apps(s)
+	if err != nil {
+		return AppCDSnapshotPart{}, err
+	}
+	planning := deployment.PlanningContext{Features: map[string]bool{}}
+	deployment.DeliveryVerdicts(&planning, apps.BoundNeeds(tenant, q.App))
+	out.Replacement, err = entry.Inventory.UnderVerdicts(planning).ReplacementPlan(blueprint, d.Policy().Sync.Prune)
 	if err != nil {
 		return AppCDSnapshotPart{}, err
 	}

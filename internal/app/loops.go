@@ -24,6 +24,9 @@ const (
 // body keeps its own logging and error fields: goLoop changes only how the
 // loop is started and stopped.
 func (r *Runtime) goLoop(name string, every time.Duration, wake <-chan struct{}, start loopStart, body func()) {
+	if r.holdsOff("loop:" + name) {
+		return
+	}
 	r.wg.Add(1)
 	go func() {
 		defer r.wg.Done()

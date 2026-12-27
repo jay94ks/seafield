@@ -48,6 +48,7 @@ func volumeAdoption(t *testing.T, f *backupCoreFixture, d VolumeAdoptionData, mu
 // adoption, and a refusal names what failed in fixed words.
 func TestAdoptVolume(t *testing.T) {
 	f, q := createCore(t)
+	f.apply("n-a", AdoptNodeAction, 0, oldNodeAdoption(t, "node-a", oldNodeA), state.Applied)
 	d := VolumeAdoptionData{Tenant: "tenant", App: "app", ID: "created", Node: "node-a", Native: "sfc-volume-old", Owner: "oldcluster/oldkey", UID: 10001, GID: 10001, Mode: 0750}
 	refused := func(name string, a VolumeAdopt, want string) {
 		t.Helper()
@@ -157,6 +158,7 @@ func (f *backupCoreFixture) try(user, action string, expected uint64, payload an
 // say where the old cluster lives, so nothing is "skipped").
 func TestAdoptVolumeNeedsTheOldClusterStopped(t *testing.T) {
 	f, q := createCore(t)
+	f.apply("n-a", AdoptNodeAction, 0, oldNodeAdoption(t, "node-a", oldNodeA), state.Applied)
 	d := VolumeAdoptionData{Tenant: "tenant", App: "app", ID: "created", Node: "node-a", Native: "sfc-volume-old", Owner: "oldcluster/oldkey", UID: 10001, GID: 10001, Mode: 0750}
 	const oldRoot = "/var/lib/sfc-old"
 	node := [32]byte(f.node.Public().(ed25519.PublicKey))
@@ -241,6 +243,7 @@ func TestAdoptVolumeNeedsTheOldClusterStopped(t *testing.T) {
 // the old daemon has stopped. Nothing is created by a refused attempt.
 func TestCutoverRehearsalAdoptsOnlyAfterTheOldClusterStops(t *testing.T) {
 	f, q := createCore(t)
+	f.apply("n-a", AdoptNodeAction, 0, oldNodeAdoption(t, "node-a", oldNodeA), state.Applied)
 	d := VolumeAdoptionData{Tenant: "tenant", App: "app", ID: "created", Node: "node-a", Native: "sfc-volume-old", Owner: "oldcluster/oldkey", UID: 10001, GID: 10001, Mode: 0750}
 	node := [32]byte(f.node.Public().(ed25519.PublicKey))
 	oldRoot, newRoot := t.TempDir(), t.TempDir()

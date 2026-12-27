@@ -13,7 +13,7 @@ import (
 
 // Recipient is the one-time X25519 key the CLI makes for one backup request.
 // Its public half goes into the signed cluster-backup operation, so the
-// voter seals the master key to exactly the key the administrator approved.
+// voter seals each secret item to exactly the key the administrator approved.
 type Recipient struct{ private *ecdh.PrivateKey }
 
 // NewRecipient makes a fresh one-time key.
@@ -29,8 +29,31 @@ func (r Recipient) Public() [32]byte {
 	return out
 }
 
-// SealedMaster is the master key sealed to a Recipient.
-type SealedMaster struct {
+// Private is the recipient's private key, for a backup file that keeps it so
+// the items sealed to it can be opened at restore. The caller clears it.
+func (r Recipient) Private() []byte { return r.private.Bytes() }
+
+// KeptKey is what a backup file keeps of r for manifest m: the private key
+// when the backup carries secret items, else 32 zero bytes. The caller clears it.
+func (r Recipient) KeptKey(m Manifest) []byte {
+	if m.SecretsSize == 0 {
+		return make([]byte, 32)
+	}
+	return r.Private()
+}
+
+// RecipientFromPrivate rebuilds a Recipient from the bytes Private gave.
+func RecipientFromPrivate(raw []byte) (Recipient, error) {
+	k, err := ecdh.X25519().NewPrivateKey(raw)
+	if err != nil {
+		return Recipient{}, ErrBackup
+	}
+	return Recipient{k}, nil
+}
+
+// SealedKey is a 32-byte key (an item's data, or a volume package's data key)
+// sealed to a Recipient.
+type SealedKey struct {
 	Ephemeral [32]byte
 	Box       []byte
 }
@@ -53,34 +76,34 @@ func sealKey(shared []byte, cluster [32]byte, operation string, recipient, ephem
 	return aead, info, err
 }
 
-// SealMaster seals master to recipient for one operation. A fresh ephemeral
+// SealKey seals a 32-byte key to recipient for one operation. A fresh ephemeral
 // key per call makes the zero nonce safe.
-func SealMaster(recipient [32]byte, cluster [32]byte, operation string, master []byte) (SealedMaster, error) {
+func SealKey(recipient [32]byte, cluster [32]byte, operation string, key []byte) (SealedKey, error) {
 	pub, err := ecdh.X25519().NewPublicKey(recipient[:])
-	if err != nil || len(master) != 32 {
-		return SealedMaster{}, ErrBackup
+	if err != nil || len(key) != 32 {
+		return SealedKey{}, ErrBackup
 	}
 	eph, err := ecdh.X25519().GenerateKey(rand.Reader)
 	if err != nil {
-		return SealedMaster{}, err
+		return SealedKey{}, err
 	}
 	shared, err := eph.ECDH(pub)
 	if err != nil {
-		return SealedMaster{}, ErrBackup
+		return SealedKey{}, ErrBackup
 	}
 	defer clear(shared)
-	var out SealedMaster
+	var out SealedKey
 	copy(out.Ephemeral[:], eph.PublicKey().Bytes())
 	aead, info, err := sealKey(shared, cluster, operation, recipient, out.Ephemeral)
 	if err != nil {
-		return SealedMaster{}, err
+		return SealedKey{}, err
 	}
-	out.Box = aead.Seal(nil, make([]byte, aead.NonceSize()), master, info)
+	out.Box = aead.Seal(nil, make([]byte, aead.NonceSize()), key, info)
 	return out, nil
 }
 
-// Open unseals the master key sealed to r.
-func (r Recipient) Open(cluster [32]byte, operation string, s SealedMaster) ([]byte, error) {
+// Open unseals the key sealed to r.
+func (r Recipient) Open(cluster [32]byte, operation string, s SealedKey) ([]byte, error) {
 	pub, err := ecdh.X25519().NewPublicKey(s.Ephemeral[:])
 	if err != nil {
 		return nil, ErrBackup
@@ -94,9 +117,9 @@ func (r Recipient) Open(cluster [32]byte, operation string, s SealedMaster) ([]b
 	if err != nil {
 		return nil, ErrBackup
 	}
-	master, err := aead.Open(nil, make([]byte, aead.NonceSize()), s.Box, info)
-	if err != nil || len(master) != 32 {
+	key, err := aead.Open(nil, make([]byte, aead.NonceSize()), s.Box, info)
+	if err != nil || len(key) != 32 {
 		return nil, ErrBackup
 	}
-	return master, nil
+	return key, nil
 }

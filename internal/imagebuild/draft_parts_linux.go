@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"io"
@@ -15,6 +16,17 @@ import (
 	bolt "go.etcd.io/bbolt"
 	"golang.org/x/sys/unix"
 )
+
+type localPart struct {
+	Digest [32]byte
+	Stored bool
+}
+
+func partKey(index uint32) []byte {
+	key := []byte{'p', 0, 0, 0, 0}
+	binary.BigEndian.PutUint32(key[1:], index)
+	return key
+}
 
 func draftFilePartKey(digest [32]byte, index uint32) []byte {
 	return append(append(draftBlobKey(digest), '/'), partKey(index)...)

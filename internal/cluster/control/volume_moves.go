@@ -270,6 +270,9 @@ func (p Policy) beginVolumeMoveJob(s state.State, c access.Catalog, v Volumes, o
 	if _, exists := v.moves[moveKey(VolumeMoveSelection{q.Scope, q.ID})]; exists {
 		return state.Refuse("a move of that ID exists")
 	}
+	if _, held := v.activeArchive(volumeKey(q.Scope)); held {
+		return state.Refuse("the volume's archive is active")
+	}
 	if q.App != nil {
 		for _, prior := range v.Moves() {
 			_, move, ok := v.Move(prior.Selection())

@@ -389,7 +389,7 @@ func (s *Spool) ReclaimGenerated(ctx context.Context, g GeneratedArchiveGrant, l
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if err := s.reclaim(Upload{Scope: a.Scope, Revision: 1, Closed: true}, false); err != nil {
+	if err := s.reclaim(a.Scope, false); err != nil {
 		return err
 	}
 	h, err = s.header(a.Scope)

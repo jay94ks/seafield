@@ -221,7 +221,7 @@ func TestRealBoundaryTunnelBridgeRoutesFromOldJournal(t *testing.T) {
 		}
 		return out
 	}
-	if removed, _, err := RemoveIdleForeignDevices(own); err != nil || slices.Contains(removed, name) {
+	if removed, _, err := RemoveIdleForeignDevices(own, false, nil); err != nil || slices.Contains(removed, name) {
 		t.Fatal("swept the old layout TUN", removed, err)
 	}
 	next := WithBridgeRoutes(spec, []netip.Prefix{bridge}, pools)

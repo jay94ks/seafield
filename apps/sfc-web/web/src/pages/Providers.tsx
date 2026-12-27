@@ -45,9 +45,10 @@ function expiry(a: ProviderAccount): { text: string; warn: boolean } | undefined
   return { text: tr('만료 {d}', { d: ymd(a.tokenExpires) }), warn: false };
 }
 function keyText(a: ProviderAccount, v?: ProviderVendor) {
-  if (v?.key === 'acme' || a.acme) return a.acme?.eab ? tr('ACME 계정 키 · EAB') : tr('ACME 계정 키');
-  if (v?.key === 'key-pair') return `Access ••••${a.keyHint}`;
-  return `${tr('API 토큰')} ••••${a.keyHint}`;
+  const lost = a.keyLost ? ` · ${tr('키를 잃었습니다. 키를 바꾸세요')}` : '';
+  if (v?.key === 'acme' || a.acme) return (a.acme?.eab ? tr('ACME 계정 키 · EAB') : tr('ACME 계정 키')) + lost;
+  if (v?.key === 'key-pair') return `Access ••••${a.keyHint}${lost}`;
+  return `${tr('API 토큰')} ••••${a.keyHint}${lost}`;
 }
 function usesText(a: ProviderAccount) {
   const n = (f: string) => a.uses.filter((u) => u.feature === f).length;

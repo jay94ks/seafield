@@ -35,11 +35,15 @@ var engineCodec = wire.Rules(func(_ wire.Purpose, kind uint8) (wire.Rule, bool) 
 })
 
 // ConnectSFCD keeps a session to sfcd's engine socket until Close: it dials,
-// serves sfcd's streams and dials again when the session ends.
+// serves sfcd's streams and dials again when the session ends. A later call
+// replaces the earlier connection, as one engine holds one session.
 func (e *Engine) ConnectSFCD(socket string) {
 	ctx, cancel := context.WithCancel(context.Background())
 	e.mu.Lock()
-	e.stopSFCD = append(e.stopSFCD, cancel)
+	for _, stop := range e.stopSFCD {
+		stop()
+	}
+	e.stopSFCD = []context.CancelFunc{cancel}
 	e.mu.Unlock()
 	go func() {
 		for ctx.Err() == nil {

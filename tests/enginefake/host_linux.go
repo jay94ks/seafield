@@ -224,6 +224,9 @@ func (e *Engine) connectSandbox(c *ctr, n *netw, es *apinetwork.EndpointSettings
 	if err == nil {
 		err = ch.LinkSetUp(inner)
 	}
+	if err == nil {
+		err = announce(c.sandbox.key(), name, ip.IP)
+	}
 	if err == nil && index == 0 && gw != nil {
 		err = ch.RouteAdd(&netlink.Route{LinkIndex: inner.Attrs().Index, Gw: gw})
 	}
@@ -250,6 +253,17 @@ func (c *ctr) sandboxOf() (int, string) {
 		return 0, ""
 	}
 	return c.sandbox.pid(), c.sandbox.key()
+}
+
+// Namespace is the path of running container ref's network namespace, "" when
+// it has none, so a test can dial from where the app would.
+func (e *Engine) Namespace(ref string) string {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if c := e.lookupContainer(ref); c != nil && c.sandbox != nil {
+		return c.sandbox.key()
+	}
+	return ""
 }
 
 // Serve starts an HTTP server inside running container ref's network

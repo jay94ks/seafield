@@ -23,7 +23,7 @@ type rekeyFixture struct {
 	b     control.VolumeArchiveBinding
 	m     volumearchive.Manifest
 	key   []byte
-	boxes []clusterbackup.SealedMaster
+	boxes []clusterbackup.SealedKey
 	node  *nodeseal.Key
 	id    ed25519.PrivateKey // the owner node's identity key that packed the archive
 }

@@ -240,6 +240,27 @@ func (m DNSManager) shortAnswer(a Authority, p dnsProjection, asker string, resp
 	return response, false, nil
 }
 
+// servedOriginals is p's records and, for every hidden one, the record of the
+// older generation of the same endpoint that is still held: a replaced Task
+// keeps running beside its successor, and its address is answered until the
+// successor is available. The view and its hash stay as committed. An address
+// whose retirement has started is not added.
+func (m DNSManager) servedOriginals(a Authority, p dnsProjection, hidden map[DNSAddressReference]bool) []dnsRecord {
+	records := p.Records
+	for _, r := range p.Records {
+		if !hidden[DNSAddressReference{Endpoint: r.Allocation.Endpoint, Generation: r.Allocation.Generation}] {
+			continue
+		}
+		older, held := a.book.Older(r.Allocation.Endpoint, r.Allocation.Generation)
+		if !held || older.Pool != r.Allocation.Pool || older.Owner != r.Allocation.Owner || m.addressBlocked(a, older) || hidden[DNSAddressReference{Endpoint: older.Endpoint, Generation: older.Generation}] {
+			continue
+		}
+		r.Address, r.Allocation = older.Address, older
+		records = append(records[:len(records):len(records)], r)
+	}
+	return records
+}
+
 func cnameTarget(answers []dns.RR, owner string) string {
 	for _, rr := range answers {
 		if c, ok := rr.(*dns.CNAME); ok && c.Hdr.Name == owner {
@@ -280,7 +301,11 @@ func (m DNSManager) zoneAnswer(a Authority, p dnsProjection, zone, qname string,
 			}
 		}
 	}
-	for _, r := range p.Records {
+	records := p.Records
+	if len(hidden) > 0 {
+		records = m.servedOriginals(a, p, hidden)
+	}
+	for _, r := range records {
 		name := r.Name
 		if zone == p.ReverseZone {
 			if !p.Local.Prefix.Contains(r.Address) {

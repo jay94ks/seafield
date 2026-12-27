@@ -10,6 +10,7 @@ import (
 	"github.com/jay94ks/seafield/internal/cluster/lifecycle"
 	"github.com/jay94ks/seafield/internal/cluster/state"
 	"github.com/jay94ks/seafield/internal/credentials"
+	"github.com/jay94ks/seafield/internal/exportbundle"
 )
 
 type NodeShellNodeView struct {
@@ -298,6 +299,9 @@ func nodeShellCloseOriginMatches(op UserOperation, row NodeShellSession, origina
 	case "set-node-shell-grant":
 		var q NodeShellGrantChange
 		return canonical(op.Change.Payload, &q) == nil && q.User == row.User
+	case AdoptNodeShellAction:
+		var q exportbundle.Adoption
+		return canonical(op.Change.Payload, &q) == nil
 	case "put-user":
 		var q access.User
 		return canonical(op.Change.Payload, &q) == nil && q.ID == row.User

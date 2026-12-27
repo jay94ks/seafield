@@ -28,6 +28,7 @@ func storageAdoption(t *testing.T, d StorageAdoption, rev uint64) exportbundle.A
 // is not in the cluster.
 func TestAdoptStorage(t *testing.T) {
 	f := newNodeStorageFixture(t)
+	adoptNodeA(t, f)
 	d := StorageAdoption{Node: "node-a", ID: "data", Path: "/srv/sfc-data", Tenants: []string{"tenant"}, CapacityBytes: 1 << 30, ArchiveDefault: true}
 	a := storageAdoption(t, d, 9)
 	f.apply("admin", AdoptStorageAction, 0, a, state.Applied)

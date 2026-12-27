@@ -59,11 +59,27 @@ type memberDrain struct {
 	State     string `json:"state"`
 }
 
-// withNodeDrains asks sfcd for each server's in-progress (else newest)
-// drain: node-drain-status without Operation, one call a server on
-// the page. Missing = no drain; any other answer leaves the row without one.
+// withNodeDrains adds each server's in-progress (else newest) drain, read
+// with node-drains where the cluster has it, else with node-drain-status
+// without Operation, one call a server on the page. No drain, or an answer
+// that could not be read, leaves the row without one.
 func withNodeDrains(ctx context.Context, c sfc.Conn, ms []memberView) []memberRow {
 	out := make([]memberRow, 0, len(ms))
+	all, err := c.NodeDrains(ctx)
+	if !errors.Is(err, sfc.ErrNoHealthList) {
+		drains := map[string]*memberDrain{}
+		for _, d := range all.Items {
+			drains[d.Node] = &memberDrain{Operation: d.Operation, State: d.State}
+		}
+		for _, m := range ms {
+			row := memberRow{memberView: m}
+			if m.Phase != sfc.NodePhaseRemoved {
+				row.Drain = drains[m.ID]
+			}
+			out = append(out, row)
+		}
+		return out
+	}
 	for _, m := range ms {
 		row := memberRow{memberView: m}
 		if m.Phase != sfc.NodePhaseRemoved {
@@ -158,6 +174,7 @@ type planReq struct {
 	Node       string `json:"node,omitempty"`
 	Diff       bool   `json:"diff"`
 	ReplaceAll bool   `json:"replaceAll,omitempty"`
+	Prune      bool   `json:"prune,omitempty"`
 }
 
 // POST /api/v1/t/{t}/apps/plan: app.yaml check and change preview through
@@ -172,7 +189,7 @@ func (s *Server) handlePlan(w http.ResponseWriter, r *http.Request, ws *webSessi
 		return
 	}
 	read(s, w, r, ws, func(ctx context.Context, c sfc.Conn) (sfc.AppPlan, error) {
-		return c.AppPlan(ctx, sfc.AppPlanRequest{Tenant: r.PathValue("t"), Document: []byte(req.YAML), Project: req.Project, Deployment: req.Deployment, Node: req.Node, Diff: req.Diff, ReplaceAll: req.ReplaceAll})
+		return c.AppPlan(ctx, sfc.AppPlanRequest{Tenant: r.PathValue("t"), Document: []byte(req.YAML), Project: req.Project, Deployment: req.Deployment, Node: req.Node, Diff: req.Diff, ReplaceAll: req.ReplaceAll, Prune: req.Prune})
 	})
 }
 

@@ -633,7 +633,7 @@ func (t *Transport) transitConnLocked() *transitConn {
 	return t.transit.conn
 }
 
-func transitQUICConfig() *quic.Config {
+func (t *Transport) transitQUICConfig() *quic.Config {
 	c := quicConfig()
 	// The inner packets ride in DATAGRAMs of the outer connection, so the
 	// inner path MTU is fixed at the smallest QUIC allows: probing would only
@@ -658,7 +658,7 @@ func (t *Transport) startTransit() error {
 	}
 	conn := newTransitConn(t)
 	tr := &quic.Transport{Conn: conn, ConnContext: transitAccept}
-	ln, err := tr.Listen(t.serverTLS(), transitQUICConfig())
+	ln, err := tr.Listen(t.serverTLS(), t.transitQUICConfig())
 	if err != nil {
 		_ = tr.Close()
 		return err

@@ -50,6 +50,8 @@ type imageMergeCheckpoint struct {
 	Revision uint64
 	On       []string        `json:",omitempty"`
 	Last     *ImageMergeLast `json:",omitempty"`
+	// Adopted are the servers that came from an export.
+	Adopted []settingProvenance `json:",omitempty"`
 }
 
 // ImageMergeLast is the last change, kept for its event.
@@ -77,7 +79,8 @@ func (p Policy) imageMerge(s state.State) (imageMergeCheckpoint, error) {
 	}
 	if last := disk.Last; last != nil {
 		var c ImageMergeChange
-		if last.To != revision || last.Origin.VerifyOriginal(p.Cluster) != nil || last.Origin.Change.Action != ImageMergeAction || last.Origin.Change.Expected != last.From || canonical(last.Origin.Change.Payload, &c) != nil {
+		adopted := last.Origin.Change.Action == AdoptImageMergeAction
+		if last.To != revision || last.Origin.VerifyOriginal(p.Cluster) != nil || !adopted && (last.Origin.Change.Action != ImageMergeAction || last.Origin.Change.Expected != last.From || canonical(last.Origin.Change.Payload, &c) != nil) {
 			return imageMergeCheckpoint{}, ErrCatalog
 		}
 	}
@@ -113,8 +116,19 @@ func (p Policy) reduceImageMerge(s state.State, cmd state.Command) (map[string][
 		return nil, state.Invalid
 	}
 	op, err := p.Operation(users, cmd, false)
-	if err != nil || op.Change.Action != ImageMergeAction || p.authorizeChange(s, users, op) != nil {
+	if err != nil || op.Change.Action != ImageMergeAction && op.Change.Action != AdoptImageMergeAction || p.authorizeChange(s, users, op) != nil {
 		return nil, state.Forbidden
+	}
+	if op.Change.Action == AdoptImageMergeAction {
+		disk, err := p.imageMerge(s)
+		if err != nil || disk.Revision == ^uint64(0) {
+			return nil, state.Invalid
+		}
+		from := disk.Revision
+		if w, code := p.adoptImageMerge(s, &disk, op.Change); code != state.Applied {
+			return w, code
+		}
+		return p.writeImageMerge(s, disk, op, from)
 	}
 	var c ImageMergeChange
 	if canonical(op.Change.Payload, &c) != nil || !validID(c.Node) {
@@ -143,12 +157,22 @@ func (p Policy) reduceImageMerge(s state.State, cmd state.Command) (map[string][
 	} else {
 		next = slices.Delete(next, i, i+1)
 	}
-	disk.Revision++
 	disk.On = next
+	if !c.Enabled {
+		disk.Adopted = slices.DeleteFunc(slices.Clone(disk.Adopted), func(r settingProvenance) bool { return r.Target == c.Node })
+	}
+	return p.writeImageMerge(s, disk, op, op.Change.Expected)
+}
+
+func (p Policy) writeImageMerge(s state.State, disk imageMergeCheckpoint, op UserOperation, from uint64) (map[string][]byte, state.Code) {
+	disk.Revision++
 	if len(disk.On) == 0 {
 		disk.On = nil
 	}
-	disk.Last = &ImageMergeLast{Origin: op, From: op.Change.Expected, To: disk.Revision}
+	if len(disk.Adopted) == 0 {
+		disk.Adopted = nil
+	}
+	disk.Last = &ImageMergeLast{Origin: op, From: from, To: disk.Revision}
 	raw, err := json.Marshal(disk)
 	if err != nil {
 		return nil, state.Invalid
@@ -158,6 +182,9 @@ func (p Policy) reduceImageMerge(s state.State, cmd state.Command) (map[string][
 
 // authorizeImageMerge: the system administrator.
 func authorizeImageMerge(p Policy, s state.State, c access.Catalog, op UserOperation) error {
+	if op.Change.Action == AdoptImageMergeAction {
+		return authorizeSystemCluster(p, s, c, op)
+	}
 	var v ImageMergeChange
 	if canonical(op.Change.Payload, &v) != nil || !validID(v.Node) {
 		return access.ErrInvalid
@@ -215,8 +242,21 @@ func imageMergeEvents(p Policy, before, after state.State, emit eventEmitter) er
 	if err != nil || next.Revision == old.Revision || next.Last == nil || next.Last.To != next.Revision {
 		return err
 	}
+	// The server whose state differs, whichever command changed it.
 	var c ImageMergeChange
-	_ = canonical(next.Last.Origin.Change.Payload, &c)
+	for _, node := range next.On {
+		if !slices.Contains(old.On, node) {
+			c = ImageMergeChange{Node: node, Enabled: true}
+		}
+	}
+	for _, node := range old.On {
+		if !slices.Contains(next.On, node) {
+			c = ImageMergeChange{Node: node}
+		}
+	}
+	if c.Node == "" {
+		return nil
+	}
 	detail := eventlog.Detail{Operation: next.Last.Origin.RequestID, FromVersion: next.Last.From, ToVersion: next.Last.To}
 	eventReason(&detail, next.Last.Origin)
 	state := "off"
@@ -224,18 +264,14 @@ func imageMergeEvents(p Policy, before, after state.State, emit eventEmitter) er
 		state = "on"
 	}
 	detail.OperatorReason, detail.Reason = detail.Reason, "image merging "+state
-	if c.Node == "" {
-		emit("image-merge-changed", "cluster", eventlog.Target{}, detail)
-	} else {
-		emit("image-merge-changed", "node", eventlog.Target{Node: c.Node}, detail)
-	}
+	emit("image-merge-changed", "node", eventlog.Target{Node: c.Node}, detail)
 	return nil
 }
 
 // imageMergeBook is the ImageMergeKey book (books.go).
 var imageMergeBook = Book{
 	Key:       ImageMergeKey,
-	Actions:   []string{ImageMergeAction},
+	Actions:   []string{ImageMergeAction, AdoptImageMergeAction},
 	Reduce:    Policy.reduceImageMerge,
 	Authorize: authorizeImageMerge,
 	Events:    rootEvents(imageMergeEvents),

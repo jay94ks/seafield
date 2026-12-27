@@ -144,6 +144,9 @@ func (p Policy) lifecycleCheckpoint(s state.State, book checker.Catalog) (map[st
 func (p Policy) authorizeLifecycle(users access.Catalog, op UserOperation) error {
 	issuer := p.Issuer(op.Session.Issuer)
 	switch op.Change.Action {
+	case AdoptCheckerPolicyAction:
+		// The tenant may not be adopted yet: the reducer says so.
+		return users.AuthorizeSession(op.Session, p.Cluster, issuer, op.At, "", access.ManageCluster, "")
 	case "put-lifecycle-script":
 		var q LifecycleScriptPut
 		if canonical(op.Change.Payload, &q) != nil || q.Tenant == "" || q.Source.Tenant != q.Tenant {
@@ -187,6 +190,12 @@ func (p Policy) reduceLifecycle(s state.State, cmd state.Command) (map[string][]
 		return nil, state.Invalid
 	}
 	switch op.Change.Action {
+	case AdoptCheckerPolicyAction:
+		next, refused, code := p.adoptCheckerPolicy(users, book, op.Session.User, op.Change)
+		if code != state.Applied {
+			return refused, code
+		}
+		book = next
 	case "set-lifecycle-policy":
 		var q checker.TenantPolicy
 		if canonical(op.Change.Payload, &q) != nil {
@@ -274,7 +283,7 @@ var lifecycleBook = Book{
 	Key: LifecycleKey,
 	Actions: []string{
 		"set-lifecycle-policy", "put-lifecycle-script", "retire-lifecycle-script",
-		"delete-lifecycle-script",
+		"delete-lifecycle-script", AdoptCheckerPolicyAction,
 	},
 	Authorize: catalogScope(Policy.authorizeLifecycle),
 	Reduce:    Policy.reduceLifecycle,

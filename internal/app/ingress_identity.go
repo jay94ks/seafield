@@ -50,7 +50,7 @@ func (r *Runtime) ingressNativeBinding(shared state.State, apps control.Apps, go
 		if !exists || stage.Command == nil || stage.Command.Value != o.Value {
 			return "", deployment.ErrInputs
 		}
-		result, known := shared.LookupResult(*stage.Command)
+		result, known := deployment.AppliedResult(shared, *stage.Command)
 		if stage.Result != nil {
 			result, known = *stage.Result, true
 		}

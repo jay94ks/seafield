@@ -49,6 +49,19 @@ func (m *Manager) OwnEngineNetworks() (map[string]bool, error) {
 	return own, nil
 }
 
+// OwnBridgeDevices are the bridge device names of OwnEngineNetworks.
+func (m *Manager) OwnBridgeDevices() (map[string]bool, error) {
+	names, err := m.OwnEngineNetworks()
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]bool{}
+	for name := range names {
+		out[bridgeDeviceName(engine.Identity{Name: name})] = true
+	}
+	return out, nil
+}
+
 // ownBridgeIdentities calls add for the Engine identity of each target the
 // records of j hold; the first record it cannot read is its error.
 func (m *Manager) ownBridgeIdentities(j *reconcile.Journal, add func(engine.Identity)) error {
@@ -74,6 +87,11 @@ func (m *Manager) ownBridgeIdentities(j *reconcile.Journal, add func(engine.Iden
 			}
 			add(id)
 		}
+	}
+	// Taken-over networks and their devices are this server's too, whatever
+	// the journal holds of them.
+	for _, r := range m.driver.Old.all() {
+		add(r.identity())
 	}
 	return failed
 }

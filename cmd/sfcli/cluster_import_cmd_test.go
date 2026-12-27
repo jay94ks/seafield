@@ -32,9 +32,9 @@ func runImport(t *testing.T, args ...string) (string, error) {
 
 func TestImportCheckPrintsTheBundleAndWritesNothing(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "b")
-	b := exportbundle.Bundle{ID: "b1", SnapshotIndex: 9, SnapshotAt: 100, Items: []exportbundle.Item{
+	b := exportbundle.Bundle{ID: "b1", ImportCluster: [32]byte{9}, ImportEpoch: 2, SnapshotIndex: 9, SnapshotAt: 100, Items: []exportbundle.Item{
 		{Kind: "domains", OldID: "example.org", OldRevision: 1, Data: []byte(`{"a":1}`)},
-		{Kind: "secrets", OldID: "/db", OldRevision: 2, Data: []byte(`{"n":1}`), Sealed: []byte("box")},
+		{Kind: "secrets", OldID: "/db", OldRevision: 2, Data: []byte(`{"n":1}`), Boxes: []exportbundle.Box{{Voter: [32]byte{4}, Sealed: []byte("box")}}},
 	}}
 	if err := exportbundle.Write(dir, b); err != nil {
 		t.Fatal(err)
@@ -77,7 +77,7 @@ func (f fakeAdopted) Adopt(context.Context, exportbundle.Adoption) (string, erro
 func dryBundle(t *testing.T) (exportbundle.Bundle, exportbundle.Manifest) {
 	t.Helper()
 	dir := filepath.Join(t.TempDir(), "b")
-	b := exportbundle.Bundle{ID: "b1", Items: []exportbundle.Item{
+	b := exportbundle.Bundle{ID: "b1", ImportCluster: [32]byte{9}, ImportEpoch: 2, Items: []exportbundle.Item{
 		{Kind: "tenants", OldID: "shop", OldRevision: 1, Data: []byte(`{"ID":"shop"}`)},
 		{Kind: "domains", OldID: "example.org", OldRevision: 1, Data: []byte(`{"a":1}`)},
 	}}
@@ -110,9 +110,27 @@ func TestDryRunListsWhatWouldBeAdoptedAndSkipped(t *testing.T) {
 
 func TestDryRunStopsOnAnItemAdoptedFromAnotherExport(t *testing.T) {
 	b, _ := dryBundle(t)
-	err := dryRunImport(context.Background(), &bytes.Buffer{}, fakeAdopted{"tenants": {"shop": {Digest: "other", NewID: "shop"}}}, b)
-	if err == nil || !strings.Contains(err.Error(), "tenants/shop") {
-		t.Fatalf("err = %v", err)
+	var out bytes.Buffer
+	err := dryRunImport(context.Background(), &out, fakeAdopted{"tenants": {"shop": {Digest: "other", NewID: "shop"}}}, b)
+	if err == nil || !strings.Contains(out.String(), "stops: ") || !strings.Contains(out.String(), "tenants/shop") {
+		t.Fatalf("err = %v out=%q", err, out.String())
+	}
+}
+
+// Every item the import cannot take is listed in one run, so the operator
+// empties the standby once and not once per item.
+func TestDryRunListsEveryStoppingItemAtOnce(t *testing.T) {
+	b, _ := dryBundle(t)
+	var out bytes.Buffer
+	err := dryRunImport(context.Background(), &out, fakeAdopted{
+		"tenants": {"shop": {Digest: "other", NewID: "shop"}},
+		"domains": {"example.org": {Digest: "other", NewID: "example.org"}},
+	}, b)
+	got := out.String()
+	if err == nil || !strings.Contains(err.Error(), "2 item(s) stop the import") ||
+		!strings.Contains(got, "tenants/shop") || !strings.Contains(got, "domains/example.org") ||
+		strings.Count(got, "stops: ") != 2 {
+		t.Fatalf("err = %v out=%q", err, got)
 	}
 }
 
@@ -128,8 +146,12 @@ func writeFileForTest(p, s string) error { return os.WriteFile(p, []byte(s), 0o6
 const crossLineBundle = "testdata/bundle-0.1.2"
 
 func TestBundleFromThe012LineReadsAndPlansOnMain(t *testing.T) {
+	// The fixture's facts are one per kind and not one cluster: its hosted
+	// registry names a server (jay1) its nodes item does not carry, which is
+	// the one thing the check reports after the summary.
 	out, err := runImport(t, "--check", crossLineBundle)
-	if err != nil || !strings.Contains(out, "snapshot index") || !strings.Contains(out, "sealed secret") {
+	if err == nil || !strings.Contains(err.Error(), "1 reference(s)") || !strings.Contains(err.Error(), "registries/hosted/shop/r1 names the old node jay1") ||
+		!strings.Contains(out, "snapshot index") || !strings.Contains(out, "sealed secret") {
 		t.Fatalf("--check: out=%q err=%v", out, err)
 	}
 	b, m, err := exportbundle.Read(crossLineBundle)
@@ -262,12 +284,32 @@ func TestBundleFromThe012LineAsksTheStopQuestionOnDryRun(t *testing.T) {
 	f := newFake()
 	var out bytes.Buffer
 	err = dryRunImport(context.Background(), &out, importTarget{send: f}, b)
-	if err != nil || !strings.Contains(out.String(), "old cluster stopped on jay1 (/var/lib/sfc)") {
+	// The frozen bundle's app document is a placeholder, which the image
+	// check refuses as adopt-app does.
+	if err == nil || !strings.Contains(out.String(), "UNREADABLE app shop/web") || !strings.Contains(out.String(), "old cluster stopped on jay1 (/var/lib/sfc)") {
 		t.Fatalf("out=%q err=%v", out.String(), err)
 	}
 	f.oldRunning = true
 	out.Reset()
 	if err = dryRunImport(context.Background(), &out, importTarget{send: f}, b); err == nil || !strings.Contains(out.String(), "NOT STOPPED on jay1") {
 		t.Fatalf("out=%q err=%v", out.String(), err)
+	}
+}
+
+// The dry run says, once and only when the bundle has user credentials, that a
+// stored credential is not written again although it is listed as adopt.
+func TestDryRunExplainsStoredCredentialsOnlyWhenTheBundleHasThem(t *testing.T) {
+	plain, _ := dryBundle(t)
+	var out bytes.Buffer
+	if err := dryRunImport(context.Background(), &out, fakeAdopted{}, plain); err != nil || strings.Contains(out.String(), "user-credentials:") {
+		t.Fatalf("a bundle without credentials got the line: %q %v", out.String(), err)
+	}
+	with := importBundle(t, item("user-credentials", "vault/builtin/system/credentials/x@1", true))
+	out.Reset()
+	if err := dryRunImport(context.Background(), &out, importTarget{send: newFake()}, with); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Count(out.String(), "user-credentials: a credential whose verifier is stored already is not written again") != 1 {
+		t.Fatalf("out = %q", out.String())
 	}
 }

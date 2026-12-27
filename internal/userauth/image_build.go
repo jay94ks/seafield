@@ -4,12 +4,8 @@ package userauth
 
 import (
 	"context"
-	"crypto/ed25519"
-	"crypto/rand"
-	"crypto/sha256"
 	"fmt"
 	"github.com/jay94ks/seafield/internal/userauth/api"
-	"time"
 
 	"github.com/jay94ks/seafield/internal/access"
 	"github.com/jay94ks/seafield/internal/cluster/control"
@@ -90,44 +86,6 @@ func (c Client) CheckBuildContext(ctx context.Context, target sfcp.Peer, session
 	return out, nil
 }
 
-// PutBuildZIPPart defaults to legacy native staging. Explicit record=true also
-// confirms the receipt through the owner's shared progress report, without a
-// per-part UserOperation. The original scope fixes every part's size, including
-// legacy 24 KiB scopes; it never changes an existing original operation.
-func (c Client) PutBuildZIPPart(ctx context.Context, target sfcp.Peer, session access.Session, scope imagebuild.UploadScope, expected uint64, index uint32, data []byte, record ...bool) (control.ImageBuildIOResult, error) {
-	if len(record) > 1 || c.Self == nil || c.Self.Public != session.Key || scope.Cluster != c.Cluster || scope.Creator != session.User || scope.Validate() != nil || len(data) != scope.PartLength(index) || len(data) == 0 {
-		return control.ImageBuildIOResult{}, sfcp.ErrAdmission
-	}
-	at := time.Now().Unix()
-	proof := imagebuild.PartProof{Schema: 1, Scope: scope.Hash(), Index: index, Length: uint32(len(data)), Digest: sha256.Sum256(data), Expected: expected, At: at, ExpiresAt: min(at+120, session.ExpiresAt)}
-	proof.Record = len(record) == 1 && record[0]
-	if proof.Record {
-		digest := imagebuild.PartSessionDigest(session)
-		proof.Session = &digest
-	}
-	if _, err := rand.Read(proof.Nonce[:]); err != nil {
-		return control.ImageBuildIOResult{}, err
-	}
-	proof.Signature = ed25519.Sign(c.Self.Private, imagebuild.PartProofBytes(proof))
-	return c.transferBuildZIP(ctx, target, session, scope, imagebuild.Transfer{Upload: scope.Upload, Kind: "part", Expected: expected, Index: index, Data: data, Proof: &proof, Record: proof.Record})
-}
-func (c Client) SealBuildZIP(ctx context.Context, target sfcp.Peer, session access.Session, scope imagebuild.UploadScope, expected uint64) (control.ImageBuildIOResult, error) {
-	return c.transferBuildZIP(ctx, target, session, scope, imagebuild.Transfer{Upload: scope.Upload, Kind: "seal", Expected: expected})
-}
-func (c Client) transferBuildZIP(ctx context.Context, target sfcp.Peer, session access.Session, scope imagebuild.UploadScope, q imagebuild.Transfer) (control.ImageBuildIOResult, error) {
-	if scope.Validate() != nil || scope.Cluster != c.Cluster || scope.Creator != session.User || !q.Valid() || q.Kind == "part" && len(q.Data) != scope.PartLength(q.Index) {
-		return control.ImageBuildIOResult{}, sfcp.ErrAdmission
-	}
-	out, err := call(ctx, c, target, session, api.BuildZIPTransferMethod, api.BuildZIPTransferQuery{Tenant: scope.Tenant, Request: q})
-	if err != nil {
-		return control.ImageBuildIOResult{}, err
-	}
-	if !out.Valid(scope, q) {
-		return control.ImageBuildIOResult{}, sfcp.ErrFrame
-	}
-	return out, nil
-}
-
 func (c Client) ImageBuilds(ctx context.Context, target sfcp.Peer, session access.Session, tenant string, q control.ImageBuildQuery, after string) (control.ImageBuildPage, error) {
 	if tenant == "" || !q.Valid() {
 		return control.ImageBuildPage{}, sfcp.ErrAdmission
@@ -139,7 +97,7 @@ func (c Client) ImageBuilds(ctx context.Context, target sfcp.Peer, session acces
 	if err != nil {
 		return control.ImageBuildPage{}, err
 	}
-	if page.Schema != 1 || page.Tenant != tenant || page.Part != q.Part || page.Epoch == 0 || len(page.Policies)+len(page.Contexts)+len(page.Versions)+len(page.Uploads)+len(page.Jobs)+len(page.CachePrunes) > 8 || len(page.Missing) > 256 {
+	if page.Schema != 1 || page.Tenant != tenant || page.Part != q.Part || page.Epoch == 0 || len(page.Policies)+len(page.Contexts)+len(page.Versions)+len(page.Uploads)+len(page.Jobs)+len(page.CachePrunes) > 8 {
 		return control.ImageBuildPage{}, sfcp.ErrFrame
 	}
 	if _, _, err := registryclient.CatalogueCursor(page.Next); err != nil {
@@ -191,17 +149,6 @@ func (c Client) ImageBuilds(ctx context.Context, target sfcp.Peer, session acces
 				return control.ImageBuildPage{}, sfcp.ErrFrame
 			}
 		default:
-			return control.ImageBuildPage{}, sfcp.ErrFrame
-		}
-	}
-	if q.Part != "missing" && (len(page.Missing) != 0 || page.UploadRevision != 0) {
-		return control.ImageBuildPage{}, sfcp.ErrFrame
-	}
-	if q.Part == "missing" && page.UploadRevision == 0 {
-		return control.ImageBuildPage{}, sfcp.ErrFrame
-	}
-	for index, part := range page.Missing {
-		if part >= uint32((imagebuild.MaxZIPBytes+imagebuild.PartBytes-1)/imagebuild.PartBytes) || index > 0 && part <= page.Missing[index-1] {
 			return control.ImageBuildPage{}, sfcp.ErrFrame
 		}
 	}

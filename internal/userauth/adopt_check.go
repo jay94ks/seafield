@@ -17,6 +17,20 @@ import (
 )
 
 func validAdoptCheck(q api.AdoptCheckQuery) bool {
+	if q.SystemRange {
+		return lifecycle.ValidID(q.Node) && q.Native == "" && q.Owner == "" && !q.Stop() && len(q.OldSockets) == 0 && !q.Fixed() && q.FixedRoot == "" && len(q.Images) == 0
+	}
+	if len(q.Images) != 0 {
+		if !lifecycle.ValidID(q.Node) || !api.ImageQuestionFits(q.Images) || q.Native != "" || q.Owner != "" || q.Stop() || len(q.OldSockets) != 0 || q.Fixed() || q.FixedRoot != "" {
+			return false
+		}
+		for _, w := range q.Images {
+			if w.Ref == "" || len(w.Ref) > 512 || len(w.Task) > 512 || strings.ContainsAny(w.Ref+w.Task, "\x00\r\n ") {
+				return false
+			}
+		}
+		return true
+	}
 	if q.Fixed() {
 		return lifecycle.ValidID(q.Node) && q.Native == "" && q.Owner == "" && !q.Stop() && len(q.OldSockets) == 0 && q.ExportDigest != [32]byte{} &&
 			q.FixedRoot != "" && len(q.FixedRoot) <= 256 && len(q.FixedPath) <= 4096 && filepath.IsAbs(q.FixedPath) && filepath.Clean(q.FixedPath) == q.FixedPath && !strings.ContainsAny(q.FixedPath, "\x00\r\n")

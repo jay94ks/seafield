@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/jay94ks/seafield/internal/cluster/control"
@@ -19,7 +20,7 @@ import (
 // Waiting observes the original operation. It never submits or resumes effects.
 func runComposeWait(ctx context.Context, o composeOptions, tenant string, c userauth.Client, target sfcp.Peer, stored userauth.Stored, out, diagnostic io.Writer) int {
 	return waitComposeOperation(ctx, o, tenant, func(ctx context.Context) (control.AppView, bool, error) {
-		// The wait can outlive the session (5 minutes for sfcli): renew it
+		// The wait can outlive the session (30 minutes for sfcli): renew it
 		// a minute before it expires, as the next command would. A refused
 		// renewal keeps the session; it works until it expires.
 		if next, err := c.RenewNearExpiry(ctx, target, stored); err == nil {
@@ -101,8 +102,20 @@ func waitComposeOperation(ctx context.Context, o composeOptions, tenant string, 
 			if row.Retirement.Status == "Retired" {
 				return finish(true)
 			}
+			if text := row.Retirement.Waiting; text != reason {
+				reason = text
+				if text != "" {
+					fmt.Fprintf(diagnostic, "waiting: %s\n", text)
+				}
+			}
 		} else {
 			if row.Operation.ID != o.operation.value || row.Retirement != nil {
+				if replacingComposeWave(row, o.operation.value) {
+					if text := replacementText(row); text != reason {
+						reason = text
+						fmt.Fprintf(diagnostic, "waiting: %s\n", text)
+					}
+				}
 				if pendingComposeDelivery(row, o.operation.value) || replacingComposeWave(row, o.operation.value) {
 					if !pause() {
 						return finish(false)
@@ -112,7 +125,11 @@ func waitComposeOperation(ctx context.Context, o composeOptions, tenant string, 
 				return failure(diagnostic, errors.New("original deployment operation is not active"), 4)
 			}
 			if row.Operation.Failed || row.Operation.Status == "Failed" || row.Operation.Status == "Closed" || row.Operation.Status == "Stopping" {
-				return failure(diagnostic, fmt.Errorf("original deployment is %s", row.Operation.Status), 4)
+				text := fmt.Sprintf("original deployment is %s", row.Operation.Status)
+				if cause := composeHealthReason(row.HealthReason); cause != "" && row.Operation.Status == "Failed" {
+					text += ": " + cause
+				}
+				return failure(diagnostic, fmt.Errorf("%s; 'sfcli op show %s' lists the steps that failed and why", text, o.operation.value), 4)
 			}
 			if row.Operation.Status == "Succeeded" && row.Health == "Healthy" && row.ObservedAt > 0 && row.ObservationMaxAge == control.AppObservationMaxAge {
 				return finish(true)
@@ -204,7 +221,28 @@ func composeStuck(o composeOptions, r *deployment.HealthReason) error {
 // retires the containers it replaces (AppView.Replacement with a "roll-"
 // retirement). That is this deployment in progress, not another one.
 func replacingComposeWave(row control.AppView, operation string) bool {
-	return row.Operation.ID == operation && row.Replacement != nil && row.Retirement != nil && row.Retirement.Status == "Retiring"
+	return row.Operation.ID == operation && replacingApp(row)
+}
+
+// replacingApp reports whether what retires is the old containers of the
+// running deployment, not the app.
+func replacingApp(row control.AppView) bool {
+	return row.Replacement != nil && row.Retirement != nil && row.Retirement.Status == "Retiring" && strings.HasPrefix(row.Retirement.ID, "roll-")
+}
+
+// replacementText says which old containers a replacement is removing, and
+// the step it waits for when one is unresolved.
+func replacementText(row control.AppView) string {
+	r := row.Replacement
+	text := fmt.Sprintf("removing the replaced containers (step %d of %d", r.Wave, r.Waves)
+	if r.Node != "" {
+		text += ", node " + r.Node
+	}
+	text += ")"
+	if p := row.Retirement.Pending; p != nil {
+		text += fmt.Sprintf(": %s of %s has no result yet", p.Phase, p.Key)
+	}
+	return text
 }
 
 // Only an accepted current transition selects a future execution. A queued

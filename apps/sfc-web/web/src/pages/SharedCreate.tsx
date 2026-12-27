@@ -521,7 +521,11 @@ export function useAllowedRoots(tenant: string, isAdmin: boolean) {
         const full = new Map(all.map((r) => [`${r.node}/${r.name}`, r]));
         return { roots: roots.map((r) => ({ ...r, capacityBytes: full.get(`${r.node}/${r.name}`)?.capacityBytes, allTenants: full.get(`${r.node}/${r.name}`)?.allTenants })), wait: false };
       } catch (e) {
-        if (!isAdmin) return { roots: [] as StorageRoot[], wait: true };
+        if (!isAdmin) {
+          // 보기 권한만 있는 계정은 저장 경로를 읽지 못합니다. 그 밖의 실패는 알립니다
+          if (e instanceof ApiError && e.status === 403) return { roots: [] as StorageRoot[], wait: true };
+          throw e;
+        }
         const all = (await storageRoots(s)).items;
         return { roots: all.filter((r) => r.allTenants || r.tenants.includes(tenant)), wait: false, err: e };
       }
@@ -563,7 +567,7 @@ export function FixedVolumeDialog({ tenant, isAdmin, taken, initial, onClose, on
       <Field label={tr('이름')} error={nameErr}>
         <input className="mono" value={name} onChange={(e) => setName(e.target.value.trim())} placeholder="media-ssd" />
       </Field>
-      <Field label={tr('노드 · 저장 경로')} hint={q.data?.wait ? tr('저장 경로 목록을 읽지 못했습니다(볼륨 또는 레지스트리 관리 권한이 필요합니다)') : tr('허용되고 비우는 중이 아닌 저장 경로만 보입니다')}>
+      <Field label={tr('노드 · 저장 경로')} hint={q.data?.wait || q.error ? tr('저장 경로 목록을 읽지 못했습니다(볼륨 또는 레지스트리 관리 권한이 필요합니다)') : tr('허용되고 비우는 중이 아닌 저장 경로만 보입니다')}>
         <Pick
           kind={ROOT_KIND}
           items={q.data ? roots.map((r) => rootItem(r, { id: `${r.node}/${r.name}`, withNode: true })) : undefined}

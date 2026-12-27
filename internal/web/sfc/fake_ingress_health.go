@@ -19,6 +19,13 @@ func (f *Fake) SetBackendDown(node string, rows []ingress.BackendDown) {
 	f.w.backendDown[node] = append([]ingress.BackendDown(nil), rows...)
 }
 
+// SetHealthTruncated makes ingress-health-list name nodes as shortened.
+func (f *Fake) SetHealthTruncated(nodes ...string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.w.healthCut = nodes
+}
+
 // IngressHealth models a node's down backends: list shows the rows the
 // session may see (a cluster manager all, a tenant member its tenant's),
 // and check probes the rows it may check (a cluster manager, a tenant's

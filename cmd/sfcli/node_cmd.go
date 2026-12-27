@@ -18,6 +18,7 @@ import (
 	"github.com/jay94ks/seafield/internal/cluster/control"
 	"github.com/jay94ks/seafield/internal/cluster/lifecycle"
 	"github.com/jay94ks/seafield/internal/cluster/membership"
+	"github.com/jay94ks/seafield/internal/observability"
 )
 
 // nodeCommand is `sfcli node`: the servers of the cluster.
@@ -28,6 +29,8 @@ func nodeCommand(g *globals) *cli.Command {
 		Sub: []*cli.Command{
 			nodeListCommand(g),
 			nodeShowCommand(g),
+			nodeLedgerCommand(g),
+			nodeLostCommand(g),
 			nodeAddCommand(g),
 			nodeInviteCommand(g),
 			nodeVoteCommand(g, "promote"),
@@ -263,6 +266,16 @@ and lifecycle state.`,
 							// The server did not answer in time; the
 							// row is what was stored before.
 							state = "waiting"
+						} else if n.Reason == observability.CodeStorageRootUnavailable {
+							var roots []string
+							for _, c := range n.FailureCauses {
+								if c.Code == observability.CodeStorageRootUnavailable {
+									roots = append(roots, c.Task)
+								}
+							}
+							state += " (storage root unavailable: " + strings.Join(roots, ",") + ")"
+						} else if n.Reason == control.ReasonAppStepFailed && len(n.FailedSteps) > 0 {
+							state += " (app step failed: " + strings.Join(n.FailedSteps, ",") + ")"
 						} else if n.State == "unready" && n.Reason != "" {
 							// Fixed codes only; the error text is in that
 							// server's log.
@@ -329,6 +342,40 @@ type nodeDetail struct {
 	Member    membership.Entry         `json:"member"`
 	Lifecycle *membership.NodeView     `json:"lifecycle,omitempty"`
 	Summary   *control.NodeSummaryView `json:"summary,omitempty"`
+}
+
+// nodeLedgerCommand is `sfcli node ledger`: how full the actor table is.
+func nodeLedgerCommand(g *globals) *cli.Command {
+	return &cli.Command{
+		Name:  "ledger",
+		Short: "Show how many logins the request ledger holds (system administrator)",
+		Long: `Every login that signs one change stays in the cluster's request ledger until
+the ledger epoch rotates. At the limit no change of a new login is admitted.`,
+		Run: func(c *cli.Context, args []string) error {
+			if len(args) != 0 {
+				return cli.Usagef("ledger takes no arguments")
+			}
+			s, err := g.open(c)
+			if err != nil {
+				return err
+			}
+			defer s.Close()
+			ctx, cancel := g.Deadline(c)
+			defer cancel()
+			page, err := s.Client.NodeSummary(ctx, s.Target, s.Stored.Session, api.NodeObservationQuery{})
+			if err != nil {
+				return err
+			}
+			if page.Ledger == nil {
+				return errors.New("only a system administrator can read the ledger use")
+			}
+			return cli.Print(c.Out, g.output.Format(), page.Ledger, func() cli.Rows {
+				t := cli.Rows{Header: []string{"logins held", "limit"}}
+				t.Add(page.Ledger.Principals, page.Ledger.Limit)
+				return t
+			})
+		},
+	}
 }
 
 func nodeShowCommand(g *globals) *cli.Command {
@@ -603,4 +650,55 @@ func buildText(b control.NodeBuildView) string {
 		return "yes"
 	}
 	return "no (" + b.Reason + ")"
+}
+
+// nodeLostCommand is `node lost`: the secrets a force removal accepted losing,
+// by kind and id, so they can be set again.
+func nodeLostCommand(g *globals) *cli.Command {
+	return &cli.Command{
+		Name:  "lost",
+		Short: "List the secrets lost in a force removal",
+		Long: `Lists the secrets that no live node held when a force removal accepted
+losing them (--accept-loss), by kind and id; the values are never shown. A
+lost value cannot be opened by any node: set it again (a vault value or a
+password), and the entry goes away at the next change of the node list.
+A system administrator only.`,
+		Run: func(c *cli.Context, args []string) error {
+			if len(args) != 0 {
+				return cli.Usagef("lost takes no arguments")
+			}
+			s, err := g.open(c)
+			if err != nil {
+				return err
+			}
+			defer s.Close()
+			ctx, cancel := g.Deadline(c)
+			defer cancel()
+			return printLost(ctx, c, g, s)
+		},
+	}
+}
+
+// printLost reads the lost secrets from the first node-summary page (every
+// page carries the list) and prints their names.
+func printLost(ctx context.Context, c *cli.Context, g *globals, s *session) error {
+	page, err := s.Client.NodeSummary(ctx, s.Target, s.Stored.Session, api.NodeObservationQuery{})
+	if err != nil {
+		return err
+	}
+	lost := page.Lost
+	if lost == nil {
+		lost = []control.LostName{}
+	}
+	return cli.Print(c.Out, g.output.Format(), lost, func() cli.Rows {
+		t := cli.Rows{Header: []string{"kind", "id", "count"}}
+		for _, l := range lost {
+			id, count := l.ID, ""
+			if id == "" {
+				id, count = "(every item of this kind)", fmt.Sprint(l.Count)
+			}
+			t.Add(l.Kind, id, count)
+		}
+		return t
+	})
 }

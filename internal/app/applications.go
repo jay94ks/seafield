@@ -26,7 +26,6 @@ import (
 	"github.com/jay94ks/seafield/internal/reconcile"
 	"github.com/jay94ks/seafield/internal/schema"
 	"github.com/jay94ks/seafield/internal/sfcp"
-	"github.com/jay94ks/seafield/internal/tenancy"
 	"github.com/jay94ks/seafield/internal/wait"
 )
 
@@ -124,11 +123,6 @@ func (r *Runtime) appCommand(method, caller string, input []byte, v cluster.View
 		return cmd, nil
 	}
 	if method == "image-build-owner-report" {
-		report, err := schema.Decode[control.ImageBuildOwnerReport](input)
-		now := time.Now().Unix()
-		if err != nil || report.Part != nil && (!access.Recent(report.Part.At, now, 30)) {
-			return state.Command{}, sfcp.ErrAdmission
-		}
 		return r.controlPolicy.ResolveImageBuildOwnerReport(v.State, key, input)
 	}
 	if method == "registry-maintenance-report" {
@@ -317,12 +311,10 @@ func (r *Runtime) appCommand(method, caller string, input []byte, v cluster.View
 		if err != nil {
 			return cmd, err
 		}
-		if _, found := v.State.LookupResult(cmd); !found {
-			q, err := schema.Decode[control.StandalonePolicyReport](input)
-			now := time.Now().Unix()
-			if err != nil || !access.Recent(q.At, now, 30) {
-				return cmd, sfcp.ErrAdmission
-			}
+		q, err := schema.Decode[control.StandalonePolicyReport](input)
+		now := time.Now().Unix()
+		if err != nil || !access.Recent(q.At, now, 30) {
+			return cmd, sfcp.ErrAdmission
 		}
 		return cmd, nil
 	}
@@ -331,12 +323,10 @@ func (r *Runtime) appCommand(method, caller string, input []byte, v cluster.View
 		if err != nil {
 			return cmd, err
 		}
-		if _, found := v.State.LookupResult(cmd); !found {
-			q, err := schema.Decode[control.AppTaskPolicyReport](input)
-			now := time.Now().Unix()
-			if err != nil || !access.Recent(q.At, now, 30) {
-				return cmd, sfcp.ErrAdmission
-			}
+		q, err := schema.Decode[control.AppTaskPolicyReport](input)
+		now := time.Now().Unix()
+		if err != nil || !access.Recent(q.At, now, 30) {
+			return cmd, sfcp.ErrAdmission
 		}
 		return cmd, nil
 	}
@@ -345,12 +335,10 @@ func (r *Runtime) appCommand(method, caller string, input []byte, v cluster.View
 		if err != nil {
 			return cmd, err
 		}
-		if _, found := v.State.LookupResult(cmd); !found {
-			report, err := schema.Decode[control.TaskRestartReport](input)
-			now := uint64(time.Now().Unix())
-			if err != nil || !access.Recent(report.At, now, 30) {
-				return cmd, sfcp.ErrAdmission
-			}
+		report, err := schema.Decode[control.TaskRestartReport](input)
+		now := uint64(time.Now().Unix())
+		if err != nil || !access.Recent(report.At, now, 30) {
+			return cmd, sfcp.ErrAdmission
 		}
 		return cmd, nil
 	}
@@ -359,17 +347,18 @@ func (r *Runtime) appCommand(method, caller string, input []byte, v cluster.View
 		if err != nil {
 			return cmd, err
 		}
-		if _, found := v.State.LookupResult(cmd); !found {
-			report, decodeErr := schema.Decode[control.AppDeliveryProgress](input)
-			now := time.Now().Unix()
-			if decodeErr != nil || !access.Fresh(report.At, uint64(now), 30) {
-				return cmd, sfcp.ErrAdmission
-			}
+		report, decodeErr := schema.Decode[control.AppDeliveryProgress](input)
+		now := time.Now().Unix()
+		if decodeErr != nil || !access.Fresh(report.At, uint64(now), 30) {
+			return cmd, sfcp.ErrAdmission
 		}
 		return cmd, nil
 	}
 	if method == "node-hardware-report" {
 		return r.controlPolicy.ResolveNodeHardwareReport(v.State, key, input)
+	}
+	if method == "standby-report" {
+		return r.controlPolicy.ResolveStandbyReport(v.State, key, input)
 	}
 	if method == "node-shell-report" {
 		return r.controlPolicy.ResolveNodeShellReport(v.State, key, input)
@@ -599,13 +588,8 @@ func (r *Runtime) appCommand(method, caller string, input []byte, v cluster.View
 		if err != nil {
 			return cmd, err
 		}
-		if report.Close != nil {
-			if _, found := v.State.LookupResult(cmd); !found {
-				now := uint64(time.Now().Unix())
-				if !access.Recent(report.At, now, 300) {
-					return cmd, sfcp.ErrAdmission
-				}
-			}
+		if report.Close != nil && !access.Recent(report.At, uint64(time.Now().Unix()), 300) {
+			return cmd, sfcp.ErrAdmission
 		}
 	}
 	if method == "app-progress" {
@@ -613,11 +597,11 @@ func (r *Runtime) appCommand(method, caller string, input []byte, v cluster.View
 		if err != nil {
 			return cmd, err
 		}
-		if _, found := v.State.LookupResult(cmd); !found {
-			now := uint64(time.Now().Unix())
-			if !access.Recent(report.At, now, 300) {
-				return cmd, sfcp.ErrAdmission
-			}
+		// Its owner stamps the time as it sends, so one rule holds for a
+		// first send and a resend: an old report is refused and the next
+		// pass builds one from the record.
+		if !access.Recent(report.At, uint64(time.Now().Unix()), 300) {
+			return cmd, sfcp.ErrAdmission
 		}
 	}
 	return cmd, nil
@@ -753,6 +737,11 @@ func (r *Runtime) sendAppProgress(ctx context.Context, report control.AppProgres
 // The positive original receipt supplies a command ordinal, never a guessed
 // count or permission. Batches consume it before reading later dependencies.
 func (r *Runtime) sendAppProgressAt(ctx context.Context, report control.AppProgress) (uint64, error) {
+	if r.refuseProgress != nil {
+		if err := r.refuseProgress(report); err != nil {
+			return 0, err
+		}
+	}
 	report.GatewayConsumers = r.Engine().ClusterFeatures().Has(buildinfo.AppGatewayConsumerV1)
 	report.FollowedAbsent = r.Engine().ClusterFeatures().Has(buildinfo.AppFollowedAbsentV1)
 	report.InputsCarry = r.Engine().ClusterFeatures().Has(buildinfo.AppInputsCarryV1)
@@ -920,6 +909,11 @@ func (r *Runtime) collectApp(ctx context.Context, v cluster.View, apps control.A
 	return false, nil
 }
 
+// stepName names one app step in a log line.
+func stepName(app control.AppView, key string) string {
+	return "app " + app.Tenant + "/" + app.App + " " + key
+}
+
 // advanceApps never resubmits a Dispatched/Unknown mutation. Only this call's
 // successful Prepared->Dispatched ACK permits the one original proposal. Later
 // passes query the original result, then collect or preserve Unknown.
@@ -932,6 +926,7 @@ func (r *Runtime) advanceApps(ctx context.Context, v cluster.View, apps control.
 	if err != nil {
 		return err
 	}
+	r.pruneRefusals(apps)
 	for _, app := range apps.Records() {
 		e, ok := apps.Execution(app.Tenant, app.App)
 		if !ok || e.Status() == "Succeeded" || e.Status() == "Closed" {
@@ -955,7 +950,7 @@ func (r *Runtime) advanceApps(ctx context.Context, v cluster.View, apps control.
 			wait := func(format string, args ...any) {
 				r.noteAppWait(app, e.Revision(), step.Key, fmt.Sprintf(format, args...))
 			}
-			if !metadata && (r.network == nil || step.Kind != "bridge" && step.Kind != "network-ref" && (r.ingress == nil || step.Kind != "ingress") && (r.tunnel == nil || step.Kind != "tunnel") && (r.dnsPath == "" || step.Kind != "dns") && (r.workload == nil || step.Kind != "volume" && step.Kind != "task" && step.Kind != "inputs")) {
+			if !metadata && (r.network == nil || step.Kind != "bridge" && step.Kind != "network-ref" && (r.ingress == nil || step.Kind != "ingress") && (r.tunnel == nil || step.Kind != "tunnel") && (r.dnsPath == "" || step.Kind != "dns") && (r.workload == nil || step.Kind != "volume" && step.Kind != "task" && step.Kind != "inputs" && step.Kind != "stop-old" && step.Kind != "fetch-images")) {
 				wait("this server has no %s adapter", step.Kind)
 				continue
 			}
@@ -966,6 +961,7 @@ func (r *Runtime) advanceApps(ctx context.Context, v cluster.View, apps control.
 			}
 			if stage.Result != nil {
 				r.noteAppWait(app, e.Revision(), step.Key, "")
+				r.forgetRefusal(stage.Command)
 				continue
 			}
 			if stage.Command == nil || stage.Sendable() {
@@ -973,20 +969,24 @@ func (r *Runtime) advanceApps(ctx context.Context, v cluster.View, apps control.
 					wait("the deploy is %s", strings.ToLower(status))
 					continue
 				}
-				if err := r.controlPolicy.CheckAcceptedAppStep(v.State, apps, catalog, app.Tenant, app.App, step.Key); err != nil {
+				// A resend while the app goes down is no new step of the plan.
+				down := stage.Command != nil && stage.ReplayDue() && e.Status() == "Stopping"
+				if err := r.controlPolicy.CheckAcceptedAppStep(v.State, apps, catalog, app.Tenant, app.App, step.Key); err != nil && !down {
 					wait("the accepted plan no longer admits this step: %v", err)
 					continue
 				}
 			}
 			if stage.Command == nil {
-				global, gok := resources.Quotas.Limit("", step.Node)
-				scoped, sok := resources.Quotas.Limit(app.Tenant, step.Node)
-				if !metadata && (!gok || !sok || min(global.MaxConsumers, scoped.MaxConsumers) < 1) {
-					wait("no connections allowed on %s (node limit %t, tenant limit %t, max consumers %d/%d)", step.Node, gok, sok, global.MaxConsumers, scoped.MaxConsumers)
+				if reason := control.NodeConnectionsRefusal(resources.Quotas, app.Tenant, step.Node); !metadata && reason != "" {
+					wait("%s", reason)
 					continue
 				}
-				if packets := tenancy.PacketQueueLimits(global, scoped, nil); step.Kind == "tunnel" && (packets.QueuePackets < 1 || packets.QueueBytes < 1280+120) {
-					wait("packet queue too small on %s (node %d/%d, tenant %d/%d)", step.Node, global.PacketQueuePackets, global.PacketQueueBytes, scoped.PacketQueuePackets, scoped.PacketQueueBytes)
+				if reason := control.TunnelQueueRefusal(resources.Quotas, app.Tenant, step.Node); step.Kind == "tunnel" && reason != "" {
+					wait("%s", reason)
+					continue
+				}
+				if r.prepareHeld(e, step) {
+					wait("prepare: held by a test")
 					continue
 				}
 				if _, _, err = e.Prepare(catalog, e.Revision(), step.Key, v.State.Object(step.Key), uint64(time.Now().Unix())); err != nil {
@@ -1018,6 +1018,11 @@ func (r *Runtime) advanceApps(ctx context.Context, v cluster.View, apps control.
 				if reply.Committed == nil {
 					return errors.New("app command outcome unknown")
 				}
+				if code := reply.Committed.Result.Code; code != state.Applied {
+					// Nothing in the state records a refusal, so report it now.
+					r.rememberRefusal(*stage.Command, code)
+					return r.reportRefusal(ctx, v, app, step.Key, code)
+				}
 				return nil
 			}
 			raw, err := state.EncodeCommand(*stage.Command)
@@ -1033,11 +1038,22 @@ func (r *Runtime) advanceApps(ctx context.Context, v cluster.View, apps control.
 				return err
 			}
 			if result.Found && result.Result != nil {
+				r.commandAnswered(*stage.Command, stepName(app, step.Key))
 				r.noteStepResult(v.State, app, step, *stage.Command, *result.Result)
 				return r.appProgress(ctx, v, app, "collect", step.Key, nil)
 			}
+			if code, ok := r.refusalOf(*stage.Command); ok {
+				return r.reportRefusal(ctx, v, app, step.Key, code)
+			}
 			if stage.Journal.Pending.Phase == reconcile.Dispatched {
 				return r.appProgress(ctx, v, app, "unknown", step.Key, nil)
+			}
+			if (!retiring || e.Status() == "Stopping") && r.resendDue(e, stage) {
+				return r.appProgress(ctx, v, app, "replay", step.Key, nil)
+			}
+			// The one resend recorded above went out and is lost too.
+			if stage.Replay != nil && stage.Replay.Dispatched && !e.Paused() && (!retiring || e.Status() == "Stopping") {
+				r.sendCommandAgain(ctx, v.State, *stage.Command, stepName(app, step.Key))
 			}
 		}
 		if _, err := e.Finish(e.Revision(), uint64(time.Now().Unix())); err == nil && !retiring {
@@ -1134,6 +1150,11 @@ func (r *Runtime) reconcileManagedOwners(v cluster.View) (dnsVisited bool, err e
 	// Bridge sources still run (queue item 2; production 2026-12-10).
 	var stageWaits error
 	stageWaits = errors.Join(stageWaits, holdStage("volume-files", r.advanceVolumeFiles(r.ctx, current)))
+	// Containers start further down and from the workload journal: after a
+	// boot the isolation comes first (isolation_gate.go).
+	if !r.isolation.isolated.Load() {
+		r.isolateEarly(current)
+	}
 	if changed, err := r.advanceStandalonePolicies(r.ctx, current, apps); changed {
 		// A connection sample is not completion of the owner pass. Otherwise
 		// enough periodically sampled standalones can starve Task preparation
@@ -1203,6 +1224,8 @@ func (r *Runtime) reconcileManagedOwners(v cluster.View) (dnsVisited bool, err e
 	// A held collect is reported once the whole managed pass ran
 	// (reconcileManaged), never as this owner pass's failure.
 	r.ownerWaits = errors.Join(held, stageWaits)
+	r.fetchWaveImages(v, apps)
+	r.watchImageAnswers(r.ctx, apps)
 	// One app's delivery failure holds only that app; it is reported at the
 	// end of the pass, after the managed TUN/Bridge sources ran.
 	deliveryChanged, heldDelivery, deliveryErr := r.advanceDeliveryController(r.ctx, v, apps)
@@ -1210,9 +1233,17 @@ func (r *Runtime) reconcileManagedOwners(v cluster.View) (dnsVisited bool, err e
 		return false, deliveryErr
 	}
 	r.ownerWaits = errors.Join(r.ownerWaits, deliveryErr)
+	abandonedChanged, abandonedErr := r.closeAbandonedGenerations(r.ctx, v, apps)
+	r.ownerWaits = errors.Join(r.ownerWaits, abandonedErr)
+	if abandonedChanged {
+		return false, nil
+	}
 	changed, heldRetiring, retireErr := r.reconcileAppRetirements(r.ctx, v, apps)
+	// A retirement that failed holds only its own app: it is reported at the
+	// end of the pass, after the other apps' workloads ran.
+	r.ownerWaits = errors.Join(r.ownerWaits, retireErr)
 	if changed {
-		return false, retireErr
+		return false, nil
 	}
 	if heldRetiring == nil {
 		heldRetiring = heldApps{}
@@ -1221,17 +1252,50 @@ func (r *Runtime) reconcileManagedOwners(v cluster.View) (dnsVisited bool, err e
 		heldRetiring[k] = struct{}{}
 	}
 	// A retirement that changed nothing but failed holds only its own app
-	// (R18 S6d): the pass goes on for the others and still fails at its end.
+	// (R18 S6d): the pass goes on for the others and is reported at its end.
 	// The held app stays as the last pass left it: its committed state did
 	// not move, the isolation below keeps its entries, and the app Bridge
 	// and TUN plans leave out held apps (appBridgePlan, appTunnelPlan), so
 	// nothing builds or removes its Bridge or TUN. A retirement with an
 	// unknown outcome may have half removed them; holding is what keeps them
 	// from being built again.
-	defer func() { err = errors.Join(err, retireErr) }()
 	if r.Engine().IsLeader() {
 		for _, app := range apps.Records() {
-			if inventory, exists := apps.Inventory(app.Tenant, app.App); exists && inventory.ReplacementReady(uint64(time.Now().Unix())) {
+			inventory, exists := apps.Inventory(app.Tenant, app.App)
+			if !exists {
+				continue
+			}
+			now := uint64(time.Now().Unix())
+			if e, ok := inventory.Execution(); ok {
+				// The removed lines stay up until the new ones are healthy.
+				reason := strings.Join(e.CloseWaiting(now), "; ")
+				if reason != "" {
+					reason = "the removed ingress lines stay up until these are healthy: " + reason
+				}
+				r.noteAppWait(app, inventory.Revision(), "close-lines", reason)
+				reason = strings.Join(e.SurgeWaiting(now), "; ")
+				if reason != "" {
+					reason = "the old containers keep running until this is done: " + reason
+				}
+				r.noteAppWait(app, inventory.Revision(), "replace", reason)
+			}
+			ready := inventory.ReplacementReady(now)
+			if e, ok := inventory.Execution(); ok {
+				waiting := ""
+				if ready {
+					var err error
+					// Only this app waits when its answers cannot be read.
+					if waiting, err = r.waveImagesReady(r.ctx, v, app.Tenant, app.App, e); err != nil {
+						waiting = "the server reports cannot be read: " + err.Error()
+					}
+					ready = waiting == ""
+				}
+				if waiting != "" {
+					waiting = "the old containers keep running until the new images are there: " + waiting
+				}
+				r.noteAppWait(app, inventory.Revision(), "images", waiting)
+			}
+			if ready {
 				return false, r.appProgress(r.ctx, v, app, "advance-wave", "", nil)
 			}
 		}
@@ -1359,11 +1423,10 @@ func (r *Runtime) reconcileManagedOwners(v cluster.View) (dnsVisited bool, err e
 							return errors.New("app observation sequence exhausted")
 						}
 					}
-					local, err := r.network.View(key)
-					if err != nil {
+					if _, err := r.network.View(key); err != nil {
 						return err
 					}
-					observation := deployment.Observation{Cluster: r.controlPolicy.Cluster, Plan: app.Operation.Plan, Operation: app.Operation.ID, Key: key, Native: native, Owner: r.Identity.Public, Command: state.Digest(*stage.Command), Generation: o.Generation, Revision: o.Revision, Sequence: sequence, At: uint64(time.Now().Unix()), Applied: true, Pins: uint64(len(local.Consumers))}
+					observation := deployment.Observation{Cluster: r.controlPolicy.Cluster, Plan: app.Operation.Plan, Operation: app.Operation.ID, Key: key, Native: native, Owner: r.Identity.Public, Command: state.Digest(*stage.Command), Generation: o.Generation, Revision: o.Revision, Sequence: sequence, At: uint64(time.Now().Unix()), Applied: true}
 					observation.Signature = ed25519.Sign(r.Identity.Private, deployment.ObservationBytes(observation))
 					index, err := r.sendAppProgressAt(r.ctx, r.newAppProgress(v, app, "observe", key, &observation))
 					if err != nil {
@@ -1439,11 +1502,19 @@ func (r *Runtime) reconcileManagedOwners(v cluster.View) (dnsVisited bool, err e
 		// last, as for the other owner holds.
 		r.ownerWaits = errors.Join(r.ownerWaits, ingressErr)
 	}
-	if changed, err := r.projectManagedDNS(r.ctx, v); changed || err != nil {
-		return false, err
+	// A refused projection is reported with the other owner waits; what
+	// comes after it in this pass still runs.
+	changed, err = r.projectManagedDNS(r.ctx, v)
+	if err != nil {
+		r.ownerWaits = errors.Join(r.ownerWaits, err)
+	} else if changed {
+		return false, nil
 	}
-	if changed, err := r.projectAppDNS(r.ctx, v, apps, projection); changed || err != nil {
-		return false, err
+	changed, err = r.projectAppDNS(r.ctx, v, apps, projection)
+	if err != nil {
+		r.ownerWaits = errors.Join(r.ownerWaits, err)
+	} else if changed {
+		return false, nil
 	}
 	if changed, err := r.reconcileAppDNS(r.ctx, v, apps); changed || err != nil {
 		return true, err
@@ -1480,11 +1551,9 @@ func (r *Runtime) observeAppTunnel(v cluster.View, step appTunnelStep, floor *ui
 	if err != nil {
 		return false, err
 	}
-	row, err := r.tunnel.manager.View(step.key)
-	if err != nil {
+	if _, err = r.tunnel.manager.View(step.key); err != nil {
 		return false, err
 	}
-	observation.Pins = uint64(len(row.Consumers))
 	observation.Signature = ed25519.Sign(r.Identity.Private, deployment.ObservationBytes(observation))
 	index, err := r.sendAppProgressAt(r.ctx, r.newAppProgress(v, app, "observe", step.key, &observation))
 	if err != nil {

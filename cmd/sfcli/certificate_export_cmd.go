@@ -4,6 +4,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/hex"
 	"errors"
 	"flag"
 	"fmt"
@@ -20,10 +21,10 @@ import (
 )
 
 // certificateExportCommand takes one certificate with its private key out
-// of a cluster backup file. The cluster seals every key under its master
-// key, which only voters and backups hold, and a backup carries the sealed
-// bodies its voter held, so the export works offline from a backup
-// (`sfcli cluster backup create`) and needs no server.
+// of a cluster backup file. A backup carries the sealed bodies its voter held
+// and each certificate's key as a secret item sealed to the backup's own
+// recipient key, which the encrypted file keeps, so the export works offline
+// from a backup (`sfcli cluster backup create`) and needs no server.
 func certificateExportCommand(g *globals) *cli.Command {
 	var keys backupKeyFlags
 	var backup, out string
@@ -69,22 +70,30 @@ and delete it, or keep it only where the backup key is kept.`,
 			defer f.Close()
 			contents, body, err := clusterbackup.Open(f, key)
 			if err != nil {
-				return errors.New("the backup does not open: wrong backup key, or the file is damaged")
+				return fmt.Errorf("the backup does not open: %w", clusterbackup.OpenFailure(err))
 			}
-			defer clear(contents.Master)
+			defer clear(contents.RecipientKey)
 			m := contents.Manifest
-			if clusterbackup.VerifySignature(m, contents.Signature) != nil || clusterbackup.MasterCheck(m.Cluster, contents.Master) != m.MasterCheck {
-				return errors.New("the backup does not verify: wrong backup key, or the file is damaged")
+			if clusterbackup.VerifySignature(m, contents.Signature) != nil {
+				return fmt.Errorf("the backup does not verify: %w", clusterbackup.OpenFailure(err))
 			}
-			snapshot, section, err := clusterbackup.Sections(m, body)
+			snapshot, section, secretSection, err := clusterbackup.Sections(m, body)
 			if err != nil {
-				return errors.New("the backup does not verify: wrong backup key, or the file is damaged")
+				return fmt.Errorf("the backup does not verify: %w", clusterbackup.OpenFailure(err))
 			}
 			_, st, err := cluster.ReadSnapshot(m.Cluster, bytes.NewReader(snapshot))
 			if err != nil {
 				return fmt.Errorf("the backup's state does not read: %w", err)
 			}
-			bodies, backupKeys, err := certstore.DecodeBackup(m.Cluster, section)
+			bodies, err := certstore.DecodeBackupBodies(m.Cluster, section)
+			if err != nil {
+				return err
+			}
+			items, err := clusterbackup.DecodeSecrets(secretSection)
+			if err != nil {
+				return err
+			}
+			recipient, err := clusterbackup.RecipientFromPrivate(contents.RecipientKey)
 			if err != nil {
 				return err
 			}
@@ -115,24 +124,25 @@ and delete it, or keep it only where the backup key is kept.`,
 				return fmt.Errorf("%s matches %d certificates; give more digits", prefix, len(found))
 			}
 			v := found[0].Certificate
-			// The certificate's data key is in the backup, sealed under the
-			// backup's master key; the body opens with it.
+			// The certificate's data key is a secret item of the backup, sealed to
+			// the recipient key this file keeps; the body opens with it.
+			itemID := hex.EncodeToString(v.Metadata.ID[:])
 			var data []byte
-			for _, k := range backupKeys {
-				if k.ID == v.Metadata.ID {
-					if data, err = certstore.OpenBackupKey(contents.Master, k.ID, k.Sealed); err != nil {
+			for _, it := range items {
+				if it.Kind == "cert-key" && it.ID == itemID && it.Revision == 1 {
+					if data, err = recipient.OpenItem(m.Cluster, m.Operation, it); err != nil {
 						data = nil
 					}
 					break
 				}
 			}
 			if data == nil {
-				return errors.New("the certificate's key does not open with the backup's master key")
+				return errors.New("the backup holds no key for this certificate that opens")
 			}
 			defer clear(data)
 			material, err := certstore.OpenMaterial(v, data)
 			if err != nil {
-				return errors.New("the certificate's key does not open with the backup's master key")
+				return errors.New("the certificate's key in the backup does not open the certificate")
 			}
 			defer material.Clear()
 			id := found[0].ID.String()

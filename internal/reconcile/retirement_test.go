@@ -189,13 +189,13 @@ func TestRealJournalPreparedDrainDoesNotDispatch(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	entry.mu.Lock()
+	entry.step.Lock()
 	r := cloneRecord(entry.r)
 	r.State, _, e = Plan(r.State)
 	if e == nil {
 		e = j.save("task", entry, r)
 	}
-	entry.mu.Unlock()
+	entry.step.Unlock()
 	if e != nil {
 		t.Fatal(e)
 	}

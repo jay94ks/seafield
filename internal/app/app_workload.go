@@ -15,6 +15,7 @@ import (
 	"github.com/jay94ks/seafield/internal/access"
 	"github.com/jay94ks/seafield/internal/logsub"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/jay94ks/seafield/internal/cluster"
@@ -33,6 +34,9 @@ import (
 )
 
 func (r *Runtime) appTaskAuthority(ctx context.Context, key string, op reconcile.Operation) error {
+	if err := r.gate().check(key, op.Target.Spec); err != nil {
+		return fmt.Errorf("task start authority isolation: %w", err)
+	}
 	v, err := r.Engine().Read(ctx, false)
 	if err != nil {
 		return err
@@ -72,6 +76,16 @@ func (r *Runtime) appTaskAuthority(ctx context.Context, key string, op reconcile
 		spec, err := workload.DecodeContainer(op.Target.Spec)
 		if !ok || err != nil {
 			return fmt.Errorf("task start authority execution or recipe decode: %w", deployment.ErrInputs)
+		}
+		if waiting := e.OldStopsPending(); len(waiting) != 0 {
+			members, err := r.controlPolicy.Members(v.State)
+			if err != nil {
+				return err
+			}
+			for i, id := range waiting {
+				waiting[i] = string(members.Name(id))
+			}
+			return fmt.Errorf("task start authority: the old containers of this app are not stopped yet on %s: %w", strings.Join(waiting, ", "), deployment.ErrInputs)
 		}
 		if !e.ActivationReady(key) {
 			return fmt.Errorf("task start authority activation readiness: %w", deployment.ErrInputs)
@@ -375,7 +389,7 @@ func appWorkloads(apps control.Apps, owner [32]byte) []appWorkload {
 			if e.Status() == "Paused" || e.Status() == "Failed" {
 				continue
 			}
-			if step.Owner != owner || step.Kind != "volume" && step.Kind != "inputs" && step.Kind != "task" {
+			if step.Owner != owner || step.Kind != "volume" && step.Kind != "inputs" && step.Kind != "task" && step.Kind != "stop-old" && step.Kind != "fetch-images" {
 				continue
 			}
 			if stage.Result == nil || stage.Result.Code != state.Applied || stage.Command == nil {
@@ -451,6 +465,21 @@ func (r *Runtime) walkAppWorkloads(ctx context.Context, works []appWorkload, ste
 		if progressed {
 			return true, errors.Join(failures...)
 		}
+	}
+	// Every app of this server failing in one pass, two or more of them, is
+	// the server's trouble (a full disk), not theirs.
+	all, failed := map[string]bool{}, map[string]bool{}
+	for _, work := range works {
+		all[work.app.Tenant+"/"+work.app.App] = true
+	}
+	for _, err := range failures {
+		if f, ok := err.(*appFailure); ok {
+			failed[f.tenant+"/"+f.app] = true
+		}
+	}
+	if len(failed) >= 2 && len(failed) == len(all) {
+		// First, so the bound on causes never drops it.
+		failures = append([]error{&nodeFailure{code: codeAllAppsFailed}}, failures...)
 	}
 	return false, errors.Join(failures...)
 }
@@ -549,6 +578,37 @@ func (r *Runtime) reconcileAppWorkload(ctx context.Context, v cluster.View, apps
 	}
 	source := deployment.ObjectRef{Key: step.Key, Generation: stage.Result.Generation, Revision: stage.Result.Revision}
 	switch step.Kind {
+	case "fetch-images":
+		native := "fetch-images/" + step.Node
+		if r.freshAppObservation(stage, native, false) {
+			return false, nil
+		}
+		if stage.Observation == nil {
+			if err := r.fetchNodeImages(ctx, apps, app, e, step); err != nil {
+				return false, err
+			}
+		}
+		o, err := r.appObservation(app, stage, native, false)
+		if err != nil {
+			return false, err
+		}
+		return r.observeAppStage(ctx, v, app, step.Key, &o)
+	case "stop-old":
+		native := "stop-old/" + step.Node
+		if r.freshAppObservation(stage, native, false) {
+			return false, nil
+		}
+		// A renewal of a report already made stops nothing.
+		if stage.Observation == nil {
+			if err := r.stopOldContainers(ctx, app.Tenant, app.App, step); err != nil {
+				return false, err
+			}
+		}
+		o, err := r.appObservation(app, stage, native, false)
+		if err != nil {
+			return false, err
+		}
+		return r.observeAppStage(ctx, v, app, step.Key, &o)
 	case "volume":
 		material, err := r.controlPolicy.AppVolumeMaterial(v.State, source)
 		if err != nil {
@@ -812,6 +872,10 @@ func (r *Runtime) reconcileAppWorkload(ctx context.Context, v cluster.View, apps
 				local, _ = r.imageTags.Get(app.Tenant, tag)
 			}
 			image, tag, failure := e.TaskImageFor(taskImage, local)
+			if pinned := e.PinnedImage(step.Key); pinned != "" {
+				// What the app ran in the cluster it came from.
+				image, tag, failure = deployment.TaskImage{Digest: pinned}, "", ""
+			}
 			if failure != "" && stage.Observation == nil {
 				o, oerr := r.appFailureObservation(app, stage, failure)
 				if oerr != nil {
@@ -865,6 +929,11 @@ func (r *Runtime) reconcileAppWorkload(ctx context.Context, v cluster.View, apps
 			if _, err = r.appRegistryImagePermit(ctx, source, b.Digest(), spec.RunImage(), spec.Process.ImageID); err != nil {
 				return false, err
 			}
+		}
+		// The abandoned generation of a takeover leaves this server before
+		// the new one starts: they never hold its room together.
+		if left := stage.Abandoned; left != nil && left.Step.Owner == r.Identity.Public && slices.Contains(e.AbandonedOpen(), step.Key) {
+			return false, fmt.Errorf("the abandoned generation %d is not gone yet: %w", left.Result.Generation, reconcile.ErrPending)
 		}
 		if err = r.parkSurgedOriginal(stage); err != nil {
 			return false, err

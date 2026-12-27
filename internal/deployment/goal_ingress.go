@@ -45,29 +45,61 @@ func ResolveIngress(cluster [32]byte, key string, o state.Object, objects map[st
 }
 
 // ResolveIngressSurge is ResolveIngress for a listener of an app whose
-// rollout is e: a followed Task in a surge window (Execution.SurgeWindow)
-// is served by its new generation and also keeps its original generation as
-// a draining backend of the same ID, so the listener drains the original
-// (IngressDrained) before the wave stops it.
+// rollout is e. While a surge runs a followed Task twice, the original
+// generation alone is its backend until the new one is healthy
+// (Execution.SurgeWindow). From then on the new generation serves and the
+// original stays as a draining backend of the same ID, so the listener
+// drains it (IngressDrained) before the wave stops it. A listener that has
+// drained the original never goes back to it.
 func ResolveIngressSurge(cluster [32]byte, key string, o state.Object, objects map[string]state.Object, e Execution) (ingress.Spec, error) {
-	return resolveIngress(cluster, key, o, objects, e.surgeOriginal)
+	return resolveIngress(cluster, key, o, objects, func(task string) (surgeBackend, bool) {
+		if i := e.index(task); i >= 0 {
+			if left, ok := e.older(i); ok {
+				return surgeBackend{Object: state.Object{Present: true, Value: left.Command.Value, Generation: left.Result.Generation, Revision: left.Result.Revision}}, true
+			}
+		}
+		return e.surgeOriginal(key, task)
+	})
 }
 
-// surgeOriginal is the original generation of a Task in a surge window, as
-// the object it was committed as.
-func (e Execution) surgeOriginal(key string) (state.Object, bool) {
-	ref, ok := e.SurgeWindow(key)
-	if !ok {
-		return state.Object{}, false
-	}
-	previous := e.d.Stages[e.index(key)].Previous
-	if previous.Command.Key != key || previous.Result.Generation != ref.Generation || previous.Result.Revision != ref.Revision {
-		return state.Object{}, false
-	}
-	return state.Object{Present: true, Value: previous.Command.Value, Generation: ref.Generation, Revision: ref.Revision}, true
+// surgeBackend is the original generation of a Task that a surge runs next to
+// its new generation, as the object it was committed as. Serving is true
+// while a listener must still send to it: the new generation is not healthy
+// yet and the listener has not switched to it. Window is Execution.SurgeWindow.
+type surgeBackend struct {
+	Object          state.Object
+	Serving, Window bool
 }
 
-func resolveIngress(cluster [32]byte, key string, o state.Object, objects map[string]state.Object, surge func(string) (state.Object, bool)) (ingress.Spec, error) {
+func (e Execution) surgeOriginal(key, task string) (surgeBackend, bool) {
+	i := e.index(task)
+	if i < 0 || !e.surgeTask(i) {
+		return surgeBackend{}, false
+	}
+	stage := e.d.Stages[i]
+	previous := stage.Previous
+	if previous.Command.Key != task {
+		return surgeBackend{}, false
+	}
+	_, window := e.SurgeWindow(task)
+	object := state.Object{Present: true, Value: previous.Command.Value, Generation: previous.Result.Generation, Revision: previous.Result.Revision}
+	return surgeBackend{Object: object, Serving: !window && !e.surgeSwitched(key, i), Window: window}, true
+}
+
+// surgeSwitched says whether the listener under key already reported serving
+// the new generation of Task stage i, or having drained its original.
+func (e Execution) surgeSwitched(key string, i int) bool {
+	at := e.index(key)
+	if at < 0 || e.d.Stages[at].Observation == nil {
+		return false
+	}
+	o, stage := e.d.Stages[at].Observation, e.d.Stages[i]
+	original := stage.Previous.Result
+	return slices.Contains(o.IngressDrained, ObjectRef{Key: stage.Key, Generation: original.Generation, Revision: original.Revision}) ||
+		stage.Result != nil && stage.Result.Generation > original.Generation && slices.Contains(o.IngressBackends, ObjectRef{Key: stage.Key, Generation: stage.Result.Generation, Revision: stage.Result.Revision})
+}
+
+func resolveIngress(cluster [32]byte, key string, o state.Object, objects map[string]state.Object, surge func(string) (surgeBackend, bool)) (ingress.Spec, error) {
 	g, err := DecodeGoalResources(cluster, key, o)
 	if err != nil || g.Goal.Kind != "ingress" || !IngressStepKey(key, g.Goal.Tenant, g.Goal.App, g.Goal.Node) {
 		return ingress.Spec{}, ErrInputs
@@ -139,6 +171,7 @@ func resolveIngress(cluster [32]byte, key string, o state.Object, objects map[st
 	s.Schema = 1
 	s.ViaGrant = i.ViaGrant
 	s.DynamicBackends = len(goal.Follow) != 0
+	s.ServiceSet = goal.ServiceSet && s.DynamicBackends
 	if s.DynamicBackends {
 		s.BindingRevision = o.Revision
 		for _, object := range refs {
@@ -197,7 +230,7 @@ func resolveIngress(cluster [32]byte, key string, o state.Object, objects map[st
 				continue
 			}
 			original, ok := surge(taskKey)
-			if !ok || original.Generation >= refs[taskKey].Generation {
+			if !ok || original.Object.Generation >= refs[taskKey].Generation {
 				continue
 			}
 			// The original is resolved as it was committed, against the
@@ -205,12 +238,20 @@ func resolveIngress(cluster [32]byte, key string, o state.Object, objects map[st
 			// checks nothing into the expected set: the current generation
 			// already did.
 			held := maps.Clone(refs)
-			held[taskKey] = original
+			held[taskKey] = original.Object
 			old, e := resolveIngressBackend(cluster, goal, declaration, taskKey, held, objects, map[string]bool{})
 			if e != nil {
-				return ingress.Spec{}, e
+				if original.Window {
+					return ingress.Spec{}, e
+				}
+				continue
 			}
-			old.ID, old.Draining = backend.ID, true
+			old.ID, old.Draining = backend.ID, !original.Serving
+			if original.Serving {
+				old.Revision = original.Object.Revision
+				backends[len(backends)-1] = old
+				continue
+			}
 			backends = append(backends, old)
 		}
 		s.Services = append(s.Services, ingress.Service{ID: serviceID, Backends: backends, Source: &source})

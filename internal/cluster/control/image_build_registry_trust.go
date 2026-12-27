@@ -16,7 +16,7 @@ func (p Policy) CurrentImageBuildRegistryTrust(s state.State, permit ImageBuildR
 	if permit.Subject.Image != "" {
 		action = "pull"
 	}
-	q := ImageBuildRegistryRequest{Tenant: permit.Subject.Tenant, Job: permit.Subject.Job, Snapshot: permit.Subject.Snapshot, Action: action, Image: permit.Subject.Image, At: at}
+	q := ImageBuildRegistryRequest{Tenant: permit.Subject.Tenant, Job: permit.Subject.Job, Snapshot: permit.Subject.Snapshot, Action: action, Image: permit.Subject.Image, At: at, Folder: permit.Folder}
 	current, err := p.ImageBuildRegistryPermit(s, permit.Subject.Node, q)
 	if err != nil || current.Epoch != permit.Epoch || current.Index < permit.Index || current.Subject != permit.Subject || current.Repository != permit.Repository || !sameMaintenanceRun(current.Run, permit.Run) || current.Run.Ready == nil || current.Run.Ready.Certificate != permit.Run.Ready.Certificate {
 		return ImageBuildRegistryPermit{}, access.ErrDenied
