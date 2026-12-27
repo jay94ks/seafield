@@ -99,6 +99,8 @@ type Inventory struct {
 	// serviceSetIngress is the app-ingress-service-set verdict of the caller
 	// (never stored): see WithIngressServiceSet.
 	serviceSetIngress bool
+	// replicaSetIngress is the same for app-ingress-replica-set.
+	replicaSetIngress bool
 	// closeLines is the app-ingress-line-close verdict of the caller (never
 	// stored): see WithIngressLineClose.
 	closeLines bool
@@ -117,6 +119,10 @@ type Inventory struct {
 	// cancels, while such a deploy is only compared, is the operation it
 	// would cancel; the changed rows name it.
 	cancels string
+	// verifyingTakeover is the app-verifying-takeover verdict of the caller;
+	// supersedes is set while b replaces an unverified execution. Neither is
+	// stored.
+	verifyingTakeover, supersedes bool
 	// surgeDown holds, while a down is made, that it closes a surge's two
 	// generations (FeatureSurgeDown). It is not stored.
 	surgeDown bool
@@ -154,6 +160,21 @@ func (a Inventory) WithIngressServiceSet(on bool) Inventory {
 	a.serviceSetIngress = on
 	return a
 }
+
+// WithVerifyingTakeover returns a with the app-verifying-takeover verdict on.
+func (a Inventory) WithVerifyingTakeover(on bool) Inventory {
+	a.verifyingTakeover = on
+	return a
+}
+
+// WithIngressReplicaSet returns a with the app-ingress-replica-set verdict on.
+func (a Inventory) WithIngressReplicaSet(on bool) Inventory {
+	a.replicaSetIngress = on
+	return a
+}
+
+// replicaSet says the replica-set verdict applies to this caller.
+func (a Inventory) replicaSet() bool { return a.replicaSetIngress && a.serviceSet() }
 
 // serviceSet says the service-set verdict applies to this caller.
 func (a Inventory) serviceSet() bool { return a.serviceSetIngress && a.routeSetIngress }
@@ -369,14 +390,19 @@ func (a Inventory) changes(b Blueprint, prune bool, moved map[string]string) ([]
 					change.Action = "Replace"
 					change.Reason = "original native closure and new generation required"
 					if old.Step.Node == s.Node && old.Step.Owner == s.Owner {
-						if IngressRuntimeUpdateSet(old, s, a.sharedIngress, a.routeSetIngress, a.serviceSet()) {
+						if IngressRuntimeUpdateSet(old, s, a.sharedIngress, a.routeSetIngress, a.serviceSet(), a.replicaSet()) {
 							change.Action = "RuntimeUpdate"
 							change.Reason = "same listener (or only shared gateway listeners) and original ingress native identity"
 						} else if a.routeSetIngress && s.Kind == "ingress" {
 							// Say what keeps the ingress from updating in place.
-							change.Reason = "original native closure and new generation required: " + strings.Join(IngressUpdateDiffsSet(old, s, a.sharedIngress, true, a.serviceSet()), "; ") + " differ"
+							change.Reason = "original native closure and new generation required: " + strings.Join(IngressUpdateDiffsSet(old, s, a.sharedIngress, true, a.serviceSet(), a.replicaSet()), "; ") + " differ"
 							if text := ServiceChangeText(old, s); a.serviceSet() && text != "" {
 								change.Reason += " (this deploy: " + text + ")"
+							}
+							if a.verifyingTakeover && healthPathOnly(old, s) {
+								// Alone, so that a refusal's length limit
+								// does not cut it off.
+								change.Reason = healthChangeHint
 							}
 						}
 						if TaskAliasRuntimeUpdate(old, s) {
@@ -497,6 +523,7 @@ func (a Inventory) changes(b Blueprint, prune bool, moved map[string]string) ([]
 			out[i].Reason = "cancels the unfinished deploy " + a.cancels + " and takes over: " + out[i].Reason
 		}
 	}
+	left := a.leftReplicas(b)
 	for _, old := range a.d.Claims {
 		if old.Removed {
 			continue
@@ -506,7 +533,7 @@ func (a Inventory) changes(b Blueprint, prune bool, moved map[string]string) ([]
 		}
 		action := "KeepOrphan"
 		// A lost listener has nothing left to keep.
-		if prune || old.Lost != nil || a.closeLines && old.Step.Kind == "ingress" {
+		if prune || left[old.Step.Key] || old.Lost != nil || a.closeLines && old.Step.Kind == "ingress" {
 			action = "Remove"
 		}
 		if old.Step.Retain {
@@ -553,6 +580,7 @@ func (a Inventory) beginWith(expected uint64, c access.Catalog, ctx PlanningCont
 		// before the activation is brought down first.
 		return a, inputError("OBSERVATION_FORM_OLD", a.d.App)
 	}
+	a.verifyingTakeover = a.verifyingTakeover || ctx.Features[FeatureVerifyingTakeover]
 	if slices.ContainsFunc(a.d.History, func(o OperationSummary) bool { return o.ID == id }) {
 		return a, ErrInputs
 	}
@@ -567,6 +595,11 @@ func (a Inventory) beginWith(expected uint64, c access.Catalog, ctx PlanningCont
 		}
 		unfinished := old.Status() != "Succeeded" && old.Status() != "Closed" && !old.replaceable()
 		switch {
+		case ctx.Features[FeatureVerifyingTakeover] && unfinished && old.unverified():
+			if err := a.supersede(old, b); err != nil {
+				return a, err
+			}
+			a.supersedes = true
 		case ctx.Features[FeatureTakeover] && unfinished:
 			if err := a.takeover(old, b); err != nil {
 				return a, err
@@ -592,7 +625,7 @@ func (a Inventory) beginWith(expected uint64, c access.Catalog, ctx PlanningCont
 				return a, inputError("TRANSITION_REQUIRED", change.Key)
 			}
 		}
-		plan, err := a.replacementPlanWith(b, prune, edits, ctx.Features[FeatureTaskSurge], splitRule{ctx.Features[FeatureWaveSplit], ctx.Features[FeatureWaveSplitAdded], ctx.Features[FeatureSurgeNeeds]}, tags)
+		plan, err := a.replacementPlanWith(b, prune, edits, ctx.Features[FeatureTaskSurge], splitRule{ctx.Features[FeatureWaveSplit], ctx.Features[FeatureWaveSplitAdded], ctx.Features[FeatureSurgeNeeds], ctx.Features[FeatureSurgeNeeds] && ctx.Features[FeatureVerifyingTakeover]}, tags)
 		if err != nil {
 			return a, err
 		}

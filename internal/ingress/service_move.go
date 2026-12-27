@@ -42,7 +42,7 @@ func (m *Manager) leaveLimit(i *instance, s Spec) int64 {
 // is not a move.
 func (i *instance) moving(now time.Time) bool {
 	r := i.record
-	if len(r.Held) != 0 {
+	if len(r.Held) != 0 || len(r.Standing) != 0 {
 		return true
 	}
 	if r.Update != nil {
@@ -147,6 +147,7 @@ func (i *instance) effective(desired Spec) (Spec, []string, error) {
 	} else {
 		held = i.treeHeld(desired, dropped, time.Now())
 	}
+	desired, standing := i.standingBackends(desired, clock)
 	if len(held) != 0 {
 		services := slices.Clone(desired.Services)
 		for _, id := range held {
@@ -155,9 +156,9 @@ func (i *instance) effective(desired Spec) (Spec, []string, error) {
 		}
 		desired.Services = services
 	}
-	if !slices.Equal(r.Joining, joining) || !slices.Equal(r.Held, held) {
+	if !slices.Equal(r.Joining, joining) || !slices.Equal(r.Held, held) || !slices.Equal(r.Standing, standing) {
 		n := i.copyRecord()
-		n.Joining, n.Held = joining, held
+		n.Joining, n.Held, n.Standing = joining, held, standing
 		if err := i.save(n); err != nil {
 			return desired, nil, err
 		}
@@ -167,6 +168,48 @@ func (i *instance) effective(desired Spec) (Spec, []string, error) {
 	}
 	out, leaving := withLeaving(desired, i.record)
 	return out, leaving, nil
+}
+
+// standingBackends keeps a service that stays answering when the view replaces
+// its backends: while none of the backends the view lists for it is healthy
+// here, the ones it lists no longer stay beside them, and go once one is. A
+// kept one stays also while its own check fails: requests only go to healthy
+// backends. The move is not done until then, so the deploy waits and their servers
+// keep them reachable. Called with i.mu held.
+func (i *instance) standingBackends(desired Spec, clock uint64) (Spec, []string) {
+	var standing []string
+	services := slices.Clone(desired.Services)
+	for n, service := range services {
+		at := slices.IndexFunc(i.record.Spec.Services, func(s Service) bool { return s.ID == service.ID })
+		if at < 0 {
+			continue
+		}
+		healthy := func(b BackendSpec) bool {
+			balancer, err := RestoreBalancer(i.record.Balances[service.ID])
+			if err != nil {
+				return false
+			}
+			entry, ok := balancer.entry(b.ID, b.Generation)
+			return ok && entry.spec.Healthy && !entry.spec.Draining
+		}
+		if slices.ContainsFunc(service.Backends, healthy) {
+			continue
+		}
+		backends := slices.Clone(service.Backends)
+		for _, old := range i.record.Spec.Services[at].Backends {
+			listed := slices.ContainsFunc(service.Backends, func(b BackendSpec) bool { return b.ID == old.ID })
+			if !listed && !old.Suspended {
+				backends = append(backends, old)
+				standing = append(standing, backendKey(service.ID, old))
+			}
+		}
+		services[n].Backends = backends
+	}
+	if len(standing) != 0 {
+		desired.Services = services
+		slices.Sort(standing)
+	}
+	return desired, standing
 }
 
 // clearJoining drops from Joining the services that have a healthy backend

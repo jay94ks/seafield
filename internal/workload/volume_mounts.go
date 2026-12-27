@@ -163,6 +163,10 @@ func matchResolvedTaskMounts(got container.InspectResponse, files []InputFile, v
 	return true
 }
 
+// originalVolumes is the recorded Volume activations of the Task's container.
+// They keep the operation that created it: an Apply that changed or changes
+// settings of that container in place has a newer one. op.ID 0 reads them
+// without comparing.
 func (d *DockerDriver) originalVolumes(s ContainerSpec, key string, op reconcile.Operation) ([]volumes.Activation, error) {
 	refs, err := volumeReferences(s, key, op)
 	if err != nil || len(refs) == 0 {
@@ -175,11 +179,17 @@ func (d *DockerDriver) originalVolumes(s ContainerSpec, key string, op reconcile
 		r := refs[i]
 		r.Operation = 0
 		refs[i], err = d.Volumes.Original(r)
-		if err != nil || op.Kind == reconcile.Apply && op.ID != 0 && refs[i].Operation != op.ID {
+		if err != nil || op.Kind == reconcile.Apply && op.ID != 0 && refs[i].Operation != op.ID && !(refs[i].Operation < op.ID && sameContainer(d.applied, op.Target)) {
 			return nil, errors.Join(ErrVolumeMount, err)
 		}
 	}
 	return refs, nil
+}
+
+// sameContainer reports whether target is the Applied container, unchanged or
+// with other in-place settings.
+func sameContainer(applied, target reconcile.Resource) bool {
+	return applied.Present && target.Present && applied.Generation == target.Generation && TaskIdentityResource(applied) == TaskIdentityResource(target)
 }
 
 // A missing local record is not evidence of an untransmitted SDK request.
@@ -191,6 +201,13 @@ func (d *DockerDriver) preparedVolumes(s ContainerSpec, key string, op reconcile
 	}
 	if err != nil || len(refs) == 0 {
 		return false, err
+	}
+	for _, r := range refs {
+		if op.Kind == reconcile.Apply && op.ID != 0 && r.Operation != op.ID {
+			// The container of an in-place change is gone: that says nothing
+			// about a create of this operation.
+			return false, ErrVolumeMount
+		}
 	}
 	return d.Volumes.CreatePreparedAll(refs)
 }

@@ -5,6 +5,7 @@ package control
 import (
 	"bytes"
 	"crypto/ed25519"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"net/netip"
@@ -591,6 +592,15 @@ func TestManagedDNSDisabledPolicyWithLeavingMember(t *testing.T) {
 		if len(rows) != 1 || rows[0].Config.Enabled {
 			t.Fatal("both original rows stay disabled", len(rows))
 		}
+		// The drain moved the leaving member's source on; its original
+		// instance can still be retired, and no row takes new native use.
+		material, _, err := f.p.AppDNSMaterial(f.s, owner, definition.Tenant, rows[0].Config.ID)
+		if err != nil || material.Config.Enabled || material.BridgeGeneration != rows[0].Managed.Bridge.Generation {
+			t.Fatal("a drain after the disable blocks the original DNS cleanup", err)
+		}
+		if _, err = f.p.NativePermit(f.s, owner, NativeRequest{Source: rows[0].Source, DNS: rows[0].Config.ID}); err == nil {
+			t.Fatal("cleanup material granted new native use")
+		}
 	}
 	updates, err := f.p.ManagedDNSUpdates(f.s, [32]byte(f.node.Public().(ed25519.PublicKey)), true)
 	if err != nil {
@@ -651,7 +661,15 @@ func TestManagedDNSAppliedViewEndsCoverageOfLeavingMember(t *testing.T) {
 		t.Fatal("the serving instance covers the leaving member until its owner reports the applied view")
 	}
 	servingAuthority, servingRows, _ := apps.NetworkDNS(servingOwner)
+	// The report builders read the shared book and leave it as it was.
+	held := appsBookHash(t, f)
 	report, err := f.p.ManagedDNSApplied(f.s, servingOwner, servingRows[0].Reference)
+	if _, err := f.p.ManagedDNSUpdates(f.s, servingOwner, false); err != nil {
+		t.Fatal(err)
+	}
+	if appsBookHash(t, f) != held {
+		t.Fatal("a report builder changed the apps book it shares")
+	}
 	if err != nil || report.Applied == nil {
 		t.Fatal("applied report", err)
 	}
@@ -675,4 +693,22 @@ func nodesOf(onlyA bool) []string {
 		return []string{"node-a"}
 	}
 	return []string{"node-a", "node-b"}
+}
+
+// appsBookHash hashes the book every read-only caller of this state shares.
+func appsBookHash(t *testing.T, f *backupCoreFixture) [32]byte {
+	t.Helper()
+	apps, err := f.p.readOnlyApps(f.s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(struct {
+		Sources []AppBindingSource
+		Entries map[string]appEntry
+		Network any
+	}{apps.sources, apps.entries, apps.network})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return sha256.Sum256(raw)
 }

@@ -2,7 +2,11 @@
 
 package deployment
 
-import "strings"
+import (
+	"strings"
+
+	"github.com/jay94ks/seafield/internal/secrets"
+)
 
 // Secret reference scopes (devel/design/app-secrets.md 3–4절). A selector
 // written without a scope (NAME, group/NAME) is looked up app → tenant →
@@ -16,6 +20,11 @@ const (
 	SecretScopeCluster = "cluster"
 )
 
+// FeatureSecretScopePins is the PlanningContext feature of a cluster that uses
+// buildinfo.AppSecretScopePinsV1: a stored plan's app selector, already pinned
+// to an ID of its own app, is found again by its name.
+const FeatureSecretScopePins = "app-secret-scope-pins"
+
 // SecretResolver pins one selector of app: the returned selector has scope
 // app, tenant or cluster and names the found object's ID. code is "" on
 // success, else SECRET_NOT_FOUND or SECRET_APP_SCOPE with a detail.
@@ -23,8 +32,10 @@ type SecretResolver func(app string, s Selector) (pinned Selector, code, detail 
 
 // pinSecretScopes resolves every unpinned socket and source selector of c.
 // Without a resolver (offline planning) an unscoped selector stays the tenant
-// one, as before app scopes, and an app one cannot be planned.
-func pinSecretScopes(c *Compose, resolve SecretResolver) error {
+// one, as before app scopes, and an app one cannot be planned. With pinned, an
+// app selector may be the pin of an earlier compile; it is looked up by its
+// name, so one created again since is pinned to its new ID.
+func pinSecretScopes(c *Compose, resolve SecretResolver, pinned bool) error {
 	pin := func(service string, field string, in []Selector) error {
 		for i, s := range in {
 			if s.Scope != SecretScopeAny && s.Scope != SecretScopeApp {
@@ -42,7 +53,11 @@ func pinSecretScopes(c *Compose, resolve SecretResolver) error {
 				in[i].Scope = SecretScopeTenant
 				continue
 			}
-			p, code, detail := resolve(c.Name, s)
+			asked := s
+			if pinned && s.Scope == SecretScopeApp {
+				asked = unpinned(c.Name, s)
+			}
+			p, code, detail := resolve(c.Name, asked)
 			if code != "" {
 				return inputError(code, "services."+service+"."+field+": "+s.String()+" ("+detail+")")
 			}
@@ -64,6 +79,24 @@ func pinSecretScopes(c *Compose, resolve SecretResolver) error {
 		c.Services[name] = s
 	}
 	return nil
+}
+
+// unpinned is s with the name its app-scope ID of app was made from.
+func unpinned(app string, s Selector) Selector {
+	id := s.Secret
+	if s.Group != "" {
+		id = s.Group
+	}
+	a, ok := secrets.ParseAppScopeID(id)
+	if !ok || a.App != app || a.Name == "" {
+		return s
+	}
+	if s.Group != "" {
+		s.Group = a.Name
+	} else {
+		s.Secret = a.Name
+	}
+	return s
 }
 
 func (c Compose) vaultAlias(s Selector) bool {

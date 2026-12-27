@@ -66,6 +66,9 @@ type Host struct {
 	// Fetches answer for the app waves that wait for this server to have
 	// their images before they stop the old containers.
 	Fetches []ImageFetch `json:",omitempty"`
+	// Pulls are the images this server gets while it makes a container,
+	// with how far each is (member feature image-progress).
+	Pulls []ImagePull `json:",omitempty"`
 	// Build says whether this server runs image builds. Absent means an
 	// older daemon that did not say.
 	Build *Build `json:",omitempty"`
@@ -610,7 +613,7 @@ func (r Report) Valid() bool {
 		if len(h.TunnelWaits) > 32 || h.Build != nil && !h.Build.valid() || h.Unready != nil && (h.ModuleReady || !h.Unready.valid()) {
 			return false
 		}
-		if !validVolumeWaits(h.VolumeWaits) || len(h.ForwardBlocks) > 16 || !validRootTenants(h.RootTenants) || len(h.Fetches) > MaxImageFetches || !validTransitLine(h.Transit) {
+		if !validVolumeWaits(h.VolumeWaits) || len(h.ForwardBlocks) > 16 || !validRootTenants(h.RootTenants) || len(h.Fetches) > MaxImageFetches || len(h.Pulls) > MaxImagePulls || !validTransitLine(h.Transit) {
 			return false
 		}
 		if w := h.WebDaemon; w != nil && (len(w.Version) > 64 || w.Up && w.Seen != 0) {
@@ -624,6 +627,11 @@ func (r Report) Valid() bool {
 		}
 		for _, f := range h.Fetches {
 			if !f.valid() {
+				return false
+			}
+		}
+		for _, p := range h.Pulls {
+			if !p.valid() {
 				return false
 			}
 		}
@@ -816,6 +824,38 @@ type ImageFetch struct {
 	State                  string
 	Image                  string `json:",omitempty"`
 	Code                   string `json:",omitempty"`
+	// Progress is how far the pull is while State is fetching (member
+	// feature image-progress). It is no answer: nothing waits on it.
+	Progress PullProgress `json:",omitzero"`
+}
+
+// PullProgress is where one image pull stands.
+type PullProgress struct {
+	// Bytes of Total are downloaded; until TotalKnown the total still grows.
+	Bytes, Total uint64 `json:",omitempty"`
+	TotalKnown   bool   `json:",omitempty"`
+	Done, Layers uint32 `json:",omitempty"`
+	Unpacking    bool   `json:",omitempty"`
+	// At is when the pull last moved, in Unix milliseconds.
+	At uint64 `json:",omitempty"`
+}
+
+// ImagePull is an image a server gets while it makes one container.
+type ImagePull struct {
+	Key, Image string
+	Progress   PullProgress
+}
+
+// MaxImagePulls bounds Host.Pulls.
+const MaxImagePulls = 32
+
+func (p ImagePull) valid() bool {
+	for _, v := range []string{p.Key, p.Image} {
+		if v == "" || len(v) > 512 || strings.ContainsFunc(v, unicode.IsControl) {
+			return false
+		}
+	}
+	return true
 }
 
 // The states of an ImageFetch. Ready and Unchecked let the wave start:

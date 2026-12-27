@@ -350,6 +350,7 @@ export function PlanReplacement({ plan, replaceAll, onReplaceAll, busy }: { plan
       <Badge tone="er">{tr('순차 교체가 안 됩니다')}</Badge>
       <p className="small">
         {tr('이 변경은 순차 교체가 안 됩니다')}: <code>{r.blockedCode}</code> {r.blocker ? <code>{r.blocker}</code> : null}. {tr('다른 노드의 task까지 같이 멈춰야 해서 배포가 거절됩니다. 전체 교체를 고르면 한 번에 멈추고 다시 시작합니다.')}
+        {r.blockedCode === 'ROLLING_DEPENDENCY_CONFLICT' ? <> {tr('새 서비스가 이 파일에서 함께 바뀌는 서비스를 기다리는 경우라면, 죽은 서비스만 고친 파일을 먼저 배포하고 정상이 된 뒤 나머지를 배포하세요.')}</> : null}
       </p>
       {onReplaceAll && (
         <label className="small">

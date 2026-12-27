@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/jay94ks/seafield/internal/logsub"
 	"github.com/jay94ks/seafield/internal/userauth/api"
 	"time"
 
@@ -140,7 +141,7 @@ var (
 		if _, code := s.authorize(view, session, q.Tenant, access.Deploy, false); code != "ok" {
 			return control.VaultApprovalPart{}, code
 		}
-		part, err := s.Policy.PlanVaultApproval(view.State, session, time.Now().Unix(), q.Tenant, q.Plan)
+		part, err := s.Policy.PlanVaultApproval(view.State, session, time.Now().Unix(), q.Tenant, q.Plan, s.appPlanOptions())
 		if err != nil {
 			vaultApprovalRefusal(ctx, err, q.Tenant, q.Plan.Realm)
 			return control.VaultApprovalPart{}, "denied"
@@ -298,7 +299,11 @@ func storageRootRefusal(ctx context.Context, err error, q control.NodeStorageSel
 // tenant's own (the cluster realm is not the deployer's to know about).
 func vaultApprovalRefusal(ctx context.Context, err error, tenant, realm string) {
 	target := &api.RefusalTarget{Tenant: realm, Kind: "vault"}
+	var refused *control.ApprovalRefusal
 	switch {
+	case errors.As(err, &refused):
+		logsub.Infof(logsub.Diag, "approval plan refused: tenant=%s realm=%s: %s", tenant, realm, refused.Reason)
+		refuseBecause(ctx, api.Refusal{Code: api.RefuseApprovalPlan, Reason: shortReason(refused.Reason), Target: target})
 	case errors.Is(err, control.ErrNoVaultRealm) && realm == tenant:
 		refuseBecause(ctx, api.Refusal{Code: api.RefuseNotFound, Reason: "this realm has no vault yet (sfcli secret init)", Target: target})
 	case errors.Is(err, control.ErrVaultVerifierUnavailable):

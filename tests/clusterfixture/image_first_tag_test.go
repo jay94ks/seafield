@@ -12,6 +12,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"math/big"
 	"net"
@@ -191,9 +192,6 @@ func (r *testRegistry) ServeHTTP(w http.ResponseWriter, q *http.Request) {
 	_, _ = w.Write(body)
 }
 
-// tagRegistry serves over TLS on this host. It is the certificate authority
-// the process trusts from now on, so it starts before anything reads the
-// system roots.
 // registryCertificate is one for the whole test process: the system roots are
 // read once, so a second certificate would not be trusted.
 var registryCertificate = sync.OnceValues(func() (tls.Certificate, error) {
@@ -201,11 +199,46 @@ var registryCertificate = sync.OnceValues(func() (tls.Certificate, error) {
 	if err != nil {
 		return tls.Certificate{}, err
 	}
-	template := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "test registry"}, NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour), IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign | x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}, IPAddresses: []net.IP{net.IPv4(127, 0, 0, 1)}}
+	template := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "test registry"}, NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(24 * time.Hour), IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign | x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}, IPAddresses: []net.IP{net.IPv4(127, 0, 0, 1)}}
 	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
 	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key}, err
 })
 
+func writeRegistryRoots(name string) error {
+	certificate, err := registryCertificate()
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(name, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: certificate.Certificate[0]}), 0o600)
+}
+
+// trustRegistryCertificate reads the system roots of this process with
+// registryCertificate among them. They are read once, by whichever test needs
+// them first, so this runs before every test.
+func trustRegistryCertificate() error {
+	dir, err := os.MkdirTemp("", "registry-roots")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(dir)
+	name := filepath.Join(dir, "roots.pem")
+	if err := writeRegistryRoots(name); err != nil {
+		return err
+	}
+	old, had := os.LookupEnv("SSL_CERT_FILE")
+	if err := os.Setenv("SSL_CERT_FILE", name); err != nil {
+		return err
+	}
+	_, err = x509.SystemCertPool()
+	if had {
+		return errors.Join(err, os.Setenv("SSL_CERT_FILE", old))
+	}
+	return errors.Join(err, os.Unsetenv("SSL_CERT_FILE"))
+}
+
+// tagRegistry serves over TLS on this host with registryCertificate. Child
+// nodes started after it trust the certificate through SSL_CERT_FILE; this
+// process does since trustRegistryCertificate.
 func tagRegistry(t *testing.T) *testRegistry {
 	t.Helper()
 	certificate, err := registryCertificate()
@@ -213,7 +246,7 @@ func tagRegistry(t *testing.T) *testRegistry {
 		t.Fatal(err)
 	}
 	roots := filepath.Join(t.TempDir(), "roots.pem")
-	if err = os.WriteFile(roots, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: certificate.Certificate[0]}), 0o600); err != nil {
+	if err = writeRegistryRoots(roots); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("SSL_CERT_FILE", roots)

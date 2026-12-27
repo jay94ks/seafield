@@ -5,6 +5,7 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"slices"
 	"strconv"
@@ -29,6 +30,7 @@ import (
 const (
 	nodeEngineWait = 4 * time.Second
 	nodeDiskWait   = 20 * time.Second
+	nodeLogsWait   = 3 * time.Second
 )
 
 // maxOOMTimes bounds the containers whose last OOM is remembered.
@@ -167,7 +169,43 @@ func (r *Runtime) nodeEngineReport(ctx context.Context) (nodeengine.Report, erro
 		return out, err
 	}
 	out.Images, out.Volumes, out.Networks = len(images.Items), len(volumes.Items), len(networks.Items)
+	// Last, and with its own limit: a stalled log session costs only its
+	// numbers.
+	r.addLogQueues(ctx, &out)
 	return out, nil
+}
+
+// addLogQueues joins the engine's log queues to the report's containers. A
+// failure leaves the report without them.
+func (r *Runtime) addLogQueues(ctx context.Context, out *nodeengine.Report) {
+	ctx, cancel := context.WithTimeout(ctx, nodeLogsWait)
+	defer cancel()
+	since, queues, err := engineLogs{r: r}.Stats(ctx)
+	if errors.Is(err, errStatsUnknown) {
+		out.LogsUnknown = true
+		logsub.Changed(logsub.Engine, "node-engine-log-stats", "%v", err)
+		return
+	}
+	if err != nil {
+		out.LogsFailed = true
+		logsub.Changed(logsub.Engine, "node-engine-log-stats", "reading the log queues failed: %v", err)
+		return
+	}
+	logsub.ClearChanged(logsub.Engine, "node-engine-log-stats")
+	joinLogQueues(out, since, queues)
+}
+
+func joinLogQueues(out *nodeengine.Report, since time.Time, queues []engineLogStats) {
+	out.LogSince = since.Unix()
+	byID := make(map[string]engineLogStats, len(queues))
+	for _, q := range queues {
+		byID[q.Container] = q
+	}
+	for i := range out.Containers {
+		if q, ok := byID[out.Containers[i].ID]; ok {
+			out.Containers[i].Log = &nodeengine.LogQueue{Busy: q.Busy, Bytes: q.Bytes, Limit: q.Limit, First: q.First, Last: q.Last, Acked: q.Acked, Dropped: q.Dropped}
+		}
+	}
 }
 
 // engineSettings is node.yaml's engine section with defaults filled in.

@@ -95,8 +95,9 @@ func TestStopFirstKeepsServingDuringASlowPull(t *testing.T) {
 	var once sync.Once
 	free := func() { once.Do(func() { close(release) }) }
 	t.Cleanup(free)
-	x.c.Nodes[0].Engine.SetPullWait(func(ref string) {
+	x.c.Nodes[0].Engine.SetPullStream(func(ref string, send func(id, status string, current, total int64)) {
 		if ref == slow {
+			send("layer1", "Downloading", 1<<20, 4<<20)
 			<-release
 		}
 	})
@@ -107,8 +108,14 @@ func TestStopFirstKeepsServingDuringASlowPull(t *testing.T) {
 		t.Fatal("the original was touched during the pull", original, now)
 	}
 	x.unbroken()
-	if lines := strings.Join(x.waiting(), "\n"); !strings.Contains(lines, "(it is getting it") {
-		t.Error("app show does not say the server is getting the image:", lines)
+	lines := strings.Join(x.waiting(), "\n")
+	// The numbers come with the server's next report.
+	for i := 0; i < 30 && !strings.Contains(lines, "1 of 4 MiB, 0 of 1 layers"); i++ {
+		time.Sleep(time.Second)
+		lines = strings.Join(x.waiting(), "\n")
+	}
+	if !strings.Contains(lines, "(it is getting it") || !strings.Contains(lines, "1 of 4 MiB, 0 of 1 layers") {
+		t.Error("app show does not say how far the server is with the image:", lines)
 	}
 	free()
 	x.replaced("slow")

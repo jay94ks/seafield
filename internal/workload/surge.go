@@ -117,6 +117,84 @@ func (m *Manager) Parked(key string, generation uint64) (reconcile.Record, error
 	return m.journal.Read(ParkedKey(key, generation))
 }
 
+// ParkUnfinished moves aside a generation whose Apply never finished, so that
+// RetireParked turns it round instead of carrying it on. Turning round ends
+// only when the engine shows the container, so see StepAbandoned.
+func (m *Manager) ParkUnfinished(key string, generation uint64) error {
+	m.controlMu.Lock()
+	defer m.controlMu.Unlock()
+	if _, _, ok := ParkedTask(key); ok || generation == 0 {
+		return reconcile.ErrMove
+	}
+	return m.journal.Move(key, ParkedKey(key, generation), func(r reconcile.Record) bool {
+		s := r.State
+		return s.Pending != nil && s.Pending.Kind == reconcile.Apply && s.Pending.Target.Generation == generation && (!s.Applied.Present || s.Applied.Generation == generation)
+	})
+}
+
+// StepAbandoned settles the unfinished Apply of an abandoned generation. With
+// no container of it in the engine (read now) and no start on record, nothing
+// is waited for: the Apply is settled as not applied, without creating
+// anything. With a container, the Apply is carried on, and when that fails the
+// record is moved aside to be turned round (parked).
+func (m *Manager) StepAbandoned(ctx context.Context, key string, generation uint64) (parked bool, err error) {
+	gone, settled, err := m.settleUncreated(ctx, key, generation)
+	if settled || err != nil {
+		return false, err
+	}
+	stepErr := m.Step(ctx, key)
+	if stepErr == nil || gone {
+		return false, stepErr
+	}
+	if err = m.ParkUnfinished(key, generation); err != nil {
+		return false, errors.Join(stepErr, err)
+	}
+	return true, nil
+}
+
+// settleUncreated records the pending Apply of generation, which has no
+// container, as not applied and returns what it held. The engine is read under
+// controlMu, so no Step of this manager is creating meanwhile; gone is that
+// reading. It does not settle an Apply that may still have something on the
+// way: one with a start on record, or whose Volume create was prepared.
+func (m *Manager) settleUncreated(ctx context.Context, key string, generation uint64) (gone, settled bool, err error) {
+	m.controlMu.Lock()
+	defer m.controlMu.Unlock()
+	gone, err = m.GenerationGone(ctx, key, generation)
+	if err != nil || !gone {
+		return gone, false, err
+	}
+	r, err := m.journal.Read(key)
+	if err != nil {
+		return gone, false, err
+	}
+	p := r.State.Pending
+	if p == nil || p.Kind != reconcile.Apply || p.Target.Generation != generation || r.State.Applied.Present || r.Checkpoint != nil {
+		return gone, false, nil
+	}
+	err = m.journal.Step(ctx, key, uncreatedDriver{m.driver})
+	if errors.Is(err, reconcile.ErrPending) {
+		return gone, false, nil
+	}
+	return gone, err == nil, err
+}
+
+// uncreatedDriver settles an Apply whose container does not exist. It never
+// reaches the engine's create.
+type uncreatedDriver struct{ d *DockerDriver }
+
+func (u uncreatedDriver) Execute(ctx context.Context, key string, op reconcile.Operation) (reconcile.Outcome, error) {
+	s, id, err := u.d.parameters(key, op)
+	if err != nil {
+		return reconcile.EffectUnknown, err
+	}
+	return u.d.beforeCreateFailed(ctx, s, id, key, op, nil)
+}
+
+func (u uncreatedDriver) Recover(ctx context.Context, key string, op reconcile.Operation) (reconcile.Outcome, error) {
+	return u.Execute(ctx, key, op)
+}
+
 // RetireParked stops and removes the parked original generation of key.
 // revision is the Task object's revision that superseded it.
 func (m *Manager) RetireParked(ctx context.Context, key string, revision, generation uint64) error {
@@ -128,7 +206,9 @@ func (m *Manager) RetireParked(ctx context.Context, key string, revision, genera
 		return err
 	}
 	if r.State.Desired.Present || r.State.Desired.Retiring != generation {
-		if err = m.journal.Desired(parked, reconcile.Desired{Revision: max(revision, r.State.Desired.Revision), Retiring: generation}, r.Capacity); err != nil {
+		// The parked record's revisions are its own: the retirement is past
+		// whatever it wanted before.
+		if err = m.journal.Desired(parked, reconcile.Desired{Revision: max(revision, r.State.Desired.Revision+1), Retiring: generation}, r.Capacity); err != nil {
 			return err
 		}
 		if r, err = m.journal.Read(parked); err != nil {
@@ -137,6 +217,7 @@ func (m *Manager) RetireParked(ctx context.Context, key string, revision, genera
 	}
 	driver := *m.driver
 	driver.startCheckpoint = r.Checkpoint
+	driver.applied = r.State.Applied
 	return m.journal.Step(ctx, parked, parkedDriver{d: &driver, key: key})
 }
 

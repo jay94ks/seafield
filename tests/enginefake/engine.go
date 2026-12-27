@@ -57,7 +57,9 @@ type Engine struct {
 	pulls      []string
 	// pullWait runs before a pull, without the lock (SetPullWait).
 	pullWait func(ref string)
-	watchers map[chan event]struct{}
+	// pullStream reports progress during a pull (SetPullStream).
+	pullStream func(ref string, send func(id, status string, current, total int64))
+	watchers   map[chan event]struct{}
 	// The numbered event feed sfcd reads over purpose 32 (sfcd.go).
 	boot     string
 	feed     []events.Message

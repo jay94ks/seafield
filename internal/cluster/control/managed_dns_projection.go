@@ -402,7 +402,7 @@ func (p Policy) appliedManagedDNS(s state.State, apps Apps, r NetworkDNSProgress
 // (reference consumer id) applied its current view, when that view leaves out
 // a member the instance still covers. ErrCatalog when there is nothing to say.
 func (p Policy) ManagedDNSApplied(s state.State, owner [32]byte, id [32]byte) (NetworkDNSProgress, error) {
-	apps, err := p.Apps(s)
+	apps, err := p.readOnlyApps(s)
 	if err != nil || apps.network == nil {
 		return NetworkDNSProgress{}, ErrCatalog
 	}
@@ -470,7 +470,7 @@ func (p Policy) closeManagedDNS(s state.State, apps Apps, r NetworkDNSProgress) 
 // It does not infer closure from absent observation, a disabled setting or a
 // metadata count; the existing Authority verifies the complete signed receipt.
 func (p Policy) ManagedDNSClosure(s state.State, owner [32]byte, proof services.ReferenceClose, at uint64) (NetworkDNSProgress, error) {
-	apps, err := p.Apps(s)
+	apps, err := p.readOnlyApps(s)
 	if err != nil || apps.network == nil {
 		return NetworkDNSProgress{}, ErrCatalog
 	}

@@ -148,7 +148,7 @@ func (r *Runtime) renewAppObservation(ctx context.Context, report control.AppPro
 	if err != nil {
 		return false, err
 	}
-	apps, err := r.controlPolicy.Apps(v.State)
+	apps, err := r.controlPolicy.ReadApps(v.State)
 	if err != nil {
 		return false, err
 	}

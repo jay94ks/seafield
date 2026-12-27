@@ -79,7 +79,13 @@ func (r *Runtime) readAppDNS(ctx context.Context, tenant, id string, cache *dnsP
 	// does not. Do not cache serving eligibility with the fixed DNS policy.
 	now := uint64(time.Now().Unix())
 	policy.Unavailable, err = cache.unavailable(ctx, view, dnsPolicyName{tenant, id}, now, func() ([]services.DNSAddressReference, error) {
-		return r.controlPolicy.AppDNSUnavailable(v.State, policy.Config, now)
+		a, err := cache.availability(view, tenant, func() (*control.DNSAvailability, error) {
+			return r.controlPolicy.DNSAvailability(v.State, tenant)
+		})
+		if err != nil {
+			return nil, err
+		}
+		return a.Unavailable(policy.Config, now)
 	})
 	return policy, err
 }

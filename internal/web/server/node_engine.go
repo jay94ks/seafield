@@ -23,13 +23,24 @@ type engineSettingsView struct {
 // engineContainerView is one running container; a pressure of -1 is one the
 // node's kernel does not report.
 type engineContainerView struct {
-	ID       string  `json:"id"`
-	Name     string  `json:"name"`
-	OOMKills uint64  `json:"oomKills"`
-	LastOOM  int64   `json:"lastOom,omitempty"`
-	CPU      float64 `json:"cpu"`
-	Memory   float64 `json:"memory"`
-	IO       float64 `json:"io"`
+	ID       string         `json:"id"`
+	Name     string         `json:"name"`
+	OOMKills uint64         `json:"oomKills"`
+	LastOOM  int64          `json:"lastOom,omitempty"`
+	CPU      float64        `json:"cpu"`
+	Memory   float64        `json:"memory"`
+	IO       float64        `json:"io"`
+	Log      *engineLogView `json:"log,omitempty"`
+}
+
+type engineLogView struct {
+	Busy    bool   `json:"busy,omitempty"`
+	Bytes   int64  `json:"bytes"`
+	Limit   int64  `json:"limit"`
+	First   uint64 `json:"first"`
+	Last    uint64 `json:"last"`
+	Acked   uint64 `json:"acked"`
+	Dropped uint64 `json:"dropped"`
 }
 
 type engineView struct {
@@ -53,6 +64,9 @@ type engineView struct {
 	Disk           *engineDiskView       `json:"disk,omitempty"`
 	DiskFailed     bool                  `json:"diskFailed,omitempty"`
 	FileDigest     string                `json:"fileDigest,omitempty"`
+	LogSince       int64                 `json:"logSince,omitempty"`
+	LogsUnknown    bool                  `json:"logsUnknown,omitempty"`
+	LogsFailed     bool                  `json:"logsFailed,omitempty"`
 }
 
 // GET /nodes/{node}/engine?disk=1 → node-engine. System administrators only;
@@ -68,9 +82,15 @@ func (s *Server) handleNodeEngine(w http.ResponseWriter, r *http.Request, ws *we
 		out := engineView{Name: e.Name, Version: e.Version, API: e.API, Boot: e.Boot, Event: e.Event, Behind: e.Behind, Gaps: e.Gaps,
 			Settings: engineSettingsView(e.Settings), Applied: engineSettingsView(e.Applied), RestartNeeded: e.RestartNeeded, FileUnread: e.FileUnread, RestartUnknown: e.RestartUnknown, Disk: engineDisk(e.Disk), DiskFailed: e.DiskFailed, FileDigest: e.FileDigest,
 			Containers: make([]engineContainerView, 0, len(e.Containers)), Truncated: e.Truncated,
-			Images: e.Images, Volumes: e.Volumes, Networks: e.Networks}
+			Images: e.Images, Volumes: e.Volumes, Networks: e.Networks,
+			LogSince: e.LogSince, LogsUnknown: e.LogsUnknown, LogsFailed: e.LogsFailed}
 		for _, ct := range e.Containers {
-			out.Containers = append(out.Containers, engineContainerView(ct))
+			view := engineContainerView{ID: ct.ID, Name: ct.Name, OOMKills: ct.OOMKills, LastOOM: ct.LastOOM, CPU: ct.CPU, Memory: ct.Memory, IO: ct.IO}
+			if ct.Log != nil {
+				log := engineLogView(*ct.Log)
+				view.Log = &log
+			}
+			out.Containers = append(out.Containers, view)
 		}
 		return out, nil
 	})

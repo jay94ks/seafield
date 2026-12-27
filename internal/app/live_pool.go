@@ -575,3 +575,21 @@ func (r *Runtime) deliverBackend(k liveSentKey, b ingress.BackendSpec, gone bool
 	}
 	return nil
 }
+
+// listsFormer reports whether spec, the listener's view, still lists a backend
+// of a task that committed's service does not name.
+func listsFormer(p control.ResourceProjection, committed, spec ingress.Spec) bool {
+	for _, svc := range committed.Services {
+		at := slices.IndexFunc(spec.Services, func(s ingress.Service) bool { return s.ID == svc.ID })
+		if at < 0 {
+			continue
+		}
+		named := liveOrder(p, svc)
+		for _, b := range spec.Services[at].Backends {
+			if !slices.ContainsFunc(named, func(o ingress.Ordered) bool { return o.Task == b.Task }) {
+				return true
+			}
+		}
+	}
+	return false
+}

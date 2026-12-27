@@ -69,6 +69,8 @@ type Node struct {
 	lateGrants time.Duration
 	// lateListener: see ListenerStepAfterSurge.
 	lateListener bool
+	// listenerDelay: see ListenerStepDelayed.
+	listenerDelay time.Duration
 }
 
 // LateGrants makes a node renew its grant table that much later, as a node
@@ -110,6 +112,17 @@ func ListenerStepAfterSurge(id string) Option {
 	}
 }
 
+// ListenerStepDelayed makes child node id prepare a listener step of a
+// deploy only wait after it first could: for a deploy of one wave, where no
+// later wave exists to order the step behind.
+func ListenerStepDelayed(id string, wait time.Duration) Option {
+	return func(n *Node) {
+		if n.ID == id {
+			n.listenerDelay = wait
+		}
+	}
+}
+
 // Gateway turns node id's ingress module on with an external gateway that
 // listens for plain HTTP on the node's own address, port 80 (the tree's
 // default port group), so a test can reach an app's ingress line from
@@ -147,6 +160,8 @@ type Cluster struct {
 	net  *hostNet
 	opts []Option
 	root string
+	// approve, when set, is asked before a signed change is sent.
+	approve func(node int, op control.UserOperation) error
 }
 
 // An Option changes a node's configuration before the node opens (for
@@ -517,6 +532,11 @@ func (c *Cluster) submit(i int, request string, change control.Change) (api.Oper
 	op, err := c.client.Prepare(c.ctx, c.Peer(i), c.session, request, change)
 	if err != nil {
 		return api.OperationReply{}, err
+	}
+	if c.approve != nil {
+		if err := c.approve(i, op); err != nil {
+			return api.OperationReply{}, err
+		}
 	}
 	var reply api.OperationReply
 	c.Wait("change "+change.Action, func() bool {

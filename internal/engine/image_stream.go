@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/containerd/errdefs/pkg/errhttp"
 	"github.com/moby/moby/client"
 )
 
@@ -50,7 +51,8 @@ func imageClient(endpoint string, idle time.Duration) (*client.Client, error) {
 }
 
 // pullImage asks the engine for ref; it sends no registry credential.
-func (c *Client) pullImage(ctx context.Context, ref string) error {
+// progress, when given, is told every time the pull moves.
+func (c *Client) pullImage(ctx context.Context, ref string, progress func(PullProgress)) error {
 	if c.imageAPI == nil {
 		return ErrOwnership
 	}
@@ -59,5 +61,29 @@ func (c *Client) pullImage(ctx context.Context, ref string) error {
 		return err
 	}
 	defer stream.Close()
-	return stream.Wait(ctx)
+	if progress == nil {
+		return stream.Wait(ctx)
+	}
+	var tracker pullTracker
+	for message, err := range stream.JSONMessages(ctx) {
+		if err != nil {
+			return err
+		}
+		if message.Error != nil {
+			return &pullError{message.Error.Message, errhttp.ToNative(message.Error.Code)}
+		}
+		if p, moved := tracker.add(message, time.Now()); moved {
+			progress(p)
+		}
+	}
+	return nil
 }
+
+// pullError is what the engine said ended a pull, with the kind its code names.
+type pullError struct {
+	text string
+	kind error
+}
+
+func (e *pullError) Error() string { return e.text }
+func (e *pullError) Unwrap() error { return e.kind }

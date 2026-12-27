@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"io"
 	"slices"
 	"testing"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/jay94ks/seafield/internal/engine"
 	"github.com/jay94ks/seafield/internal/eventbus"
+	"github.com/jay94ks/seafield/internal/nodeengine"
 	"github.com/jay94ks/seafield/internal/sfcp"
 	"github.com/moby/moby/api/types/events"
 )
@@ -104,5 +106,35 @@ func TestEngineBusGathersPerContainer(t *testing.T) {
 	case e := <-got:
 		t.Fatal("extra", e)
 	case <-time.After(50 * time.Millisecond):
+	}
+}
+
+// Op stats: the rows join to the report's containers, and only "invalid"
+// means an engine that does not know the op.
+func TestReadLogStats(t *testing.T) {
+	req := []byte(`{"Schema":1,"Op":"stats"}`)
+	h := sha256.Sum256(req)
+	answer := func(size int, result, reason string) sfcp.Frame {
+		raw, _ := json.Marshal(engineLogStatsReply{Reply: engine.Reply{Schema: 1, OpID: "stats:1", Result: result, Reason: reason}, Since: time.Unix(100, 0), Size: size})
+		return sfcp.Frame{Purpose: sfcp.EngineLog, Kind: 2, Fields: []sfcp.Field{{Tag: 1, Value: raw}}}
+	}
+	rows, _ := json.Marshal([]engineLogStats{{Container: "c1", Bytes: 7, Limit: 64, Last: 9, Dropped: 2}, {Container: "gone", Limit: 64}})
+	q := frameQueue{answer(len(rows), engine.OpsApplied, ""), logChunk(0, rows, h[:])}
+	since, got, err := readLogStats(&q, req, "stats:1")
+	if err != nil || since.Unix() != 100 || len(got) != 2 {
+		t.Fatal(since, got, err)
+	}
+	report := nodeengine.Report{Containers: []nodeengine.Container{{ID: "c1"}, {ID: "c2"}}}
+	joinLogQueues(&report, since, got)
+	if l := report.Containers[0].Log; l == nil || l.Bytes != 7 || l.Dropped != 2 || report.Containers[1].Log != nil || report.LogSince != 100 {
+		t.Fatal(report)
+	}
+	q = frameQueue{answer(0, engine.OpsNotApplied, "invalid")}
+	if _, _, err = readLogStats(&q, req, "stats:1"); !errors.Is(err, errStatsUnknown) {
+		t.Fatal(err)
+	}
+	q = frameQueue{answer(0, engine.OpsNotApplied, "not-ready")}
+	if _, _, err = readLogStats(&q, req, "stats:1"); err == nil || errors.Is(err, errStatsUnknown) {
+		t.Fatal(err)
 	}
 }

@@ -20,6 +20,13 @@ type RegistryAuth struct {
 	source      *registryclient.Access
 	open        ImageOpener
 	observePull func(registryclient.PullOutcome)
+	progress    func(PullProgress)
+}
+
+// WithProgress is auth whose pull tells progress each time it moves.
+func (a RegistryAuth) WithProgress(progress func(PullProgress)) RegistryAuth {
+	a.progress = progress
+	return a
 }
 
 func (RegistryAuth) Format(s fmt.State, _ rune)   { _, _ = io.WriteString(s, "[redacted registry auth]") }

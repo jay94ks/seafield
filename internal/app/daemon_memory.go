@@ -4,6 +4,9 @@ package app
 
 import (
 	"fmt"
+	"math"
+	"os"
+	"runtime/debug"
 
 	"github.com/jay94ks/seafield/internal/logsub"
 	"github.com/jay94ks/seafield/internal/workload"
@@ -26,6 +29,39 @@ type DaemonMemory struct {
 	// is not applied; LowReason says why it is not.
 	Low       uint64
 	LowReason string
+	// GoLimit is the soft memory limit of sfcd's own heap, half of High but
+	// at least 256 MiB, or 0 while High is not applied or GOMEMLIMIT sets it.
+	GoLimit uint64 `json:",omitempty"`
+}
+
+// setGoMemoryLimit is debug.SetMemoryLimit, replaced by tests.
+var setGoMemoryLimit = debug.SetMemoryLimit
+
+// goMemoryLimitFloor is the least soft limit: under what sfcd keeps live the
+// collector would run all the time.
+const goMemoryLimitFloor uint64 = 256 << 20
+
+// syncGoMemoryLimit keeps the Go runtime's soft memory limit at half of the
+// slice's applied memory.high, and at least goMemoryLimitFloor, so the collector runs before the kernel
+// throttles the slice. Without an applied bound the runtime has no limit. The
+// limit is soft: a heap above it costs collector time, of which the runtime
+// spends at most half a CPU share, and allocation goes on. GOMEMLIMIT set by
+// the operator is left alone.
+func syncGoMemoryLimit(high uint64, applied bool) uint64 {
+	if os.Getenv("GOMEMLIMIT") != "" {
+		return 0
+	}
+	limit := int64(math.MaxInt64)
+	if applied && high > 1 {
+		limit = int64(min(max(high/2, goMemoryLimitFloor), math.MaxInt64))
+	}
+	if setGoMemoryLimit(-1) != limit {
+		setGoMemoryLimit(limit)
+	}
+	if limit == math.MaxInt64 {
+		return 0
+	}
+	return uint64(limit)
 }
 
 // syncDaemonMemory sets the daemon slice's memory.high from node.yaml
@@ -51,6 +87,7 @@ func (r *Runtime) syncDaemonMemory() {
 	} else {
 		m.LowReason = "memory.high is not applied"
 	}
+	m.GoLimit = syncGoMemoryLimit(m.High, m.Applied)
 	previous := r.daemonMemory.Swap(&m)
 	if line := daemonMemoryNote(previous, m); line != "" {
 		if m.Applied {
@@ -64,7 +101,7 @@ func (r *Runtime) syncDaemonMemory() {
 // daemonMemoryNote is the log line of a bound that was set, changed or could
 // not be set, empty while nothing changed since the previous sync.
 func daemonMemoryNote(previous *DaemonMemory, m DaemonMemory) string {
-	if previous != nil && previous.Applied == m.Applied && previous.High == m.High && previous.Low == m.Low && previous.LowReason == m.LowReason {
+	if previous != nil && previous.Applied == m.Applied && previous.High == m.High && previous.Low == m.Low && previous.GoLimit == m.GoLimit && previous.LowReason == m.LowReason {
 		return ""
 	}
 	if !m.Applied {
@@ -73,7 +110,7 @@ func daemonMemoryNote(previous *DaemonMemory, m DaemonMemory) string {
 	if m.Low == 0 {
 		return fmt.Sprintf("memory bound of sfcd and sfed: %d bytes (%s), in use %d; protected memory not applied: %s", m.High, m.Source, m.Current, m.LowReason)
 	}
-	return fmt.Sprintf("memory bound of sfcd and sfed: %d bytes (%s), protected below %d, in use %d", m.High, m.Source, m.Low, m.Current)
+	return fmt.Sprintf("memory bound of sfcd and sfed: %d bytes (%s), protected below %d, in use %d, sfcd heap limit %d", m.High, m.Source, m.Low, m.Current, m.GoLimit)
 }
 
 // daemonMemoryStatus is the last synced status, or nil before the first.

@@ -138,6 +138,7 @@ func (p *prod) deployApp(app, document string) {
 	t, c := p.t, p.c
 	t.Helper()
 	artifact := c.PlanApp(0, "shop", control.AppPlanRequest{Document: []byte(document), Deployment: "prod"})
+	p.artifact = artifact // the plan whose approvals p.approve asks for
 	c.Change(0, app+"-upload", "begin-app-upload", 0, control.AppUploadBegin{Tenant: "shop", App: app, Deployment: "prod", ID: app, Length: len(artifact), Digest: sha256.Sum256(artifact)})
 	for i := 0; i*deployment.ArtifactPartBytes < len(artifact); i++ {
 		end := min(len(artifact), (i+1)*deployment.ArtifactPartBytes)

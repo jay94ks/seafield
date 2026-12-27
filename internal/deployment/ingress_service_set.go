@@ -84,7 +84,7 @@ func sameKeptServices(before, after IngressDeclaration) bool {
 // another set of services. An ingress left as it is stays as it is, so turning
 // the feature on changes no plan by itself. An ingress that follows no task
 // has no dynamic service list to move.
-func serviceSetMark(claim *Claim, step Step, on bool) bool {
+func serviceSetMark(claim *Claim, step Step, on, replicas bool) bool {
 	if step.Kind != "ingress" || len(step.Identity) == 0 {
 		return false
 	}
@@ -95,7 +95,9 @@ func serviceSetMark(claim *Claim, step Step, on bool) bool {
 		return true
 	case on && !claim.Retained:
 		joins, leaves, ok := IngressServiceChange(*claim, step)
-		return ok && len(joins)+len(leaves) != 0
+		// With replicas, another set of Tasks behind a service that stays (a
+		// replica more or less) moves the same way.
+		return ok && (len(joins)+len(leaves) != 0 || replicas && !slices.Equal(claim.Step.Identity, step.Identity))
 	}
 	return false
 }
@@ -109,7 +111,7 @@ func (a Inventory) serviceSetKeys(b Blueprint) []string {
 		if at := a.claim(s.Key); at >= 0 {
 			claim = &a.d.Claims[at]
 		}
-		if serviceSetMark(claim, s, a.serviceSet()) {
+		if serviceSetMark(claim, s, a.serviceSet(), a.replicaSet()) {
 			keys = append(keys, s.Key)
 		}
 	}
@@ -148,7 +150,7 @@ func resourceParts(key string) (kind string, rest []string) {
 // followed tasks a service that stays does not account for. A service that
 // joins brings its tasks and the networks it reaches; one that leaves takes
 // its tasks and the networks no service that stays reaches; the rest is equal.
-func serviceSetDependencyDiffs(claim Claim, step Step) []string {
+func serviceSetDependencyDiffs(claim Claim, step Step, replicas bool) []string {
 	var original GoalCommand
 	var before, after IngressDeclaration
 	if json.Unmarshal([]byte(claim.Command.Value), &original) != nil || json.Unmarshal(original.Config, &before) != nil || json.Unmarshal(step.Goal, &after) != nil {
@@ -196,21 +198,27 @@ func serviceSetDependencyDiffs(claim Claim, step Step) []string {
 		}
 		return networks[rest[0]]
 	}
+	// With replicas, the Tasks of a service that stays move with the service
+	// list: which of them there are is not part of the native.
+	stays := map[string]bool{}
+	for s := range a {
+		stays[s] = replicas && b[s]
+	}
 	var diffs []string
 	var tasks, deps []string
 	for _, k := range step.Identity {
-		if !slices.Contains(claim.Step.Identity, k) && !belongs(k, joins, nil) {
+		if !slices.Contains(claim.Step.Identity, k) && !belongs(k, joins, nil) && !belongs(k, stays, nil) {
 			tasks = append(tasks, k)
 		}
 	}
 	for _, k := range claim.Step.Identity {
-		if !slices.Contains(step.Identity, k) && !belongs(k, leaves, nil) {
+		if !slices.Contains(step.Identity, k) && !belongs(k, leaves, nil) && !belongs(k, stays, nil) {
 			tasks = append(tasks, k)
 		}
 	}
 	known := func(list []Dependency, d Dependency) bool { return slices.Contains(list, d) }
 	for _, d := range step.Dependencies {
-		if !known(claim.Step.Dependencies, d) && !belongs(d.Key, joins, joined) {
+		if !known(claim.Step.Dependencies, d) && !belongs(d.Key, joins, joined) && !(replicas && belongs(d.Key, stays, kept)) {
 			deps = append(deps, d.Key)
 		}
 	}
@@ -219,7 +227,7 @@ func serviceSetDependencyDiffs(claim Claim, step Step) []string {
 			continue
 		}
 		kind, rest := resourceParts(d.Key)
-		if len(rest) != 0 && (kind == "task" && leaves[rest[0]] || kind != "task" && left[rest[0]] && !kept[rest[0]]) {
+		if len(rest) != 0 && (kind == "task" && (leaves[rest[0]] || stays[rest[0]]) || kind != "task" && left[rest[0]] && !kept[rest[0]]) {
 			continue
 		}
 		deps = append(deps, d.Key)

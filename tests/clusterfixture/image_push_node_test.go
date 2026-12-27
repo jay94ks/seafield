@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -156,6 +157,73 @@ func TestImagePushToARegistryOnTheOtherNode(t *testing.T) {
 	if held, err := pusher.Have(large); err != nil || !held {
 		t.Fatal("the registry does not hold the layer:", err)
 	}
+	pusher.Close()
+
+	// The tenant that used all of this is then deleted to the end. Its build
+	// policy holds it until deleted, which works after the registry is gone.
+	c.Change(leader, "policy", "set-image-build-policy", 0, control.ImageBuildPolicyPut{Spec: imagebuild.Policy{Schema: 1, Tenant: "shop", Nodes: builders[follower : follower+1], Concurrency: 1, Seconds: 600, CPUMillis: 1000, MemoryBytes: 128 << 20, WorkspaceBytes: 1 << 30, CacheBytes: 1 << 30, Registry: "r1", Platforms: []string{"linux/amd64"}, BuilderImage: "registry.example/moby/buildkit@sha256:" + strings.Repeat("a", 64), Cleanup: imagebuild.CleanupPolicy{HighWaterPercent: 80, UnusedDays: 7}}})
+	held := func() string {
+		status, err := admin.TenantRetirement(ctx, c.Peer(leader), adminSession, "shop", "")
+		if err != nil {
+			t.Fatal("tenant status:", err)
+		}
+		var kinds []string
+		for _, r := range status.Remaining {
+			kinds = append(kinds, r.Kind)
+		}
+		return strings.Join(kinds, " ")
+	}
+	if got := held(); !strings.Contains(got, control.RetirementBuildPolicy) || !strings.Contains(got, "registry") || !strings.Contains(got, "volume") {
+		t.Fatal("tenant status does not name what is left:", got)
+	}
+	selection := control.TenantRetirementSelection{Tenant: "shop", Operation: "retire-shop"}
+	if code, err := c.Try(leader, "too-early", "begin-tenant-retirement", revision(), selection); err == nil && code == state.Applied {
+		t.Fatal("a build policy did not hold the tenant")
+	}
+	retry := func(label, action string, expected func() uint64, payload any) {
+		n := 0
+		c.Wait(label, func() bool {
+			n++
+			code, err := c.Try(leader, fmt.Sprint(label, n), action, expected(), payload)
+			if err != nil || code != state.Applied {
+				t.Log(label, code, err)
+				time.Sleep(time.Second)
+				return false
+			}
+			return true
+		})
+	}
+	registryRevision := func() uint64 {
+		all, err := c.Policy.Registries(c.State())
+		if err != nil {
+			t.Fatal(err)
+		}
+		entry, _ := all.Entry("shop", "r1")
+		return entry.Revision
+	}
+	which := control.RegistrySelection{Tenant: "shop", ID: "r1"}
+	retry("stop-registry", "stop-registry", registryRevision, which)
+	retry("delete-registry", "delete-registry", registryRevision, which)
+	retry("unregister-volume", "unregister-fixed-volume", func() uint64 {
+		all, err := c.Policy.Volumes(c.State())
+		if err != nil {
+			t.Fatal(err)
+		}
+		volume, _ := all.Volume(scope)
+		return volume.Revision()
+	}, scope)
+	retry("delete-policy", "delete-image-build-policy", func() uint64 { return 1 }, control.ImageBuildSelection{Tenant: "shop"})
+	retry("retire-begin", "begin-tenant-retirement", revision, selection)
+	c.Wait("nodes report the tenant closed", func() bool {
+		status, err := admin.TenantRetirement(ctx, c.Peer(leader), adminSession, "shop", "")
+		done := err == nil && status.RemainingCount == 0 && status.ClosedOwners == status.OwnerCount
+		if !done {
+			t.Log(status.RemainingCount, status.ClosedOwners, status.OwnerCount, status.Remaining, err)
+			time.Sleep(2 * time.Second)
+		}
+		return done
+	})
+	retry("retire-finish", "finish-tenant-retirement", revision, selection)
 }
 
 func digestOf(raw []byte) string { return fmt.Sprintf("sha256:%x", sha256.Sum256(raw)) }

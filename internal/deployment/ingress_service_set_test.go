@@ -32,7 +32,7 @@ func markOf(a Inventory, step Step, on bool) bool {
 	if at := a.claim(step.Key); at >= 0 {
 		claim = &a.d.Claims[at]
 	}
-	return serviceSetMark(claim, step, on)
+	return serviceSetMark(claim, step, on, false)
 }
 
 // With app-ingress-service-set, an ingress step that reaches other services
@@ -42,15 +42,15 @@ func TestIngressServiceSetVerdict(t *testing.T) {
 	claim, base := routeSetClaim(routeTo("a.test", "/", "web"))
 	grown := toDB(base)
 
-	if !IngressRuntimeUpdateSet(claim, grown, true, true, true) {
-		t.Fatalf("a step with a joined service was refused: %v", IngressUpdateDiffsSet(claim, grown, true, true, true))
+	if !IngressRuntimeUpdateSet(claim, grown, true, true, true, false) {
+		t.Fatalf("a step with a joined service was refused: %v", IngressUpdateDiffsSet(claim, grown, true, true, true, false))
 	}
-	if IngressRuntimeUpdateSet(claim, grown, true, true, false) || IngressRuntimeUpdateSet(claim, grown, true, false, true) {
+	if IngressRuntimeUpdateSet(claim, grown, true, true, false, false) || IngressRuntimeUpdateSet(claim, grown, true, false, true, false) {
 		t.Fatal("the verdict applied without both features")
 	}
 	// The same verdict with the feature off is the route-set one, text and all.
 	off := strings.Join(IngressUpdateDiffs(claim, grown, true, true), "|")
-	if got := strings.Join(IngressUpdateDiffsSet(claim, grown, true, true, false), "|"); got != off || !strings.Contains(off, "backend dependencies") {
+	if got := strings.Join(IngressUpdateDiffsSet(claim, grown, true, true, false, false), "|"); got != off || !strings.Contains(off, "backend dependencies") {
 		t.Fatalf("the refusal changed with the feature off: %q vs %q", got, off)
 	}
 	// A service that leaves, over a claim that carries the mark.
@@ -62,8 +62,8 @@ func TestIngressServiceSetVerdict(t *testing.T) {
 	grownClaim.Command.Value = string(goal(g))
 	back := withRoutes(grown, routeTo("a.test", "/", "web"))
 	back.Dependencies, back.Identity = base.Dependencies, base.Identity
-	if !IngressRuntimeUpdateSet(grownClaim, back, true, true, true) {
-		t.Fatalf("a step that leaves a service was refused: %v", IngressUpdateDiffsSet(grownClaim, back, true, true, true))
+	if !IngressRuntimeUpdateSet(grownClaim, back, true, true, true, false) {
+		t.Fatalf("a step that leaves a service was refused: %v", IngressUpdateDiffsSet(grownClaim, back, true, true, true, false))
 	}
 	// A service the ingress keeps must stay what it was.
 	other := grown
@@ -71,13 +71,13 @@ func TestIngressServiceSetVerdict(t *testing.T) {
 	_ = json.Unmarshal(other.Goal, &i)
 	i.Routes[0].HealthPath = "/other"
 	other.Goal = goal(i)
-	if IngressRuntimeUpdateSet(claim, other, true, true, true) || !strings.Contains(strings.Join(IngressUpdateDiffsSet(claim, other, true, true, true), "|"), "service the ingress keeps") {
+	if IngressRuntimeUpdateSet(claim, other, true, true, true, false) || !strings.Contains(strings.Join(IngressUpdateDiffsSet(claim, other, true, true, true, false), "|"), "service the ingress keeps") {
 		t.Fatal("a kept service changed its backend in place")
 	}
 	// Another activation is not a service change.
 	act := grown
 	act.Activation = []Dependency{{Key: "workload/task/tenant/app/db", Condition: Healthy}}
-	if IngressRuntimeUpdateSet(claim, act, true, true, true) {
+	if IngressRuntimeUpdateSet(claim, act, true, true, true, false) {
 		t.Fatal("an activation change updated in place")
 	}
 }
@@ -307,7 +307,7 @@ func TestInterruptedGrowPlansFromTheAppliedClaim(t *testing.T) {
 	}
 	back := withRoutes(grown, routeTo("a.test", "/", "web"))
 	back.Dependencies, back.Identity = base.Dependencies, base.Identity
-	if sameConfig(applied, back) || !IngressRuntimeUpdateSet(applied, back, true, true, true) {
+	if sameConfig(applied, back) || !IngressRuntimeUpdateSet(applied, back, true, true, true, false) {
 		t.Fatal("going back to the shorter list is not a shrink of the same native")
 	}
 	// With the grow not applied the claim is the old one: the same deploy
@@ -349,11 +349,11 @@ func TestServiceSetDependenciesBelongToTheServicesThatMove(t *testing.T) {
 	claim.Command.Value = string(goal(g))
 	refused := func(name string, step Step, want string) {
 		t.Helper()
-		if IngressRuntimeUpdateSet(claim, step, true, true, true) {
+		if IngressRuntimeUpdateSet(claim, step, true, true, true, false) {
 			t.Errorf("%s: updated in place", name)
 			return
 		}
-		if got := strings.Join(IngressUpdateDiffsSet(claim, step, true, true, true), "|"); !strings.Contains(got, want) {
+		if got := strings.Join(IngressUpdateDiffsSet(claim, step, true, true, true, false), "|"); !strings.Contains(got, want) {
 			t.Errorf("%s: the refusal %q does not name %q", name, got, want)
 		}
 	}
@@ -365,8 +365,8 @@ func TestServiceSetDependenciesBelongToTheServicesThatMove(t *testing.T) {
 	// The same change next to a joining service.
 	join := withRoutes(base, onNetwork(routeTo("a.test", "/", "web"), "app"), onNetwork(routeTo("b.test", "/", "db"), "dbnet"))
 	ok := withDeps(join, []string{db, web}, taskDep(db), taskDep(web), appNet, dbNet)
-	if !IngressRuntimeUpdateSet(claim, ok, true, true, true) {
-		t.Fatalf("a joining service with its task and network was refused: %v", IngressUpdateDiffsSet(claim, ok, true, true, true))
+	if !IngressRuntimeUpdateSet(claim, ok, true, true, true, false) {
+		t.Fatalf("a joining service with its task and network was refused: %v", IngressUpdateDiffsSet(claim, ok, true, true, true, false))
 	}
 	refused("an unrelated network next to a join", withDeps(join, []string{db, web}, taskDep(db), taskDep(web), appNet, dbNet, otherNet), "backend dependencies of a service the ingress keeps")
 	refused("an unrelated task next to a join", withDeps(join, []string{cache, db, web}, taskDep(db), taskDep(cache), taskDep(web), appNet, dbNet), "followed backend tasks of a service the ingress keeps")
@@ -380,11 +380,11 @@ func TestServiceSetDependenciesBelongToTheServicesThatMove(t *testing.T) {
 	h.Config, h.Follow = bothStep.Goal, bothStep.Identity
 	both.Command.Value = string(goal(h))
 	leave := withDeps(withRoutes(bothStep, onNetwork(routeTo("a.test", "/", "web"), "app")), []string{web}, taskDep(web), appNet)
-	if !IngressRuntimeUpdateSet(both, leave, true, true, true) {
-		t.Fatalf("a leaving service that shares the network was refused: %v", IngressUpdateDiffsSet(both, leave, true, true, true))
+	if !IngressRuntimeUpdateSet(both, leave, true, true, true, false) {
+		t.Fatalf("a leaving service that shares the network was refused: %v", IngressUpdateDiffsSet(both, leave, true, true, true, false))
 	}
 	dropped := withDeps(leave, []string{web}, taskDep(web))
-	if IngressRuntimeUpdateSet(both, dropped, true, true, true) {
+	if IngressRuntimeUpdateSet(both, dropped, true, true, true, false) {
 		t.Fatal("a shared network pin was dropped with the leaving service")
 	}
 	// A network only the leaving service reached goes with it.
@@ -394,8 +394,8 @@ func TestServiceSetDependenciesBelongToTheServicesThatMove(t *testing.T) {
 	h.Config, h.Follow = lonelyStep.Goal, lonelyStep.Identity
 	lonely.Command.Value = string(goal(h))
 	gone := withDeps(withRoutes(lonelyStep, onNetwork(routeTo("a.test", "/", "web"), "app")), []string{web}, taskDep(web), appNet)
-	if !IngressRuntimeUpdateSet(lonely, gone, true, true, true) {
-		t.Fatalf("a network only the leaving service reached was kept: %v", IngressUpdateDiffsSet(lonely, gone, true, true, true))
+	if !IngressRuntimeUpdateSet(lonely, gone, true, true, true, false) {
+		t.Fatalf("a network only the leaving service reached was kept: %v", IngressUpdateDiffsSet(lonely, gone, true, true, true, false))
 	}
 }
 
@@ -431,5 +431,28 @@ func TestServiceLeavesBeforeItsTaskCanBeRetired(t *testing.T) {
 	_, err := x.a.Retire(x.a.Revision(), x.f.c, "alice", "retire-db", "submitter", 1, []string{db}, false)
 	if err == nil || !strings.Contains(err.Error(), "ORIGINAL_OPERATION_PENDING") {
 		t.Fatalf("%v: the leaving service's Task was retired while the deploy that moves its route is unfinished", err)
+	}
+}
+
+// With app-ingress-replica-set, another set of Tasks behind a service the
+// ingress keeps is a RuntimeUpdate of the same native. Without it, the step is
+// judged as before.
+func TestIngressReplicaSetVerdict(t *testing.T) {
+	claim, base := routeSetClaim(routeTo("a.test", "/", "web"))
+	more := base
+	more.Identity = append(slices.Clone(base.Identity), "workload/task/tenant/app/web/node-b")
+	more.Dependencies = append(slices.Clone(base.Dependencies), Dependency{Key: "workload/task/tenant/app/web/node-b", Condition: Healthy})
+
+	if IngressRuntimeUpdateSet(claim, more, true, true, true, false) {
+		t.Fatal("another replica set updated in place without the feature")
+	}
+	if !IngressRuntimeUpdateSet(claim, more, true, true, true, true) {
+		t.Fatalf("another replica was refused: %v", IngressUpdateDiffsSet(claim, more, true, true, true, true))
+	}
+	if IngressRuntimeUpdateSet(claim, more, true, true, false, true) || IngressRuntimeUpdateSet(claim, more, true, false, true, true) {
+		t.Fatal("the verdict applied without the service-set features")
+	}
+	if serviceSetMark(&claim, more, true, false) || !serviceSetMark(&claim, more, true, true) {
+		t.Fatal("only the replica-set verdict marks a step for its replicas")
 	}
 }

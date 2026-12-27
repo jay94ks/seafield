@@ -250,6 +250,8 @@ type childSpec struct {
 	Without []string `json:",omitempty"`
 	// LateListener: see ListenerStepAfterSurge.
 	LateListener bool `json:",omitempty"`
+	// ListenerDelay: see ListenerStepDelayed.
+	ListenerDelay time.Duration `json:",omitempty"`
 	// Reopen opens the node's existing state, as sfcd does when it starts
 	// again, instead of joining (Restart).
 	Reopen bool `json:",omitempty"`
@@ -436,6 +438,7 @@ func (c *Cluster) runChild(n *Node, i int, spec childSpec) error {
 	spec.StartTry = n.startTry
 	spec.LateGrants = n.lateGrants
 	spec.LateListener = n.lateListener
+	spec.ListenerDelay = n.listenerDelay
 	raw, err := json.Marshal(spec)
 	if err != nil {
 		c.t.Fatal(err)
@@ -592,6 +595,20 @@ func runChild(spec string) error {
 				surged.Store(true)
 			}
 			if surged.Load() {
+				return false
+			}
+			_ = os.WriteFile(filepath.Join(filepath.Dir(s.Config.Node.ManagementSocket), listenerHeld), nil, 0o600)
+			return true
+		})
+	}
+	if s.ListenerDelay != 0 {
+		var first atomic.Int64
+		r.HoldPrepare(func(e deployment.Execution, step deployment.Step) bool {
+			if _, ok := e.Replacement(); !ok || step.Kind != "ingress" {
+				return false
+			}
+			first.CompareAndSwap(0, time.Now().UnixNano())
+			if time.Since(time.Unix(0, first.Load())) >= s.ListenerDelay {
 				return false
 			}
 			_ = os.WriteFile(filepath.Join(filepath.Dir(s.Config.Node.ManagementSocket), listenerHeld), nil, 0o600)

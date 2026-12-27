@@ -52,7 +52,7 @@ func TestTenantInventoryMemoSameTree(t *testing.T) {
 	f, _, _ := observedTaskFixture(t, "local")
 	tenantInventories = &tenantInventoryMemo{}
 	t.Cleanup(func() { tenantInventories = &tenantInventoryMemo{} })
-	fresh, err := f.p.tenantInventoryUncached(f.s, "tenant", false)
+	fresh, err := f.p.tenantInventoryUncached(f.s, "tenant", false, false)
 	if err != nil || len(fresh) == 0 {
 		t.Fatal("fixture census", err, len(fresh))
 	}
@@ -67,7 +67,7 @@ func TestTenantInventoryMemoSameTree(t *testing.T) {
 	}
 	tenantInventories = &tenantInventoryMemo{}
 	frozen, err := f.p.tenantInventory(f.s, "tenant", true)
-	want, _ := f.p.tenantInventoryUncached(f.s, "tenant", true)
+	want, _ := f.p.tenantInventoryUncached(f.s, "tenant", true, false)
 	if err != nil || !reflect.DeepEqual(frozen, want) || len(tenantInventories.entries) != 0 {
 		t.Fatal("freezing census went through the memo", err, len(tenantInventories.entries))
 	}

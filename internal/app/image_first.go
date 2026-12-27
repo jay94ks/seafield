@@ -39,6 +39,8 @@ type imageWaves struct {
 	mu     sync.Mutex
 	jobs   map[string]*imageWave
 	logged map[string]bool
+	// pulls are the images got while containers are made, by Task key.
+	pulls map[string]*stepPull
 	// release ends the leader's reading of the other servers' reports.
 	release func()
 }
@@ -49,6 +51,8 @@ type imageWave struct {
 	// images is what the latest pass wants; changed tells the fetch so.
 	images  []wantedImage
 	changed chan struct{}
+	// progress is the pull that runs now.
+	progress pullShown
 }
 
 // wantedImage is one image of a wave as this server has to get it.
@@ -148,7 +152,15 @@ func (r *Runtime) fetchImages(ctx context.Context, key string, job *imageWave) {
 			if done[want] {
 				continue
 			}
-			present, err := r.fetchImage(ctx, want)
+			present, err := r.fetchImage(ctx, want, func(v engine.PullProgress) {
+				r.imageWaves.mu.Lock()
+				defer r.imageWaves.mu.Unlock()
+				job.progress.set(v)
+			})
+			// The next image starts from nothing.
+			r.imageWaves.mu.Lock()
+			job.progress = pullShown{}
+			r.imageWaves.mu.Unlock()
 			switch {
 			case present:
 				done[want] = true
@@ -190,7 +202,7 @@ func (r *Runtime) fetchImages(ctx context.Context, key string, job *imageWave) {
 }
 
 // fetchImage reports whether the server has the image, pulling it when it may.
-func (r *Runtime) fetchImage(ctx context.Context, want wantedImage) (bool, error) {
+func (r *Runtime) fetchImage(ctx context.Context, want wantedImage, progress func(engine.PullProgress)) (bool, error) {
 	if want.failed != "" {
 		return false, deployment.ErrInputs
 	}
@@ -210,7 +222,7 @@ func (r *Runtime) fetchImage(ctx context.Context, want wantedImage) (bool, error
 			return false, err
 		}
 	}
-	if _, err := r.docker.ImageWithAuth(ctx, want.ref, true, auth); err != nil {
+	if _, err := r.docker.ImageWithAuth(ctx, want.ref, true, auth.WithProgress(progress)); err != nil {
 		return false, err
 	}
 	return true, nil
@@ -274,8 +286,9 @@ func (w *imageWaves) keep(wanted map[string]bool) {
 	}
 }
 
-// reports are the answers for the node report, in a fixed order.
-func (w *imageWaves) reports() []observability.ImageFetch {
+// reports are the answers for the node report, in a fixed order, each
+// pulling one with how far it is when progress is sent.
+func (w *imageWaves) reports(progress bool) []observability.ImageFetch {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	keys := make([]string, 0, len(w.jobs))
@@ -289,7 +302,12 @@ func (w *imageWaves) reports() []observability.ImageFetch {
 	})
 	var out []observability.ImageFetch
 	for _, key := range keys[:min(len(keys), observability.MaxImageFetches)] {
-		out = append(out, w.jobs[key].answer)
+		job := w.jobs[key]
+		answer := job.answer
+		if progress && answer.State == observability.FetchPulling {
+			answer.Progress = job.progress.read(time.Now())
+		}
+		out = append(out, answer)
 	}
 	return out
 }
@@ -328,9 +346,19 @@ func (r *Runtime) noteImageAnswers(prior *observability.Report, report observabi
 	if prior != nil && prior.Host != nil {
 		before = prior.Host.Fetches
 	}
-	if !slices.Equal(before, report.Host.Fetches) {
+	if !slices.Equal(answersOnly(before), answersOnly(report.Host.Fetches)) {
 		r.waits.Notify(wait.Wake, wakeImageAnswers)
 	}
+}
+
+// answersOnly is fetches without how far their pulls are: that is no answer
+// and must not wake the step.
+func answersOnly(fetches []observability.ImageFetch) []observability.ImageFetch {
+	out := slices.Clone(fetches)
+	for i := range out {
+		out[i].Progress = observability.PullProgress{}
+	}
+	return out
 }
 
 func fetchRank(job *imageWave) int {

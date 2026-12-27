@@ -40,7 +40,7 @@ func TestImageFetchTakesTheLatestList(t *testing.T) {
 	state := func(want string) {
 		t.Helper()
 		for deadline := time.Now().Add(20 * time.Second); ; time.Sleep(20 * time.Millisecond) {
-			if got := r.imageWaves.reports()[0]; got.State == want {
+			if got := r.imageWaves.reports(false)[0]; got.State == want {
 				return
 			} else if time.Now().After(deadline) {
 				t.Fatal(want, got)

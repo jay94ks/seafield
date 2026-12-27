@@ -205,7 +205,7 @@ func (m *Manager) reconcileBackends(ctx context.Context, i *instance, revision, 
 	given := desired
 	// A service the list dropped keeps its pinned backends as draining ones;
 	// the rest of the move does not wait for them.
-	heldBefore := i.record.Held
+	heldBefore := len(i.record.Held) + len(i.record.Standing)
 	desired, leaving, err := i.effective(desired)
 	if err != nil {
 		i.mu.Unlock()
@@ -280,7 +280,7 @@ func (m *Manager) reconcileBackends(ctx context.Context, i *instance, revision, 
 		}
 		return m.reconcileBackends(ctx, i, revision, generation, given)
 	}
-	if desired.BindingRevision < i.record.Spec.BindingRevision || desired.BindingRevision == i.record.Spec.BindingRevision && membershipValue(desired) != membershipValue(i.record.Spec) && membershipValue(desired) != membershipValue(withoutLeaving(i.record)) && len(heldBefore) == 0 {
+	if desired.BindingRevision < i.record.Spec.BindingRevision || desired.BindingRevision == i.record.Spec.BindingRevision && membershipValue(desired) != membershipValue(i.record.Spec) && membershipValue(desired) != membershipValue(withoutLeaving(i.record)) && heldBefore == 0 {
 		i.mu.Unlock()
 		return fmt.Errorf("%w: %s binding revision %d changed backends without moving past the kept %d", ErrRoute, i.key, desired.BindingRevision, i.record.Spec.BindingRevision)
 	}

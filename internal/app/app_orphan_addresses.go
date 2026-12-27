@@ -147,6 +147,20 @@ func openConsumers(a services.Authority, fence services.ReferenceRetirement, cle
 	return strings.Join(out, ", ")
 }
 
+// blockingOrphan is the left-behind address the next generation of the Task
+// key has to wait for. A takeover that abandoned a generation of it (taken)
+// needs the slot an earlier one set aside. Without one, the write fails only
+// when both slots of an endpoint are full (room), which a generation left by
+// an earlier deploy causes until it is released.
+func blockingOrphan(rows []network.Allocation, key string, taken bool, room func(string) bool) (network.Allocation, bool) {
+	for _, row := range rows {
+		if strings.HasPrefix(row.Endpoint, key+"/") && (taken || !room(row.Endpoint)) {
+			return row, true
+		}
+	}
+	return network.Allocation{}, false
+}
+
 // orphanOf is the first of rows that belongs to the Task key.
 func orphanOf(rows []network.Allocation, key string) (network.Allocation, bool) {
 	for _, row := range rows {

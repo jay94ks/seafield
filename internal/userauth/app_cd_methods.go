@@ -3,6 +3,7 @@
 package userauth
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"github.com/jay94ks/seafield/internal/userauth/api"
@@ -106,12 +107,16 @@ var (
 	})
 
 	// AppRevisionsMethod needs Read in the tenant.
-	_ = define(api.AppRevisionsMethod, true, func(_ context.Context, s Service, view cluster.View, session access.Session, q api.AppRevisionsQuery) (control.AppRevisionsPage, string) {
+	_ = define(api.AppRevisionsMethod, true, func(ctx context.Context, s Service, view cluster.View, session access.Session, q api.AppRevisionsQuery) (control.AppRevisionsPage, string) {
 		if _, code := s.authorize(view, session, q.Tenant, access.Read, false); code != "ok" {
 			return control.AppRevisionsPage{}, code
 		}
 		page, err := s.Policy.AppRevisions(view.State, session, time.Now().Unix(), q.Tenant, q.Selection, q.After)
 		if err != nil {
+			if errors.Is(err, access.ErrDenied) {
+				// The session may read the tenant: what is left is no such app.
+				refuseBecause(ctx, api.Refusal{Code: api.RefuseNotFound, Reason: "this tenant has no such app with a history (sfcli app list)", Target: &api.RefusalTarget{Tenant: q.Tenant, Kind: "app", Name: cmp.Or(q.Selection.App, q.Selection.Standalone)}})
+			}
 			return control.AppRevisionsPage{}, appSourceCode(err)
 		}
 		return page, "ok"

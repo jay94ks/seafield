@@ -2,10 +2,10 @@
 
 // 노드 상세 › 엔진 탭 (UI-1E, 캔버스 v240·v241 NodeEngine).
 // 엔진의 상태·설정·압박은 탭을 열거나 새로 읽을 때 그 노드에 물어 보인다(시스템 관리자).
-// 로그 대기열은 엔진이 크기를 알려 주지 않아 아직 비어 있다.
+// 컨테이너 표에는 로그 대기열의 담긴 크기와 읽히기 전에 버린 줄도 보인다.
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { changeNodeEngine, nodeEngine, type DEngineChange, type DEngineChangeResult, type DNodeEngine } from '../api/endpoints';
+import { changeNodeEngine, nodeEngine, type DEngineChange, type DEngineChangeResult, type DEngineLog, type DNodeEngine } from '../api/endpoints';
 import type { NodeView } from '../api/types';
 import { ConfirmDialog } from '../components/Dialog';
 import { Badge, Card, Field, HelpBox, KV, type Tone } from '../components/ui';
@@ -53,6 +53,18 @@ export function engineRefusal(r: DEngineChangeResult): string {
   };
   const why = text[r.code ?? ''] ?? r.code ?? '';
   return r.reason ? `${why} ${r.reason}` : why;
+}
+
+/** 대기열의 담긴 크기와 상한, 읽히기 전에 버린 줄 */
+function logQueue(q: DEngineLog | undefined) {
+  if (!q) return '-';
+  if (q.busy) return `${tr('쓰는 중')} / ${fmtBytes(q.limit)}`;
+  return (
+    <>
+      {fmtBytes(q.bytes)} / {fmtBytes(q.limit)}
+      {q.dropped > 0 && <span className="small muted"> {tr('버림 {n}줄', { n: q.dropped })}</span>}
+    </>
+  );
 }
 
 /** 설정 바꾸기: node.yaml의 네 값만 고친다. 적용은 다시 시작한 뒤 */
@@ -251,6 +263,7 @@ export function EngineTab({ node }: { node: NodeView }) {
                 <th>CPU</th>
                 <th>{tr('메모리')}</th>
                 <th>IO</th>
+                <th>{tr('로그 대기열')}</th>
               </tr>
             </thead>
             <tbody>
@@ -264,6 +277,7 @@ export function EngineTab({ node }: { node: NodeView }) {
                   <td>{pressure(c.cpu)}</td>
                   <td>{pressure(c.memory)}</td>
                   <td>{pressure(c.io)}</td>
+                  <td>{logQueue(c.log)}</td>
                 </tr>
               ))}
             </tbody>
@@ -271,10 +285,15 @@ export function EngineTab({ node }: { node: NodeView }) {
         ) : (
           <span className="small muted">{tr('컨테이너마다 메모리 부족 종료(OOM) 횟수와 CPU·메모리·IO 압박(PSI some avg10)을 보입니다. 엔진이 보고하면 채워집니다.')}</span>
         )}
+        {e?.logsUnknown && <div className="small muted">{tr('이 엔진은 로그 대기열을 알려 주지 않습니다.')}</div>}
+        {e?.logsFailed && <div className="small muted">{tr('로그 대기열을 읽지 못했습니다.')}</div>}
+        {e?.logSince ? (
+          <div className="small muted">
+            {tr('버린 로그 줄은 엔진이 시작한 때부터 셉니다:')} {fmtTime(new Date(e.logSince * 1000).toISOString())}
+          </div>
+        ) : null}
         {e?.truncated && <div className="small muted">{tr('컨테이너가 많아 앞부분만 보입니다.')}</div>}
-      </Card>
-      <Card title={tr('로그 대기열 (컨테이너별)')}>
-        <span className="small muted">{tr('엔진은 로그를 보관하지 않고, sfcd가 가져가 보관할 때까지만 둡니다. 상한을 넘으면 가장 오래된 줄부터 버리고, 버린 구간은 로그 화면에 ‘빠진 줄’로 보입니다. 엔진이 보고하면 채워집니다.')}</span>
+        <div className="small muted">{tr('엔진은 로그를 보관하지 않고, sfcd가 가져가 보관할 때까지만 둡니다. 상한을 넘으면 가장 오래된 줄부터 버리고, 버린 구간은 로그 화면에 ‘빠진 줄’로 보입니다.')}</div>
       </Card>
     </div>
   );

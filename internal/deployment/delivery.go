@@ -515,7 +515,7 @@ func (d Delivery) Start(expected uint64, c access.Catalog, ctx PlanningContext, 
 	}
 	for _, step := range b.Steps() {
 		if index := a.claim(step.Key); replacement == nil && index >= 0 && !a.d.Claims[index].Removed && !deliveryDesiredMatches(step, b, ctx) {
-			if IngressRuntimeUpdateSet(a.d.Claims[index], step, ctx.Features[FeatureIngressSharedRuntime], ctx.Features[FeatureIngressRouteSet], ctx.Features[FeatureIngressServiceSet] && ctx.Features[FeatureIngressRouteSet]) || TaskAliasRuntimeUpdate(a.d.Claims[index], step) || TaskNetworkRuntimeUpdate(a.d.Claims[index], step) || TaskSecretSocketRuntimeUpdate(a.d.Claims[index], step) || TaskSettingsRuntimeUpdate(a.d.Claims[index], step) {
+			if IngressRuntimeUpdateSet(a.d.Claims[index], step, ctx.Features[FeatureIngressSharedRuntime], ctx.Features[FeatureIngressRouteSet], ctx.Features[FeatureIngressServiceSet] && ctx.Features[FeatureIngressRouteSet], ctx.Features[FeatureIngressReplicaSet]) || TaskAliasRuntimeUpdate(a.d.Claims[index], step) || TaskNetworkRuntimeUpdate(a.d.Claims[index], step) || TaskSecretSocketRuntimeUpdate(a.d.Claims[index], step) || TaskSettingsRuntimeUpdate(a.d.Claims[index], step) {
 				continue
 			}
 			switch step.Kind {

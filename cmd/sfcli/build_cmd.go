@@ -965,7 +965,55 @@ func buildPolicyCommand(g *globals) *cli.Command {
 				}),
 			},
 			buildPolicySetCommand(g),
+			buildPolicyDeleteCommand(g),
 		},
+	}
+}
+
+func buildPolicyDeleteCommand(g *globals) *cli.Command {
+	var id cli.IDFlag
+	var rev cli.RevisionFlag
+	return &cli.Command{
+		Name:  "delete",
+		Short: "Delete the tenant's build policy (no new builds until one is set)",
+		Long: `Delete the tenant's build policy. Its build contexts must be deleted and
+no upload may be open. Records of finished builds and their images stay.`,
+		Flags: func(fs *flag.FlagSet) {
+			fs.Var(&id, "id", "operation `id` (default: a new one)")
+			fs.Var(&rev, "if-revision", "only if the policy is still at this `revision`")
+		},
+		Run: g.withSession(func(c *cli.Context, s *session, args []string) error {
+			if len(args) != 0 {
+				return cli.Usagef("delete takes no arguments")
+			}
+			tenant, err := g.Tenant(s, true)
+			if err != nil {
+				return err
+			}
+			ctx, cancel := g.Deadline(c)
+			defer cancel()
+			cur, revision, err := policyRecord(ctx, s, tenant)
+			if err != nil {
+				return err
+			}
+			if cur == nil {
+				return fmt.Errorf("tenant %s has no build policy", tenant)
+			}
+			expected, err := rev.Resolve(func() (uint64, error) { return revision, nil })
+			if err != nil {
+				return err
+			}
+			fmt.Fprintf(c.Err, "Delete the build policy of %s.\n", tenant)
+			if err = g.Prompter(c).Confirm("Delete it?"); err != nil {
+				return err
+			}
+			opID := id.Get()
+			if _, err = g.send(c, s, change{Summary: "build policy delete " + tenant, ID: opID, Action: "delete-image-build-policy", Expected: expected, Payload: control.ImageBuildSelection{Tenant: tenant}}); err != nil {
+				return err
+			}
+			fmt.Fprintf(c.Out, "build policy of %s deleted (%s)\n", tenant, opID)
+			return nil
+		}),
 	}
 }
 

@@ -780,10 +780,19 @@ func (e *Engine) imagePull(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	e.mu.Lock()
-	wait := e.pullWait
+	wait, stream := e.pullWait, e.pullStream
 	e.mu.Unlock()
 	if wait != nil {
 		wait(ref)
+	}
+	enc := json.NewEncoder(w)
+	if stream != nil {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		stream(ref, func(id, status string, current, total int64) {
+			_ = enc.Encode(map[string]any{"id": id, "status": status, "progressDetail": map[string]int64{"current": current, "total": total}})
+			_ = http.NewResponseController(w).Flush()
+		})
 	}
 	cfg, err := e.fetchImage(r.Context(), ref)
 	if err != nil {
@@ -796,7 +805,6 @@ func (e *Engine) imagePull(w http.ResponseWriter, r *http.Request) {
 	id := e.AddImage(cfg, ref)
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
-	enc := json.NewEncoder(w)
 	_ = enc.Encode(map[string]string{"status": "Pulling from " + strings.Split(ref, "@")[0]})
 	_ = enc.Encode(map[string]string{"status": "Digest: " + digestPart(ref)})
 	_ = enc.Encode(map[string]string{"status": "Status: Downloaded newer image for " + ref, "id": id})
@@ -820,6 +828,14 @@ func (e *Engine) SetPullWait(wait func(ref string)) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.pullWait = wait
+}
+
+// SetPullStream makes run report progress in every pull's stream before the
+// image arrives, as a slow download does.
+func (e *Engine) SetPullStream(run func(ref string, send func(id, status string, current, total int64))) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.pullStream = run
 }
 
 // Pulls lists the references pulled, in order.

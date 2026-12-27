@@ -85,6 +85,11 @@ const FeatureIngressServiceSet = "app-ingress-service-set"
 // `requests`.
 const FeatureIngressRouteRequests = "app-route-requests"
 
+// FeatureIngressReplicaSet is the PlanningContext feature of an entry that
+// uses buildinfo.AppIngressReplicaSetV1: an ingress may follow another set of
+// Tasks of a service it keeps. It needs FeatureIngressServiceSet.
+const FeatureIngressReplicaSet = "app-ingress-replica-set"
+
 // FeatureIngressErrorRules is the PlanningContext feature of an entry that
 // uses buildinfo.AppIngressErrorRulesV1: a line may write `errors`.
 const FeatureIngressErrorRules = "app-error-rules"
@@ -167,6 +172,9 @@ type tagHold struct {
 	SurgeNewListener bool `json:",omitempty"`
 	// HeldListenerDrain is the begin entry's app-held-gateway-report.
 	HeldListenerDrain bool `json:",omitempty"`
+	// SurgeFollows is SurgeNeeds of an entry that also names
+	// app-verifying-takeover.
+	SurgeFollows bool `json:",omitempty"`
 	// WaveSplitAdded is the begin entry's app-wave-split-added.
 	WaveSplitAdded bool `json:",omitempty"`
 	// SurgeIngress is the begin entry's app-surge-ingress, recorded only
@@ -229,7 +237,7 @@ func (a Inventory) holdForTags(begun Inventory, c access.Catalog, ctx PlanningCo
 		return a, err
 	}
 	e.d.ServiceSets = a.serviceSetKeys(b)
-	e.d.TagHold = &tagHold{Previous: &previous.d, Prune: prune, WaveSplit: ctx.Features[FeatureWaveSplit], SurgeNeeds: ctx.Features[FeatureWaveSplit] && ctx.Features[FeatureSurgeNeeds], SurgeNewListener: ctx.Features[FeatureSurgeNewListener], HeldListenerDrain: ctx.Features[FeatureHeldListenerDrain], SurgeReplan: ctx.Features[FeatureSurgeReplan], WaveSplitAdded: ctx.Features[FeatureWaveSplitAdded], ImageFirst: ctx.Features[FeatureImageFirst], SurgeIngress: ctx.Features[FeatureWaveSplit] && ctx.Features[FeatureSurgeIngress]}
+	e.d.TagHold = &tagHold{Previous: &previous.d, Prune: prune, WaveSplit: ctx.Features[FeatureWaveSplit], SurgeNeeds: ctx.Features[FeatureWaveSplit] && ctx.Features[FeatureSurgeNeeds], SurgeNewListener: ctx.Features[FeatureSurgeNewListener], HeldListenerDrain: ctx.Features[FeatureHeldListenerDrain], SurgeReplan: ctx.Features[FeatureSurgeReplan], WaveSplitAdded: ctx.Features[FeatureWaveSplitAdded], SurgeFollows: ctx.Features[FeatureWaveSplit] && ctx.Features[FeatureSurgeNeeds] && ctx.Features[FeatureVerifyingTakeover], ImageFirst: ctx.Features[FeatureImageFirst], SurgeIngress: ctx.Features[FeatureWaveSplit] && ctx.Features[FeatureSurgeIngress]}
 	n, err := a.clone()
 	if err != nil {
 		return a, err
@@ -265,6 +273,14 @@ func (a Inventory) ResolveDeployImages(c access.Catalog, ctx PlanningContext, im
 	ctx.Features[FeatureWaveSplitAdded] = e.d.TagHold.WaveSplitAdded
 	ctx.Features[FeatureSurgeIngress] = e.d.Replacement != nil && e.d.Replacement.SurgeIngress || e.d.TagHold.SurgeIngress
 	ctx.Features[FeatureImageFirst] = e.d.TagHold.ImageFirst
+	// Only an entry with the feature could have replaced an unverified
+	// execution, so the plan made again does too.
+	if p := e.d.TagHold.Previous; p != nil && (Execution{d: *p}).unverified() {
+		ctx.Features[FeatureVerifyingTakeover] = true
+	}
+	if e.d.Replacement != nil && e.d.Replacement.SurgeFollows || e.d.TagHold.SurgeFollows {
+		ctx.Features[FeatureVerifyingTakeover] = true
+	}
 	ctx.Features[FeatureSurgeReplan] = e.d.TagHold.SurgeReplan
 	b := Blueprint{e.d.Plan}
 	tags := map[string]string{}
@@ -299,6 +315,7 @@ func (a Inventory) ResolveDeployImages(c access.Catalog, ctx PlanningContext, im
 	base.sharedIngress = ctx.Features[FeatureIngressSharedRuntime]
 	base.routeSetIngress = ctx.Features[FeatureIngressRouteSet]
 	base.serviceSetIngress = ctx.Features[FeatureIngressServiceSet]
+	base.replicaSetIngress = ctx.Features[FeatureIngressReplicaSet]
 	base.closeLines = ctx.Features[FeatureIngressLineClose]
 	base.d.Revision = a.d.Revision
 	// surged is the stored input compiled again with the moved Tasks replaced

@@ -409,8 +409,9 @@ Usage: sfcli build policy COMMAND [options]
 Where and with how much the tenant's builds run
 
 Commands:
-  show  Show the build policy as build-policy.yaml (-o json: the record)
-  set   Set the build policy from a file
+  show    Show the build policy as build-policy.yaml (-o json: the record)
+  set     Set the build policy from a file
+  delete  Delete the tenant's build policy (no new builds until one is set)
 
 Run 'sfcli build policy COMMAND --help' for more about a command.
 ```
@@ -445,6 +446,19 @@ Sets the tenant's build policy. The file (see docs/cli/build.md):
 
 Options:
   -f string               build-policy.yaml (required)
+  --id id                 operation id (default: a new one)
+  --if-revision revision  only if the policy is still at this revision
+```
+
+## sfcli build policy delete
+
+```text
+Usage: sfcli build policy delete [options]
+
+Delete the tenant's build policy. Its build contexts must be deleted and
+no upload may be open. Records of finished builds and their images stay.
+
+Options:
   --id id                 operation id (default: a new one)
   --if-revision revision  only if the policy is still at this revision
 ```

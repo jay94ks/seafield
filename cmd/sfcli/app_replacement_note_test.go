@@ -5,11 +5,14 @@ package main
 import (
 	"bytes"
 	"io"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/jay94ks/seafield/internal/cli"
 	"github.com/jay94ks/seafield/internal/cliprofile"
+	"github.com/jay94ks/seafield/internal/cluster/control"
 	"github.com/jay94ks/seafield/internal/deployment"
 )
 
@@ -58,5 +61,31 @@ func TestReplaceAllFlagRules(t *testing.T) {
 	}
 	if _, err := parseComposeDefaults([]string{"up", "--operation", "x", "--replace-all", "--plan", "p"}, io.Discard, cliprofile.Selection{}); err == nil {
 		t.Fatal("a saved plan was frozen without it")
+	}
+}
+
+func TestNoteWaitingService(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "compose.yaml")
+	doc := "name: shop\nservices:\n  shell:\n    image: docker.io/library/nginx@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n    x-sfc: {node: n1, ready: {http: /, port: 80}}\n  data:\n    image: docker.io/library/nginx@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n    x-sfc: {node: n1, ready: {http: /, port: 80}}\n  server:\n    image: docker.io/library/nginx@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n    x-sfc: {node: n1, ready: {http: /, port: 80}}\n    depends_on:\n      shell: {condition: service_healthy}\n      data: {condition: service_healthy}\n"
+	if err := os.WriteFile(file, []byte(doc), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var errOut bytes.Buffer
+	c := &cli.Context{Err: &errOut}
+	task := func(service string) string { return "workload/task/t/shop/" + service + "/node/r1" }
+	d := control.AppDiff{
+		Replacement: &deployment.ReplacementPlan{Required: true, BlockedCode: "ROLLING_DEPENDENCY_CONFLICT", Blocker: task("data")},
+		Changes:     []deployment.Change{{Key: task("shell"), Action: "Replace"}, {Key: task("data"), Action: "Replace"}, {Key: task("server"), Action: "Create"}},
+	}
+	noteWaitingService(c, file, d)
+	want := "note: server (new) waits for data, which this file also changes. Deploy the file with only shell corrected"
+	if !strings.HasPrefix(errOut.String(), want) {
+		t.Fatal(errOut.String())
+	}
+	errOut.Reset()
+	d.Changes[2].Action = "Keep"
+	noteWaitingService(c, file, d)
+	if errOut.Len() != 0 {
+		t.Fatal("a service that is not new", errOut.String())
 	}
 }

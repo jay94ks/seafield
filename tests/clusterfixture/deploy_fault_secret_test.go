@@ -18,6 +18,7 @@ import (
 	"github.com/jay94ks/seafield/internal/cluster/state"
 	"github.com/jay94ks/seafield/internal/config"
 	"github.com/jay94ks/seafield/internal/containerops"
+	"github.com/jay94ks/seafield/internal/deployment"
 	"github.com/jay94ks/seafield/internal/reconcile"
 	"github.com/jay94ks/seafield/internal/secrets"
 	"github.com/jay94ks/seafield/internal/userauth"
@@ -57,6 +58,29 @@ func withVault(t *testing.T) Option {
 	}
 }
 
+// approve plans the approvals of a begin-app for its secrets, as sfcli does
+// between signing the deploy and sending it.
+func (p *prod) approve(node int, op control.UserOperation) error {
+	if op.Change.Action != "begin-app" {
+		return nil
+	}
+	b, err := deployment.DecodeBlueprint(p.artifact)
+	if err != nil {
+		return err
+	}
+	uses, err := b.ApprovalUses(op.Session.Key)
+	if err != nil {
+		return err
+	}
+	client, session := p.c.AdminSession()
+	for realm := range uses {
+		if _, err := client.PlanVaultApprovals(p.ctx, p.c.Peer(node), session, "shop", control.VaultApprovalPlanRequest{Realm: realm, ID: "compose/deploy", Origin: &op}); err != nil {
+			return fmt.Errorf("approval plan: %w", err)
+		}
+	}
+	return nil
+}
+
 // secret stores the tenant's secret "data" through the first node.
 func (p *prod) secret() {
 	t, c := p.t, p.c
@@ -69,13 +93,27 @@ func (p *prod) secret() {
 		return v.Trees["shop"]
 	}
 	c.Change(0, "vault-init", "vault-init", 0, control.VaultRealm{Realm: "shop", Root: "root"})
-	c.Change(0, "vault-data", "vault-create", tree().Revision(), control.VaultObject{Realm: "shop", Object: secrets.Object{ID: "data", Parent: "root", Kind: secrets.Secret, Reference: secrets.Reference{Profile: "values", Object: "tenant/data", Keys: []string{"DB_PASSWORD"}}}})
 	c.Change(0, "vault-profile", "vault-set-profile", tree().Revision(), control.VaultProfile{Realm: "shop", Profile: secrets.WriteProfile{ID: "values", Node: prodIDs[0], Key: c.Nodes[0].Key, Enabled: true, Values: true}})
-	q := secrets.WriteRequest{ID: "data-write", Object: "data", Profile: "values", ProviderObject: "tenant/data", Kind: secrets.ValueWrite, Keys: []string{"DB_PASSWORD"}, Epoch: tree().WriteEpoch()}
+	p.store("data", "root", "DB_PASSWORD")
+}
+
+// store creates the secret id with one key and writes its value.
+func (p *prod) store(id, parent, key string) {
+	t, c := p.t, p.c
+	t.Helper()
+	tree := func() secrets.Tree {
+		v, err := c.Policy.Vault(c.State())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return v.Trees["shop"]
+	}
+	c.Change(0, "vault-"+id, "vault-create", tree().Revision(), control.VaultObject{Realm: "shop", Object: secrets.Object{ID: id, Parent: parent, Kind: secrets.Secret, Reference: secrets.Reference{Profile: "values", Object: "tenant/" + id, Keys: []string{key}}}})
+	q := secrets.WriteRequest{ID: id + "-write", Object: id, Profile: "values", ProviderObject: "tenant/" + id, Kind: secrets.ValueWrite, Keys: []string{key}, Epoch: tree().WriteEpoch()}
 	c.Change(0, q.ID+"-prepare", "vault-prepare-write", tree().Revision(), control.VaultWrite{Realm: "shop", Request: q})
 	c.Change(0, q.ID+"-dispatch", "vault-dispatch-write", tree().Revision(), control.VaultWriteAction{Realm: "shop", ID: q.ID, Epoch: q.Epoch})
 	client, session := c.AdminSession()
-	reply, err := client.WriteVault(p.ctx, c.Peer(0), session, userauth.SecretRequest{Realm: "shop", ID: q.ID, Mode: "execute", Values: map[string][]byte{"DB_PASSWORD": []byte("private-db-value")}})
+	reply, err := client.WriteVault(p.ctx, c.Peer(0), session, userauth.SecretRequest{Realm: "shop", ID: q.ID, Mode: "execute", Values: map[string][]byte{key: []byte("private-" + id + "-value")}})
 	if err != nil || reply.VaultObservation == nil || reply.VaultObservation.Outcome != reconcile.EffectApplied {
 		t.Fatal("secret write", err)
 	}

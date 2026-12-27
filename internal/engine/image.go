@@ -134,7 +134,7 @@ func (c *Client) pullTicketed(ctx context.Context, root string, auth RegistryAut
 	}
 	defer release()
 	stage = "load"
-	return c.pullImage(ctx, root)
+	return c.pullImage(ctx, root, auth.progress)
 }
 
 // PullClusterApp has the engine pull a cluster app image, ref
@@ -155,7 +155,7 @@ func (c *Client) PullClusterApp(ctx context.Context, ref string, open ImageOpene
 		return got, err
 	}
 	defer release()
-	if err = c.pullImage(ctx, ref); err != nil {
+	if err = c.pullImage(ctx, ref, nil); err != nil {
 		return got, err
 	}
 	return c.API.ImageInspect(ctx, ref)

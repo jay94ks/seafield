@@ -367,6 +367,17 @@ export interface DEngineSettings {
   logSize: number;
 }
 /** 노드 엔진 하나를 지금 읽은 값 (시스템 관리자). 압박 -1은 커널이 알려 주지 않음 */
+/** 엔진이 컨테이너 하나의 로그 줄을 잠시 담아 두는 대기열 */
+export interface DEngineLog {
+  busy?: boolean;
+  bytes: number;
+  limit: number;
+  first: number;
+  last: number;
+  acked: number;
+  dropped: number;
+}
+
 export interface DNodeEngine {
   name: string;
   version: string;
@@ -380,7 +391,10 @@ export interface DNodeEngine {
   restartNeeded?: boolean;
   fileUnread?: boolean;
   restartUnknown?: string;
-  containers: { id: string; name: string; oomKills: number; lastOom?: number; cpu: number; memory: number; io: number }[];
+  containers: { id: string; name: string; oomKills: number; lastOom?: number; cpu: number; memory: number; io: number; log?: DEngineLog }[];
+  logSince?: number;
+  logsUnknown?: boolean;
+  logsFailed?: boolean;
   truncated?: boolean;
   images: number;
   volumes: number;

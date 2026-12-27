@@ -458,6 +458,7 @@ keeps the frozen plan, which 'app deploy --plan PLAN' deploys exactly.`,
 			}
 			noteReplacement(c, d.Replacement, replaceAll)
 			noteKept(c, d.Changes)
+			noteWaitingService(c, file, d)
 			if save != "" {
 				if err := g.composeJSON(ctx, c, s, nil, append([]string{"plan", "--out", save}, saveArgs...)...); err != nil {
 					return err
@@ -1480,6 +1481,57 @@ func init() {
 func warnAutomationRoutes(c *cli.Context, routes []string) {
 	for _, r := range routes {
 		fmt.Fprintf(c.Err, "warning: ingress route %s is ignored for plain HTTP on registered-domain hosts: certificate automation uses %s\n", r, ingress.ACMEChallengePath)
+	}
+}
+
+// noteWaitingService words the refusal of a change that a new service waits
+// on: the producer it names is changed by this file, so the person deploys in
+// two steps. It reads the local file and says nothing when it cannot.
+func noteWaitingService(c *cli.Context, file string, d control.AppDiff) {
+	r := d.Replacement
+	if r == nil || r.BlockedCode != "ROLLING_DEPENDENCY_CONFLICT" {
+		return
+	}
+	raw, err := composeDocument(file)
+	if err != nil {
+		return
+	}
+	app, err := deployment.ParseApp(raw)
+	if err != nil {
+		return
+	}
+	service := func(key string) string {
+		if parts := strings.Split(key, "/"); len(parts) > 4 && parts[0] == "workload" && parts[1] == "task" {
+			return parts[4]
+		}
+		return ""
+	}
+	producer := service(r.Blocker)
+	added, replaced := map[string]bool{}, map[string]bool{}
+	for _, change := range d.Changes {
+		switch change.Action {
+		case "Create":
+			added[service(change.Key)] = true
+		case "Replace":
+			replaced[service(change.Key)] = true
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(app.Services)) {
+		depends := app.Services[name].DependsOn
+		if _, waits := depends[producer]; !waits || !added[name] || !replaced[producer] {
+			continue
+		}
+		var others []string
+		for _, other := range slices.Sorted(maps.Keys(depends)) {
+			if other != producer && replaced[other] {
+				others = append(others, other)
+			}
+		}
+		if len(others) == 0 {
+			continue
+		}
+		fmt.Fprintf(c.Err, "note: %s (new) waits for %s, which this file also changes. Deploy the file with only %s corrected and the others as they were; when it is healthy, deploy the rest.\n", name, producer, strings.Join(others, ", "))
+		return
 	}
 }
 

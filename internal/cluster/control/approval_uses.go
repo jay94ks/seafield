@@ -13,6 +13,11 @@ import (
 // Both app inputs and source readers use the same Vault approval machinery.
 // The signed purpose keeps these namespaces cryptographically separate.
 func (p Policy) approvalUsesFor(s state.State, session access.Session, at int64, origin *UserOperation, selection *AppApprovalSelection) (map[string][]secrets.Use, error) {
+	return p.approvalUsesWith(s, session, at, origin, selection, nil)
+}
+
+// approvalUsesWith takes opt as appApprovalBlueprintWith does.
+func (p Policy) approvalUsesWith(s state.State, session access.Session, at int64, origin *UserOperation, selection *AppApprovalSelection, opt *AppPlanOptions) (map[string][]secrets.Use, error) {
 	if origin != nil && origin.Change.Action == "put-build-context" {
 		return p.automaticImageBuildApprovalUses(s, session, at, origin, selection)
 	}
@@ -20,7 +25,7 @@ func (p Policy) approvalUsesFor(s state.State, session access.Session, at int64,
 		return p.imageBuildApprovalUses(s, session, at, origin, selection)
 	}
 	if origin == nil || origin.Change.Action != "bind-external-registry" {
-		b, err := p.appApprovalBlueprintFor(s, session, at, origin, selection)
+		b, err := p.appApprovalBlueprintWith(s, session, at, origin, selection, opt)
 		if err != nil {
 			return nil, err
 		}

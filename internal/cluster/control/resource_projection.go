@@ -504,6 +504,14 @@ func takeoverInputsUsed(s state.State) bool {
 	return ok && used.Has(buildinfo.AppTakeoverInputsV1)
 }
 
+// secretScopePinsUsed reports whether an applied entry of s used
+// buildinfo.AppSecretScopePinsV1. From the first entry that names it on, every
+// compile of a stored plan reads its pinned app-scope secrets.
+func secretScopePinsUsed(s state.State) bool {
+	used, ok := s.FeaturesUsed()
+	return ok && used.Has(buildinfo.AppSecretScopePinsV1)
+}
+
 // holdOriginalAddresses lists the addresses of the running originals, and of
 // abandoned generations not let go yet, as taken (revision zero: no plan may
 // borrow them).

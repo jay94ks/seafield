@@ -14,11 +14,37 @@ import (
 	"github.com/jay94ks/seafield/internal/cluster/state"
 )
 
+// dnsProjected is what a managed DNS projection read.
+type dnsProjected struct {
+	engine  *cluster.Engine
+	objects state.ObjectsID
+	epoch   uint64
+	leaving bool
+}
+
+// dnsUpdates returns compute's reports, without calling it while read is what
+// last gave none.
+func (r *Runtime) dnsUpdates(read dnsProjected, compute func() ([]control.NetworkDNSProgress, error)) ([]control.NetworkDNSProgress, error) {
+	if r.dnsNothingToProject == read {
+		return nil, nil
+	}
+	updates, err := compute()
+	if err == nil && len(updates) == 0 {
+		r.dnsNothingToProject = read
+	}
+	return updates, err
+}
+
 func (r *Runtime) projectManagedDNS(ctx context.Context, v cluster.View) (bool, error) {
 	if r.network == nil {
 		return false, nil
 	}
-	updates, err := r.controlPolicy.ManagedDNSUpdates(v.State, r.Identity.Public, r.Engine().ClusterFeatures().Has(buildinfo.NetworkLeaveDNSV1))
+	// The reports are a function of the state and of the leave feature: a
+	// state that had none needs no second projection.
+	read := dnsProjected{engine: r.Engine(), objects: v.State.ObjectsID(), epoch: v.State.ModuleEpoch(), leaving: r.Engine().ClusterFeatures().Has(buildinfo.NetworkLeaveDNSV1)}
+	updates, err := r.dnsUpdates(read, func() ([]control.NetworkDNSProgress, error) {
+		return r.controlPolicy.ManagedDNSUpdates(v.State, r.Identity.Public, read.leaving)
+	})
 	if err != nil || len(updates) == 0 {
 		return false, err
 	}

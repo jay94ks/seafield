@@ -106,7 +106,7 @@ func TestImageStreamKeepsProgressAndOriginalCancellation(t *testing.T) {
 				defer stop()
 			}
 			started := time.Now()
-			err = c.pullImage(request, ref)
+			err = c.pullImage(request, ref, nil)
 			var got client.ImageInspectResult
 			if err == nil {
 				got, err = c.Image(request, ref, false)

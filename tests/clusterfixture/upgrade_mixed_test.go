@@ -26,7 +26,15 @@ import (
 )
 
 // TestMain lets NewIsolated run its child nodes.
-func TestMain(m *testing.M) { Main(m) }
+func TestMain(m *testing.M) {
+	if os.Getenv(childEnv) == "" {
+		if err := trustRegistryCertificate(); err != nil {
+			fmt.Fprintln(os.Stderr, "clusterfixture: test registry certificate:", err)
+			os.Exit(1)
+		}
+	}
+	Main(m)
+}
 
 // A rolling restart on a real three-node cluster (devel/design/upgrades.md
 // 3-5, 3-8 U6b): each node is restarted in turn while the other two keep

@@ -7,6 +7,7 @@ import (
 	"crypto/ed25519"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/jay94ks/seafield/internal/buildinfo"
 	"github.com/jay94ks/seafield/internal/cluster"
@@ -151,7 +152,7 @@ func (r *Runtime) closeAbandoned(ctx context.Context, v cluster.View, apps contr
 			}
 		}
 		if !gone {
-			if err = store.Drain(ctx, projection, v.State.Object(key).Revision); err != nil {
+			if err = store.DrainReplaced(ctx, projection, v.State.Object(key).Revision); err != nil {
 				return false, err
 			}
 			if gone, err = store.Gone(projection); err != nil {
@@ -160,6 +161,11 @@ func (r *Runtime) closeAbandoned(ctx context.Context, v cluster.View, apps contr
 		}
 		if !gone {
 			return false, fmt.Errorf("its input projection is still draining: %w", reconcile.ErrPending)
+		}
+		// The leader refuses the report while the Task's binding of this
+		// generation is open.
+		if _, _, open := apps.GenerationBinding(taskOfInputs(key), generation); open {
+			return false, fmt.Errorf("the task's binding of generation %d is still open: %w", generation, reconcile.ErrPending)
 		}
 	default:
 		return false, deployment.ErrInputs
@@ -179,8 +185,15 @@ func (r *Runtime) parkAbandoned(ctx context.Context, key string, generation uint
 	if err != nil {
 		return false, err
 	}
-	if row.State.Pending != nil && row.State.Desired.Generation == generation {
-		if err = r.workload.Step(ctx, key); err != nil {
+	if p := row.State.Pending; p != nil && row.State.Desired.Generation == generation {
+		// An abandoned generation gets no container made for it, and an
+		// Apply of it that cannot finish is turned round.
+		if p.Kind == reconcile.Apply && p.Target.Generation == generation && (!row.State.Applied.Present || row.State.Applied.Generation == generation) {
+			parked, err := r.workload.StepAbandoned(ctx, key, generation)
+			if parked || err != nil {
+				return parked, err
+			}
+		} else if err = r.workload.Step(ctx, key); err != nil {
 			return false, err
 		}
 		return false, fmt.Errorf("a command of the abandoned generation %d is still running: %w", generation, reconcile.ErrPending)
@@ -192,4 +205,9 @@ func (r *Runtime) parkAbandoned(ctx context.Context, key string, generation uint
 		return false, nil
 	}
 	return true, r.workload.ParkAbandoned(key, generation)
+}
+
+// taskOfInputs is the Task key of the inputs key key.
+func taskOfInputs(key string) string {
+	return strings.Replace(key, "workload/inputs/", "workload/task/", 1)
 }

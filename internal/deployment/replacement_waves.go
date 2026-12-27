@@ -299,6 +299,7 @@ func (a Inventory) rollingReplacementPlan(b Blueprint, prune, edits, surge bool,
 	// deploy is in place, unless the wave that replaces something it depends
 	// on has to stop it.
 	gone := map[string]bool{}
+	left := a.leftReplicas(b)
 	for _, change := range changes {
 		if change.Action != "Replace" && change.Action != "Remove" {
 			continue
@@ -309,7 +310,7 @@ func (a Inventory) rollingReplacementPlan(b Blueprint, prune, edits, surge bool,
 		}
 		replacements[change.Key] = true
 		claim := a.d.Claims[at]
-		if _, present := steps[change.Key]; !present && prune && b.d.PruneRemoved {
+		if _, present := steps[change.Key]; !present && (prune && b.d.PruneRemoved || left[change.Key]) {
 			gone[change.Key], required = true, true
 		}
 		if claim.Step.Kind == "task" {
@@ -335,7 +336,7 @@ func (a Inventory) rollingReplacementPlan(b Blueprint, prune, edits, surge bool,
 		result.BlockedCode = "ORIGINAL_OPERATION_PENDING"
 		return result, nil
 	}
-	if execution, exists := a.Execution(); exists && execution.Status() != "Succeeded" && execution.Status() != "Closed" && !execution.replaceable() && a.taken == nil {
+	if execution, exists := a.Execution(); exists && execution.Status() != "Succeeded" && execution.Status() != "Closed" && !execution.replaceable() && a.taken == nil && !a.supersedes {
 		result.BlockedCode = "ORIGINAL_OPERATION_PENDING"
 		result.Blocker = execution.ActiveOperation()
 		return result, nil
@@ -438,88 +439,162 @@ func (a Inventory) rollingReplacementPlan(b Blueprint, prune, edits, surge bool,
 			}
 		}
 	}
-	nodes = orderNodes(nodes, before)
-	// What the first Close wave stops is no server's wave to stop.
-	seen := maps.Clone(ahead)
-	for _, node := range nodes {
-		if len(groups[node]) == 0 {
-			continue
-		}
-		closure, err := a.retirementSelection(groups[node], false)
-		if err != nil {
-			return nil, err
-		}
-		wave := ReplacementWave{Node: node, Tasks: []string{}, Targets: []ObjectRef{}}
-		for _, key := range mapKeys(closure) {
-			if seen[key] {
+	// first are Tasks whose part goes first when their node's wave is split.
+	var seen map[string]bool
+	build := func(first map[string]bool) error {
+		order := orderNodes(nodes, before)
+		// What the first Close wave stops is no server's wave to stop.
+		seen = maps.Clone(ahead)
+		result.Waves, result.BlockedCode, result.Blocker = []ReplacementWave{}, "", ""
+		for _, node := range order {
+			if len(groups[node]) == 0 {
 				continue
 			}
-			claim := a.d.Claims[a.claim(key)]
-			if claim.Step.Kind == "task" {
-				ownerNode := claim.Step.Node
-				if target, exists := steps[key]; exists {
-					ownerNode = target.Node
-				}
-				if ownerNode != node {
-					// A shared producer/depends_on edit requires several nodes to
-					// stop at once. Do not label that unsafe closure a rolling update.
-					result.BlockedCode, result.Blocker = "ROLLING_DEPENDENCY_CONFLICT", key
-					result.Waves = nil
-					return result, nil
-				}
-				wave.Tasks = append(wave.Tasks, key)
-			}
-			seen[key] = true
-			wave.Targets = append(wave.Targets, ObjectRef{Key: key, Generation: claim.Result.Generation, Revision: claim.Result.Revision})
-		}
-		if len(wave.Targets) == 0 {
-			continue
-		}
-		parts := []ReplacementWave{wave}
-		if surge && split.on && !a.surgeWave(wave, steps, byKey) {
-			divided, err := a.splitWave(b, wave, groups[node], seen, steps, byKey, split)
+			closure, err := a.retirementSelection(groups[node], false)
 			if err != nil {
-				return nil, err
+				return err
 			}
-			if divided != nil {
-				parts = divided
+			wave := ReplacementWave{Node: node, Tasks: []string{}, Targets: []ObjectRef{}}
+			for _, key := range mapKeys(closure) {
+				if seen[key] {
+					continue
+				}
+				claim := a.d.Claims[a.claim(key)]
+				if claim.Step.Kind == "task" {
+					ownerNode := claim.Step.Node
+					if target, exists := steps[key]; exists {
+						ownerNode = target.Node
+					}
+					if ownerNode != node {
+						// A shared producer/depends_on edit requires several nodes to
+						// stop at once. Do not label that unsafe closure a rolling update.
+						result.BlockedCode, result.Blocker = "ROLLING_DEPENDENCY_CONFLICT", key
+						result.Waves = nil
+						return nil
+					}
+					wave.Tasks = append(wave.Tasks, key)
+				}
+				seen[key] = true
+				wave.Targets = append(wave.Targets, ObjectRef{Key: key, Generation: claim.Result.Generation, Revision: claim.Result.Revision})
 			}
-		}
-		result.Waves = append(result.Waves, parts...)
-	}
-	if len(closing) != 0 || len(ahead) != 0 {
-		first := ReplacementWave{Close: true, Tasks: []string{}, Targets: []ObjectRef{}}
-		last := ReplacementWave{Close: true, Tasks: []string{}, Targets: []ObjectRef{}}
-		for _, key := range mapKeys(ahead) {
-			claim := a.d.Claims[a.claim(key)]
-			first.Targets = append(first.Targets, ObjectRef{Key: key, Generation: claim.Result.Generation, Revision: claim.Result.Revision})
-		}
-		for _, key := range closing {
-			if seen[key] {
+			if len(wave.Targets) == 0 {
 				continue
 			}
-			claim := a.d.Claims[a.claim(key)]
-			ref := ObjectRef{Key: key, Generation: claim.Result.Generation, Revision: claim.Result.Revision}
-			// A closing listener cannot drain a backend: one that sends to
-			// a Task a wave stops goes before the Task waves, which keeps
-			// their surge.
-			stopped := slices.ContainsFunc(claim.Step.Identity, func(task string) bool { return ahead[task] }) ||
-				slices.ContainsFunc(result.Waves, func(w ReplacementWave) bool {
-					return slices.ContainsFunc(w.Tasks, func(task string) bool { return slices.Contains(claim.Step.Identity, task) })
-				})
-			if stopped {
-				first.Targets = append(first.Targets, ref)
-			} else {
-				last.Targets = append(last.Targets, ref)
+			parts := []ReplacementWave{wave}
+			if surge && split.on && !a.surgeWave(wave, steps, byKey) {
+				divided, err := a.splitWave(b, wave, groups[node], seen, steps, byKey, split, first)
+				if err != nil {
+					return err
+				}
+				if divided != nil {
+					parts = divided
+				}
+			}
+			result.Waves = append(result.Waves, parts...)
+		}
+		if len(closing) != 0 || len(ahead) != 0 {
+			first := ReplacementWave{Close: true, Tasks: []string{}, Targets: []ObjectRef{}}
+			last := ReplacementWave{Close: true, Tasks: []string{}, Targets: []ObjectRef{}}
+			for _, key := range mapKeys(ahead) {
+				claim := a.d.Claims[a.claim(key)]
+				first.Targets = append(first.Targets, ObjectRef{Key: key, Generation: claim.Result.Generation, Revision: claim.Result.Revision})
+			}
+			for _, key := range closing {
+				if seen[key] {
+					continue
+				}
+				claim := a.d.Claims[a.claim(key)]
+				ref := ObjectRef{Key: key, Generation: claim.Result.Generation, Revision: claim.Result.Revision}
+				// A closing listener cannot drain a backend: one that sends to
+				// a Task a wave stops goes before the Task waves, which keeps
+				// their surge.
+				stopped := slices.ContainsFunc(claim.Step.Identity, func(task string) bool { return ahead[task] }) ||
+					slices.ContainsFunc(result.Waves, func(w ReplacementWave) bool {
+						return slices.ContainsFunc(w.Tasks, func(task string) bool { return slices.Contains(claim.Step.Identity, task) })
+					})
+				if stopped {
+					first.Targets = append(first.Targets, ref)
+				} else {
+					last.Targets = append(last.Targets, ref)
+				}
+			}
+			result.Prune = len(gone) != 0
+			slices.SortFunc(first.Targets, func(x, y ObjectRef) int { return strings.Compare(x.Key, y.Key) })
+			if len(first.Targets) != 0 {
+				result.Waves = slices.Insert(result.Waves, 0, first)
+			}
+			if len(last.Targets) != 0 {
+				result.Waves = append(result.Waves, last)
 			}
 		}
-		result.Prune = len(gone) != 0
-		slices.SortFunc(first.Targets, func(x, y ObjectRef) int { return strings.Compare(x.Key, y.Key) })
-		if len(first.Targets) != 0 {
-			result.Waves = slices.Insert(result.Waves, 0, first)
+		return nil
+	}
+	if err := build(nil); err != nil || result.BlockedCode != "" {
+		return result, err
+	}
+	// A listener names no backends while one of its services has none that is
+	// healthy (app-verifying-takeover): the first surge wave that replaces
+	// such a service goes before the listener's other surge waves. Two such
+	// services on two servers have no order. Where what a server's Tasks wait
+	// for already puts the other wave first, that order stays: the service is
+	// then down until its own wave.
+	if surge && split.follows {
+		waits := maps.Clone(before)
+		fixed := func(d downSurge, waves []ReplacementWave) bool {
+			return waitsFor(waits, waves[d.first].Node, waves[d.other].Node)
 		}
-		if len(last.Targets) != 0 {
-			result.Waves = append(result.Waves, last)
+		down, stuck := a.downSurges(result.Waves, steps, byKey), []string{}
+		moved := false
+		for _, d := range down {
+			if fixed(d, result.Waves) {
+				continue
+			}
+			if !slices.Contains(stuck, d.task) {
+				stuck = append(stuck, d.task)
+			}
+			if d.other < d.first {
+				moved = true
+				node := result.Waves[d.other].Node
+				before[node] = append(before[node], result.Waves[d.first].Node)
+			}
+		}
+		if moved {
+			if err := build(nil); err != nil {
+				return result, err
+			}
+			if result.BlockedCode != "" || slices.ContainsFunc(a.downSurges(result.Waves, steps, byKey), func(d downSurge) bool { return d.other < d.first && !fixed(d, result.Waves) }) {
+				result.BlockedCode, result.Blocker, result.Waves = "ROLLING_DEPENDENCY_CONFLICT", strings.Join(stuck, " and "), nil
+				return result, nil
+			}
+		}
+	}
+	// A surge wave waits for its listener, and the listener for the new Tasks
+	// it serves (app-verifying-takeover): what those wait for and this plan
+	// replaces goes in an earlier wave.
+	if surge && split.follows {
+		first, moved := map[string]bool{}, false
+		followed := a.followedWaves(result.Waves, steps, byKey)
+		for _, key := range mapKeys(followed) {
+			at := followed[key]
+			for _, dependency := range steps[key].Dependencies {
+				producer := dependency.Key
+				for later, wave := range result.Waves {
+					if later <= at || !slices.Contains(wave.Tasks, producer) {
+						continue
+					}
+					moved = true
+					if node := result.Waves[at].Node; wave.Node != node {
+						before[node] = append(before[node], wave.Node)
+					} else {
+						first[producer] = true
+					}
+				}
+			}
+		}
+		if moved {
+			if err := build(first); err != nil || result.BlockedCode != "" {
+				return result, err
+			}
 		}
 	}
 	// A newly introduced startup edge must not deadlock the selected order
@@ -536,7 +611,21 @@ func (a Inventory) rollingReplacementPlan(b Blueprint, prune, edits, surge bool,
 		}
 	}
 	newWave := newTaskWaves(result.Waves, steps)
+	var followed map[string]int
+	if surge && split.follows {
+		followed = a.followedWaves(result.Waves, steps, byKey)
+	}
 	position := func(key, node string) (int, bool) {
+		if at, ok := followed[key]; ok {
+			// It starts when what it needs is ready: with the surge wave,
+			// or with an earlier wave of its server that waits for it.
+			for index, wave := range result.Waves[:at] {
+				if wave.Node == node && neededSteps(wave.Tasks, steps)[key] {
+					return index, true
+				}
+			}
+			return at, true
+		}
 		if at, ok := held[key]; ok {
 			return at, true
 		}
@@ -639,6 +728,24 @@ func newTaskWaves(waves []ReplacementWave, steps map[string]Step) func(key, node
 	}
 }
 
+// waitsFor reports whether node comes after other by the edges of before,
+// directly or through other nodes.
+func waitsFor(before map[string][]string, node, other string) bool {
+	seen, next := map[string]bool{}, slices.Clone(before[node])
+	for len(next) != 0 {
+		first := next[len(next)-1]
+		next = next[:len(next)-1]
+		if first == other {
+			return true
+		}
+		if !seen[first] {
+			seen[first] = true
+			next = append(next, before[first]...)
+		}
+	}
+	return false
+}
+
 // orderNodes keeps the given order except that a node comes after those it
 // waits for. Nodes that wait for each other keep their order, and the plan is
 // refused by the producer that would start later.
@@ -672,7 +779,7 @@ func orderNodes(nodes []string, before map[string][]string) []string {
 // surges and app-surge-needs starts it with that wave. seen holds the
 // wave's keys and those of earlier waves. The part that another one's Task
 // waits for goes first, else the surging one.
-func (a Inventory) splitWave(b Blueprint, wave ReplacementWave, group []string, seen map[string]bool, steps map[string]Step, changes map[string]Change, split splitRule) ([]ReplacementWave, error) {
+func (a Inventory) splitWave(b Blueprint, wave ReplacementWave, group []string, seen map[string]bool, steps map[string]Step, changes map[string]Change, split splitRule, earlier map[string]bool) ([]ReplacementWave, error) {
 	added := slices.ContainsFunc(b.d.Steps, func(step Step) bool {
 		return step.Kind == "task" && step.Node == wave.Node && !step.BasePresent
 	})
@@ -751,6 +858,12 @@ func (a Inventory) splitWave(b Blueprint, wave ReplacementWave, group []string, 
 	case forward:
 		first, second = second, first
 	}
+	moves := func(w ReplacementWave) bool {
+		return slices.ContainsFunc(w.Tasks, func(key string) bool { return earlier[key] })
+	}
+	if moves(second) && !moves(first) {
+		first, second = second, first
+	}
 	// What the first part cannot start without: a new Task there runs beside
 	// the originals of a surge only, and nothing on that way may be the
 	// second part's to replace.
@@ -785,10 +898,118 @@ func neededSteps(keys []string, steps map[string]Step) map[string]bool {
 	return out
 }
 
+// followedWaves gives, for each new Task that a listener serving a Task of a
+// surge wave serves too, and for the new steps it needs, the first such wave
+// (Execution.listenerAdds, on the plan).
+func (a Inventory) followedWaves(waves []ReplacementWave, steps map[string]Step, changes map[string]Change) map[string]int {
+	added := func(key string) bool {
+		step, ok := steps[key]
+		return ok && !step.BasePresent && a.claim(key) < 0
+	}
+	out := map[string]int{}
+	for at, wave := range waves {
+		if !a.surgeWave(wave, steps, changes) {
+			continue
+		}
+		var keys []string
+		for _, step := range steps {
+			if step.Kind == "ingress" && slices.ContainsFunc(step.Identity, func(key string) bool { return slices.Contains(wave.Tasks, key) }) {
+				for _, key := range step.Identity {
+					if added(key) {
+						keys = append(keys, key)
+					}
+				}
+			}
+		}
+		for key := range neededSteps(keys, steps) {
+			if added(key) {
+				keys = append(keys, key)
+			}
+		}
+		for _, key := range keys {
+			if _, ok := out[key]; !ok && steps[key].Kind == "task" {
+				out[key] = at
+			}
+		}
+	}
+	return out
+}
+
+// downSurge is a service none of whose originals is healthy: the first surge
+// wave that replaces it, one of its Tasks there, and another surge wave of a
+// listener that serves it.
+type downSurge struct {
+	task         string
+	first, other int
+}
+
+// downSurges are those pairs over every listener of the plan.
+func (a Inventory) downSurges(waves []ReplacementWave, steps map[string]Step, changes map[string]Change) []downSurge {
+	e, exists := a.Execution()
+	if !exists {
+		return nil
+	}
+	service := func(key string) string {
+		if parts := strings.Split(key, "/"); len(parts) > 4 {
+			return parts[4]
+		}
+		return key
+	}
+	var out []downSurge
+	for _, name := range mapKeys(steps) {
+		listener := steps[name]
+		if listener.Kind != "ingress" {
+			continue
+		}
+		up := map[string]bool{}
+		for _, key := range listener.Identity {
+			at := a.claim(key)
+			if at < 0 {
+				continue
+			}
+			// Down is a report about the original itself: during a surge the
+			// stage reports the new generation instead.
+			i := e.index(key)
+			up[service(key)] = up[service(key)] || i < 0 || e.d.Stages[i].Observation == nil || e.d.Stages[i].Observation.Generation != a.d.Claims[at].Result.Generation || e.d.Stages[i].Observation.Healthy
+		}
+		var surging []int
+		first, task := map[string]int{}, map[string]string{}
+		for at, wave := range waves {
+			if !a.surgeWave(wave, steps, changes) {
+				continue
+			}
+			served := false
+			for _, key := range wave.Tasks {
+				if !slices.Contains(listener.Identity, key) {
+					continue
+				}
+				served = true
+				name := service(key)
+				if healthy, has := up[name]; has && !healthy {
+					if _, seen := first[name]; !seen {
+						first[name], task[name] = at, key
+					}
+				}
+			}
+			if served {
+				surging = append(surging, at)
+			}
+		}
+		for _, name := range mapKeys(first) {
+			for _, other := range surging {
+				if other != first[name] {
+					out = append(out, downSurge{task[name], first[name], other})
+				}
+			}
+		}
+	}
+	return out
+}
+
 // splitRule is what a plan may do with a node's stop-first wave: divide it
 // (app-wave-split), also when the node gets a new Task
 // (app-wave-split-added), which app-surge-needs (needs) can start early.
-type splitRule struct{ on, added, needs bool }
+type splitRule struct{ on, added, needs, follows bool }
 
 // targets reports whether a wave of the plan replaces key.
 func (p ReplacementPlan) targets(key string) bool {

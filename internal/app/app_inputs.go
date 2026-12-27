@@ -264,12 +264,30 @@ func (r *Runtime) retireAppInputs(ctx context.Context, request control.AppBindin
 		return deployment.Closure{}, err
 	}
 	ref := workload.InputRef{Key: source.Inputs.Key, Generation: source.Task.Generation, Binding: request.Digest}
+	if _, held, err := store.Retained(ref.Key, ref.Generation); err != nil {
+		return deployment.Closure{}, err
+	} else if !held {
+		// A takeover or a removal came before the files were published.
+		apps, err := r.controlPolicy.Apps(v.State)
+		if err != nil {
+			return deployment.Closure{}, err
+		}
+		b, ok := apps.Binding(request.Task)
+		if !ok || b.Digest() != request.Digest {
+			return deployment.Closure{}, fmt.Errorf("the binding of revision %d is not held: %w", request.Task.Revision, deployment.ErrInputs)
+		}
+		return store.UnpublishedClosure(b, ref.Key, r.Identity.Private)
+	}
 	gone, err := store.Gone(ref)
 	if err != nil {
 		return deployment.Closure{}, err
 	}
 	if !gone {
-		if err = store.Drain(ctx, ref, source.Inputs.Revision+1); err != nil {
+		drain := store.Drain
+		if v.State.Object(ref.Key).Generation > ref.Generation {
+			drain = store.DrainReplaced
+		}
+		if err = drain(ctx, ref, source.Inputs.Revision+1); err != nil {
 			return deployment.Closure{}, err
 		}
 	}

@@ -103,6 +103,10 @@ type AppPlanOptions struct {
 	// IngressServiceSet is the cluster's app-ingress-service-set feature
 	// (buildinfo.AppIngressServiceSetV1), used with IngressRouteSet.
 	IngressServiceSet bool
+	// IngressReplicaSet is the cluster's app-ingress-replica-set feature.
+	IngressReplicaSet bool
+	// VerifyingTakeover is the cluster's app-verifying-takeover feature.
+	VerifyingTakeover bool
 	// IngressLineClose is the cluster's app-ingress-line-close feature
 	// (buildinfo.AppIngressLineCloseV1): the diff removes an ingress that
 	// left the file.
@@ -120,11 +124,15 @@ type AppPlanOptions struct {
 	RunOnceEdges bool
 	// PruneRemoved is the cluster's app-prune-removed feature.
 	PruneRemoved bool
+	// ReplicaGone is the cluster's app-replica-gone feature.
+	ReplicaGone bool
 	// Takeover is the cluster's app-deploy-takeover feature: the plan keeps
 	// off the addresses a taken over rollout's originals still use.
 	Takeover bool
 	// TakeoverInputs is the cluster's app-takeover-inputs feature.
 	TakeoverInputs bool
+	// SecretScopePins is the cluster's app-secret-scope-pins feature.
+	SecretScopePins bool
 	// IngressDomainPermit is the cluster's ingress-domain-permit feature
 	// (buildinfo.AppIngressDomainPermitV1): the diff gives the verdict a
 	// begin-app entry using it gives.
@@ -175,6 +183,7 @@ func AppPlanOptionsFor(cluster buildinfo.Features) AppPlanOptions {
 		Takeover:             cluster.Has(buildinfo.AppDeploymentTakeoverV1),
 		TakeoverAddresses:    cluster.Has(buildinfo.AppTakeoverAddressesV1),
 		TakeoverInputs:       cluster.Has(buildinfo.AppTakeoverInputsV1),
+		SecretScopePins:      cluster.Has(buildinfo.AppSecretScopePinsV1),
 		IngressSharedRuntime: cluster.Has(buildinfo.AppIngressSharedRuntimeV1),
 		IngressRouteSet:      cluster.Has(buildinfo.AppIngressRouteSetV1),
 		IngressDomainPermit:  cluster.Has(buildinfo.AppIngressDomainPermitV1),
@@ -196,12 +205,50 @@ func AppPlanOptionsFor(cluster buildinfo.Features) AppPlanOptions {
 		RouteRequests:        cluster.Has(buildinfo.AppRouteRequestsV1),
 		ErrorRules:           cluster.Has(buildinfo.AppIngressErrorRulesV1),
 		IngressServiceSet:    cluster.Has(buildinfo.AppIngressServiceSetV1),
+		IngressReplicaSet:    cluster.Has(buildinfo.AppIngressReplicaSetV1),
+		VerifyingTakeover:    cluster.Has(buildinfo.AppVerifyingTakeoverV1),
 		RunOnceEdges:         cluster.Has(buildinfo.AppOneShotEdgeV1),
 		PruneRemoved:         cluster.Has(buildinfo.AppPruneRemovedV1),
+		ReplicaGone:          cluster.Has(buildinfo.AppReplicaGoneV1),
 		WaveSplit:            cluster.Has(buildinfo.AppWaveSplitV1),
 		WaveSplitAdded:       cluster.Has(buildinfo.AppWaveSplitAddedV1),
 		SurgeReplan:          cluster.Has(buildinfo.AppSurgeReplanV1),
 	}
+}
+
+// planFeatures puts the verdict features of a plan made with o into features.
+// prune and replaceAll are what the user asked for.
+func (o AppPlanOptions) planFeatures(features map[string]bool, prune, replaceAll bool) {
+	if o.SecretScopePins {
+		features[deployment.FeatureSecretScopePins] = true
+	}
+	features[deployment.FeatureIngressDomainPermit] = o.IngressDomainPermit
+	features[deployment.FeatureMemoryBudget] = o.MemoryBudget
+	features[deployment.FeatureIngressGatewayGrant] = o.IngressGatewayGrant
+	features[deployment.FeatureNetworkRefOwnShare] = o.NetworkRefOwnShare
+	features[deployment.FeatureGatewayStepNode] = o.GatewayStepNode
+	features[deployment.FeatureGatewayApproval] = o.GatewayApproval
+	features[deployment.FeatureGatewayBackendGrant] = o.GatewayBackendGrant
+	features[deployment.FeatureIngressDefaults] = o.IngressDefaults
+	features[deployment.FeatureExitCheck] = o.ExitCheck
+	features[deployment.FeatureWaitFor] = o.WaitFor
+	features[deployment.FeatureSurgeDependents] = o.SurgeDependents
+	features[deployment.FeatureSurgeReplan] = o.SurgeReplan
+	features[deployment.FeatureIngressRouteSet] = o.IngressRouteSet
+	features[deployment.FeatureIngressServiceSet] = o.IngressServiceSet
+	features[deployment.FeatureIngressLineClose] = o.IngressLineClose
+	features[deployment.FeatureIngressNone] = o.IngressNone
+	features[deployment.FeatureIngressRouteRequests] = o.RouteRequests
+	features[deployment.FeatureIngressErrorRules] = o.ErrorRules
+	features[deployment.FeatureRunOnceEdges] = o.RunOnceEdges
+	features[deployment.FeaturePruneRemoved] = o.PruneRemoved
+	features[deployment.FeaturePruneAsked] = prune
+	features[deployment.FeatureWaveSplit] = o.WaveSplit
+	features[deployment.FeatureWaveSplitAdded] = o.WaveSplitAdded
+	features[deployment.FeatureReplaceAll] = replaceAll && o.ReplaceAll
+	features[deployment.FeatureIngressReplicaSet] = o.IngressReplicaSet
+	features[deployment.FeatureVerifyingTakeover] = o.VerifyingTakeover
+	features[deployment.FeatureReplicaGone] = o.ReplicaGone
 }
 
 func (p Policy) PlanApp(s state.State, session access.Session, at int64, tenant string, r AppPlanRequest) (AppPlanPart, error) {
@@ -268,33 +315,10 @@ func (p Policy) AppPlanArtifactWith(s state.State, session access.Session, at in
 	}
 	ctx.Project, ctx.Deployment, ctx.DefaultNode, ctx.ExternalNetworks = r.Project, r.Deployment, r.Node, r.External
 	ctx.CheckerSources = r.CheckerSources
-	ctx.Features[deployment.FeatureIngressDomainPermit] = opt.IngressDomainPermit
-	ctx.Features[deployment.FeatureMemoryBudget] = opt.MemoryBudget
-	ctx.Features[deployment.FeatureIngressGatewayGrant] = opt.IngressGatewayGrant
-	ctx.Features[deployment.FeatureNetworkRefOwnShare] = opt.NetworkRefOwnShare
-	ctx.Features[deployment.FeatureGatewayStepNode] = opt.GatewayStepNode
-	ctx.Features[deployment.FeatureGatewayApproval] = opt.GatewayApproval
-	ctx.Features[deployment.FeatureGatewayBackendGrant] = opt.GatewayBackendGrant
-	ctx.Features[deployment.FeatureIngressDefaults] = opt.IngressDefaults
-	ctx.Features[deployment.FeatureExitCheck] = opt.ExitCheck
-	ctx.Features[deployment.FeatureWaitFor] = opt.WaitFor
-	ctx.Features[deployment.FeatureSurgeDependents] = opt.SurgeDependents
-	ctx.Features[deployment.FeatureSurgeReplan] = opt.SurgeReplan
-	ctx.Features[deployment.FeatureIngressRouteSet] = opt.IngressRouteSet
-	ctx.Features[deployment.FeatureIngressServiceSet] = opt.IngressServiceSet
-	ctx.Features[deployment.FeatureIngressLineClose] = opt.IngressLineClose
-	ctx.Features[deployment.FeatureIngressNone] = opt.IngressNone
-	ctx.Features[deployment.FeatureIngressRouteRequests] = opt.RouteRequests
-	ctx.Features[deployment.FeatureIngressErrorRules] = opt.ErrorRules
-	ctx.Features[deployment.FeatureRunOnceEdges] = opt.RunOnceEdges
-	ctx.Features[deployment.FeaturePruneRemoved] = opt.PruneRemoved
-	ctx.Features[deployment.FeaturePruneAsked] = r.Prune
-	ctx.Features[deployment.FeatureWaveSplit] = opt.WaveSplit
-	ctx.Features[deployment.FeatureWaveSplitAdded] = opt.WaveSplitAdded
+	opt.planFeatures(ctx.Features, r.Prune, r.ReplaceAll)
 	if r.ReplaceAll && !opt.ReplaceAll {
 		return nil, &deployment.InputError{Code: "FEATURE_UNAVAILABLE", Path: "replace-all"}
 	}
-	ctx.Features[deployment.FeatureReplaceAll] = r.ReplaceAll && opt.ReplaceAll
 	volumeBook, err := p.Volumes(s)
 	if err != nil {
 		return nil, err
@@ -501,12 +525,12 @@ func (p Policy) AppPlanArtifactWith(s state.State, session access.Session, at in
 				return nil, err
 			}
 		}
-		i = i.WithIngressSharedRuntime(opt.IngressSharedRuntime).WithIngressRouteSet(opt.IngressRouteSet).WithIngressLineClose(opt.IngressLineClose).WithIngressServiceSet(opt.IngressServiceSet)
+		i = i.WithIngressSharedRuntime(opt.IngressSharedRuntime).WithIngressRouteSet(opt.IngressRouteSet).WithIngressLineClose(opt.IngressLineClose).WithIngressServiceSet(opt.IngressServiceSet).WithIngressReplicaSet(opt.IngressReplicaSet)
 		if opt.BindingNeeds {
 			i = i.WithBoundNeeds(apps.BoundNeeds(tenant, scope.App))
 		}
 		if opt.Takeover {
-			i = i.WithTakeoverInputs(opt.TakeoverInputs).PreviewTakeover(plan)
+			i = i.WithVerifyingTakeover(opt.VerifyingTakeover).WithTakeoverInputs(opt.TakeoverInputs).PreviewTakeover(plan)
 			if i.TakesOver() && !opt.TakeoverAddresses && planHasAddresses(plan) {
 				return nil, &deployment.InputError{Code: "TAKEOVER_NEEDS_EVERY_SERVER_UPGRADED", Path: scope.App}
 			}

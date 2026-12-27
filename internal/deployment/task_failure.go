@@ -174,7 +174,7 @@ func (e Execution) settledFailure() bool {
 // replaces. A settled Failed one is kept as Closed with Failed set, the
 // shape history already has for a failed deploy that ended.
 func replacedStatus(e Execution) string {
-	if e.replaceable() {
+	if e.replaceable() || e.unverified() {
 		return "Closed"
 	}
 	return e.Status()

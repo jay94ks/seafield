@@ -358,7 +358,11 @@ func (r *Runtime) collectNodeObservations(ctx context.Context, v cluster.View) (
 	if status, err := r.pauseStatus(); err == nil {
 		host.Pause = pauseProgress(r.Engine().ClusterFeatures().Has(buildinfo.AppPauseWaitV1), status)
 	}
-	host.Fetches = r.imageWaves.reports()
+	progress := r.reportsProgress()
+	host.Fetches = r.imageWaves.reports(progress)
+	if progress {
+		host.Pulls = r.imageWaves.stepPulls(time.Now())
+	}
 	if r.workload != nil {
 		host.RootTenants = slices.Clone(r.rootPolicy.Root)
 	}
@@ -611,6 +615,11 @@ func observationStructure(report observability.Report) [32]byte {
 	if h := report.Host; h != nil {
 		c := *h
 		c.CPUUsed, c.CPUSteal, c.MemoryUsed = nil, nil, nil
+		c.Fetches = answersOnly(c.Fetches)
+		c.Pulls = slices.Clone(c.Pulls)
+		for i := range c.Pulls {
+			c.Pulls[i].Progress = observability.PullProgress{}
+		}
 		report.Host = &c
 	}
 	if d := report.Disk; d != nil {
@@ -728,6 +737,10 @@ func (r *Runtime) managedObservationLoop() {
 			kick = o.kick
 			if !o.wanted() {
 				interval = observationIdleInterval
+			} else if r.reportsProgress() && r.imageWaves.pulling() {
+				// The numbers of a running pull are worth a shorter round
+				// while somebody reads them.
+				interval = min(interval, pullProgressEvery)
 			}
 		}
 		wait.Reset(observationWait(interval, rand.Int63n))

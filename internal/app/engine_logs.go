@@ -45,6 +45,19 @@ type (
 		Container string
 		Upto      uint64
 	}
+	engineLogStatsReply struct {
+		engine.Reply
+		Since time.Time
+		Size  int
+	}
+	// engineLogStats are the numbers of one open queue, see op "stats".
+	// Busy fills only Container and Limit.
+	engineLogStats struct {
+		Container                   string
+		Busy                        bool
+		Bytes, Limit                int64
+		First, Last, Acked, Dropped uint64
+	}
 )
 
 const engineLogTimeout = time.Minute
@@ -140,25 +153,105 @@ func readLogBulk(st interface {
 	if a.Size < 0 || a.Size > 64<<20 {
 		return logstore.Bulk{}, errors.New("engine log bulk: bad size")
 	}
+	body, err := readEngineChunks(st, request, a.Size)
+	if err != nil {
+		return logstore.Bulk{}, fmt.Errorf("engine log bulk: %w", err)
+	}
+	return logstore.Bulk{Count: a.Count, First: a.First, Last: a.Last, Body: body}, nil
+}
+
+// readEngineChunks reads the kind 4 chunks of an answer up to FIN.
+func readEngineChunks(st interface {
+	ReadFrame(int) (sfcp.Frame, error)
+}, request []byte, size int) ([]byte, error) {
 	header := sha256.Sum256(request)
-	out := logstore.Bulk{Count: a.Count, First: a.First, Last: a.Last, Body: make([]byte, 0, a.Size)}
+	body := make([]byte, 0, size)
 	for {
 		c, err := st.ReadFrame(sfcp.MaxBody)
 		if errors.Is(err, io.EOF) {
 			break
 		}
 		if err != nil {
-			return logstore.Bulk{}, err
+			return nil, err
 		}
-		if c.Kind != 4 || len(c.Fields) != 3 || len(c.Fields[0].Value) != 8 || binary.LittleEndian.Uint64(c.Fields[0].Value) != uint64(len(out.Body)) || string(c.Fields[2].Value) != string(header[:]) || len(out.Body)+len(c.Fields[1].Value) > a.Size {
-			return logstore.Bulk{}, errors.New("engine log bulk: bad chunk")
+		if c.Kind != 4 || len(c.Fields) != 3 || len(c.Fields[0].Value) != 8 || binary.LittleEndian.Uint64(c.Fields[0].Value) != uint64(len(body)) || string(c.Fields[2].Value) != string(header[:]) || len(body)+len(c.Fields[1].Value) > size {
+			return nil, errors.New("bad chunk")
 		}
-		out.Body = append(out.Body, c.Fields[1].Value...)
+		body = append(body, c.Fields[1].Value...)
 	}
-	if len(out.Body) != a.Size {
-		return logstore.Bulk{}, errors.New("engine log bulk: short body")
+	if len(body) != size {
+		return nil, errors.New("short body")
 	}
-	return out, nil
+	return body, nil
+}
+
+// errStatsUnknown is an engine that does not know the op "stats".
+var errStatsUnknown = errors.New("the engine does not report its log queues")
+
+// maxLogStats bounds the answer of op "stats".
+const maxLogStats = 8 << 20
+
+// Stats asks the engine for the numbers of its open log queues, and since
+// when it counts.
+func (e engineLogs) Stats(ctx context.Context) (time.Time, []engineLogStats, error) {
+	s, err := e.session()
+	if err != nil {
+		return time.Time{}, nil, err
+	}
+	q := engineRequest("stats")
+	f, body, err := engineRequestFrame(sfcp.EngineLog, q)
+	if err != nil {
+		return time.Time{}, nil, err
+	}
+	st, err := s.Open(ctx)
+	if err != nil {
+		return time.Time{}, nil, err
+	}
+	defer st.Close()
+	if dl, ok := ctx.Deadline(); ok {
+		_ = st.SetDeadline(dl)
+	}
+	if err = st.WriteFrame(f); err != nil {
+		return time.Time{}, nil, err
+	}
+	_ = st.Close() // FIN: the request is complete
+	return readLogStats(st, body, q.OpID)
+}
+
+func readLogStats(st interface {
+	ReadFrame(int) (sfcp.Frame, error)
+}, request []byte, opID string) (time.Time, []engineLogStats, error) {
+	fail := func(err error) (time.Time, []engineLogStats, error) {
+		return time.Time{}, nil, fmt.Errorf("engine log stats: %w", err)
+	}
+	reply, err := st.ReadFrame(sfcp.MaxBody)
+	if err != nil || reply.Kind != 2 || len(reply.Fields) != 1 {
+		return fail(errors.Join(errors.New("bad answer"), err))
+	}
+	var a engineLogStatsReply
+	if err = json.Unmarshal(reply.Fields[0].Value, &a); err != nil {
+		return fail(err)
+	}
+	// The request has no arguments of its own, so "invalid" is an engine
+	// that does not know the op.
+	if a.Schema == 1 && a.OpID == opID && a.Result == engine.OpsNotApplied && a.Reason == "invalid" {
+		return time.Time{}, nil, errStatsUnknown
+	}
+	if err = checkEngineReply(a.Reply, opID); err != nil {
+		return fail(err)
+	}
+	if a.Size < 0 || a.Size > maxLogStats {
+		return fail(errors.New("bad size"))
+	}
+	data, err := readEngineChunks(st, request, a.Size)
+	if err != nil {
+		return fail(err)
+	}
+	var out []engineLogStats
+	if err = json.Unmarshal(data, &out); err != nil {
+		return fail(err)
+	}
+	return a.Since, out, nil
 }
 
 func (e engineLogs) Ack(ctx context.Context, container string, upto uint64) error {

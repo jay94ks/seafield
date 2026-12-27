@@ -71,6 +71,19 @@ func TestManagedDNSReplicaServingAvailabilityPreservesNameAndAddressOwnership(t 
 	if err != nil || len(rows) != 1 || f.p.ObserveAppReplicaHealth(f.s, apps, &rows[0], 10) != nil || rows[0].Health != "Degraded" {
 		t.Fatal("partial replica availability was hidden", err)
 	}
+	shared, err := f.p.DNSAvailability(f.s, "tenant")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, at := range []struct {
+		now  uint64
+		want int
+	}{{10, 1}, {9, 2}, {10, 1}} {
+		got, err := shared.Unavailable(config, at.now)
+		if err != nil || len(got) != at.want {
+			t.Fatal("one evidence value did not follow the time asked", at.now, err, got)
+		}
+	}
 	unavailable, err = f.p.AppDNSUnavailable(expireAll(t, f.p, f.s, f.node, 10+AppObservationMaxAge+1), config, 10+AppObservationMaxAge+1)
 	if err != nil || len(unavailable) != 2 {
 		t.Fatal("stale owners remained in DNS", err, unavailable)

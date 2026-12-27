@@ -173,9 +173,12 @@ type Runtime struct {
 	exitAskOnce           sync.Once
 	exitAsks              *exitAsker
 	// exitAskHook replaces askExit in tests.
-	exitAskHook            func(context.Context, string, uint64, uint64, contract.ExitFacts) (exitAnswer, bool)
-	dnsMu                  sync.RWMutex
-	dnsPolicies            dnsPolicyCache
+	exitAskHook func(context.Context, string, uint64, uint64, contract.ExitFacts) (exitAnswer, bool)
+	dnsMu       sync.RWMutex
+	dnsPolicies dnsPolicyCache
+	// dnsNothingToProject is the last state with no managed DNS report to send;
+	// only networkDNSLoop uses it.
+	dnsNothingToProject    dnsProjected
 	dnsServing             dnsPolicyCache
 	dnsPath                string
 	tunnel                 *tunnelRuntime

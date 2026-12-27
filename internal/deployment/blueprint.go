@@ -203,6 +203,9 @@ type blueprintRecord struct {
 	// PruneRemoved: the plan was made with app-prune-removed, so what a
 	// pruning deploy removes stops in a Close wave at the end.
 	PruneRemoved bool `json:",omitempty"`
+	// ReplicaGone: the plan was made with app-replica-gone and the app runs a
+	// Task that no longer stands for a server or ordinal of its service.
+	ReplicaGone bool `json:",omitempty"`
 	// IngressDefaults: the plan was made with app-ingress-defaults and has an
 	// ingress step planned from the raised limits, so every replan starts
 	// from them too (CarriedFeatures).
@@ -452,7 +455,7 @@ func compileOnce(c Compose, policy access.Catalog, ctx PlanningContext, move *Vo
 	if _, e := ctx.Networks.Encode(); e != nil {
 		return Blueprint{}, inputError("COMPLETE_NETWORK_VIEW_REQUIRED", "context")
 	}
-	if err := pinSecretScopes(&c, ctx.ResolveSecret); err != nil {
+	if err := pinSecretScopes(&c, ctx.ResolveSecret, ctx.Features[FeatureSecretScopePins]); err != nil {
 		return Blueprint{}, err
 	}
 	ctx = ctx.WithBudgets()
@@ -1422,6 +1425,9 @@ func compileOnce(c Compose, policy access.Catalog, ctx PlanningContext, move *Vo
 	// one it was before the feature.
 	b.d.PruneRemoved = ctx.Features[FeaturePruneRemoved] && (ctx.Features[FeaturePruneAsked] ||
 		b.d.Input.Sfc.Delivery != nil && b.d.Input.Sfc.Delivery.Enabled && b.d.Input.Sfc.Delivery.Sync.Prune)
+	// Recorded only when the app runs a Task of a service in the file that
+	// no step names, so every other plan is the one it was before the feature.
+	b.d.ReplicaGone = ctx.Features[FeatureReplicaGone] && leftReplicaPresent(ctx.Current, b)
 	if ctx.Features[FeatureNetworkRefOwnShare] {
 		for _, s := range b.Steps() {
 			if s.Kind == "network-ref" {

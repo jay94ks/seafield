@@ -108,7 +108,8 @@ func (e Execution) surgeTask(i int) bool {
 // surgeNeed reports a step this rollout adds that a Task of the current Surge
 // wave depends on or activates with, directly or through other steps. The new
 // generation cannot start before it, so it runs while the originals are still
-// live (app-surge-needs).
+// live (app-surge-needs). With SurgeFollows the same holds for a new Task
+// that a listener of the wave also serves, and for what that depends on.
 func (e Execution) surgeNeed(i int) bool {
 	r := e.d.Replacement
 	if r == nil || !r.SurgeNeeds || !r.is(phaseSurging) || !r.surgeWave() || e.d.Stages[i].Previous != nil || e.d.Plan.Steps[i].BasePresent {
@@ -118,6 +119,15 @@ func (e Execution) surgeNeed(i int) bool {
 	var queue []int
 	for at := range e.d.Stages {
 		if e.surgeTask(at) {
+			queue = append(queue, at)
+		}
+	}
+	if r.SurgeFollows {
+		for _, at := range e.listenerAdds() {
+			if at == i {
+				return true
+			}
+			seen[at] = true
 			queue = append(queue, at)
 		}
 	}
@@ -136,6 +146,30 @@ func (e Execution) surgeNeed(i int) bool {
 		}
 	}
 	return false
+}
+
+// listenerAdds are the stages of the Tasks this rollout adds that a listener
+// serving a Task of the current Surge wave serves too.
+func (e Execution) listenerAdds() []int {
+	var out []int
+	for l, step := range e.d.Plan.Steps {
+		if step.Kind != "ingress" || e.d.Stages[l].Lost != nil {
+			continue
+		}
+		served := e.servedTasks(l)
+		if !slices.ContainsFunc(served, func(key string) bool {
+			at := e.index(key)
+			return at >= 0 && e.surgeTask(at)
+		}) {
+			continue
+		}
+		for _, key := range served {
+			if at := e.index(key); at >= 0 && e.d.Stages[at].Previous == nil && !e.d.Plan.Steps[at].BasePresent {
+				out = append(out, at)
+			}
+		}
+	}
+	return out
 }
 
 // addedBySurge reports a claim that this surge wave's rollout added: it runs

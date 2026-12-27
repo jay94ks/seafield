@@ -39,6 +39,10 @@ type replacementExecution struct {
 	// HeldListenerDrain: a listener this rollout replaces in a later wave
 	// releases the originals it has drained.
 	HeldListenerDrain bool `json:",omitempty"`
+	// SurgeFollows: those steps include the new Tasks a listener of the
+	// wave also serves, since the wave waits for that listener
+	// (app-verifying-takeover).
+	SurgeFollows bool `json:",omitempty"`
 	// SurgeIngress: a changed listener keeps its committed source
 	// (StageRecord.Kept) until its step is prepared.
 	SurgeIngress bool `json:",omitempty"`
@@ -145,7 +149,7 @@ func (e Execution) validReplacement() bool {
 	if r != nil && r.Previous != nil {
 		old := Execution{d: *r.Previous}
 		previous, target := old.Scope(), e.Scope()
-		if old.d.Replacement != nil && old.d.Replacement.Previous != nil || old.d.CompletedAt == 0 && !old.replaceable() || old.d.Paused || old.d.Stopping || old.d.Closed || old.d.Operation == e.d.Operation || previous.Cluster != target.Cluster || previous.Tenant != target.Tenant || previous.App != target.App || previous.Deployment != target.Deployment || old.validate() != nil {
+		if old.d.Replacement != nil && old.d.Replacement.Previous != nil || old.d.CompletedAt == 0 && !old.replaceable() && !old.unverified() || old.d.Paused || old.d.Stopping || old.d.Closed || old.d.Operation == e.d.Operation || previous.Cluster != target.Cluster || previous.Tenant != target.Tenant || previous.App != target.App || previous.Deployment != target.Deployment || old.validate() != nil {
 			return false
 		}
 	} else if r != nil && !r.is(phaseComplete) && !e.closePending() {
@@ -485,7 +489,7 @@ func (a Inventory) beginReplacement(c access.Catalog, ctx PlanningContext, b Blu
 	// applied steps run is in the claims, and its never-started Tasks have no
 	// native to hold.
 	takingOver := active && a.taken != nil
-	if !takingOver && (!active || (old.d.CompletedAt == 0 || old.Status() != "Succeeded") && !old.replaceable()) {
+	if !takingOver && (!active || (old.d.CompletedAt == 0 || old.Status() != "Succeeded") && !old.replaceable() && !(a.supersedes && old.unverified())) {
 		return a, inputError("ORIGINAL_OPERATION_PENDING", "replacement")
 	}
 	old, err = old.cloneAt(old.d.Revision)
@@ -520,6 +524,7 @@ func (a Inventory) beginReplacement(c access.Catalog, ctx PlanningContext, b Blu
 	e.d.Replacement.HeldListenerDrain = ctx.Features[FeatureHeldListenerDrain] && slices.ContainsFunc(plan.Waves, func(w ReplacementWave) bool {
 		return !w.Close && slices.ContainsFunc(w.Targets, func(t ObjectRef) bool { return strings.HasPrefix(t.Key, "ingress/") })
 	})
+	e.d.Replacement.SurgeFollows = e.d.Replacement.SurgeNeeds && ctx.Features[FeatureVerifyingTakeover]
 	// The rollout's originals are those of previousExecution: after a
 	// takeover, the ones the taken over rollout was replacing.
 	if base := (Execution{d: *previousExecution}); ctx.Features[FeatureFailedBase] && base.settledFailure() {
@@ -733,6 +738,12 @@ func (a Inventory) ReplacementReady(now uint64) bool {
 			continue
 		}
 		stage := e.d.Stages[index]
+		// A listener that reports itself down and serves a Task a later Surge
+		// wave brings up cannot list this wave's Tasks before that Task runs;
+		// the Surge wave waits for the listener instead.
+		if o := stage.Observation; e.d.Replacement.SurgeFollows && o != nil && !o.Healthy && e.surgeLater(step.Identity) {
+			continue
+		}
 		for _, key := range keys {
 			if !slices.Contains(step.Identity, key) {
 				continue
@@ -748,6 +759,15 @@ func (a Inventory) ReplacementReady(now uint64) bool {
 		}
 	}
 	return true
+}
+
+// surgeLater reports whether a Surge wave after the current one replaces one of
+// the Tasks keys.
+func (e Execution) surgeLater(keys []string) bool {
+	r := e.d.Replacement
+	return slices.ContainsFunc(r.Plan.Waves[r.Wave+1:], func(w ReplacementWave) bool {
+		return w.Surge && slices.ContainsFunc(w.Tasks, func(key string) bool { return slices.Contains(keys, key) })
+	})
 }
 
 // ListenerRoutes are the Tasks a listener stage may name in its report: those

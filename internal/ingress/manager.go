@@ -41,6 +41,10 @@ type instanceRecord struct {
 	// request still runs on it, when that began and how long it counts.
 	// Node-local, kept across a restart.
 	Leaving map[string]leaveStamp `json:",omitempty"`
+	// Standing names the backends of kept services that are listed although
+	// the committed view no longer has them, because none it has is healthy
+	// here yet (service_move.go).
+	Standing []string `json:",omitempty"`
 	// Joining and Held: a move that adds services and drops others first lets
 	// the added ones join and become healthy while the dropped ones (Held) go
 	// on serving; only then do they leave.
@@ -367,6 +371,11 @@ func withoutLeaving(r instanceRecord) Spec {
 		_, leaving := r.Leaving[service.ID]
 		return leaving || slices.Contains(r.Held, service.ID)
 	})
+	for n, service := range s.Services {
+		s.Services[n].Backends = slices.DeleteFunc(slices.Clone(service.Backends), func(b BackendSpec) bool {
+			return slices.Contains(r.Standing, backendKey(service.ID, b))
+		})
+	}
 	return s
 }
 

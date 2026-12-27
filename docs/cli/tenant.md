@@ -6,7 +6,7 @@
 |---|---|
 | `sfcli tenant list` | 내가 속한 테넌트 목록(시스템 관리자는 전부) |
 | `sfcli tenant show TENANT` | 상태, 쓸 수 있는 노드, 구성원 |
-| `sfcli tenant status TENANT` | 테넌트 기록(단계·revision·신뢰 규칙)과, 지우는 중이면 남은 자원과 닫은 노드 수(시스템 관리자) |
+| `sfcli tenant status TENANT` | 테넌트 기록(단계·revision·신뢰 규칙)과, 지우는 중이면 남은 자원과 닫은 노드 수(시스템 관리자). 지우지 않은 빌드 정책·컨텍스트·빌드 기록·업로드, 진행 중인 캐시 정리와 registry 작업도 남은 항목으로 보이며 항목마다 지우는 명령을 적는다 |
 | `sfcli tenant create TENANT [--nodes a,b]` | 테넌트를 만들고 쓸 노드를 정한다 |
 | `sfcli tenant set TENANT --nodes a,b` | 쓸 수 있는 노드 목록을 통째로 바꾼다(빈 값이면 없음) |
 | `sfcli tenant delete TENANT [--no-wait]` | 종료 절차 전체: 새 작업을 막고, 남은 자원이 없어지고 노드가 닫았다고 알리면 끝낸다 |
@@ -23,7 +23,7 @@ TENANT를 생략할 수 있는 명령은 `--tenant`나 context의 테넌트를 �
 
 ## 지우기
 
-`tenant delete`는 아무것도 대신 지우지 않는다. 남은 앱·망·registry·volume·백업을 나열하며 기다린다. 각자의 명령으로 지우면 이어서 진행한다. `--no-wait`이나 Ctrl-C로 멈추면 `sfcli op resume ID`로 끝낸다. `sfcli op show ID`는 진행 상태만 묻고 아무것도 보내지 않는다.
+`tenant delete`는 아무것도 대신 지우지 않는다. 남은 앱·망·registry·volume·백업을 나열하며 기다린다. 각자의 명령으로 지우면 이어서 진행한다. 빌드 정책·컨텍스트·빌드 기록·업로드나 진행 중인 작업이 남아 있으면 시작이 거절되고 거절에 남은 것과 지우는 명령이 붙는다(`sfcli build delete`, `sfcli build context delete`, `sfcli build policy delete`). `--no-wait`이나 Ctrl-C로 멈추면 `sfcli op resume ID`로 끝낸다. `sfcli op show ID`는 진행 상태만 묻고 아무것도 보내지 않는다.
 
 ## 한도
 

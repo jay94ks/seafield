@@ -58,9 +58,15 @@ type Report struct {
 	RestartUnknown string `json:",omitempty"`
 	Containers     []Container
 	Truncated      bool `json:",omitempty"`
-	Images         int
-	Volumes        int
-	Networks       int
+	// LogSince is the Unix second the engine started, from which log drops
+	// are counted. LogsUnknown is an engine that does not report its log
+	// queues, LogsFailed one that did not answer the question.
+	LogSince    int64 `json:",omitempty"`
+	LogsUnknown bool  `json:",omitempty"`
+	LogsFailed  bool  `json:",omitempty"`
+	Images      int
+	Volumes     int
+	Networks    int
 	// DiskBytes is the size of the engine's data directory, set when asked.
 	// Disk is what the engine says it stores, only when asked. DiskFailed
 	// says it was asked and the engine did not answer in time.
@@ -84,6 +90,19 @@ type Container struct {
 	LastOOM     int64 `json:",omitempty"` // Unix seconds, seen since sfcd started
 	CPU, Memory float64
 	IO          float64
+	// Log is the container's log queue, when the engine has one open.
+	Log *LogQueue `json:",omitempty"`
+}
+
+// LogQueue is the engine's queue of one container's log lines: Bytes kept of
+// Limit, the oldest and newest line numbers not yet taken, and the lines
+// removed unread since the engine started. Busy says a write held the queue,
+// so only Limit is known.
+type LogQueue struct {
+	Busy           bool `json:",omitempty"`
+	Bytes, Limit   int64
+	First, Last    uint64
+	Acked, Dropped uint64
 }
 
 // Change is one request to change a node's engine: ActionSave writes

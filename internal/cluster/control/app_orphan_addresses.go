@@ -46,6 +46,12 @@ func (a Apps) OrphanAddresses(s state.State, tenant, app string) []network.Alloc
 	return out
 }
 
+// AddressRoom reports that endpoint can hold one more generation
+// (network.Book.Room).
+func (a Apps) AddressRoom(endpoint string) bool {
+	return a.network == nil || a.network.Authority.AddressBook().Room(endpoint)
+}
+
 // taskOfEndpoint is the Task key of an endpoint "<task>/<alias>/<family>".
 func taskOfEndpoint(endpoint string) (string, bool) {
 	parts := strings.Split(endpoint, "/")

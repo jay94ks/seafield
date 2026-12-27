@@ -7,6 +7,7 @@ import (
 	"flag"
 	"fmt"
 	"github.com/jay94ks/seafield/internal/userauth/api"
+	"io"
 	"math"
 	"strings"
 	"time"
@@ -191,6 +192,9 @@ func tenantStatusCommand(g *globals) *cli.Command {
 					break
 				}
 				after = page.Next
+			}
+			if g.output.Format() != cli.JSON {
+				writeRemaining(c.Err, v.Remaining)
 			}
 			return cli.Print(c.Out, g.output.Format(), v, func() cli.Rows {
 				r := cli.Rows{Header: []string{"tenant", "phase", "revision", "remaining", "closed nodes"}}
@@ -444,6 +448,7 @@ when interrupted, run 'sfcli op resume ID' later to finish.`,
 			}
 			fmt.Fprintf(c.Err, "Operation %s\n", opID)
 			if _, err = g.send(c, s, change{Summary: "tenant delete " + tenant + " (start)", ID: opID + "-begin", Action: "begin-tenant-retirement", Expected: rev, Payload: control.TenantRetirementSelection{Tenant: tenant, Operation: opID}}); err != nil {
+				err = startRefused(c, g, s, tenant, err)
 				g.settle(opID, cli.Failed, err.Error())
 				return err
 			}
@@ -461,6 +466,54 @@ when interrupted, run 'sfcli op resume ID' later to finish.`,
 			return nil
 		}),
 	}
+}
+
+// remainingRemedy is how a person removes a record that holds a tenant back.
+var remainingRemedy = map[string]string{
+	control.RetirementBuildPolicy:         "sfcli build policy delete",
+	control.RetirementBuildContext:        "sfcli build context delete NAME",
+	control.RetirementBuild:               "sfcli build delete BUILD",
+	control.RetirementBuildUpload:         "closes and is reclaimed by its node",
+	control.RetirementBuildCachePrune:     "wait for the cache prune to end",
+	control.RetirementRegistryMaintenance: "wait for the registry work to end",
+}
+
+func writeRemaining(w io.Writer, targets []access.RetirementTarget) {
+	for _, r := range targets {
+		line := strings.TrimRight(r.Kind+" "+r.ID+" "+r.Node, " ")
+		if how := remainingRemedy[r.Kind]; how != "" {
+			line += " (" + how + ")"
+		}
+		fmt.Fprintf(w, "  %s\n", line)
+	}
+}
+
+// startRefused adds to a refused start the build records and pending work
+// that make the cluster refuse it.
+func startRefused(c *cli.Context, g *globals, s *session, tenant string, refused error) error {
+	var held []string
+	after := ""
+	for {
+		ctx, cancel := g.Deadline(c)
+		page, err := s.Client.TenantRetirement(ctx, s.Target, s.Stored.Session, tenant, after)
+		cancel()
+		if err != nil {
+			return refused
+		}
+		for _, r := range page.Remaining {
+			if how := remainingRemedy[r.Kind]; how != "" {
+				held = append(held, strings.TrimRight(r.Kind+" "+r.ID, " ")+" ("+how+")")
+			}
+		}
+		if page.Next == "" {
+			break
+		}
+		after = page.Next
+	}
+	if len(held) == 0 {
+		return refused
+	}
+	return fmt.Errorf("%w: %s still has %s", refused, tenant, strings.Join(held, ", "))
 }
 
 // finishInvalid reports a finish refused as invalid, whether the server
@@ -533,9 +586,7 @@ func finishTenantDelete(c *cli.Context, g *globals, s *session, tenant, opID str
 		if status.RemainingCount != printed {
 			printed = status.RemainingCount
 			fmt.Fprintf(c.Err, "Tenant %s: %s.\n", tenant, detail)
-			for _, r := range status.Remaining {
-				fmt.Fprintf(c.Err, "  %s %s %s\n", r.Kind, r.ID, r.Node)
-			}
+			writeRemaining(c.Err, status.Remaining)
 		}
 		if !wait {
 			return cli.Accepted, detail, nil

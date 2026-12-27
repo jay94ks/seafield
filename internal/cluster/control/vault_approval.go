@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -69,7 +70,9 @@ var (
 	ErrVaultApprovalPlanChanged = fmt.Errorf("approval plan changed: %w", access.ErrConflict)
 )
 
-func (p Policy) PlanVaultApproval(s state.State, session access.Session, at int64, tenant string, q VaultApprovalPlanRequest) (VaultApprovalPart, error) {
+// PlanVaultApproval plans the Group approvals of q. opt is the answering
+// server's view of the cluster's features, as for the app's own plan.
+func (p Policy) PlanVaultApproval(s state.State, session access.Session, at int64, tenant string, q VaultApprovalPlanRequest, opt AppPlanOptions) (VaultApprovalPart, error) {
 	p, err := p.Current(s)
 	if err != nil || q.ID == "" || len(q.ID) > 128 || q.Part < 0 {
 		return VaultApprovalPart{}, ErrCatalog
@@ -95,7 +98,7 @@ func (p Policy) PlanVaultApproval(s state.State, session access.Session, at int6
 		if len(q.Uses) != 0 {
 			return VaultApprovalPart{}, access.ErrDenied
 		}
-		uses, err := p.approvalUsesFor(s, session, at, q.Origin, q.Selection)
+		uses, err := p.approvalUsesWith(s, session, at, q.Origin, q.Selection, &opt)
 		if err != nil {
 			return VaultApprovalPart{}, err
 		}
@@ -104,23 +107,26 @@ func (p Policy) PlanVaultApproval(s state.State, session access.Session, at int6
 	if q.Issuer != ([32]byte{}) {
 		issuer, registered := v.Approvals.Issuer(q.Issuer)
 		if !members.MemberKey(q.Issuer) || !registered || !issuer.Enabled {
-			return VaultApprovalPart{}, access.ErrDenied
+			return VaultApprovalPart{}, approvalRefused("the approval server named is not an enabled one of this cluster (sfcli secret issuer)")
 		}
 	}
 	if q.Selection != nil && q.Origin == nil {
 		return VaultApprovalPart{}, access.ErrDenied
 	}
 	if len(q.Uses) == 0 {
-		return VaultApprovalPart{}, access.ErrDenied
+		return VaultApprovalPart{}, approvalRefused("the plan uses no secret of this vault")
 	}
 	for _, use := range q.Uses {
 		key, err := p.nodeOwner(s, use.Node)
 		if err != nil || key != use.NodeKey || use.Tenant != tenant || use.User != session.User || use.RequesterKey != requester || c.AuthorizeSession(session, p.Cluster, p.Issuer(session.Issuer), at, use.Tenant, access.Deploy, use.Node) != nil {
-			return VaultApprovalPart{}, access.ErrDenied
+			return VaultApprovalPart{}, approvalRefused(fmt.Sprintf("service %q cannot use its secrets on server %q: this account may not deploy there, or the server or the login changed since the plan", use.Service, use.Node))
 		}
 	}
 	plan, err := tree.Plan(c, q.Uses)
 	if err != nil {
+		if reason := refusedSource(tree, c, q.Uses); reason != "" && errors.Is(err, access.ErrDenied) {
+			return VaultApprovalPart{}, approvalRefused(reason)
+		}
 		return VaultApprovalPart{}, err
 	}
 	result := VaultApprovalPlan{Realm: q.Realm}
@@ -165,7 +171,10 @@ func (p Policy) PlanVaultApproval(s state.State, session access.Session, at int6
 		target.ApprovalID = "approval-" + hex.EncodeToString(digest[:24])
 		permit, err := p.VaultApprovalPermit(s, issuerKey, VaultApprovalPermitRequest{Session: session, Target: target, At: at, Origin: q.Origin, Selection: q.Selection})
 		if err != nil {
-			return VaultApprovalPart{}, err
+			if q.Origin != nil && p.checkAppApprovalTarget(s, session, at, q.Origin, target, q.Selection) != nil {
+				return VaultApprovalPart{}, approvalRefused(fmt.Sprintf("the password of secret group %q cannot be asked for with this plan; deploy with --replace-all, which stops the changed containers first", target.Group))
+			}
+			return VaultApprovalPart{}, approvalRefused(fmt.Sprintf("an approval of secret group %q is not possible: a server of the plan has no quota for this tenant (sfcli tenant quota set), or the verifier cannot serve", target.Group))
 		}
 		result.Targets = append(result.Targets, VaultApprovalTarget{Target: target, Existing: permit.Existing, Approver: approver})
 	}
@@ -184,6 +193,25 @@ func (p Policy) PlanVaultApproval(s state.State, session access.Session, at int6
 	start := q.Part * partBytes
 	return VaultApprovalPart{RootRevision: s.Object(VaultKey).Revision, Digest: digest, Length: len(raw), Part: q.Part, Data: raw[start:min(len(raw), start+partBytes)]}, nil
 }
+
+// refusedSource names the first secret or group a use may not read. A missing
+// one and a forbidden one read the same.
+func refusedSource(tree secrets.Tree, c access.Catalog, uses []secrets.Use) string {
+	for _, use := range uses {
+		for _, id := range use.Sources {
+			one := use
+			one.Sources, one.RegistrySources = []string{id}, nil
+			if slices.Contains(use.RegistrySources, id) {
+				one.RegistrySources = one.Sources
+			}
+			if _, err := tree.Plan(c, []secrets.Use{one}); err != nil {
+				return fmt.Sprintf("service %q cannot use secret %q: it does not exist, is not active, or this app or account may not use it", use.Service, id)
+			}
+		}
+	}
+	return ""
+}
+
 func (p Policy) VaultApprovalPermit(s state.State, caller [32]byte, q VaultApprovalPermitRequest) (VaultApprovalPermit, error) {
 	p, err := p.Current(s)
 	if err != nil {

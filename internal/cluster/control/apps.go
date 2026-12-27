@@ -734,6 +734,7 @@ func (p Policy) appPlanningFromApps(s state.State, actor, tenant string, apps Ap
 	// Executions begun after the observation-facts activation take fact-only
 	// observations (app_facts.go).
 	ctx.Features[deployment.FeatureObservationFacts] = AppFactsActive(s)
+	ctx.Features[deployment.FeatureSecretScopePins] = secretScopePinsUsed(s)
 	return ctx, nil
 }
 
@@ -932,6 +933,9 @@ func (p Policy) reduceApps(s state.State, cmd state.Command) (map[string][]byte,
 		ctx.Features[deployment.FeatureIngressRouteSet] = routeSet
 		serviceSet := cmd.Uses(buildinfo.From(buildinfo.AppIngressServiceSetV1))
 		ctx.Features[deployment.FeatureIngressServiceSet] = serviceSet
+		replicaSet := cmd.Uses(buildinfo.From(buildinfo.AppIngressReplicaSetV1))
+		ctx.Features[deployment.FeatureIngressReplicaSet] = replicaSet
+		ctx.Features[deployment.FeatureVerifyingTakeover] = cmd.Uses(buildinfo.From(buildinfo.AppVerifyingTakeoverV1))
 		lineClose := cmd.Uses(buildinfo.From(buildinfo.AppIngressLineCloseV1))
 		ctx.Features[deployment.FeatureIngressLineClose] = lineClose
 		ctx.Features[deployment.FeatureIngressNone] = cmd.Uses(buildinfo.From(buildinfo.AppMaintenanceV1))
@@ -941,6 +945,9 @@ func (p Policy) reduceApps(s state.State, cmd state.Command) (map[string][]byte,
 		ctx.Features[deployment.FeatureSurgeNeeds] = cmd.Uses(buildinfo.From(buildinfo.AppSurgeNeedsV1))
 		ctx.Features[deployment.FeatureSurgeNewListener] = cmd.Uses(buildinfo.From(buildinfo.AppSurgeNewListenerV1))
 		ctx.Features[deployment.FeatureHeldListenerDrain] = cmd.Uses(buildinfo.From(buildinfo.AppHeldListenerDrainV1))
+		if cmd.Uses(buildinfo.From(buildinfo.AppSecretScopePinsV1)) {
+			ctx.Features[deployment.FeatureSecretScopePins] = true
+		}
 		ctx.Features[deployment.FeatureTakeoverInputs] = cmd.Uses(buildinfo.From(buildinfo.AppTakeoverInputsV1))
 		ctx.Features[deployment.FeatureSurgeIngress] = cmd.Uses(buildinfo.From(buildinfo.AppSurgeIngressV1))
 		ctx.Features[deployment.FeatureWaveSplit] = cmd.Uses(buildinfo.From(buildinfo.AppWaveSplitV1))
@@ -959,6 +966,11 @@ func (p Policy) reduceApps(s state.State, cmd state.Command) (map[string][]byte,
 		}
 		ctx.Features[deployment.FeaturePruneRemoved] = removing && plan.PruneRemoved()
 		ctx.Features[deployment.FeaturePruneAsked] = plan.PruneRemoved()
+		replicaGone := cmd.Uses(buildinfo.From(buildinfo.AppReplicaGoneV1))
+		if plan.ReplicaGone() && !replicaGone {
+			return nil, state.Invalid
+		}
+		ctx.Features[deployment.FeatureReplicaGone] = replicaGone && plan.ReplicaGone()
 		domainPermit := cmd.Uses(buildinfo.From(buildinfo.AppIngressDomainPermitV1))
 		if plan.DomainPermit() && !domainPermit {
 			return nil, state.Invalid // the plan uses a verdict the entry does not name
@@ -1140,7 +1152,7 @@ func (p Policy) reduceApps(s state.State, cmd state.Command) (map[string][]byte,
 			a, entry = clearDeliveryInput(a, entry)
 			entry.Delivery, entry.CDDecision = nil, nil
 		}
-		entry.Inventory = entry.Inventory.WithIngressSharedRuntime(sharedIngress).WithIngressRouteSet(routeSet).WithIngressLineClose(lineClose).WithIngressServiceSet(serviceSet)
+		entry.Inventory = entry.Inventory.WithIngressSharedRuntime(sharedIngress).WithIngressRouteSet(routeSet).WithIngressLineClose(lineClose).WithIngressServiceSet(serviceSet).WithIngressReplicaSet(replicaSet)
 		if cmd.Uses(buildinfo.From(buildinfo.AppBindingNeedsV1)) {
 			entry.Inventory = entry.Inventory.WithBoundNeeds(a.BoundNeeds(v.Tenant, v.App))
 		}

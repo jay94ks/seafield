@@ -149,6 +149,7 @@ func (r *Runtime) resolveDeployImages(waiting []waitingDeploy) {
 		report.IngressShared = r.Engine().ClusterFeatures().Has(buildinfo.AppIngressSharedRuntimeV1)
 		report.RouteSet = r.Engine().ClusterFeatures().Has(buildinfo.AppIngressRouteSetV1)
 		report.ServiceSet = report.RouteSet && r.Engine().ClusterFeatures().Has(buildinfo.AppIngressServiceSetV1)
+		report.ReplicaSet = report.ServiceSet && r.Engine().ClusterFeatures().Has(buildinfo.AppIngressReplicaSetV1)
 		report.LineClose = r.Engine().ClusterFeatures().Has(buildinfo.AppIngressLineCloseV1)
 		report.PauseWait = r.Engine().ClusterFeatures().Has(buildinfo.AppPauseWaitV1)
 		report.HoldPlan = r.Engine().ClusterFeatures().Has(buildinfo.AppTagHoldPlanV1)

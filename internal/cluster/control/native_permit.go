@@ -5,6 +5,7 @@ package control
 import (
 	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 	"github.com/jay94ks/seafield/internal/access"
 	"github.com/jay94ks/seafield/internal/cluster/state"
 	"github.com/jay94ks/seafield/internal/deployment"
@@ -47,21 +48,21 @@ func listenerServing(stage deployment.StageRecord) (deployment.StageRecord, bool
 
 func (p Policy) NativePermit(s state.State, caller [32]byte, r NativeRequest) (NativePermit, error) {
 	if !strings.HasPrefix(r.Source.Key, "network/bridge/") && !strings.HasPrefix(r.Source.Key, "network/tun/") && !strings.HasPrefix(r.Source.Key, "network/dns/") && !strings.HasPrefix(r.Source.Key, "network/reference/") && !strings.HasPrefix(r.Source.Key, tenancy.ManagedNetworkSourcePrefix) && !strings.HasPrefix(r.Source.Key, services.ManagedDNSPrefix) && !strings.HasPrefix(r.Source.Key, "workload/volume/") && !strings.HasPrefix(r.Source.Key, "workload/task/") && !strings.HasPrefix(r.Source.Key, "ingress/app/") {
-		return NativePermit{}, ErrCatalog
+		return NativePermit{}, refusedPermit("source key is not a native resource")
 	}
 	members, err := p.Members(s)
 	if err != nil || !members.WorkKey(caller) {
-		return NativePermit{}, ErrCatalog
+		return NativePermit{}, refusedPermit("caller does no work in the cluster")
 	}
 	o := s.Object(r.Source.Key)
 	if !o.Present || r.Source.Generation != o.Generation || r.Source.Revision != o.Revision {
-		return NativePermit{}, ErrCatalog
+		return NativePermit{}, refusedPermit("object is absent or not the asked generation and revision")
 	}
 	if strings.HasPrefix(r.Source.Key, services.ManagedDNSPrefix) {
 		return p.managedDNSNativePermit(s, caller, r)
 	}
 	if r.DNS != "" {
-		return NativePermit{}, ErrCatalog
+		return NativePermit{}, refusedPermit("a DNS id on a source that is not a DNS")
 	}
 	// Borrowed and shared with the other readers of this state: the goals'
 	// consumer demands are computed once per state, not per permit.
@@ -75,7 +76,7 @@ func (p Policy) NativePermit(s state.State, caller [32]byte, r NativeRequest) (N
 	}
 	goal, ok := projected.Goals[r.Source.Key]
 	if !ok || goal.Bridge == nil && goal.Tunnel == nil && goal.Ingress == nil && goal.Goal.Kind != "volume" && goal.Goal.Kind != "dns" && goal.Goal.Kind != "network-ref" || !members.OwnsResource(caller, goal.Goal.Owner) || goal.Goal.Lifecycle != nil && goal.Goal.Lifecycle.Drain {
-		return NativePermit{}, ErrCatalog
+		return NativePermit{}, refusedPermit("no goal of this kind for the caller, or the goal is draining")
 	}
 	caller = goal.Goal.Owner
 	apps, err := p.readOnlyApps(s)
@@ -84,18 +85,18 @@ func (p Policy) NativePermit(s state.State, caller [32]byte, r NativeRequest) (N
 	}
 	entry, ok := apps.entries[appKey(goal.Goal.Tenant, goal.Goal.App)]
 	if !ok {
-		return NativePermit{}, ErrCatalog
+		return NativePermit{}, refusedPermit("no app entry")
 	}
 	if wave, retiring := entry.Inventory.Retirement(); retiring && !(goal.Ingress != nil && goal.Ingress.DynamicBackends && wave.Preserves(r.Source.Key)) {
-		return NativePermit{}, ErrCatalog
+		return NativePermit{}, refusedPermit("the app is retiring")
 	}
 	e, ok := entry.Inventory.Execution()
 	if !ok || e.Status() == "Paused" || e.Status() == "Stopping" || e.Status() == "Closed" {
-		return NativePermit{}, ErrCatalog
+		return NativePermit{}, refusedPermit("no execution, or it is paused, stopping or closed")
 	}
 	stage, ok := e.Stage(r.Source.Key)
 	if !ok {
-		return NativePermit{}, ErrCatalog
+		return NativePermit{}, refusedPermit("the execution has no stage for the source")
 	}
 	var result state.Result
 	found := false
@@ -124,11 +125,11 @@ func (p Policy) NativePermit(s state.State, caller [32]byte, r NativeRequest) (N
 		}
 	}
 	if !found || result.Code != state.Applied || result.Revision != o.Revision || result.Generation != o.Generation {
-		return NativePermit{}, ErrCatalog
+		return NativePermit{}, refusedPermit("no applied result for the source command")
 	}
 	catalog, err := p.Catalog(s)
 	if err != nil || p.authorizeAppStep(s, catalog, entry, e, r.Source.Key) != nil {
-		return NativePermit{}, ErrCatalog
+		return NativePermit{}, refusedPermit("the step is not authorized")
 	}
 	global, gok := projected.Resources.Quotas.Limit("", goal.Goal.Node)
 	scoped, sok := projected.Resources.Quotas.Limit(goal.Goal.Tenant, goal.Goal.Node)
@@ -152,7 +153,7 @@ func (p Policy) NativePermit(s state.State, caller [32]byte, r NativeRequest) (N
 				return NativePermit{Source: r.Source, Owner: caller, Kind: "dns", Spec: AppDNSNativeDigest(row), MaxConsumers: capacity}, nil
 			}
 		}
-		return NativePermit{}, ErrCatalog
+		return NativePermit{}, refusedPermit("no enabled DNS row for the source")
 	}
 	if goal.Ingress != nil {
 		var declared deployment.IngressDeclaration
@@ -173,11 +174,11 @@ func (p Policy) NativePermit(s state.State, caller [32]byte, r NativeRequest) (N
 					ref := deployment.ObjectRef{Key: backend.Task, Generation: backend.Generation, Revision: backend.Revision}
 					binding, exists := apps.Binding(ref)
 					if !exists {
-						return NativePermit{}, ErrCatalog
+						return NativePermit{}, refusedPermit("backend %s has no binding", backend.Task)
 					}
 					source, exists := apps.BindingSource(binding.Digest())
 					if !exists {
-						return NativePermit{}, ErrCatalog
+						return NativePermit{}, refusedPermit("backend %s has no binding source", backend.Task)
 					}
 					accepted := entry
 					accepted.Origin, accepted.Sync = source.Origin, source.Sync
@@ -192,7 +193,7 @@ func (p Policy) NativePermit(s state.State, caller [32]byte, r NativeRequest) (N
 						command, ok := e.IngressBackendCommand(ref)
 						var original deployment.GoalCommand
 						if !ok || json.Unmarshal([]byte(command.Value), &original) != nil {
-							return NativePermit{}, ErrCatalog
+							return NativePermit{}, refusedPermit("surge original %s has no recorded command", backend.Task)
 						}
 						config = original.Config
 					} else if _, planned := e.Stage(backend.Task); waiting && !planned {
@@ -206,15 +207,15 @@ func (p Policy) NativePermit(s state.State, caller [32]byte, r NativeRequest) (N
 					}
 					if removed != nil {
 						if p.authorizeAcceptedStep(s, catalog, accepted, e.Scope().Tenant, removed.Step, removed.Step.Node) != nil {
-							return NativePermit{}, ErrCatalog
+							return NativePermit{}, refusedPermit("removed service %s is not authorized", backend.Task)
 						}
 					} else if p.authorizeAppSourceStep(s, catalog, accepted, execution, backend.Task) != nil {
-						return NativePermit{}, ErrCatalog
+						return NativePermit{}, refusedPermit("backend %s is not authorized", backend.Task)
 					}
 					if source.Sync != nil && source.Sync.Local != nil {
 						var input deployment.ComposeService
 						if json.Unmarshal(config, &input) != nil || p.authorizeLocalNeeds(s, catalog, source.Sync.Local, binding.Needs(), input) != nil {
-							return NativePermit{}, ErrCatalog
+							return NativePermit{}, refusedPermit("backend %s: local needs are not authorized", backend.Task)
 						}
 					}
 				}
@@ -247,7 +248,7 @@ func (p Policy) NativePermit(s state.State, caller [32]byte, r NativeRequest) (N
 				}
 			}
 			if claim.Result.Generation == r.Source.Generation && !matched {
-				return NativePermit{}, ErrCatalog
+				return NativePermit{}, refusedPermit("the applied claim has no native name for the listener")
 			}
 		}
 		return NativePermit{Native: native, Source: r.Source, Owner: caller, Kind: "ingress", Spec: ingress.SpecDigest(spec), MaxConsumers: capacity}, nil
@@ -279,4 +280,10 @@ func (p Policy) NativePermit(s state.State, caller [32]byte, r NativeRequest) (N
 	spec.Lifecycle = schema.Lifecycle{}
 	raw, _ := json.Marshal(spec)
 	return NativePermit{Source: r.Source, Owner: caller, Kind: "bridge", Spec: sha256.Sum256(raw), MaxConsumers: capacity, Consumers: p.nativeConsumerBudget(goal.Goal.Tenant, goal.Goal.Node, caller, global, scoped)}, nil
+}
+
+// refusedPermit is ErrCatalog with the check that refused, for the log of the
+// server that asked.
+func refusedPermit(format string, args ...any) error {
+	return fmt.Errorf("%w: "+format, append([]any{ErrCatalog}, args...)...)
 }

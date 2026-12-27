@@ -106,7 +106,23 @@ func nodeEngineRows(r nodeengine.Report) cli.Rows {
 		if c.LastOOM > 0 {
 			line += ", last " + time.Unix(c.LastOOM, 0).Format(time.RFC3339)
 		}
+		if q := c.Log; q != nil && q.Busy {
+			line += fmt.Sprintf(", log queue busy (limit %s)", cli.Size(uint64(q.Limit)))
+		} else if q != nil {
+			line += fmt.Sprintf(", log %s of %s", cli.Size(uint64(q.Bytes)), cli.Size(uint64(q.Limit)))
+			if q.Dropped > 0 {
+				line += fmt.Sprintf(", %d lines dropped unread", q.Dropped)
+			}
+		}
 		t.Add(c.Name, line)
+	}
+	switch {
+	case r.LogsUnknown:
+		t.Add("log queues", "this engine does not report them")
+	case r.LogsFailed:
+		t.Add("log queues", "the engine did not answer")
+	case r.LogSince > 0:
+		t.Add("log queues", "drops are counted since the engine started, "+time.Unix(r.LogSince, 0).Format(time.RFC3339))
 	}
 	if r.Truncated {
 		t.Add("containers", fmt.Sprintf("only the first %d are shown", nodeengine.MaxContainers))

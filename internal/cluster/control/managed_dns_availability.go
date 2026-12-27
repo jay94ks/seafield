@@ -5,7 +5,9 @@ package control
 import (
 	"encoding/json"
 	"strings"
+	"sync"
 
+	"github.com/jay94ks/seafield/internal/cluster/membership"
 	"github.com/jay94ks/seafield/internal/cluster/state"
 	"github.com/jay94ks/seafield/internal/deployment"
 	"github.com/jay94ks/seafield/internal/network/services"
@@ -17,9 +19,37 @@ import (
 // While a filtered address has an older generation that is still held, the
 // answer names that one instead (services.DNSManager.zoneAnswer).
 func (p Policy) AppDNSUnavailable(s state.State, config services.DNSConfig, now uint64) ([]services.DNSAddressReference, error) {
-	if now == 0 {
-		return nil, ErrCatalog
+	a, err := p.DNSAvailability(s, config.Tenant)
+	if err != nil {
+		return nil, err
 	}
+	return a.Unavailable(config, now)
+}
+
+// DNSAvailability is the serving evidence of one tenant's Tasks in one state.
+// It holds no time: Unavailable judges it at the caller's now, so one value
+// serves every name of the tenant until the state changes. Each app is read
+// the first time a name asks for it. Safe for concurrent use.
+type DNSAvailability struct {
+	p       Policy
+	s       state.State
+	tenant  string
+	apps    Apps
+	members membership.Directory
+
+	mu    sync.Mutex
+	byApp map[string]map[string]dnsReplica
+}
+
+// dnsReplica is what a Task's name is judged by, apart from time.
+type dnsReplica struct {
+	row      taskProjection
+	eligible bool
+	instance bool
+}
+
+// DNSAvailability reads the books of s that judge tenant's names.
+func (p Policy) DNSAvailability(s state.State, tenant string) (*DNSAvailability, error) {
 	apps, err := p.readOnlyApps(s)
 	if err != nil {
 		return nil, err
@@ -28,8 +58,41 @@ func (p Policy) AppDNSUnavailable(s state.State, config services.DNSConfig, now 
 	if err != nil {
 		return nil, err
 	}
-	paused := members.Pause
-	byApp := map[string]map[string]taskProjection{}
+	return &DNSAvailability{p: p, s: s, tenant: tenant, apps: apps, members: members, byApp: map[string]map[string]dnsReplica{}}, nil
+}
+
+func (a *DNSAvailability) app(app string) (map[string]dnsReplica, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if rows, loaded := a.byApp[app]; loaded {
+		return rows, nil
+	}
+	rows := map[string]dnsReplica{}
+	if entry, exists := a.apps.entries[appKey(a.tenant, app)]; exists {
+		candidates, err := acceptedTaskCandidates(a.s, a.apps, entry.Inventory.Scope(), entry.Inventory.Claims())
+		if err != nil {
+			return nil, err
+		}
+		for _, row := range candidates {
+			r := dnsReplica{row: row, eligible: a.members.WorkKey(a.p.currentResourceKey(a.s, row.goal.Owner, true))}
+			var service deployment.ComposeService
+			if json.Unmarshal(row.goal.Config, &service) == nil {
+				instance, identityErr := deployment.TaskInstanceForKey(a.tenant, app, row.ref.Key, service)
+				r.instance = identityErr == nil && instance.Ordinal != 0 && instance.Node == row.goal.Node
+			}
+			rows[row.ref.Key] = r
+		}
+	}
+	a.byApp[app] = rows
+	return rows, nil
+}
+
+// Unavailable returns the names of config that are not served at now.
+func (a *DNSAvailability) Unavailable(config services.DNSConfig, now uint64) ([]services.DNSAddressReference, error) {
+	if now == 0 || config.Tenant != a.tenant {
+		return nil, ErrCatalog
+	}
+	paused := a.members.Pause
 	seen := map[services.DNSAddressReference]bool{}
 	var unavailable []services.DNSAddressReference
 	for _, name := range config.Names {
@@ -42,31 +105,16 @@ func (p Policy) AppDNSUnavailable(s state.State, config services.DNSConfig, now 
 		}
 		singleton := len(parts) == 7
 		key := strings.Join(parts[:len(parts)-2], "/")
-		app := parts[3]
-		rows, loaded := byApp[app]
-		if !loaded {
-			rows = map[string]taskProjection{}
-			if entry, exists := apps.entries[appKey(config.Tenant, app)]; exists {
-				candidates, err := acceptedTaskCandidates(s, apps, entry.Inventory.Scope(), entry.Inventory.Claims())
-				if err != nil {
-					return nil, err
-				}
-				for _, row := range candidates {
-					rows[row.ref.Key] = row
-				}
-			}
-			byApp[app] = rows
+		rows, err := a.app(parts[3])
+		if err != nil {
+			return nil, err
 		}
-		row, exists := rows[key]
-		var service deployment.ComposeService
-		available := false
-		if exists && json.Unmarshal(row.goal.Config, &service) == nil {
-			instance, identityErr := deployment.TaskInstanceForKey(config.Tenant, app, key, service)
-			available = identityErr == nil && instance.Ordinal != 0 && instance.Node == row.goal.Node && row.ref.Generation == name.Generation && taskCandidateAvailable(s, row, now, members.WorkKey(p.currentResourceKey(s, row.goal.Owner, true)))
-		}
+		replica, exists := rows[key]
+		row := replica.row
+		available := exists && replica.instance && row.ref.Generation == name.Generation && taskCandidateAvailable(a.s, row, now, replica.eligible)
 		if singleton {
 			// Off while the paused server does not report it healthy.
-			available = !exists || !paused(row.goal.Node).Enabled || row.ref.Generation == name.Generation && taskCandidateAvailable(s, row, now, true)
+			available = !exists || !paused(row.goal.Node).Enabled || row.ref.Generation == name.Generation && taskCandidateAvailable(a.s, row, now, true)
 		}
 		ref := services.DNSAddressReference{Endpoint: name.Endpoint, Generation: name.Generation}
 		if !available && !seen[ref] {

@@ -162,6 +162,12 @@ func gatewayUpload(t *testing.T, f *backupCoreFixture, opts AppPlanOptions) AppB
 	if err != nil {
 		t.Fatal("plan:", err)
 	}
+	return gatewayUploadRaw(t, f, raw)
+}
+
+// gatewayUploadRaw uploads a plan of the app gw.
+func gatewayUploadRaw(t *testing.T, f *backupCoreFixture, raw []byte) AppBegin {
+	t.Helper()
 	f.apply("gw-upload", "begin-app-upload", 0, AppUploadBegin{Tenant: "tenant", App: "gw", Deployment: "deploy", ID: "gw-up", Length: len(raw), Digest: sha256.Sum256(raw)}, state.Applied)
 	for index, start := 0, 0; start < len(raw); index, start = index+1, start+deployment.ArtifactPartBytes {
 		f.apply(fmt.Sprintf("gw-part-%d", index), "put-app-part", uint64(index+1), AppUploadPart{Tenant: "tenant", ID: "gw-up", Index: index, Data: raw[start:min(len(raw), start+deployment.ArtifactPartBytes)]}, state.Applied)

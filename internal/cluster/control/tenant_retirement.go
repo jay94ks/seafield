@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strconv"
@@ -37,50 +38,64 @@ type TenantRetirementStatus struct {
 // blockers until their existing explicit delete/unregister contracts settle.
 func (p Policy) tenantInventory(s state.State, tenant string, freeze bool) ([]access.RetirementTarget, error) {
 	if freeze {
-		return p.tenantInventoryUncached(s, tenant, true)
+		return p.tenantInventoryUncached(s, tenant, true, false)
 	}
 	key := tenantInventoryKey{p.ID(), p.Genesis, s.ObjectsID(), s.Index(), s.ModuleEpoch(), tenant}
 	if targets, ok := tenantInventories.get(key); ok {
 		return targets, nil
 	}
-	targets, err := p.tenantInventoryUncached(s, tenant, false)
+	targets, err := p.tenantInventoryUncached(s, tenant, false, false)
 	if err == nil {
 		tenantInventories.put(key, targets)
 	}
 	return slices.Clone(targets), err
 }
 
-func (p Policy) tenantInventoryUncached(s state.State, tenant string, freeze bool) ([]access.RetirementTarget, error) {
-	builds, buildErr := p.ImageBuilds(s)
-	if buildErr != nil {
-		return nil, buildErr
+// The kinds a status read names that the inventory refuses on.
+const (
+	RetirementBuildPolicy         = "build-policy"
+	RetirementBuildContext        = "build-context"
+	RetirementBuild               = "build"
+	RetirementBuildUpload         = "build-upload"
+	RetirementBuildCachePrune     = "build-cache-prune"
+	RetirementRegistryMaintenance = "registry-maintenance"
+)
+
+// tenantBlockers is each record that makes the tenant's inventory refuse.
+func (p Policy) tenantBlockers(s state.State, builds ImageBuildCatalog, tenant string) ([]access.RetirementTarget, error) {
+	var out []access.RetirementTarget
+	add := func(kind, id, node string) {
+		out = append(out, access.RetirementTarget{Tenant: tenant, Kind: kind, ID: id, Node: node, Generation: 1})
 	}
 	for _, row := range builds.CachePrunes {
 		q, err := row.Change()
-		if err != nil || q.Tenant == tenant && row.Pending() {
+		if err != nil {
 			return nil, ErrCatalog
+		}
+		if q.Tenant == tenant && row.Pending() {
+			add(RetirementBuildCachePrune, q.ID, q.Node)
 		}
 	}
 	for _, job := range builds.Jobs {
 		if job.Run.Spec.Tenant == tenant && !job.Deleted {
-			return nil, ErrCatalog
+			add(RetirementBuild, job.Run.Spec.ID, job.Run.Spec.Scope.Root.Node)
 		}
 	}
-	// Until the build owner has settled its contexts/artifacts, an omitted
-	// target must not turn tenant-wide deletion into a false empty census.
+	// Until the build owner has settled its contexts and uploads, leaving
+	// one out would make a tenant-wide deletion a false empty census.
 	for _, r := range builds.Policies {
 		if r.Spec.Tenant == tenant && !r.Deleted {
-			return nil, ErrCatalog
+			add(RetirementBuildPolicy, "policy", "")
 		}
 	}
 	for _, r := range builds.Contexts {
 		if r.Spec.Tenant == tenant && !r.Deleted {
-			return nil, ErrCatalog
+			add(RetirementBuildContext, r.Spec.ID, r.Spec.Root.Node)
 		}
 	}
 	for _, r := range builds.Uploads {
 		if r.Scope.Tenant == tenant && r.Reclaimed == nil {
-			return nil, ErrCatalog
+			add(RetirementBuildUpload, r.Scope.Upload, r.Scope.Root.Node)
 		}
 	}
 	maintenance, err := p.RegistryMaintenanceJobs(s)
@@ -89,8 +104,26 @@ func (p Policy) tenantInventoryUncached(s state.State, tenant string, freeze boo
 	}
 	for _, row := range maintenance.Records {
 		if row.Pending() && row.Change.Tenant == tenant {
-			return nil, ErrCatalog
+			add(RetirementRegistryMaintenance, row.Change.Operation, "")
 		}
+	}
+	return out, nil
+}
+
+func (p Policy) tenantInventoryUncached(s state.State, tenant string, freeze, listBlockers bool) ([]access.RetirementTarget, error) {
+	builds, buildErr := p.ImageBuilds(s)
+	if buildErr != nil {
+		return nil, buildErr
+	}
+	// Build records and pending registry work are not retirement targets: the
+	// inventory is refused whole while any is left. A status read lists them
+	// instead (listBlockers), so the person learns what to delete.
+	blockers, err := p.tenantBlockers(s, builds, tenant)
+	if err != nil {
+		return nil, err
+	}
+	if len(blockers) != 0 && !listBlockers {
+		return nil, ErrCatalog
 	}
 	users, err := p.Catalog(s)
 	if err != nil {
@@ -440,6 +473,7 @@ func (p Policy) tenantInventoryUncached(s state.State, tenant string, freeze boo
 			add("vault-operation", tenant, "", [32]byte{}, tree.Revision(), false)
 		}
 	}
+	targets = append(targets, blockers...)
 	slices.SortFunc(targets, func(a, b access.RetirementTarget) int { return strings.Compare(a.Kind+"/"+a.ID, b.Kind+"/"+b.ID) })
 	return targets, nil
 }
@@ -525,6 +559,9 @@ func (p Policy) TenantRetirementStatus(s state.State, tenant, after string) (Ten
 		return TenantRetirementStatus{}, ErrCatalog
 	}
 	remaining, err := p.tenantInventory(s, tenant, false)
+	if errors.Is(err, ErrCatalog) {
+		remaining, err = p.tenantInventoryUncached(s, tenant, false, true)
+	}
 	if err != nil {
 		return TenantRetirementStatus{}, err
 	}

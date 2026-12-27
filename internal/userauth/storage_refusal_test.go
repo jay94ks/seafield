@@ -49,6 +49,7 @@ func TestVaultApprovalRefusals(t *testing.T) {
 		{control.ErrNoVaultRealm, "", ""},
 		{control.ErrVaultVerifierUnavailable, "shop", api.RefuseNotRunning},
 		{control.ErrVaultApprovalPlanChanged, "shop", api.RefuseRecordChanged},
+		{&control.ApprovalRefusal{Reason: "the plan differs"}, "shop", api.RefuseApprovalPlan},
 		{access.ErrDenied, "shop", ""},
 		{access.ErrConflict, "shop", ""},
 	}

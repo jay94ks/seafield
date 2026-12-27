@@ -49,9 +49,11 @@ func (p Policy) managedDNSMaterial(s state.State, apps Apps, owner [32]byte, row
 	ref, known := apps.network.Authority.ReferenceConsumer(row.Reference)
 	managed := projection.ManagedSources[row.Managed.Bridge.Key]
 	bridgeRevisionMatches := bridge.Revision == row.Managed.Bridge.Revision
-	if !bridgeRevisionMatches && source.Definition.RetainReserved && !source.Definition.Policy.Enabled && !row.Config.Enabled && bridge.Revision > row.Managed.Bridge.Revision && managed.Network.Draining && managed.Network.Generation == ref.Local.NetworkGeneration && managed.Network.Tenant == ref.Local.Tenant && managed.Network.ID == ref.Local.Network && managed.Network.Node == ref.Local.Node && managed.Network.Owner == ref.Local.Owner {
+	if !bridgeRevisionMatches && !row.Config.Enabled && bridge.Revision > row.Managed.Bridge.Revision && managed.Network.Draining && managed.Network.Generation == ref.Local.NetworkGeneration && managed.Network.Tenant == ref.Local.Tenant && managed.Network.ID == ref.Local.Network && managed.Network.Node == ref.Local.Node && managed.Network.Owner == ref.Local.Owner {
 		// Drain advances source metadata while the ORIGINAL DNS pin still
-		// owes closure. It cannot replace its owner, generation or pool.
+		// owes closure. It cannot replace its owner, generation or pool. A
+		// disabled view is never published again, so its row keeps the
+		// earlier revision however the view was disabled.
 		for _, pool := range managed.Network.Pools {
 			if pool.ID == ref.Local.Pool && pool.Prefix == ref.Local.Prefix && pool.Gateway == ref.Local.Gateway && pool.MTU == ref.Local.MTU {
 				bridgeRevisionMatches = true

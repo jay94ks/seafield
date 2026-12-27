@@ -141,7 +141,11 @@ func (r *Runtime) retireSuperseded(ctx context.Context, v cluster.View, apps con
 			}
 		}
 		if !gone {
-			if err = store.Drain(ctx, ref, v.State.Object(key).Revision); err != nil {
+			drain := store.Drain
+			if v.State.Object(ref.Key).Generation > ref.Generation {
+				drain = store.DrainReplaced
+			}
+			if err = drain(ctx, ref, v.State.Object(key).Revision); err != nil {
 				return false, err
 			}
 			gone, err = store.Gone(ref)

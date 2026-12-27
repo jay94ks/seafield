@@ -978,10 +978,11 @@ func (r *Runtime) advanceApp(ctx context.Context, v cluster.View, apps control.A
 				wait("%s", reason)
 				continue
 			}
-			// A second takeover needs the address slot the first one set
-			// aside (releaseOrphanAddresses).
-			if _, taken := e.AbandonedAside(step.Key); taken && step.Kind == "task" {
-				if held, found := orphanOf(apps.OrphanAddresses(v.State, app.Tenant, app.App), step.Key); found {
+			// The new generation needs an address slot that a generation
+			// left behind still holds (releaseOrphanAddresses).
+			if step.Kind == "task" {
+				_, taken := e.AbandonedAside(step.Key)
+				if held, found := blockingOrphan(apps.OrphanAddresses(v.State, app.Tenant, app.App), step.Key, taken, apps.AddressRoom); found {
 					wait("the address %s of generation %d is not released yet", held.Address, held.Generation)
 					continue
 				}

@@ -15,6 +15,7 @@ import (
 	"net/netip"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -48,6 +49,10 @@ var prodHosts = []string{"api.example", "my.example", "ws.example"}
 type prod struct {
 	// secrets gives the app a Vault secret.
 	secrets bool
+	// doc writes the app.yaml of a version; document when nil.
+	doc func(shape) string
+	// artifact is the plan uploaded last.
+	artifact []byte
 	// gateway is how the app's first routes name their node: an id or a name.
 	gateway string
 	t       *testing.T
@@ -66,10 +71,18 @@ type prod struct {
 	// server still listening keeps its port).
 	restarts atomic.Bool
 	bad      map[string]int
+	// sick is the server whose containers answer 503, -1 for none; guarded
+	// by mu.
+	sick int
+	// hits counts the requests for / each replica answered; guarded by mu.
+	hits map[string]int
 	// outages is the hosts that may answer an error for now, guarded by mu.
 	outages map[string]*outage
 	// sources are the stored scripts of the next document, by name.
 	sources map[string]checker.SourceFact
+	// refuseAfter, when set, gives up on a refused deploy after that many
+	// tries.
+	refuseAfter int
 }
 
 // outage is the time a host may be without an answer: from its only server
@@ -141,14 +154,52 @@ type shape struct {
 	ShellImage string
 	// Dependent adds a service on shell's server that depends on shell.
 	Dependent bool
+	// Independent has scheduler not wait for migrate.
+	Independent bool
+	// SchedulerImage picks another image for scheduler alone.
+	SchedulerImage string
 	// ShellAt moves shell to another node than node 2.
 	ShellAt int
 	// Touch names one service that alone gets another environment.
 	Touch string
 	// Unrouted leaves out the ws.example line.
 	Unrouted bool
+	// ShellNodes places shell by nodes: on these servers instead of node: on
+	// server 2.
+	ShellNodes []int
 	// Stuck names a service whose new containers never answer.
 	Stuck string
+	// ShellNeedsServer has shell depend on server.
+	ShellNeedsServer bool
+	// Crashes names the services, comma-separated, whose containers end at
+	// once with status 1.
+	Crashes string
+	// ReplaceAll plans the deploy with --replace-all.
+	ReplaceAll bool
+	// Healthy has server wait for shell to be healthy; Together puts server
+	// on shell's node.
+	Healthy, Together bool
+	// Stored has server, with Healthy, wait for scheduler and its volume to
+	// be healthy too.
+	Stored bool
+	// Apart puts server on the third server, and has it, with Healthy, wait
+	// for extra too, on node 1.
+	Apart bool
+	// Refused adds a line /s2 of the second host to extra, which answers 403
+	// to all but /readyz; RefusedHealth is that line's health path.
+	Refused       bool
+	RefusedHealth string
+	// GatewayOn lists the servers (indexes of prodIDs, 4: secondID) that run
+	// rt-gateway; nil: 1 and 2.
+	GatewayOn []int
+	// GatewayOne writes rt-gateway's single server as node: instead of nodes:.
+	GatewayOne bool
+	// PerNode is rt-gateway's replica count on each of its servers.
+	PerNode int
+	// Long lets ws.example's requests run for minutes, as a stream needs.
+	Long bool
+	// VolumeOn is the server of scheduler and its volume; 0: 2.
+	VolumeOn int
 	// ShellWaits gives shell a wait_for on server, ShellWaitsFor on the
 	// named service.
 	ShellWaits    bool
@@ -160,6 +211,9 @@ type shape struct {
 	Timeout string
 	// Health is the api.example line's health path ("" the default).
 	Health string
+	// Limits gives scheduler, which holds a volume, another memory limit: a
+	// setting its running container takes.
+	Limits bool
 }
 
 func imageRef(c string) string { return "docker.io/library/nginx@sha256:" + strings.Repeat(c, 64) }
@@ -167,14 +221,42 @@ func imageRef(c string) string { return "docker.io/library/nginx@sha256:" + stri
 func (p *prod) document(s shape) string {
 	id := func(i int) string { return prodIDs[i] }
 	at := func(i int) string { return "node: \"" + id(i) + "\"" }
-	both := "nodes: [\"" + id(1) + "\", \"" + id(2) + "\"]"
+	ids := append(slices.Clone(prodIDs), secondID)
+	on := s.GatewayOn
+	if on == nil {
+		on = []int{1, 2}
+	}
+	var listed []string
+	for _, i := range on {
+		listed = append(listed, "\""+ids[i]+"\"")
+	}
+	both := "nodes: [" + strings.Join(listed, ", ") + "]"
+	if s.GatewayOne {
+		both = "node: " + listed[0]
+	}
+	if s.PerNode != 0 {
+		both += ", per_node: " + strconv.Itoa(s.PerNode)
+	}
+	volume := 2
+	if s.VolumeOn != 0 {
+		volume = s.VolumeOn
+	}
 	svc := func(name, place, extra string, ready bool) string {
 		image := s.Image
 		if name == "shell" && s.ShellImage != "" {
 			image = s.ShellImage
 		}
+		if name == "scheduler" && s.SchedulerImage != "" {
+			image = s.SchedulerImage
+		}
+		if name == "extra" && s.SchedulerImage != "" && s.Apart {
+			image = s.SchedulerImage
+		}
 		if name == s.Stuck {
 			extra += "    environment: {STUCK: \"1\"}\n"
+		}
+		if slices.Contains(strings.Split(s.Crashes, ","), name) {
+			extra += "    environment: {CRASH: \"1\"}\n"
 		}
 		if name == s.Touch {
 			extra += "    environment: {TOUCHED: \"1\"}\n"
@@ -203,12 +285,24 @@ func (p *prod) document(s shape) string {
 			}
 			r += ", lifecycle: {checks: [{id: after, phase: exit, script: " + script + ", actions: {ready: restart, wait: retry, stop: keep}, interval: 5s, timeout: 3s}]}"
 		}
-		return "  " + name + ":\n    image: " + imageRef(image) + "\n    cpus: 0.1\n    mem_limit: 16m\n    networks: {app: {}}\n    x-sfc: {" + place + r + "}\n" + extra
+		memory := "16m"
+		if name == "scheduler" && s.Limits {
+			memory = "32m"
+		}
+		return "  " + name + ":\n    image: " + imageRef(image) + "\n    cpus: 0.1\n    mem_limit: " + memory + "\n    networks: {app: {}}\n    x-sfc: {" + place + r + "}\n" + extra
 	}
 	dep := "    depends_on: {migrate: {condition: service_completed_successfully}}\n"
 	server, gateway := "server", "rt-gateway"
 	if s.Moved {
 		server, gateway = "server-m", "rt-gateway-m"
+	}
+	shellPlace := at(cmp.Or(s.ShellAt, 2))
+	if s.ShellNodes != nil {
+		var on []string
+		for _, i := range s.ShellNodes {
+			on = append(on, "\""+ids[i]+"\"")
+		}
+		shellPlace = "nodes: [" + strings.Join(on, ", ") + "]"
 	}
 	d := "name: web\nx-sfc:\n"
 	if s.ExitChecks {
@@ -242,7 +336,9 @@ func (p *prod) document(s shape) string {
 			health = s.Health
 		}
 		d += "  - node: \"" + p.gateway + "\"\n    host: " + l[0] + "\n    service: " + l[1] + "\n    port: 8080\n    health: " + health + "\n"
-		if s.Timeout != "" {
+		if s.Long && l[0] == prodHosts[2] {
+			d += "    limits: {timeout: 10m, idle: 5m}\n"
+		} else if s.Timeout != "" {
 			d += "    limits: {timeout: " + s.Timeout + "}\n"
 		}
 	}
@@ -252,18 +348,53 @@ func (p *prod) document(s shape) string {
 	if s.Second {
 		d += "  - node: \"" + secondID + "\"\n    host: " + secondHost + "\n    service: " + cmp.Or(s.SecondService, "shell") + "\n    port: 8080\n    health: /readyz\n"
 	}
-	d += "services:\n" + svc("migrate", at(1), "", false) + svc("shell", at(cmp.Or(s.ShellAt, 2)), "", true)
-	d += svc(server, at(1), dep, true) + svc(gateway, both, "", true)
+	if s.Refused {
+		d += "  - node: \"" + id(3) + "\"\n    host: " + prodHosts[1] + "\n    path: /s2\n    service: extra\n    port: 8080\n"
+		if s.RefusedHealth != "" {
+			d += "    health: " + s.RefusedHealth + "\n"
+		}
+	}
+	shellDep := ""
+	if s.ShellNeedsServer {
+		shellDep = "    depends_on: [server]\n"
+	}
+	d += "services:\n" + svc("migrate", at(1), "", false) + svc("shell", shellPlace, shellDep, true)
+	serverDep, serverOn := dep, 1
+	if s.Healthy {
+		serverDep = "    depends_on: {shell: {condition: service_healthy}}\n"
+		if s.Stored {
+			serverDep = "    depends_on: {shell: {condition: service_healthy}, scheduler: {condition: service_healthy}}\n"
+		}
+		if s.Apart {
+			serverDep = "    depends_on: {shell: {condition: service_healthy}, extra: {condition: service_healthy}}\n"
+		}
+	}
+	if s.Together {
+		serverOn = 2
+	}
+	serverAt := at(serverOn)
+	if s.Apart {
+		serverAt = "node: \"" + secondID + "\""
+	}
+	d += svc(server, serverAt, serverDep, true) + svc(gateway, both, "", true)
 	vol := "    volumes: [{type: volume, source: data, target: /data}]\n"
 	if without("volume") {
 		vol = ""
 	}
-	d += svc("scheduler", at(2), vol+dep, true)
+	after := dep
+	if s.Independent {
+		after = ""
+	}
+	d += svc("scheduler", at(volume), vol+after, true)
 	if s.Dependent {
 		d += svc("follower", at(2), "    depends_on: [shell]\n", true)
 	}
 	if s.Extra {
-		d += svc("extra", at(2), "", true)
+		extraOn := 2
+		if s.Apart {
+			extraOn = 1
+		}
+		d += svc("extra", at(extraOn), "", true)
 	}
 	d += "networks:\n  app: {external: true, name: lan}\n"
 	if p.secrets {
@@ -272,12 +403,19 @@ func (p *prod) document(s shape) string {
 	if without("volume") {
 		return d
 	}
-	return d + "volumes:\n  data:\n    x-sfc: {" + at(2) + ", uid: 10001, gid: 10001, mode: \"0750\"}\n"
+	return d + "volumes:\n  data:\n    x-sfc: {" + at(volume) + ", uid: 10001, gid: 10001, mode: \"0750\"}\n"
 }
 
 // newProd starts the cluster and sets up tenant shop, its network, the
 // domains and the gateway.
 func newProd(t *testing.T, ctx context.Context, more ...Option) *prod {
+	t.Helper()
+	return newProdServers(t, ctx, false, more...)
+}
+
+// newProdServers with third makes the second gateway-only node a task server
+// of the app too.
+func newProdServers(t *testing.T, ctx context.Context, third bool, more ...Option) *prod {
 	t.Helper()
 	// In a deploy fault run every service but migrate reads a Vault secret, so
 	// each fault is tried on an app that has private inputs.
@@ -293,11 +431,11 @@ func newProd(t *testing.T, ctx context.Context, more ...Option) *prod {
 		})
 	}
 	ids := prodIDs
-	if len(more) != 0 {
+	if len(more) != 0 || third {
 		ids = append(slices.Clone(prodIDs), secondID)
 	}
 	c := NewIsolatedIDs(t, ctx, ids, opts...)
-	p := &prod{gateway: prodIDs[3], secrets: secrets, ctx: ctx, t: t, c: c, serving: map[string]func(){}, bad: map[string]int{}}
+	p := &prod{gateway: prodIDs[3], secrets: secrets, ctx: ctx, t: t, c: c, serving: map[string]func(){}, bad: map[string]int{}, hits: map[string]int{}}
 	p.host, _, _ = net.SplitHostPort(c.Nodes[3].Config.Node.Listen)
 	external := ingress.Gateway{Enabled: true, Addresses: []netip.Addr{netip.MustParseAddr(p.host)}, Ports: []uint16{80}, Listeners: []ingress.Listener{{ID: "http", Address: p.host + ":80"}}}
 	c.Change(0, "gateways", "set-node-gateways", 0, control.NodeGatewaysChange{Node: prodIDs[3], External: &external})
@@ -313,6 +451,9 @@ func newProd(t *testing.T, ctx context.Context, more ...Option) *prod {
 	catalog, _ := c.Policy.Catalog(c.State())
 	tenant, _ := catalog.Tenant("shop")
 	members := []string{prodIDs[1], prodIDs[2]}
+	if third {
+		members = append(members, secondID)
+	}
 	c.Change(0, "shop-nodes", "set-nodes", tenant.Revision, control.NodeChangeTo("shop", tenant.AllowedNodes, members))
 	for _, scope := range []string{"", "shop"} {
 		for _, n := range members {
@@ -340,6 +481,7 @@ func newProd(t *testing.T, ctx context.Context, more ...Option) *prod {
 	time.Sleep(10 * time.Second)
 	if p.secrets {
 		p.secret()
+		c.approve = p.approve
 	}
 	return p
 }
@@ -367,7 +509,7 @@ func (p *prod) behave() {
 				running := n.Engine.Running()
 				for _, name := range []string{"migrate", "shell", "server", "server-m", "rt-gateway", "rt-gateway-m", "scheduler", "extra", "follower"} {
 					base := "workload/task/shop/web/" + name
-					for _, key := range []string{base, base + "/" + prodIDs[min(ni, len(prodIDs)-1)] + "/r1"} {
+					for _, key := range []string{base, base + "/" + n.ID + "/r1", base + "/" + n.ID + "/r2"} {
 						for _, id := range n.Engine.Containers(map[string]string{"org.sfc.key": key}) {
 							// A container that stopped lost its listener: served
 							// again when it starts again.
@@ -378,13 +520,18 @@ func (p *prod) behave() {
 							if p.serving[id] != nil && (name == "migrate" || !p.restarts.Load()) || !slices.Contains(running, id) || slices.Contains(n.Engine.Env(id), "STUCK=1") {
 								continue
 							}
-							if name == "migrate" {
-								if n.Engine.Exit(id, 0) == nil {
+							crashes := slices.Contains(n.Engine.Env(id), "CRASH=1")
+							if name == "migrate" || crashes {
+								status := 0
+								if crashes {
+									status = 1
+								}
+								if n.Engine.Exit(id, status) == nil {
 									p.serving[id] = func() {}
 								}
 								continue
 							}
-							if stop, err := n.Engine.Serve(id, ":8080", serveName(name)); err == nil {
+							if stop, err := n.Engine.Serve(id, ":8080", p.answer(ni, name, strings.TrimPrefix(key, "workload/task/shop/web/"))); err == nil {
 								p.serving[id] = stop
 							}
 						}
@@ -395,8 +542,11 @@ func (p *prod) behave() {
 	}()
 }
 
-func (p *prod) get(host string) (int, string) {
-	req, _ := http.NewRequest(http.MethodGet, "http://"+p.host+"/", nil)
+func (p *prod) get(host string) (int, string) { return getFrom(p.host, host) }
+
+// getFrom asks the gateway at address for host.
+func getFrom(address, host string) (int, string) {
+	req, _ := http.NewRequest(http.MethodGet, "http://"+address+"/", nil)
 	req.Host = host
 	// Longer than the gateway holds a request for a restarting server (10 s).
 	res, err := (&http.Client{Timeout: 15 * time.Second}).Do(req)
@@ -475,7 +625,12 @@ func (p *prod) deploy(id string, s shape, limit time.Duration) string {
 	p.mu.Unlock()
 	// upload plans the file against the state of now and uploads the plan.
 	upload := func(name string) (parts int) {
-		artifact := c.PlanApp(0, "shop", control.AppPlanRequest{Document: []byte(p.document(s)), Deployment: "prod", CheckerSources: p.sources})
+		doc := p.document
+		if p.doc != nil {
+			doc = p.doc
+		}
+		artifact := c.PlanApp(0, "shop", control.AppPlanRequest{Document: []byte(doc(s)), Deployment: "prod", CheckerSources: p.sources, ReplaceAll: s.ReplaceAll})
+		p.artifact = artifact
 		c.Change(0, name+"-upload", "begin-app-upload", 0, control.AppUploadBegin{Tenant: "shop", App: "web", Deployment: "prod", ID: name, Length: len(artifact), Digest: sha256.Sum256(artifact)})
 		for ; parts*deployment.ArtifactPartBytes < len(artifact); parts++ {
 			end := min(len(artifact), (parts+1)*deployment.ArtifactPartBytes)
@@ -513,7 +668,7 @@ func (p *prod) deploy(id string, s shape, limit time.Duration) string {
 		if err == nil {
 			refused = result
 		}
-		if time.Now().After(end) {
+		if p.refuseAfter > 0 && try+1 >= p.refuseAfter || time.Now().After(end) {
 			break
 		}
 		for moved := time.Now().Add(10 * time.Second); time.Now().Before(moved); time.Sleep(500 * time.Millisecond) {
@@ -693,7 +848,7 @@ func (p *prod) containers(host string) string {
 		running := n.Engine.Running()
 		for _, base := range []string{service, service + "-m"} {
 			key := "workload/task/shop/web/" + base
-			for _, k := range []string{key, key + "/" + n.ID + "/r1"} {
+			for _, k := range []string{key, key + "/" + n.ID + "/r1", key + "/" + n.ID + "/r2"} {
 				for _, id := range n.Engine.Containers(map[string]string{"org.sfc.key": k}) {
 					out += fmt.Sprintf("[node%d %s %.8s running=%t]", ni, base, id, slices.Contains(running, id))
 				}
@@ -701,6 +856,56 @@ func (p *prod) containers(host string) string {
 		}
 	}
 	return out
+}
+
+// answer is one container's program: /sse streams until it is closed.
+func (p *prod) answer(node int, name, replica string) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		p.mu.Lock()
+		sick := p.sick == node
+		if r.URL.Path == "/" {
+			p.hits[replica]++
+		}
+		p.mu.Unlock()
+		if sick {
+			http.Error(w, "sick", http.StatusServiceUnavailable)
+			return
+		}
+		if name == "extra" && r.URL.Path != "/readyz" {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		// ?hold=30s ends the answer after that long, for requests a test
+		// keeps open; the header goes at once.
+		if hold, err := time.ParseDuration(r.URL.Query().Get("hold")); err == nil {
+			w.(http.Flusher).Flush()
+			select {
+			case <-r.Context().Done():
+				return
+			case <-time.After(hold):
+			}
+		}
+		if r.URL.Path == "/events" {
+			serveName(name)(w, r)
+			return
+		}
+		if r.URL.Path != "/sse" {
+			_, _ = w.Write([]byte(name))
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		for {
+			if _, err := fmt.Fprintf(w, "data: %d\n\n", node); err != nil {
+				return
+			}
+			w.(http.Flusher).Flush()
+			select {
+			case <-r.Context().Done():
+				return
+			case <-time.After(200 * time.Millisecond):
+			}
+		}
+	})
 }
 
 // serveName answers with the service's name, and on /events with an event

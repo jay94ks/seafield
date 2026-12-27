@@ -35,7 +35,7 @@ func (f noNativeHTTP) RoundTrip(*http.Request) (*http.Response, error) {
 }
 
 func TestImageBuildRootAdapterRecoversBorrowAndReturnWithoutNewLease(t *testing.T) {
-	for _, mode := range []string{"normal", "lost-return-ack", "missing-known-lease", "cache-retirement", "cache-retirement-lost-return-ack", "cache-retirement-missing-known-lease", "input-census", "git-stage-retirement", "generated-retirement-unborrowed"} {
+	for _, mode := range []string{"normal", "lost-return-ack", "missing-known-lease", "cache-retirement", "cache-retirement-lost-return-ack", "cache-retirement-missing-known-lease", "input-census", "git-stage-retirement", "generated-retirement-unborrowed", "folder-tenant-deleted"} {
 		t.Run(mode, func(t *testing.T) {
 			ctx := context.Background()
 			private := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{7}, 32))
@@ -69,6 +69,11 @@ func TestImageBuildRootAdapterRecoversBorrowAndReturnWithoutNewLease(t *testing.
 			seal.Signature = ed25519.Sign(private, imagebuild.SealReceiptBytes(seal))
 			policy := imagebuild.Policy{Schema: 1, Tenant: scope.Tenant, Nodes: []imagebuild.NodeRoot{{Node: "node-a", Root: ref}}, Concurrency: 1, Seconds: 600, CPUMillis: 1000, MemoryBytes: 128 << 20, WorkspaceBytes: 1 << 30, CacheBytes: 1 << 30, Registry: "private", Platforms: []string{"linux/amd64"}, BuilderImage: "docker.io/moby/buildkit@sha256:" + strings.Repeat("a", 64), Cleanup: imagebuild.CleanupPolicy{HighWaterPercent: 80, UnusedDays: 7}}
 			spec := imagebuild.JobSpec{Schema: 1, Cluster: cluster, Tenant: scope.Tenant, ID: "build-one", Version: imagebuild.VersionID(seal), Number: 1, Scope: scope, Seal: seal, Context: imagebuild.ContextSpec{Tenant: scope.Tenant, ID: scope.Context, Kind: "upload", Root: ref, Dockerfile: scope.Dockerfile, Repository: "team/app", Tags: []string{"latest"}, Platforms: []string{"linux/amd64"}}, Policy: policy, ContextRevision: 1, PolicyRevision: 1, RegistryAuthority: "registry.example", RegistryGeneration: 1, RegistrySpec: [32]byte{3}, CreatedAt: 100}
+			if mode == "folder-tenant-deleted" {
+				spec.Folder = &imagebuild.FolderInput{Digest: [32]byte{1}, Entries: 1, Bytes: 1, Root: ref, Dockerfile: scope.Dockerfile, ExpandedLimit: scope.ExpandedLimit}
+				spec.Scope, spec.Seal, spec.Version = imagebuild.UploadScope{}, imagebuild.SealReceipt{}, [32]byte{}
+				spec.Number, spec.ContextRevision, spec.Context.ID, spec.Context.Tags = 0, 0, "", []string{"1.2"}
+			}
 			run, err := imagebuild.NewJob(spec)
 			if err != nil {
 				t.Fatal(err)
@@ -165,6 +170,45 @@ func TestImageBuildRootAdapterRecoversBorrowAndReturnWithoutNewLease(t *testing.
 			}
 			if _, err := native.SealCompletion(grant, imagebuild.JobResult{Code: "BUILD_FAILED"}, 103, private); err != nil {
 				t.Fatal(err)
+			}
+			if mode == "folder-tenant-deleted" {
+				r.imageBuild.native = native
+				remove := func(tenant string) {
+					t.Helper()
+					records, err := native.Records()
+					if err != nil {
+						t.Fatal(err)
+					}
+					if err := r.removeTenantFolderBuilds(ctx, nodestorage.Catalog{}, tenant, records); err != nil {
+						t.Fatal(err)
+					}
+				}
+				remove("tenant-b")
+				if records, err := native.Records(); err != nil || len(records) != 1 {
+					t.Fatal("another tenant's build was removed", records, err)
+				}
+				// A repository a send still holds is left, with its record.
+				busy := "tenant-a\x00" + spec.Context.Repository
+				if !r.claimFolderRepository(busy) {
+					t.Fatal("free repository")
+				}
+				remove("tenant-a")
+				if records, err := native.Records(); err != nil || len(records) != 1 {
+					t.Fatal("the record of a cache that is left was removed", records, err)
+				}
+				r.returnFolderPin(nodestorage.RootPin{}, busy)
+				remove("tenant-a")
+				remove("tenant-a")
+				if records, err := native.Records(); err != nil || len(records) != 0 {
+					t.Fatal("folder build record left", records, err)
+				}
+				if _, held, err := roots.RecordedPin(ref, cacheConsumer); err != nil || held {
+					t.Fatal("cache root still held", held, err)
+				}
+				if activity, err := native.TenantActivity("tenant-a"); err != nil || !activity.Empty() {
+					t.Fatal("the tenant cannot close", activity, err)
+				}
+				return
 			}
 			if strings.HasPrefix(mode, "cache-retirement") {
 				retirement := imagebuild.NativeCacheRetirementGrant{Source: spec, Operation: "retire-tenant", InventoryHash: [32]byte{2}, OwnersHash: [32]byte{3}, StartedRevision: 1, Index: 10, Epoch: 1}

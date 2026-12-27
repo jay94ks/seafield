@@ -521,7 +521,7 @@ func registryDeleteCommand(g *globals) *cli.Command {
 			if err != nil {
 				return err
 			}
-			fmt.Fprintf(c.Err, "Delete registry %s. The name cannot be used again; Volume %s and its data are kept.\n", name, row.Spec.Volume.ID)
+			fmt.Fprintf(c.Err, "Delete registry %s. Volume %s and its data are kept; the name can be used again.\n", name, row.Spec.Volume.ID)
 			if err = g.Prompter(c).Confirm("Delete it?"); err != nil {
 				return err
 			}

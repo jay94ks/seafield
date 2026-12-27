@@ -238,6 +238,14 @@ func (m *ProjectionStore) Publish(ctx context.Context, b Binding, stage Stage, r
 	if err != nil && !errors.Is(err, storage.ErrMissing) {
 		return ref, err
 	}
+	// The record still retires a generation this one replaced, at this
+	// command's revision, which would refuse it for ever.
+	if err == nil && replacedRetiring(ref, revision, old) {
+		if err = m.setAside(ctx, ref.Key, old.State.Desired.Retiring); err != nil {
+			return ref, err
+		}
+		old, err = reconcile.Record{}, storage.ErrMissing
+	}
 	if err == nil && m.park(ref, old) {
 		if err = m.journal.Move(ref.Key, workload.ParkedKey(ref.Key, old.State.Applied.Generation), func(r reconcile.Record) bool { return m.park(ref, r) }); err != nil {
 			return ref, err
@@ -297,6 +305,31 @@ func (m *ProjectionStore) Publish(ctx context.Context, b Binding, stage Stage, r
 func (m *ProjectionStore) park(ref workload.InputRef, old reconcile.Record) bool {
 	s := old.State
 	return s.Pending == nil && s.Applied.Present && s.Applied.Generation < ref.Generation && s.Desired.Resource == s.Applied && len(old.Consumers) != 0
+}
+
+// replacedRetiring reports that old, the record of the inputs key, retires a
+// generation older than ref under a revision that is not older than ref's.
+func replacedRetiring(ref workload.InputRef, revision uint64, old reconcile.Record) bool {
+	d := old.State.Desired
+	return !d.Present && d.Retiring != 0 && d.Retiring < ref.Generation && d.Revision >= revision
+}
+
+// setAside moves the record of the inputs key, which holds generation, under
+// its ParkedKey: the inputs key belongs to the current command alone. An
+// operation in flight is stepped to its end first.
+func (m *ProjectionStore) setAside(ctx context.Context, key string, generation uint64) error {
+	r, err := m.journal.Read(key)
+	if err != nil {
+		return err
+	}
+	if r.State.Pending != nil {
+		if err = m.journal.Step(ctx, key, projectionDriver{m}); err != nil {
+			return err
+		}
+	}
+	return m.journal.Move(key, workload.ParkedKey(key, generation), func(r reconcile.Record) bool {
+		return r.State.Pending == nil && r.State.GenerationFloor == generation
+	})
 }
 
 // recordKey is the journal key holding ref's generation: its parked record
@@ -565,6 +598,33 @@ func (m *ProjectionStore) Drain(ctx context.Context, ref workload.InputRef, revi
 	if m.closed {
 		return ErrProjectionStore
 	}
+	return m.drain(ctx, ref, revision)
+}
+
+// DrainReplaced is Drain for a generation a newer command replaced: its record
+// is moved aside first, so the inputs key stays the newer command's.
+func (m *ProjectionStore) DrainReplaced(ctx context.Context, ref workload.InputRef, revision uint64) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.closed {
+		return ErrProjectionStore
+	}
+	if m.recordKey(ref) == ref.Key {
+		r, err := m.journal.Read(ref.Key)
+		if err != nil {
+			return err
+		}
+		if r.State.GenerationFloor != ref.Generation {
+			return ErrProjectionStore
+		}
+		if err = m.setAside(ctx, ref.Key, ref.Generation); err != nil {
+			return err
+		}
+	}
+	return m.drain(ctx, ref, revision)
+}
+
+func (m *ProjectionStore) drain(ctx context.Context, ref workload.InputRef, revision uint64) error {
 	record := m.recordKey(ref)
 	r, err := m.journal.Read(record)
 	if err != nil {
@@ -596,6 +656,9 @@ func (m *ProjectionStore) gone(ref workload.InputRef) (bool, error) {
 		return false, ErrProjectionStore
 	}
 	b, err := m.retainedScope(ref)
+	if err != nil && m.neverPublished(ref) {
+		return true, nil
+	}
 	if err != nil || projectionReference(b) != ref {
 		return false, ErrProjectionStore
 	}
@@ -736,6 +799,39 @@ func (m *ProjectionStore) SecretClosure(ref workload.InputRef, key ed25519.Priva
 	if gone, err := m.gone(ref); err != nil || !gone {
 		return Closure{}, ErrProjectionStore
 	}
+	return m.usesGone(b, key), nil
+}
+
+// neverPublished reports that this server holds neither a scope nor files of
+// ref's generation: it was never published here, or is already forgotten.
+func (m *ProjectionStore) neverPublished(ref workload.InputRef) bool {
+	name := projectionName(ref.Key, ref.Generation)
+	_, scope := m.root.Lstat("scope-" + name + ".json")
+	_, values := m.values.Lstat(name)
+	return os.IsNotExist(scope) && os.IsNotExist(values)
+}
+
+// UnpublishedClosure is SecretClosure for a generation of b that was never
+// published here. The caller closes a generation that cannot be published any
+// more: Publish asks its gate under the same lock, so one still on its way is
+// either done before this or refused.
+func (m *ProjectionStore) UnpublishedClosure(b Binding, inputs string, key ed25519.PrivateKey) (Closure, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	b = b.projectionView()
+	if m.closed || len(key) != ed25519.PrivateKeySize || !bytes.Equal(key.Public().(ed25519.PublicKey), m.node[:]) || !validBinding(b) || b.d.Needs.Use.NodeKey != m.node {
+		return Closure{}, ErrProjectionStore
+	}
+	ref := projectionReference(b)
+	ref.Key = inputs
+	if !m.neverPublished(ref) {
+		return Closure{}, ErrProjectionStore
+	}
+	return m.usesGone(b, key), nil
+}
+
+// usesGone signs that no file of b's grants is mounted here.
+func (m *ProjectionStore) usesGone(b Binding, key ed25519.PrivateKey) Closure {
 	proof := Closure{}
 	for _, g := range b.Grants() {
 		u := g.Use
@@ -743,7 +839,7 @@ func (m *ProjectionStore) SecretClosure(ref workload.InputRef, key ed25519.Priva
 		p.Signature = ed25519.Sign(key, secrets.UseGoneBytes(p))
 		proof.Secrets = append(proof.Secrets, p)
 	}
-	return proof, nil
+	return proof
 }
 func (m *ProjectionStore) Close() error {
 	m.mu.Lock()

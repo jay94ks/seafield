@@ -251,7 +251,9 @@ func (m *Manager) ControlContainerAction(ctx context.Context, control checker.Co
 				return err
 			}
 		} else if len(spec.Volumes) > 0 {
-			refs, err := m.driver.originalVolumes(spec, control.Target.TaskKey, op)
+			lookup := op
+			lookup.ID = 0 // the activation keeps the creating operation
+			refs, err := m.driver.originalVolumes(spec, control.Target.TaskKey, lookup)
 			if err != nil {
 				return err
 			}

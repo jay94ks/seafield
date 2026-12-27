@@ -305,13 +305,16 @@ func DecodeContainer(value string) (ContainerSpec, error) {
 }
 
 type DockerDriver struct {
-	Engine         *engine.Client
-	Network        BridgeProvider
-	Inputs         InputProvider
-	Volumes        *volumes.Activations
-	Remote         RemoteVolumes  // nil: tasks with remote Volumes are refused
-	Sockets        *SecretSockets // nil: tasks with a secret socket are refused
-	Authority      TaskAuthority
+	Engine    *engine.Client
+	Network   BridgeProvider
+	Inputs    InputProvider
+	Volumes   *volumes.Activations
+	Remote    RemoteVolumes  // nil: tasks with remote Volumes are refused
+	Sockets   *SecretSockets // nil: tasks with a secret socket are refused
+	Authority TaskAuthority
+	// PullProgress follows the pull of a container's image: progress takes
+	// each step, done ends it.
+	PullProgress   func(key, image string) (progress func(engine.PullProgress), done func())
 	ImageAuthority TaskImageAuthority
 	// RootAllowed is this server's node.yaml containers.root. nil: no root
 	// mode here. It is checked before every Create and Start of a
@@ -324,6 +327,8 @@ type DockerDriver struct {
 	// place (only its extra network attachments or its in-place settings
 	// differ), else nil.
 	previous *reconcile.Resource
+	// applied is the Applied resource of the Task under this Step.
+	applied reconcile.Resource
 	// UpdateRunning changes a running container's healthcheck and log
 	// rotation limits in place. nil: Engine.UpdateRunning (sfed purpose 41).
 	UpdateRunning func(context.Context, string, engine.RunningUpdate) (engine.RunningUpdateResult, error)
@@ -627,7 +632,14 @@ func (d *DockerDriver) Execute(ctx context.Context, key string, op reconcile.Ope
 				return d.beforeCreateFailed(ctx, s, id, key, op, err)
 			}
 		}
+		pulled := func() {}
+		if d.PullProgress != nil && s.Pull {
+			var progress func(engine.PullProgress)
+			progress, pulled = d.PullProgress(key, s.RunImage())
+			auth = auth.WithProgress(progress)
+		}
 		image, imageErr := d.Engine.ImageWithAuth(ctx, s.RunImage(), s.Pull, auth)
+		pulled()
 		if imageErr != nil {
 			return d.beforeCreateFailed(ctx, s, id, key, op, imageErr)
 		}
@@ -1017,6 +1029,11 @@ func OpenManagerWithImageAuthority(path string, c *engine.Client, n BridgeProvid
 	return m, nil
 }
 
+// AttachPullProgress is Runtime assembly, like AttachSecretSockets.
+func (m *Manager) AttachPullProgress(follow func(key, image string) (func(engine.PullProgress), func())) {
+	m.driver.PullProgress = follow
+}
+
 // AttachSecretSockets is Runtime assembly, before the module loop runs any
 // Step: the root of the per-container sfev.sock directories.
 func (m *Manager) AttachSecretSockets(root string) error {
@@ -1102,6 +1119,7 @@ func (m *Manager) Step(ctx context.Context, key string) error {
 	}
 	driver := *m.driver
 	driver.startCheckpoint = before.Checkpoint
+	driver.applied = before.State.Applied
 	if applied, next := before.State.Applied, before.State.Desired.Resource; inPlaceAttachments(applied, next) || inPlaceSettings(applied, next) {
 		driver.previous = &applied
 	}
@@ -1119,6 +1137,7 @@ func (m *Manager) Step(ctx context.Context, key string) error {
 	// originals under restart=no and never dispatches another create.
 	driver = *m.driver
 	driver.startCheckpoint = r.Checkpoint
+	driver.applied = r.State.Applied
 	outcome, err := driver.Recover(ctx, key, reconcile.Operation{ID: r.State.LastID, Kind: reconcile.Apply, Target: r.State.Applied, Phase: reconcile.Dispatched})
 	if err != nil {
 		return err
@@ -1346,7 +1365,9 @@ func (m *Manager) statusRecord(ctx context.Context, key string, r reconcile.Reco
 	if len(s.Volumes) > 0 && inspectVolumes {
 		stage = "volumes"
 		at = time.Now()
-		refs, err := m.driver.originalVolumes(s, key, op)
+		lookup := op
+		lookup.ID = 0 // a read: the activations keep the creating operation
+		refs, err := m.driver.originalVolumes(s, key, lookup)
 		if err != nil {
 			return ContainerStatus{}, err
 		}

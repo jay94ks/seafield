@@ -155,6 +155,7 @@ func (r *Runtime) closeImageBuildNative(spec imagebuild.JobSpec) error {
 }
 
 func (r *Runtime) finishImageBuild(ctx context.Context, spec imagebuild.JobSpec, result imagebuild.JobResult) error {
+	result = r.nameBlocked(spec, result)
 	if err := r.imageBuild.native.RecordOutcome(spec, result); err != nil {
 		return err
 	}

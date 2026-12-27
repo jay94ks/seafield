@@ -83,6 +83,9 @@ const (
 	// RefuseLastLogin: the change would leave the account with no way to
 	// log in.
 	RefuseLastLogin = "LAST_LOGIN"
+	// RefuseApprovalPlan: the secret approvals of a plan could not be
+	// planned; Reason names the check and the secret, group or server.
+	RefuseApprovalPlan = "APPROVAL_PLAN"
 )
 
 // Refusal says why a request was refused or is waiting, in a Reply that is

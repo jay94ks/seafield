@@ -5,6 +5,8 @@ package control
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
+	"fmt"
 
 	"github.com/jay94ks/seafield/internal/access"
 	"github.com/jay94ks/seafield/internal/cluster/state"
@@ -39,6 +41,14 @@ func (p Policy) appApprovalBlueprint(s state.State, session access.Session, at i
 // A CD approval selects one already accepted sync. The original registration
 // proves requester identity; the selector cannot adopt a queued Git candidate.
 func (p Policy) appApprovalBlueprintFor(s state.State, session access.Session, at int64, origin *UserOperation, selection *AppApprovalSelection) (deployment.Blueprint, error) {
+	return p.appApprovalBlueprintWith(s, session, at, origin, selection, nil)
+}
+
+// appApprovalBlueprintWith with opt compiles the plan of a begin that is not
+// accepted yet as begin-app compiles it on a cluster with those features. opt
+// is nil in a reducer and in a permit a reducer checks again: every server
+// must reach the same verdict there.
+func (p Policy) appApprovalBlueprintWith(s state.State, session access.Session, at int64, origin *UserOperation, selection *AppApprovalSelection, opt *AppPlanOptions) (deployment.Blueprint, error) {
 	if selection != nil && !selection.Valid() {
 		return deployment.Blueprint{}, access.ErrDenied
 	}
@@ -234,20 +244,19 @@ func (p Policy) appApprovalBlueprintFor(s state.State, session access.Session, a
 				break
 			}
 		}
-		ctx, err := p.AppPlanning(s, session.User, begin.Tenant)
-		if err == nil && (b.GatewayApproval() || b.GatewayBackendGrant() || b.ReplaceAll()) {
-			// The plan was made with the gateway verdicts (every member has
-			// app-gateway-approval); recompile it with them, as begin-app does.
-			for name, on := range b.CarriedFeatures() {
-				ctx.Features[name] = on
-			}
+		ctx, err := p.pendingPlanning(s, session.User, begin, b, opt)
+		if err != nil {
+			return b, approvalRefused("the state this plan is checked against cannot be read")
 		}
 		inputErr := b.CheckAppInput()
 		if origin.Change.Action == "standalone-up" {
 			inputErr = b.CheckStandaloneInput()
 		}
-		if err != nil || inputErr != nil || b.ValidateCurrent(c, ctx) != nil {
-			return b, access.ErrDenied
+		if inputErr != nil {
+			return b, approvalRefused("the uploaded plan is not complete or not a plan of this kind of app")
+		}
+		if err := b.ValidateCurrent(c, ctx); err != nil {
+			return b, approvalRefused(planDiffersText(err))
 		}
 	}
 	scope := b.Scope()
@@ -256,10 +265,69 @@ func (p Policy) appApprovalBlueprintFor(s state.State, session access.Session, a
 	}
 	for _, step := range b.Steps() {
 		if c.AuthorizeSession(session, p.Cluster, p.Issuer(session.Issuer), at, scope.Tenant, step.Action(), b.AuthNode(step)) != nil || c.AuthorizeAccepted(origin.Session, p.Cluster, origin.At, scope.Tenant, step.Action(), b.AuthNode(step)) != nil {
-			return b, access.ErrDenied
+			return b, approvalRefused(fmt.Sprintf("this account may not do what the plan needs on server %q (%s)", b.AuthNode(step), step.Key))
 		}
 	}
 	return b, nil
+}
+
+// pendingPlanning is the planning context of a begin-app that is not accepted
+// yet. With opt it is the one begin-app builds from its entry's features.
+func (p Policy) pendingPlanning(s state.State, user string, begin AppBegin, b deployment.Blueprint, opt *AppPlanOptions) (deployment.PlanningContext, error) {
+	if opt == nil {
+		ctx, err := p.AppPlanning(s, user, begin.Tenant)
+		if err == nil && (b.GatewayApproval() || b.GatewayBackendGrant() || b.ReplaceAll()) {
+			// The plan was made with the gateway verdicts (every member has
+			// app-gateway-approval); recompile it with them, as begin-app does.
+			for name, on := range b.CarriedFeatures() {
+				ctx.Features[name] = on
+			}
+		}
+		return ctx, err
+	}
+	app := ""
+	if opt.Takeover {
+		app = begin.App
+	}
+	ctx, err := p.appPlanningWith(s, user, begin.Tenant, app, opt.TakeoverAddresses, opt.TakeoverInputs)
+	if err != nil {
+		return ctx, err
+	}
+	if opt.PauseWait {
+		if err := p.admitPaused(s, &ctx); err != nil {
+			return ctx, err
+		}
+	}
+	ctx.Project, ctx.Deployment, ctx.DefaultNode = begin.App, begin.Deployment, begin.DefaultNode
+	opt.planFeatures(ctx.Features, b.PruneRemoved(), b.ReplaceAll())
+	// Only a plan that recorded one of these is compiled with it, as in begin-app.
+	for name, recorded := range map[string]bool{
+		deployment.FeaturePruneRemoved:       b.PruneRemoved(),
+		deployment.FeatureRunOnceEdges:       b.RunOnceEdges(),
+		deployment.FeatureNetworkRefOwnShare: b.RefOwnShare(),
+		deployment.FeatureSurgeDependents:    b.SurgeDependents(),
+	} {
+		ctx.Features[name] = ctx.Features[name] && recorded
+	}
+	return ctx, nil
+}
+
+// ApprovalRefusal is access.ErrDenied with the check that refused an approval
+// plan. Its text names records and servers, never a value.
+type ApprovalRefusal struct{ Reason string }
+
+func (e *ApprovalRefusal) Error() string { return e.Reason }
+func (e *ApprovalRefusal) Unwrap() error { return access.ErrDenied }
+
+func approvalRefused(reason string) error { return &ApprovalRefusal{Reason: reason} }
+
+// planDiffersText says why the plan of a begin does not hold at this state.
+func planDiffersText(err error) string {
+	var input *deployment.InputError
+	if errors.As(err, &input) && input.Code != "PLAN_CONFLICT" {
+		return fmt.Sprintf("the plan does not hold any more: %s at %s", input.Code, input.Path)
+	}
+	return "the plan differs from the one this server makes now; the app or the cluster changed since it was planned: deploy again"
 }
 
 // The accepted move authorizes ONE frozen target, never a fabricated begin-app

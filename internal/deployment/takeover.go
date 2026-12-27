@@ -20,6 +20,39 @@ const FeatureTakeover = "app-deploy-takeover"
 // takeover may set the abandoned generation's address aside.
 const FeatureTakeoverAddresses = "app-takeover-addresses"
 
+// FeatureVerifyingTakeover is the PlanningContext feature saying that a deploy
+// with different content may replace one that replaces nothing and has a
+// result for every command it sent (app-verifying-takeover).
+const FeatureVerifyingTakeover = "app-verifying-takeover"
+
+// unverified reports an execution that replaces nothing, has not completed
+// and has a result for every command it sent: it waits for health, or for a
+// dependency of steps it has not sent. Nothing is being sent or held, and what
+// it started is in the claims.
+func (e Execution) unverified() bool {
+	if status := e.Status(); status != "Verifying" && status != "Applying" || e.d.Replacement != nil {
+		return false
+	}
+	for _, s := range e.d.Stages {
+		if s.openSend() || s.Previous != nil || s.Abandoned.open() {
+			return false
+		}
+	}
+	return true
+}
+
+// supersede lets a deploy of b replace the unverified execution e, naming why
+// it may not.
+func (a Inventory) supersede(e Execution, b Blueprint) error {
+	switch {
+	case a.d.Retirement != nil:
+		return inputError("ORIGINAL_OPERATION_PENDING", e.d.Operation)
+	case bytes.Equal(goal(e.d.Plan.Input), goal(b.d.Input)):
+		return refuseTakeover("TAKEOVER_SAME_INPUT", e.d.Operation, "the file is the same as the running deploy's: change it or take the app down and deploy again")
+	}
+	return nil
+}
+
 // AbandonedGeneration is the new generation a taken-over rollout had applied
 // for a stage. It is kept with the stage until the owner signs that its
 // native is gone; Command holds the goal bytes of that generation.
@@ -318,6 +351,13 @@ func (a Inventory) WithTakeoverInputs(on bool) Inventory {
 // unchanged otherwise.
 func (a Inventory) PreviewTakeover(b Blueprint) Inventory {
 	e, ok := a.Execution()
+	if ok && a.verifyingTakeover && e.unverified() {
+		if a.supersede(e, b) != nil {
+			return a
+		}
+		a.supersedes, a.cancels = true, e.d.Operation
+		return a
+	}
 	if !ok || e.Status() == "Succeeded" || e.Status() == "Closed" || e.replaceable() || a.takeover(e, b) != nil {
 		return a
 	}

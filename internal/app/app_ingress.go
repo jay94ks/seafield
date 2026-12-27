@@ -179,7 +179,10 @@ func (r *Runtime) reconcileManagedIngress(v cluster.View, p control.ResourceProj
 		// and every request pinned to a leaving service has ended. The deploy
 		// (and a retirement of the leaving service's Tasks, which waits for
 		// the deploy to succeed) waits on that, and Raft holds nothing for it.
-		ready := ingressReady(spec, observed)
+		// While the listener still serves by a backend the committed goal no
+		// longer names, its move is not done: its server keeps that backend
+		// reachable as long as the deploy waits.
+		ready := ingressReady(spec, observed) && !(spec.ServiceSet && listsFormer(p, committed, spec))
 		if spec.ServiceSet && observed.Updating {
 			logsub.Changed(logsub.Ingress, "service-set/"+key, "ingress %s waits for its service list to settle: %d request(s) still run on it", key, observed.Requests)
 		} else {

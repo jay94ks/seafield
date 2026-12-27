@@ -164,6 +164,9 @@ func (r *Runtime) openModules(c config.Node, peers map[sfcp.Identity]sfcp.Peer) 
 		if err == nil && r.logs != nil {
 			r.workload.SetLogs(r.logs)
 		}
+		if err == nil {
+			r.workload.AttachPullProgress(r.stepPullProgress)
+		}
 
 		if err != nil {
 			return err

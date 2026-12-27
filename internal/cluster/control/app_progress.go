@@ -128,6 +128,8 @@ type AppProgress struct {
 	RouteSet bool `json:",omitempty"`
 	// ServiceSet is RouteSet for buildinfo.AppIngressServiceSetV1.
 	ServiceSet bool `json:",omitempty"`
+	// ReplicaSet is ServiceSet for buildinfo.AppIngressReplicaSetV1.
+	ReplicaSet bool `json:",omitempty"`
 	// RetiredBackends is set by a retirement or abandoned-gone report of a
 	// cluster with buildinfo.AppRetiredBackendReportV1.
 	RetiredBackends bool `json:",omitempty"`
@@ -255,6 +257,10 @@ func (r AppProgress) Command() (state.Command, error) {
 		list := append(cmd.Features.List(), buildinfo.AppIngressRouteSetV1)
 		cmd.Features, _ = buildinfo.NewFeatures(list...)
 	}
+	if r.ReplicaSet {
+		list := append(cmd.Features.List(), buildinfo.AppIngressReplicaSetV1)
+		cmd.Features, _ = buildinfo.NewFeatures(list...)
+	}
 	if r.ServiceSet {
 		list := append(cmd.Features.List(), buildinfo.AppIngressServiceSetV1)
 		cmd.Features, _ = buildinfo.NewFeatures(list...)
@@ -347,7 +353,7 @@ func (p Policy) appProgress(s state.State, cmd state.Command) (AppProgress, erro
 			return r, ErrCatalog
 		}
 	}
-	if r.Abandoned != nil && r.Action != "abandoned-gone" || r.Retire != nil || r.ExpireSequence != 0 && r.Action != "expire-observation" || r.Images != nil && r.Action != "resolve-images" || r.IngressShared && r.Action != "resolve-images" || r.RouteSet && r.Action != "resolve-images" || r.LateReport && r.Action != "retire-finish" || r.ServiceSet && r.Action != "resolve-images" || r.BindingNeeds && r.Action != "resolve-images" || r.PauseWait && r.Action != "resolve-images" || r.RetiredBackends && !isRetirementAction(r.Action) && r.Action != "abandoned-gone" || r.OrphanAddresses && r.Action != "retire-addresses" || r.AbandonedFence && (r.Action != "retire-addresses" || r.OrphanAddresses) {
+	if r.Abandoned != nil && r.Action != "abandoned-gone" || r.Retire != nil || r.ExpireSequence != 0 && r.Action != "expire-observation" || r.Images != nil && r.Action != "resolve-images" || r.IngressShared && r.Action != "resolve-images" || r.RouteSet && r.Action != "resolve-images" || r.LateReport && r.Action != "retire-finish" || r.ServiceSet && r.Action != "resolve-images" || r.BindingNeeds && r.Action != "resolve-images" || r.PauseWait && r.Action != "resolve-images" || r.ReplicaSet && r.Action != "resolve-images" || r.RetiredBackends && !isRetirementAction(r.Action) && r.Action != "abandoned-gone" || r.OrphanAddresses && r.Action != "retire-addresses" || r.AbandonedFence && (r.Action != "retire-addresses" || r.OrphanAddresses) {
 		return r, ErrCatalog
 	}
 	if r.RemovedTask && (r.Action != "release-inputs" || r.Stage != "") {
@@ -629,6 +635,7 @@ func (p Policy) reduceAppProgressStep(s state.State, cmd state.Command) (map[str
 		ctx.Features[deployment.FeatureIngressSharedRuntime] = cmd.Uses(buildinfo.From(buildinfo.AppIngressSharedRuntimeV1))
 		ctx.Features[deployment.FeatureIngressRouteSet] = cmd.Uses(buildinfo.From(buildinfo.AppIngressRouteSetV1))
 		ctx.Features[deployment.FeatureIngressServiceSet] = cmd.Uses(buildinfo.From(buildinfo.AppIngressServiceSetV1))
+		ctx.Features[deployment.FeatureIngressReplicaSet] = cmd.Uses(buildinfo.From(buildinfo.AppIngressReplicaSetV1))
 		ctx.Features[deployment.FeatureIngressLineClose] = cmd.Uses(buildinfo.From(buildinfo.AppIngressLineCloseV1))
 		ctx.Features[deployment.FeatureIngressNone] = cmd.Uses(buildinfo.From(buildinfo.AppMaintenanceV1))
 		ctx.Features[deployment.FeatureIngressRouteRequests] = cmd.Uses(buildinfo.From(buildinfo.AppRouteRequestsV1))

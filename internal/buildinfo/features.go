@@ -329,6 +329,9 @@ const (
 	// SetAppTakeoverInputs is a takeover that keeps the private inputs of a
 	// container it keeps.
 	SetAppTakeoverInputs uint8 = 82
+	// SetAppSecretScopePins is a plan with secrets of the app's own scope read
+	// again as it was stored.
+	SetAppSecretScopePins uint8 = 88
 	// SetAppDownRemoved is a release-inputs report of a Task the current
 	// deploy removes.
 	SetAppDownRemoved uint8 = 38
@@ -341,12 +344,18 @@ const (
 	// SetAppPruneRemoved is the deploy that stops what it prunes after the
 	// rest is in place.
 	SetAppPruneRemoved uint8 = 39
+	// SetAppReplicaGone is the deploy that removes the Tasks a service no
+	// longer has a server or ordinal for.
+	SetAppReplicaGone uint8 = 65
 	// SetAppStartTries is the hand-over event of a container that did not
 	// stay up after the engine stopped it, and its tries in the host report.
 	SetAppStartTries uint8 = 64
 	// SetAppRouteRequests is the `requests` of an app ingress line, stored
 	// as written and applied by the listener.
 	SetAppRouteRequests uint8 = 59
+	// SetAppIngressReplicaSet is the app ingress step whose followed Tasks of
+	// a service it keeps (a replica more or less) move while its native stays.
+	SetAppIngressReplicaSet uint8 = 53
 	// SetAppIngressErrorRules is the `errors` of an app ingress line.
 	SetAppIngressErrorRules uint8 = 62
 	// SetAppCDCarriedPlan is a CD app's plan made with what the app's running
@@ -358,6 +367,9 @@ const (
 	// SetAppTenantFinishBooks is a finish-tenant-retirement entry that may
 	// clear the books' records of the tenant.
 	SetAppTenantFinishBooks uint8 = 80
+	// SetAppVerifyingTakeover is the deploy that replaces one waiting for
+	// health for ever.
+	SetAppVerifyingTakeover uint8 = 55
 	// SetStorageBackupStores is the backup-stores book (control/
 	// backup-stores) and a Volume backup's chosen store.
 	SetStorageBackupStores uint8 = 1
@@ -456,6 +468,9 @@ const (
 	// SetMemberNodeEngineChange is the change of a node's engine settings and
 	// its restart, asked of the node itself.
 	SetMemberNodeEngineChange uint8 = 31
+	// SetMemberImageProgress is how far an image pull is, in the node
+	// report.
+	SetMemberImageProgress uint8 = 34
 )
 
 var groupNames = map[uint8]string{
@@ -528,9 +543,12 @@ var setNames = map[[2]uint8]string{
 	{GroupApp, SetAppTakeoverAddresses}:             "app-takeover-addresses",
 	{GroupApp, SetAppStartTries}:                    "app-start-tries",
 	{GroupApp, SetAppAbandonedFence}:                "app-abandoned-fence",
+	{GroupApp, SetAppIngressReplicaSet}:             "app-ingress-replica-set",
+	{GroupApp, SetAppVerifyingTakeover}:             "app-verifying-takeover",
 	{GroupApp, SetAppTaskStart}:                     "app-task-start",
 	{GroupApp, SetAppKeptTaskStart}:                 "app-kept-task-start",
 	{GroupApp, SetAppPruneRemoved}:                  "app-prune-removed",
+	{GroupApp, SetAppReplicaGone}:                   "app-replica-gone",
 	{GroupApp, SetAppWaitFor}:                       "app-wait-for",
 	{GroupApp, SetAppExitCheck}:                     "app-exit-check",
 	{GroupApp, SetAppPauseWait}:                     "app-pause-wait",
@@ -541,6 +559,7 @@ var setNames = map[[2]uint8]string{
 	{GroupApp, SetAppHeldListenerDrain}:             "app-held-gateway-report",
 	{GroupApp, SetAppSurgeReplan}:                   "app-surge-replan",
 	{GroupApp, SetAppTakeoverInputs}:                "app-takeover-inputs",
+	{GroupApp, SetAppSecretScopePins}:               "app-secret-scope-pins",
 	{GroupApp, SetAppFolderBuild}:                   "app-folder-build",
 	{GroupApp, SetAppOneShotWave}:                   "app-one-shot-wave",
 	{GroupApp, SetAppImageFirst}:                    "app-image-first",
@@ -586,6 +605,7 @@ var setNames = map[[2]uint8]string{
 	{GroupMember, SetMemberBackendReportSync}:       "backend-report-sync",
 	{GroupMember, SetMemberNodeEngine}:              "node-engine",
 	{GroupMember, SetMemberNodeEngineChange}:        "node-engine-change",
+	{GroupMember, SetMemberImageProgress}:           "image-progress",
 	{GroupMember, SetMemberVPSFailDelete}:           "vps-fail-delete",
 }
 
@@ -827,6 +847,10 @@ var (
 	// also when the prune is the only change. Without it a prune that is the
 	// only change is refused. Not baseline.
 	AppPruneRemovedV1 = Feature{GroupApp, SetAppPruneRemoved, 1, ""}
+	// AppReplicaGoneV1: a begin-app entry that names it removes, after the new
+	// Tasks serve, the Task of a service in the file that no server or ordinal
+	// of the file stands for. Without it the Task keeps running. Not baseline.
+	AppReplicaGoneV1 = Feature{GroupApp, SetAppReplicaGone, 1, ""}
 	// AppRegistryServerIDV1: a put-registry entry that names it takes a
 	// server id that starts with a digit. Without it the registry is refused
 	// there, as builds before it refuse it. Not baseline.
@@ -855,6 +879,14 @@ var (
 	// open, and releases on a later report. Without it the report is refused
 	// whole, and nothing ever tells that DNS to close. Not baseline.
 	AppAbandonedFenceV1 = Feature{GroupApp, SetAppAbandonedFence, 1, ""}
+	// AppIngressReplicaSetV1: a begin-app entry that names it lets an ingress
+	// step follow another set of Tasks of a service it keeps with the same
+	// native. It needs AppIngressServiceSetV1.
+	AppIngressReplicaSetV1 = Feature{GroupApp, SetAppIngressReplicaSet, 1, ""}
+	// AppVerifyingTakeoverV1: a begin-app entry that names it lets a deploy of
+	// a changed file replace one that has every result, replaces nothing and
+	// has not completed.
+	AppVerifyingTakeoverV1 = Feature{GroupApp, SetAppVerifyingTakeover, 1, ""}
 	// AppTaskStartV1: an observe report that names it records an app Task
 	// whose container was started again after the engine stopped it.
 	AppTaskStartV1 = Feature{GroupApp, SetAppTaskStart, 1, ""}
@@ -898,6 +930,10 @@ var (
 	// over keeping the secrets and other private inputs of the containers it
 	// keeps.
 	AppTakeoverInputsV1 = Feature{GroupApp, SetAppTakeoverInputs, 1, ""}
+	// AppSecretScopePinsV1: from the first begin-app entry that names it on, a
+	// stored plan that uses a secret of the app's own scope is read by the ID
+	// it was pinned to. Without it such a plan is refused. Not baseline.
+	AppSecretScopePinsV1 = Feature{GroupApp, SetAppSecretScopePins, 1, ""}
 	// AppFolderBuildV1: the folder transfer between nodes and a
 	// publish-build-zip entry. Without it `sfcli build <folder>` is refused
 	// and a ZIP is uploaded in chunks as before.
@@ -1088,6 +1124,10 @@ var (
 	// MemberNodeEngineChangeV1: a node takes an administrator's change of its
 	// engine settings and restarts its engine. Not baseline.
 	MemberNodeEngineChangeV1 = Feature{GroupMember, SetMemberNodeEngineChange, 1, ""}
+	// MemberImageProgressV1: node reports carry how far image pulls are.
+	// Sent only while every member has it: an older one refuses the report.
+	// Not baseline.
+	MemberImageProgressV1 = Feature{GroupMember, SetMemberImageProgress, 1, ""}
 )
 
 var featureTable = []struct {
@@ -1095,6 +1135,7 @@ var featureTable = []struct {
 	desc string
 }{
 	{MemberBackendReportSyncV1, "an owner node's live ingress backends reach a gateway through an answered channel, so a report the gateway did not keep is noticed and sent again without restarting either node"},
+	{MemberImageProgressV1, "`app show` says how much of an image a server has downloaded and whether the pull still moves"},
 	{MemberNodeEngineChangeV1, "an administrator can change a node's engine settings and restart its engine from the screen and the CLI"},
 	{MemberNodeEngineV1, "an administrator can see what a node's container engine runs, how it is set and whether it needs a restart, and which containers are short of memory, processor or disk"},
 	{NetworkTransitV1, "transit sessions through another member (SFCP purpose 25)"},
@@ -1128,6 +1169,8 @@ var featureTable = []struct {
 	{AppRegistryServerIDV1, "a registry can be created on a server whose id starts with a digit"},
 	{AppDownRemovedV1, "an app can be taken down while a deploy that removes a service is stalled"},
 	{AppAbandonedFenceV1, "an app with an address on a forcibly removed server can be taken down"},
+	{AppIngressReplicaSetV1, "a server added to nodes: or another replica count changes a running ingress in place"},
+	{AppVerifyingTakeoverV1, "a corrected file can be deployed over a deploy that waits for ever on a health or route check"},
 	{AppTakeoverAddressesV1, "a deploy that replaces a stalled one works for containers that have addresses, instead of failing"},
 	{AppTaskStartV1, "an app container that the engine stopped is recorded when it starts again, so it starts again after every stop, and a start that fails is tried again"},
 	{AppKeptTaskStartV1, "an app container that a later deploy left as it was also starts again after the engine stopped it, and can be restarted more than once"},
@@ -1142,6 +1185,7 @@ var featureTable = []struct {
 	{AppHeldListenerDrainV1, "changing a line's health path together with new images no longer leaves the deploy unfinished"},
 	{AppSurgeReplanV1, "a moved image tag or a changed connection need replaces a service side by side instead of stopping it first"},
 	{AppTakeoverInputsV1, "a deploy that takes over a stuck one leaves the secrets of the containers that keep running"},
+	{AppSecretScopePinsV1, "an app may use a secret made for it alone (sfcli secret create --app)"},
 	{AppFolderBuildV1, "sfcli build builds a local folder, and a ZIP is uploaded as a stream that continues where it stopped"},
 	{AppReplicaServerIDV1, "a service placed on several servers runs on ones whose id starts with a digit, in a network with managed DNS"},
 	{AppWaveSplitV1, "a replaced service that may run twice for a while keeps doing so when another service of its server mounts a volume"},
@@ -1149,6 +1193,7 @@ var featureTable = []struct {
 	{AppSurgeNeedsV1, "a surge replacement also starts the services and networks the deploy adds that the new containers depend on, instead of waiting for them forever"},
 	{AppSurgeIngressV1, "a deploy that changes a listener along with the containers behind it finishes instead of waiting for the listener to drain"},
 	{AppPruneRemovedV1, "a deploy can remove the services that left the file, after the new ones serve"},
+	{AppReplicaGoneV1, "a deploy removes the containers a service no longer has a server or place for"},
 	{AppOneShotEdgeV1, "replacing a service that runs once and exits leaves the services that waited for it running, also across nodes"},
 	{AppOneShotWaveV1, "a deploy that replaces a service which runs once and exits goes on when that service completed, instead of waiting for it to be healthy"},
 	{AppVolumeWaitV1, "app show says when a disk under a running app was taken out, or is back and the app needs a restart"},
@@ -1216,7 +1261,7 @@ var featureTable = []struct {
 // one, and nothing is refused for one.
 func Baseline(f Feature) bool {
 	f = f.Normalize()
-	if f.Postfix != "" || f.Version != 1 || f.Group == GroupNetwork && f.Set == SetNetworkTransit || f.Group == GroupMember || f.Group == GroupState && (f.Set == SetStateTombstonePurge || f.Set == SetStateLedgerRelease || f.Set == SetStateRefusalCodes) || f.Group == GroupApp && (f.Set == SetAppCarriedRelease || f.Set == SetAppIngressSharedRuntime || f.Set == SetAppIngressDomainPermit || f.Set == SetAppObservationFacts || f.Set == SetAppWorkloadMemoryBudget || f.Set == SetAppNodeMemoryOverrides || f.Set == SetAppIngressGatewayGrant || f.Set == SetAppNetworkRefOwnShare || f.Set == SetAppGatewayStepNode || f.Set == SetAppGatewayApproval || f.Set == SetAppGatewayBackendGrant || f.Set == SetAppGatewayConsumer || f.Set == SetAppFollowedAbsent || f.Set == SetAppInputsCarry || f.Set == SetAppBindingNeeds || f.Set == SetAppIngressDefaults || f.Set == SetAppIngressRouteSet || f.Set == SetAppIngressServiceSet || f.Set == SetAppIngressLineClose || f.Set == SetAppSurgeLateReport || f.Set == SetAppTagHoldPlan || f.Set == SetAppSurgeDown || f.Set == SetAppDeploymentTakeover || f.Set == SetAppFailedBase || f.Set == SetAppSurgeNeeds || f.Set == SetAppWaveSplit || f.Set == SetAppWaveSplitAdded || f.Set == SetAppRetiredBackendReport || f.Set == SetAppRegistryServerID || f.Set == SetAppReplicaServerID || f.Set == SetAppOneShotWave || f.Set == SetAppOneShotEdge || f.Set == SetAppDownRemoved || f.Set == SetAppTaskStart || f.Set == SetAppKeptTaskStart || f.Set == SetAppSurgeIngress || f.Set == SetAppReplaceAll || f.Set == SetAppTakeoverAddresses || f.Set == SetAppAbandonedFence || f.Set == SetAppDelete || f.Set == SetAppImageFirst || f.Set == SetAppMaintenance || f.Set == SetAppLostListener || f.Set == SetAppStandaloneAgain || f.Set == SetAppStartTries || f.Set == SetAppExitCheck || f.Set == SetAppSurgeDependents || f.Set == SetAppRouteRequests || f.Set == SetAppFolderBuild || f.Set == SetAppCDCarriedPlan || f.Set == SetAppIngressDefaultsKept || f.Set == SetAppWaitFor || f.Set == SetAppTenantFinishBooks || f.Set == SetAppSurgeNewListener || f.Set == SetAppHeldReplan || f.Set == SetAppTenantNameReuse || f.Set == SetAppHeldListenerDrain || f.Set == SetAppDeletedNameReuse || f.Set == SetAppPauseWait || f.Set == SetAppVolumeWait || f.Set == SetAppIngressErrorRules || f.Set == SetAppPruneRemoved || f.Set == SetAppSurgeReplan || f.Set == SetAppTakeoverInputs) {
+	if f.Postfix != "" || f.Version != 1 || f.Group == GroupNetwork && f.Set == SetNetworkTransit || f.Group == GroupMember || f.Group == GroupState && (f.Set == SetStateTombstonePurge || f.Set == SetStateLedgerRelease || f.Set == SetStateRefusalCodes) || f.Group == GroupApp && (f.Set == SetAppCarriedRelease || f.Set == SetAppIngressSharedRuntime || f.Set == SetAppIngressDomainPermit || f.Set == SetAppObservationFacts || f.Set == SetAppWorkloadMemoryBudget || f.Set == SetAppNodeMemoryOverrides || f.Set == SetAppIngressGatewayGrant || f.Set == SetAppNetworkRefOwnShare || f.Set == SetAppGatewayStepNode || f.Set == SetAppGatewayApproval || f.Set == SetAppGatewayBackendGrant || f.Set == SetAppGatewayConsumer || f.Set == SetAppFollowedAbsent || f.Set == SetAppInputsCarry || f.Set == SetAppBindingNeeds || f.Set == SetAppIngressDefaults || f.Set == SetAppIngressRouteSet || f.Set == SetAppIngressServiceSet || f.Set == SetAppIngressLineClose || f.Set == SetAppSurgeLateReport || f.Set == SetAppTagHoldPlan || f.Set == SetAppSurgeDown || f.Set == SetAppDeploymentTakeover || f.Set == SetAppFailedBase || f.Set == SetAppSurgeNeeds || f.Set == SetAppWaveSplit || f.Set == SetAppWaveSplitAdded || f.Set == SetAppRetiredBackendReport || f.Set == SetAppRegistryServerID || f.Set == SetAppReplicaServerID || f.Set == SetAppOneShotWave || f.Set == SetAppOneShotEdge || f.Set == SetAppDownRemoved || f.Set == SetAppTaskStart || f.Set == SetAppKeptTaskStart || f.Set == SetAppSurgeIngress || f.Set == SetAppReplaceAll || f.Set == SetAppTakeoverAddresses || f.Set == SetAppAbandonedFence || f.Set == SetAppDelete || f.Set == SetAppImageFirst || f.Set == SetAppMaintenance || f.Set == SetAppLostListener || f.Set == SetAppStandaloneAgain || f.Set == SetAppStartTries || f.Set == SetAppExitCheck || f.Set == SetAppSurgeDependents || f.Set == SetAppRouteRequests || f.Set == SetAppFolderBuild || f.Set == SetAppCDCarriedPlan || f.Set == SetAppIngressDefaultsKept || f.Set == SetAppWaitFor || f.Set == SetAppTenantFinishBooks || f.Set == SetAppSurgeNewListener || f.Set == SetAppHeldReplan || f.Set == SetAppTenantNameReuse || f.Set == SetAppHeldListenerDrain || f.Set == SetAppDeletedNameReuse || f.Set == SetAppPauseWait || f.Set == SetAppVolumeWait || f.Set == SetAppIngressErrorRules || f.Set == SetAppPruneRemoved || f.Set == SetAppSurgeReplan || f.Set == SetAppTakeoverInputs || f.Set == SetAppSecretScopePins || f.Set == SetAppIngressReplicaSet || f.Set == SetAppReplicaGone || f.Set == SetAppVerifyingTakeover) {
 		return false
 	}
 	return slices.ContainsFunc(featureTable, func(e struct {
@@ -1264,6 +1309,7 @@ var Own = mustFeatures(
 	AppIngressErrorRulesV1,
 	AppIngressGatewayGrantV1,
 	AppIngressLineCloseV1,
+	AppIngressReplicaSetV1,
 	AppIngressRouteSetV1,
 	AppIngressServiceSetV1,
 	AppIngressSharedRuntimeV1,
@@ -1280,9 +1326,11 @@ var Own = mustFeatures(
 	AppPruneRemovedV1,
 	AppRegistryServerIDV1,
 	AppReplaceAllV1,
+	AppReplicaGoneV1,
 	AppReplicaServerIDV1,
 	AppRetiredBackendReportV1,
 	AppRouteRequestsV1,
+	AppSecretScopePinsV1,
 	AppStandaloneAgainV1,
 	AppStartTriesV1,
 	AppSurgeDependentsV1,
@@ -1300,6 +1348,7 @@ var Own = mustFeatures(
 	AppTaskStartV1,
 	AppTenantFinishBooksV1,
 	AppTenantNameReuseV1,
+	AppVerifyingTakeoverV1,
 	AppVolumeWaitV1,
 	AppWaitForV1,
 	AppWaveSplitAddedV1,
@@ -1314,6 +1363,7 @@ var Own = mustFeatures(
 	MemberDNSShortNameV1,
 	MemberExportableV1,
 	MemberHealthListV1,
+	MemberImageProgressV1,
 	MemberIngressBackendGrantV1,
 	MemberIngressDomainCertV1,
 	MemberIngressListV1,
@@ -1361,6 +1411,7 @@ func mustFeatures(list ...Feature) Features {
 // MaxFirstFeatures as no set at all, so the rest of Own stays within that.
 var Late = mustFeatures(
 	AppPruneRemovedV1,
+	AppReplicaGoneV1,
 	AppOneShotEdgeV1,
 	AppDeploymentTakeoverV1,
 	AppRegistryServerIDV1,
@@ -1370,6 +1421,7 @@ var Late = mustFeatures(
 	AppDownRemovedV1,
 	AppTakeoverAddressesV1,
 	AppTakeoverInputsV1,
+	AppSecretScopePinsV1,
 	AppWaveSplitV1,
 	AppImageFirstV1,
 	AppWaveSplitAddedV1,
@@ -1377,9 +1429,11 @@ var Late = mustFeatures(
 	AppLostListenerV1,
 	AppMaintenanceV1,
 	AppAbandonedFenceV1,
+	AppIngressReplicaSetV1,
 	AppTaskStartV1,
 	AppKeptTaskStartV1,
 	AppStartTriesV1,
+	AppVerifyingTakeoverV1,
 	AppStandaloneAgainV1,
 	AppSurgeDependentsV1,
 	AppSurgeNewListenerV1,
@@ -1409,6 +1463,7 @@ var Late = mustFeatures(
 	AppPauseWaitV1,
 	AppIngressErrorRulesV1,
 	MemberNodeEngineChangeV1,
+	MemberImageProgressV1,
 )
 
 // Limits on a set this build reads. 128 is the largest power of two that fits

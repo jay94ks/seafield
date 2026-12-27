@@ -41,7 +41,7 @@ func TestPinSecretScopes(t *testing.T) {
 		}
 		return Selector{Scope: SecretScopeApp, Group: "a1--shop--keys"}, "", ""
 	}
-	if err := pinSecretScopes(&c, resolve); err != nil {
+	if err := pinSecretScopes(&c, resolve, false); err != nil {
 		t.Fatal(err)
 	}
 	got := c.Services["web"].Sfc.Sources
@@ -64,12 +64,29 @@ func TestPinSecretScopes(t *testing.T) {
 	var in *InputError
 	err := pinSecretScopes(&c, func(string, Selector) (Selector, string, string) {
 		return Selector{}, "SECRET_NOT_FOUND", "looked in app shop, tenant t, cluster"
-	})
+	}, false)
 	if !errors.As(err, &in) || in.Code != "SECRET_NOT_FOUND" {
 		t.Fatal(err)
 	}
 	c = Compose{Name: "shop", Services: map[string]ComposeService{"web": {Sfc: ServiceExtension{Sources: []Selector{{Secret: "db"}, {Scope: SecretScopeApp, Secret: "k"}}}}}}
-	if err := pinSecretScopes(&c, nil); !errors.As(err, &in) || in.Code != "SECRET_NOT_FOUND" {
+	if err := pinSecretScopes(&c, nil, false); !errors.As(err, &in) || in.Code != "SECRET_NOT_FOUND" {
 		t.Fatal("offline app scope", err)
+	}
+}
+
+func TestPinnedAppSelectorIsFoundByItsName(t *testing.T) {
+	for _, c := range []struct {
+		in, want Selector
+	}{
+		{Selector{Scope: SecretScopeApp, Secret: "a1--shop--db"}, Selector{Scope: SecretScopeApp, Secret: "db"}},
+		{Selector{Scope: SecretScopeApp, Group: "a2--shop--cfg"}, Selector{Scope: SecretScopeApp, Group: "cfg"}},
+		// Another app's, a plain name and the app's own group stay as written.
+		{Selector{Scope: SecretScopeApp, Secret: "a1--other--db"}, Selector{Scope: SecretScopeApp, Secret: "a1--other--db"}},
+		{Selector{Scope: SecretScopeApp, Secret: "db"}, Selector{Scope: SecretScopeApp, Secret: "db"}},
+		{Selector{Scope: SecretScopeApp, Group: "a1--shop"}, Selector{Scope: SecretScopeApp, Group: "a1--shop"}},
+	} {
+		if got := unpinned("shop", c.in); got != c.want {
+			t.Error(c.in, got)
+		}
 	}
 }

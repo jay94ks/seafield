@@ -38,6 +38,8 @@ func appWaitReasons(waiting []string, reports []observability.Report, now uint64
 		if step, node, ok := waitingStep(line, waitNotStarted); ok {
 			if why := startFailure(reports, now, tenant, app, strings.TrimPrefix(step, prefix), node); why != "" {
 				waiting[i] = step + " on " + node + " cannot start: " + why
+			} else if pull := stepPull(reports, now, step, node); pull != "" {
+				waiting[i] = step + " on " + node + " is getting its image: " + pull
 			}
 			continue
 		}
@@ -55,6 +57,22 @@ func appWaitReasons(waiting []string, reports []observability.Report, now uint64
 		}
 	}
 	return waiting
+}
+
+// stepPull is how far node is with the image of the container it makes for
+// step.
+func stepPull(reports []observability.Report, now uint64, step, node string) string {
+	for _, r := range reports {
+		if r.Node != node || r.Host == nil || !access.FreshMillis(r.At, now, observability.MaxAge) {
+			continue
+		}
+		for _, p := range r.Host.Pulls {
+			if p.Key == step {
+				return pullLine(p.Progress, r.At)
+			}
+		}
+	}
+	return ""
 }
 
 // waitingStep splits "STEP on NODE" + suffix.

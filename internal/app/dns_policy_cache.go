@@ -9,6 +9,7 @@ import (
 	"sync"
 
 	"github.com/jay94ks/seafield/internal/cluster"
+	"github.com/jay94ks/seafield/internal/cluster/control"
 	"github.com/jay94ks/seafield/internal/network/services"
 )
 
@@ -46,6 +47,37 @@ type dnsPolicyCache struct {
 	// them (one per waiting DNS query) holds that much memory at once.
 	resolving chan struct{}
 	unavail   map[dnsPolicyName]unavailableEntry
+	// avail is the Task evidence of each tenant in availView's state.
+	availMu   sync.Mutex
+	availView dnsPolicyView
+	avail     map[string]*control.DNSAvailability
+}
+
+// availability returns the evidence of tenant in view's state, shared by every
+// name of the tenant. It is built again once the state differs.
+func (c *dnsPolicyCache) availability(view dnsPolicyView, tenant string, build func() (*control.DNSAvailability, error)) (*control.DNSAvailability, error) {
+	c.availMu.Lock()
+	defer c.availMu.Unlock()
+	if c.availView.sameState(view) {
+		if a, ok := c.avail[tenant]; ok {
+			return a, nil
+		}
+	}
+	a, err := build()
+	if err != nil {
+		return nil, err
+	}
+	// A query that read an older view is answered from its own state and
+	// does not replace a newer one.
+	if c.availView.engine == view.engine && view.raftIndex < c.availView.raftIndex && !c.availView.sameState(view) {
+		return a, nil
+	}
+	if !c.availView.sameState(view) || c.avail == nil || len(c.avail) >= maxDNSPolicyCacheEntries {
+		c.avail = map[string]*control.DNSAvailability{}
+	}
+	c.availView = view
+	c.avail[tenant] = a
+	return a, nil
 }
 
 // maxDNSPolicyResolves is the number of full policy interpretations a node

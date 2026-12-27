@@ -48,6 +48,33 @@ func ago(from, now uint64) string {
 	return (time.Duration(now-min(from, now)) * time.Millisecond).Round(time.Second).String()
 }
 
+// pullStalledAfter is how long a pull moves nothing before the line says so.
+const pullStalledAfter = 60_000
+
+// pullLine is how far a pull is, as of a report made at; "" when the server
+// sent no numbers.
+func pullLine(p observability.PullProgress, at uint64) string {
+	if p.Layers == 0 {
+		return ""
+	}
+	layers := fmt.Sprintf("%d of %d layers", p.Done, p.Layers)
+	var line string
+	if p.Unpacking {
+		line = "downloaded, unpacking, " + layers + " done"
+	} else {
+		of := "of "
+		if !p.TotalKnown {
+			of = "of at least "
+		}
+		const mib = 1 << 20
+		line = fmt.Sprintf("%d %s%d MiB, %s", p.Bytes/mib, of, (p.Total+mib-1)/mib, layers)
+	}
+	if p.At != 0 && at > p.At+pullStalledAfter {
+		line += ", no data for " + ago(p.At, at)
+	}
+	return line
+}
+
 // reason is why the wave still waits for node's images, from what node
 // reported: it cannot pull one, it is getting them, it has answered and the
 // leader has not taken the answer, or no answer of this wave counts. "" when
@@ -86,11 +113,15 @@ func (w *imageWaiting) reason(reports []observability.Report, now uint64, tenant
 			case observability.FetchUnchecked:
 				return "it cannot check it before the old container stops and has answered so; the leader (" + w.leader + ") has not taken the answer yet"
 			}
-			if w.seen == nil {
-				return "it is getting it"
+			line := "it is getting it"
+			if w.seen != nil {
+				key := node + "\x00" + w.operation + "\x00" + strconv.Itoa(w.wave) + "\x00" + digest
+				line += ", for at least " + ago(w.seen.since(key, now), now)
 			}
-			key := node + "\x00" + w.operation + "\x00" + strconv.Itoa(w.wave) + "\x00" + digest
-			return "it is getting it, for at least " + ago(w.seen.since(key, now), now)
+			if far := pullLine(f.Progress, r.At); far != "" {
+				line += ": " + far
+			}
+			return line
 		}
 	}
 	if last == 0 {

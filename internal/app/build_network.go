@@ -26,6 +26,7 @@ import (
 	"github.com/jay94ks/seafield/internal/network/services"
 	"github.com/jay94ks/seafield/internal/reconcile"
 	"github.com/jay94ks/seafield/internal/upstreamlog"
+	"github.com/miekg/dns"
 )
 
 // Every image build runs in a network of its own: a /29 that only this
@@ -55,6 +56,9 @@ type buildNetworks struct{ r *Runtime }
 type buildResolvers struct {
 	mu   sync.Mutex
 	byID map[[32]byte]*clusterAppResolver
+	// names is what each build's resolver answered: the name asked for by
+	// address, so that a refused address can be named.
+	names map[[32]byte]map[netip.Addr]string
 }
 
 func (r *Runtime) buildNetworkRecords() ([]buildNetworkRecord, error) {
@@ -240,6 +244,11 @@ func (b *buildNetworks) Attach(ctx context.Context, spec imagebuild.JobSpec) (im
 	if err != nil {
 		return imagebuild.JobNetwork{}, fmt.Errorf("the build network %s cannot be made: %w", row.Prefix, err)
 	}
+	// What the lists refuse is kept from the first packet on. Without it the
+	// build still runs; only a failure then names no address.
+	if err := network.WatchBlocked(job, row.address()); err != nil {
+		logsub.Warnf(logsub.Network, "build network %s: what it is refused is not kept: %v", row.Prefix, err)
+	}
 	// The lists have to be in the kernel before the container starts.
 	if err := b.r.refreshEgress(ctx); err != nil {
 		return imagebuild.JobNetwork{}, fmt.Errorf("the egress lists of the build network cannot be written: %w", err)
@@ -320,6 +329,9 @@ func (b *buildNetworks) remove(ctx context.Context, row buildNetworkRecord) erro
 	if _, err := network.DropEgressFlows(row.address(), []netip.Prefix{netip.MustParsePrefix("0.0.0.0/0")}); err != nil {
 		return fmt.Errorf("the connections of the build network %s cannot be dropped: %w", row.Prefix, err)
 	}
+	if err := network.UnwatchBlocked(row.Job); err != nil {
+		return fmt.Errorf("the refused destinations of the build network %s cannot be removed: %w", row.Prefix, err)
+	}
 	b.r.imageBuild.closeResolver(row.Job)
 	if err := os.Remove(b.resolvConf(row.Job)); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
@@ -352,6 +364,7 @@ func (s *imageBuildState) closeResolver(job [32]byte) {
 	s.resolvers.mu.Lock()
 	c := s.resolvers.byID[job]
 	delete(s.resolvers.byID, job)
+	delete(s.resolvers.names, job)
 	s.resolvers.mu.Unlock()
 	c.close()
 }
@@ -366,7 +379,11 @@ func (r *Runtime) serveResolver(row buildNetworkRecord, upstreams []netip.AddrPo
 		if r.egressDomains == nil || len(upstreams) == 0 {
 			return
 		}
-		c = &clusterAppResolver{observe: r.egressDomains.Observe, exchange: services.ExchangeDNSUpstream}
+		job := row.Job
+		c = &clusterAppResolver{observe: func(source netip.Addr, response *dns.Msg) {
+			r.imageBuild.resolvers.remember(job, response)
+			r.egressDomains.Observe(source, response)
+		}, exchange: services.ExchangeDNSUpstream}
 	}
 	if !c.set(netip.AddrPortFrom(row.Prefix.Addr().Next(), 53), []netip.Prefix{row.Prefix}, upstreams) {
 		c.close()
