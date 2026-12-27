@@ -50,12 +50,43 @@ jobs:
           chmod o+x /home/runner /home/runner/work "$(dirname "$GITHUB_WORKSPACE")"
           chmod -R o+rX "$GITHUB_WORKSPACE"
           sudo apt-get update -qq
-          sudo apt-get install -y -qq openssh-server
+          sudo apt-get install -y -qq openssh-server nftables
           sudo systemctl start ssh
       # The real-node tests start sfcd, which needs root for netlink
       # (nftables, TUN), tmpfs mounts and network namespaces. Without root they
       # fail or skip, so run the suite as root on the throwaway runner.
-      - run: sudo --preserve-env=GOCACHE,GOMODCACHE,GOPATH,GOFLAGS env "PATH=$PATH" go test -p 2 -timeout 50m ./...
+      # tests/clusterfixture runs in the cluster-test job.
+      - run: sudo --preserve-env=GOCACHE,GOMODCACHE,GOPATH,GOFLAGS env "PATH=$PATH" go test -p 2 -timeout 50m $(go list ./... | grep -v '/tests/clusterfixture$')
+        env:
+          GOCACHE: /tmp/go-cache
+          GOMODCACHE: /tmp/go-mod
+
+  # The cluster tests start several nodes each and take over an hour in one
+  # run, so they are dealt out over four runners.
+  cluster-test:
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Prepare the root test environment
+        run: |
+          chmod o+x /home/runner /home/runner/work "$(dirname "$GITHUB_WORKSPACE")"
+          chmod -R o+rX "$GITHUB_WORKSPACE"
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq openssh-server nftables
+      - name: Run this runner's share of the cluster tests
+        run: |
+          tests=$(go test -list '^Test' ./tests/clusterfixture | grep '^Test' | awk 'NR % 4 == ${{ matrix.shard }}' | paste -sd '|')
+          test -n "$tests"
+          sudo --preserve-env=GOCACHE,GOMODCACHE,GOPATH,GOFLAGS env "PATH=$PATH" go test -count=1 -timeout 50m -run "^($tests)\$" ./tests/clusterfixture
         env:
           GOCACHE: /tmp/go-cache
           GOMODCACHE: /tmp/go-mod
