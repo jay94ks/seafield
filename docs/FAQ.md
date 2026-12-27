@@ -75,7 +75,8 @@ Upgrade if you run an older version and see one of these.
 
 ## Fixed after 0.1.2.50
 
-These are fixed in the source and will be in a release after 0.1.2.50.
+These are fixed in the source (also on the [`release/0.1.2.x`](https://github.com/jay94ks/seafield/tree/release/0.1.2.x) branch) and will be in a release after
+0.1.2.50.
 
 | What you see | What to do on 0.1.2.50 |
 |---|---|

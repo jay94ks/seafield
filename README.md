@@ -22,7 +22,10 @@ volumes and secrets, and keeps them running.
 > versions such as `0.1.2.30` are GitHub pre-releases that build up features and fixes for the next formal release.
 > A change of `major.minor` may break compatibility of the cluster protocol or stored data, but stored state is still
 > converted in place, never by re-creating the cluster. Builds within one `major.minor` stay compatible and upgrade
-> in place, node by node. The next version is 0.2.
+> in place, node by node.
+>
+> **The current released version is on the [`release/0.1.2.x`](https://github.com/jay94ks/seafield/tree/release/0.1.2.x) branch.** This branch, `main`, is the next
+> version, 0.2, in development.
 
 ## Features
 

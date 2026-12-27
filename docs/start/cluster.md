@@ -4,6 +4,9 @@ This guide builds a cluster from one server, adds a second one, and removes it
 again. The commands are run by a test on every change, so they match the
 current version.
 
+This is the guide for `main`, the next version in development. For the released version, use the guide on the
+[`release/0.1.2.x`](https://github.com/jay94ks/seafield/tree/release/0.1.2.x) branch.
+
 Examples use `192.0.2.11` for the first server (`node-a`) and `192.0.2.12` for
 the second (`node-b`). Use your own addresses. Replace a value written as
 `<NAME>` with the value an earlier command printed.
