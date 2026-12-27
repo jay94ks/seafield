@@ -74,6 +74,13 @@ func TestProjectionStoreDurableOriginalPinsDrainAndPrivateMaterial(t *testing.T)
 	if err != nil {
 		t.Fatal("complete filesystem publication", err)
 	}
+	// A claim that names no native is closed from the server's own scope.
+	if held, found, err := m.Retained(ref.Key, ref.Generation); err != nil || !found || held != ref {
+		t.Fatal("published scope not retained", found, err)
+	}
+	if _, found, err := m.Retained(ref.Key, ref.Generation+1); err != nil || found {
+		t.Fatal("a generation never published", found, err)
+	}
 	consumer, key := projectionConsumer(t, f, b)
 	lease, err := m.AcquireInputs(ctx, ref, consumer, key, ref.Generation)
 	if err != nil || len(lease.Files) != 2 {
@@ -158,6 +165,9 @@ func TestProjectionStoreDurableOriginalPinsDrainAndPrivateMaterial(t *testing.T)
 	}
 	if _, err = os.Stat(lease.Files[0].Source); !os.IsNotExist(err) {
 		t.Fatal("secret source file retained after closure", err)
+	}
+	if _, found, err := m.Retained(ref.Key, ref.Generation); err != nil || found {
+		t.Fatal("a forgotten scope is still reported", found, err)
 	}
 }
 

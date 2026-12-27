@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0
 #
-# deb/build.sh BUILD VERSION ARCH OUTDIR [WEB_BUNDLE]: the sfcli, sfcd and
-# sfc-web-image .deb files from build.sh's BUILD, with dpkg-deb, then lintian.
+# deb/build.sh BUILD VERSION ARCH OUTDIR [WEB_BUNDLE]: the sfcli, sfcd,
+# sfc-web-image and sfwd (when BUILD has it) .deb files from build.sh's BUILD, with dpkg-deb, then lintian.
 # Runs inside the packaging/deb image with the source tree as the working
 # directory. Without WEB_BUNDLE there is no sfc-web-image package. Outside
 # that image it needs dpkg-deb, and lintian unless SFC_LINTIAN=0.
@@ -22,6 +22,7 @@ date=$(date -u -R -d "@${SOURCE_DATE_EPOCH:-$(git log -1 --format=%ct 2>/dev/nul
 
 parts=(sfcli sfcd)
 [ -n "$web" ] && parts+=(sfc-web-image)
+[ -x "$build/bin/sfwd" ] && parts+=(sfwd)
 for p in "${parts[@]}"; do
 	root=$work/$p
 	"$here/../layout.sh" "$p" /usr "$root" "$build" "$web"
@@ -48,6 +49,7 @@ COPY
 	sfcli) depends= ; desc="Seafield Cluster command line interface" ;;
 	sfcd) depends="sfcli (= $version)" ; desc="Seafield Cluster node daemon and Seafield Engine" ;;
 	sfc-web-image) depends="sfcd (= $version)" ; desc="Seafield Cluster web UI cluster app image" ;;
+	sfwd) depends="sfcd (= $version), adduser" ; desc="Seafield Cluster web daemon" ;;
 	esac
 	size=$(du -sk --exclude=DEBIAN "$root" | cut -f1)
 	{

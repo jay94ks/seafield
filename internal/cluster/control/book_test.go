@@ -26,11 +26,12 @@ func TestBookActionsKeepCommandKeys(t *testing.T) {
 		"cluster-backup":    ClusterBackupKey,
 		"set-volume-remote": VolumeSharesKey,
 		// Books added after the move (no old switch row).
-		"set-cluster-firewall":      ClusterFirewallKey,
-		DiagnosticsReadAction:       DiagnosticsReadKey,
-		RootGrantAction:             RootGrantsKey,
-		NodeCleanupAction:           NodeCleanupsKey,
-		EgressAction:                EgressKey,
+		"set-cluster-firewall":   ClusterFirewallKey,
+		DiagnosticsReadAction:    DiagnosticsReadKey,
+		RootGrantAction:          RootGrantsKey,
+		NodeCleanupAction:        NodeCleanupsKey,
+		EgressAction:             EgressKey,
+		GrantTransitPermitAction: TransitPermitsKey, RevokeTransitPermitAction: TransitPermitsKey,
 		DNSUpstreamsAction:          DNSUpstreamsKey,
 		TenantRegistrySourcesAction: TenantRegistrySourcesKey,
 		ImageMergeAction:            ImageMergeKey,
@@ -39,6 +40,7 @@ func TestBookActionsKeepCommandKeys(t *testing.T) {
 		AddBackupStoreAction: BackupStoresKey, SetBackupStoreAction: BackupStoresKey, RemoveBackupStoreAction: BackupStoresKey,
 		DNSRecordAddAction: DNSRecordsKey, DNSRecordSetAction: DNSRecordsKey, DNSRecordRemoveAction: DNSRecordsKey, DNSSlotAddAction: DNSRecordsKey, DNSSlotSetAction: DNSRecordsKey, DNSSlotRemoveAction: DNSRecordsKey, DNSRecordsClearAction: DNSRecordsKey,
 		PutProviderAccountAction: ProviderAccountsKey, RemoveProviderAccountAction: ProviderAccountsKey, MarkProviderUseAction: ProviderAccountsKey, UnmarkProviderUseAction: ProviderAccountsKey,
+		PutVirtualAppAction: VirtualAppsKey, DeleteVirtualAppAction: VirtualAppsKey, ReserveVPNAddressAction: VPNAddressesKey, ReleaseVPNAddressAction: VPNAddressesKey,
 	}
 	for action, key := range want {
 		if got := CommandKey(action); got != key {

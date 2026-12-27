@@ -42,7 +42,21 @@ limits:
   maxConnections: 1024   # 동시 연결 상한 (0 = Spec 값)
   queueLength: 256       # 빈 자리를 기다리는 요청 수 (0 = 256, -1 = 대기열 끔)
   queueWait: 3s          # 한 요청이 기다리는 최대 시간 (0 = 3s)
+  realtimeMemoryMiB: 64  # 실시간 연결 몫의 메모리, 연결 하나를 128 KiB로 셈 (0 = 64)
+  realtimeDiskMiB: 512   # 받는 쪽이 아직 가져가지 않은 실시간 데이터를 두는 파일의 합 (0 = 512)
+  realtimeConnectionDiskKiB: 1024  # 연결 하나의 파일, 양방향 합산 (0 = 1024)
+  ordinaryStreams: 8     # 다른 노드의 앱으로 가는 데이터를 나눠 싣는 stream 수 상한 (0 = 8, 16까지)
+  realtimeStreams: 2     # SSE·WebSocket 데이터를 따로 싣는 stream 수 상한 (0 = 2, 8까지)
+  multiPath: false       # 직접 길이 차면 중계 노드를 거치는 길도 함께 씀 (두 노드 모두 켜야 함)
 ```
+
+실시간 연결(`text/event-stream` 응답과 `101`로 바뀐 연결)은 응답을 보고 나면 동시 요청, 백엔드 capacity, 연결 수(HTTP/1)에서 빠지므로 일반 요청의 자리를 차지하지 않는다. 대신 실시간 자리를 하나 쓴다. 노드 전체는 `realtimeMemoryMiB`(64 MiB면 512개), 인그레스 하나는 동시 요청 상한과 같은 수, route 하나는 그 route의 동시 요청 상한과 같은 수까지다. 자리가 없으면 `503`과 `Retry-After`로 답하고 어느 상한인지 로그에 남긴다. 배포로 백엔드가 빠질 때 같은 서비스에 요청을 받는 다른 백엔드가 있으면, 또는 인그레스 자체가 빠질 때, 그 백엔드에 남은 실시간 연결은 10초 뒤부터 5초에 걸쳐 게이트웨이가 나누어 끊고 로그에 몇 개인지 남긴다. client가 다시 연결하면 새 백엔드로 간다. 요청을 받는 다른 백엔드 없이 백엔드가 빠지면(그 백엔드를 멈추기로 한 상태이며 새 요청은 `503`이다) 그 백엔드의 실시간 연결은 3초 안에 나누어 끊는다. 일반 요청은 route의 시간 한도까지이되, 빠지는 백엔드에서는 요청을 받는 다른 백엔드가 있으면(서비스가 목록에서 빠졌거나 인그레스 자체가 빠질 때 포함) 5분, 없이 멈추는 백엔드면 30초를 넘기지 못한다. 넘긴 요청은 답이 시작되지 않았으면 `503`과 `Retry-After`, 시작됐으면 연결을 끊는다(본문이 온전한 것처럼 끝나지 않는다). 빠지는 백엔드에 요청이 30초 넘게 남아 있으면 게이트웨이가 몇 개이고 가장 오래된 것이 어느 route의 무엇인지 로그에 한 번 남긴다. 이 키를 모르는 버전의 `sfcd`는 설정 파일을 거부하므로, 모든 노드를 올린 뒤에 적는다.
+
+트리에서 slot이나 위 mappable을 꺼서 주소가 앱을 서비스하지 않게 되면, 처리 중인 일반 요청과 실시간 연결을 몇 초 안에 끊는다(응답을 시작하기 전이면 503). 같은 slot의 다른 항목이 이어받도록 항목을 끄면, 실시간 연결은 내려가는 백엔드처럼 끊고 일반 요청은 위의 상한까지 간다.
+
+실시간 연결은 보내는 쪽의 속도로 읽는다. 받는 쪽이 가져가지 않은 데이터는 연결마다 파일 하나에 두고 순서대로 보낸다. 양방향(backend에서 client로, upgrade한 연결은 client에서 backend로도) 모두 그렇고, 잘 따라오는 받는 쪽은 디스크를 쓰지 않는다. 파일은 `<state_dir>/ingress/spool/`에 `0600`으로 만들고 바로 이름을 지우며, 암호화하지 않고, `sfcd`가 시작할 때 이 디렉터리를 비운다. 연결 하나의 상한, 노드의 합산 상한, 남겨 둘 디스크 여유 512 MiB, 노드의 초당 쓰기 8 MiB 중 하나에 닿거나 파일을 쓸 수 없으면 그 연결의 보내는 쪽 읽기를 멈추고 어느 상한인지 로그에 남긴다. 그 상태로 route의 `limits.idle` 동안 받는 쪽이 아무것도 가져가지 않으면 연결을 끊는다. 요청이 다른 이유(시간 한도, drain, client 종료)로 끝나도 같이 끊는다. `limits`가 없는 route에는 유휴 한도가 없고 요청 시간 한도만 적용된다. 파일이 다 비면 크기를 0으로 줄인다. 받아 둔 데이터는 `sfcd`가 재시작하면 연결과 함께 사라진다. 이 두 키도 모르는 버전의 `sfcd`는 설정을 거부하므로 모든 노드를 올린 뒤에 적는다.
+
+gateway와 앱 노드 사이의 노드 연결이 끊겨도 요청과 실시간 연결은 남는다. gateway가 다시 붙고 받은 곳부터 이어 보낸다. 30초 안에 붙지 못하거나 앱 노드의 `sfcd`가 재시작했으면 연결을 끊는다. 다시 붙을 때 앱 노드는 연결마다 권한을 다시 판정한다. ([전달 경로](../protocol/sfcp/04-sessions.md#앱-연결을-나눠-싣는-stream))
 
 동시 요청이 가득 차면 요청은 바로 거절되지 않고 대기열에서 자리를 기다린다. 대기열이 가득 차거나 `queueWait`가 지나면 `503`과 `Retry-After`로 답한다. 이 거절 사유는 바뀔 때만 로그에 한 줄 남는다(`ingress ... refuses requests: queue-full | queue-timeout`).
 
@@ -80,15 +94,24 @@ x-sfc:
       limits: {timeout: 30s, body: 8MiB}
 ```
 
-- 줄에는 이름(`id`)이 없다. 자리는 주소가 이름이다. 옛 `prefix`와 `id`, `secured`·`protocols`·`upgrade`, error 규칙, `kind` 같은 모르는 키는 `INVALID_FIELD`다. 포트의 보안·프로토콜은 그 host의 모든 앱이 함께 쓰므로 트리 동작으로만 바꾼다.
+- 줄에는 이름(`id`)이 없다. 자리는 주소가 이름이다. 옛 `prefix`와 `id`, `secured`·`protocols`·`upgrade`, `kind` 같은 모르는 키는 `INVALID_FIELD`다. 포트의 보안·프로토콜은 그 host의 모든 앱이 함께 쓰므로 트리 동작으로만 바꾼다.
 - `weight`는 같은 주소(host·path) 줄들의 비중이다. 그 주소의 줄이 모두 `weight`를 적으면 그 자리는 weighted 방식으로 고르고, 줄의 `weight`가 그 항목의 비중이 된다. 범위는 1부터 4294967295까지이고, `weight: 0`은 `INVALID_INGRESS_ROUTE`(`weight-zero`)로 거절한다. 비중을 두지 않으려면 키를 적지 않는다. 같은 주소에서 몇 줄만 적으면 `INVALID_INGRESS_ROUTE`(`weight-mixed`), `weight`와 `balance.method`를 함께 적으면 `INVALID_INGRESS_ROUTE`(`weight-with-method`)다.
 - `path`는 `/.seafield`나 그 아래일 수 없다. 이 경로는 Seafield가 모든 host에서 직접 답하는 정적 경로라서, 계획이 `INGRESS_MAPPABLE_RESERVED`로 거절한다.
+- `errors`는 그 줄의 요청이 실패했을 때 답할 규칙의 목록이다. [줄의 error 규칙](ingress-errors.md#줄의-error-규칙)을 따른다.
 - 같은 host의 줄이 서로 다른 `aliases`를 적으면 `INGRESS_HOST_CONFLICT`, 같은 주소의 두 줄이 서로 다른 `balance`·`limits`를 적으면 `INVALID_INGRESS_ROUTE`다.
-- 한 앱의 줄마다 다른 노드를 적을 수 있다. 앱은 줄에 적힌 노드마다 리스너(백엔드 연결과 상태 검사)를 하나씩 둔다. 각 리스너는 그 노드를 적은 줄만 맡는다. `node`를 적지 않은 줄은 첫 줄의 노드에 있다. 요청은 인그레스 트리를 거쳐 모든 인그레스 노드가 받아 그 줄의 리스너로 넘긴다. 특정 노드에서만 받으려면 트리 배치(placement)를 쓴다.
-- `limits`는 `timeout`(기본 30s), `idle`(60s), `response`(10s), `body`(8MiB), `requests`(64)를 받고, 적지 않은 키는 기본값이다.
+- 한 앱의 줄마다 다른 노드를 적을 수 있다. 앱은 줄에 적힌 노드마다 리스너(백엔드 연결과 상태 검사)를 하나씩 둔다. 각 리스너는 그 노드를 적은 줄만 맡는다. `node`를 적지 않은 줄은 첫 줄의 노드에 있다. 노드의 게이트웨이가 받는 주소는 그 노드의 줄에서 만든 것이고, 노드 사이에 요청을 넘기지 않는다.
+- `limits`는 `timeout`(기본 30s), `idle`(60s), `response`(10s), `body`(8MiB), `requests`(64)를 받고, 적지 않은 키는 기본값이다. `timeout`은 요청 전체의 시간이다. client가 응답을 천천히 받아서 게이트웨이가 기다린 시간은 최대 60초까지 세지 않는다. SSE와 upgrade한 연결은 그 시간도 센다.
+- 줄의 `timeout`·`idle`·`response`·`body`는 그 주소의 인그레스 트리 칸에 적용된다. 줄에 `requests`를 적으면 그 주소의 동시 요청을 그 수로 제한하고, 넘친 요청은 인스턴스의 대기열에서 자리를 기다린다(대기열의 길이와 `queueWait`는 함께 쓰며, 넘으면 `503`). 인스턴스의 동시 요청 상한(기본 256)은 그 위에서 그대로 적용된다. 적은 값이 그 ingress가 받는 수(테넌트의 ingress 요청 한도, 테넌트의 ingress buffer ÷ 64KiB, 인스턴스 상한 가운데 가장 작은 것)를 넘으면 그 파일의 새 배포를 `INGRESS_LIMIT_EXCEEDED`로 거절하고 줄, 적은 값, 한도와 그 출처를 알려 준다. 자동 배포가 받은 commit은 source 오류 `requests-limit`이 된다. 이미 실행 중인 앱은 그대로 두고 한도까지만 받는다. `requests`를 적지 않은 줄에는 인스턴스의 상한만 있다. SSE와 upgrade한 연결은 열린 뒤에는 `requests`에 세지 않고, 적은 `requests`는 그 연결 수를 제한하지 않는다. 그런 연결에는 인스턴스의 상한과 노드의 `realtimeMemoryMiB`가 적용된다. 적은 값은 `app-route-requests` 기능이 켜진 클러스터에서 그 파일을 배포한 뒤부터 적용되며, `sfcli app diff`에 적용 값이 나오고, `sfcli ingress limits`의 `requests` 칸은 route마다 적용 중인 수(route의 값, 없으면 그 노드에서 인스턴스의 상한)와 그 수의 출처(`app.yaml`, `tree slot`, `instance`, node.yaml의 `maxRequests`가 낮춘 때는 `node`)를 보여 준다. 이 값을 보내지 않는 빌드의 노드는 `-`로 나온다. 이 기능 전에 배포하고 그 뒤 commit만 받는 CD 앱은 사람이 한 번 배포할 때까지 적은 값이 적용되지 않는다. 트리에서 칸에 직접 정한 한도가 있으면 그것이 먼저이고 `requests`까지 적용된다.
 - 수신 주소는 적지 않는다. route가 쓰는 게이트웨이(external·local)의 공유 수신 주소를 그 노드의 gateways 설정에서 모두 쓴다. 노드에 그 게이트웨이가 꺼져 있거나 수신 주소가 없으면 계획을 `INGRESS_GATEWAY_REQUIRED`로 거절한다.
+- `gateway: none`인 줄은 주소를 열지 않는다. slot, DNS 이름, 인증서, 리스너가 없고 백엔드 연결과 상태 검사만 있어 점검 화면의 대상처럼 안에서 가리키는 서비스에 쓴다. 쓸 수 있는 키는 `node`, `gateway`, `service`, `port`, `network`, `health`이고 `node`가 필요하다. 같은 노드의 같은 서비스와 port를 두 번 적을 수 없다. 클러스터 기능 `app-maintenance`가 필요하다.
+
+  ```yaml
+  - {node: NODE, gateway: none, service: notice, port: 8080}
+  ```
+
+- 줄은 자기 `gateway`에서만 열린다. `gateway: local`인 주소는 어느 노드의 external 게이트웨이에서도 `404`이고, 같은 host의 더 넓은 경로가 external에 있어도 그쪽으로 넘어가지 않는다. 같은 주소를 양쪽에서 받으려면 `gateway`만 다른 같은 줄을 둘 적는다. 한 주소의 줄들이 서로 다른 서비스를 서로 다른 게이트웨이에 두면 각 게이트웨이는 자기 줄의 서비스로만 보낸다.
 - 쓸 수신 주소는 계획 때 정해져 배포 기록에 남는다. 나중에 노드 gateways 설정에서 수신 주소를 지우거나 이름을 바꾸면, 이미 배포된 앱은 다시 배포할 때까지 옛 수신 주소를 가리킨다(그 주소로는 요청을 받지 못한다). gateways 설정을 바꾼 뒤에는 그 노드에 route를 둔 앱을 다시 배포한다.
-- 연결 한도는 적지 않는다. 고정 기본값(동시 요청 64, 연결 256, header 16KiB, body 8MiB, buffer 4MiB, 요청 30s, 연결 2s, 응답 header 10s, health 1s)을 쓰고, 테넌트의 노드별 ingress 한도(`MaxIngressRequests`, `MaxIngressConnections`, `IngressBufferBytes`)가 더 작으면 그 값으로 낮춘다. 요청 하나가 buffer 64KiB를 쓰므로 동시 요청은 buffer/64KiB를 넘지 않는다.
+- 연결 한도는 적지 않는다. 고정 기본값(동시 요청 64, 연결 256, header 16KiB, body 8MiB, buffer 4MiB, 요청 30s, 연결 2s, 응답 header 10s, health 1s)을 쓰고, 테넌트의 노드별 ingress 한도(`MaxIngressRequests`, `MaxIngressConnections`, `IngressBufferBytes`)가 더 작으면 그 값으로 낮춘다. `app-ingress-defaults`가 켜진 클러스터가 계획한 인그레스는 동시 요청 256, 연결 1024로 시작한다(buffer는 요청 수에 맞춰 늘어난다). 그 기능이 켜지기 전에 계획한 인그레스는 다시 배포해 계획이 새로 만들어질 때까지 64와 256 그대로다. 요청 하나가 buffer 64KiB를 쓰므로 동시 요청은 buffer/64KiB를 넘지 않는다.
 - 규칙에는 인증서 이름이 없다.
 
 앱을 배포하는 것 자체가 그 앱의 host를 ingress에 맵핑하는 허가다. 따로 host 허가를 받지 않아도 된다. 배포 때 남는 검사는 넷이다.
@@ -115,8 +138,10 @@ x-sfc:
 route에는 자기 한도 `Limits{TimeoutMS, IdleMS, ResponseMS, BodyBytes, Requests}`를 줄 수 있다(app.yaml route의 `limits`, registry의 ingress route). 없으면 지금처럼 listener의 요청 전체 시간·응답 header 시간·body 크기·동시 요청 수를 쓰고, 주고받음 없는 시간 한도는 없다. 있으면 다섯 값이 모두 있어야 한다.
 
 - 요청 전체 시간(`TimeoutMS`)은 24시간, 주고받음 없는 시간(`IdleMS`)은 1초에서 1시간, 응답 header(`ResponseMS`)는 10분, body(`BodyBytes`)는 64GiB, 동시 요청(`Requests`)은 listener의 `MaxRequests`까지다. 넘으면 spec을 받지 않는다. 응답 header를 기다리는 동안에는 바이트가 오가지 않으므로 `IdleMS`는 `ResponseMS`보다 짧을 수 없다. 작업 공간 한도와 비교해 거절하는 일(`INGRESS_LIMIT_EXCEEDED`)은 route를 선언할 때 한다.
-- 주고받음 없는 시간은 어느 쪽으로든 한 바이트라도 오가면 새로 잰다. 넘으면 504로 끝나고 실패 이유는 `request-idle`이다. 응답 header 한도는 504 `upstream-timeout`, 동시 요청 한도는 503 `route-requests-limit`다.
+- 주고받음 없는 시간은 어느 쪽으로든 한 바이트라도 오가면 새로 잰다. 넘으면 504로 끝나고 실패 이유는 `request-idle`이다. upgrade한 연결(WebSocket)도 같다: 어느 쪽이 보낸 바이트든 새로 재고 전송량에 센다. 한도를 넘으면 두 쪽 연결을 닫고 `response-idle`로 끊김 로그를 남긴다. 이 전송량 집계와 끊김 로그는 앱 route의 연결에 대한 것이다. ingress tree의 Routable backend(`ToBackend`)로 가는 연결은 유휴 제한만 다시 재고, 집계와 로그가 없다. 응답 header 한도는 504 `upstream-timeout`, 동시 요청 한도는 503 `route-requests-limit`다.
 - registry route는 `BlobLimits`를 더 가질 수 있다. `/v2/<저장소>/blobs/uploads[/…]`(올리기)와 `/v2/<저장소>/blobs/<알고리즘>:<값>`(받기)은 이 한도를 쓰고, 그 밖의 요청(`/token`, manifest, 목록)은 `Limits`를 쓴다. 동시 요청은 두 묶음이 따로 센다.
+
+`sfcli ingress limits KEY`는 그 ingress를 맡은 노드가 route마다 실제로 적용하는 요청 전체 시간, 주고받음 없는 시간, 응답 header 시간, body 크기, route 자체의 동시 요청 수와 그 값의 출처(`app.yaml`, `tree slot`, `default`)를 보인다. 0인 시간은 `none`이다. 동시 요청 `-`는 route 자체의 값을 적용하지 않고 ingress의 한도와 대기열만 쓴다는 뜻이다.
 
 ## TLS backend
 
@@ -130,11 +155,7 @@ backend에 `TLS{ServerName}`이 있으면 ingress는 그 backend에 TLS로 다�
 
 ## 오류 응답
 
-ingress가 스스로 만든 오류(경로 없음 404, 백엔드 없음·용량 503, 프록시 502·504, 차단, 421·400·413·431)는 Seafield 오류 페이지다. 브라우저(`Accept: text/html`, GET·HEAD)에는 상태 코드별 그림 페이지를, 그 밖의 클라이언트에는 `http.Error`와 같은 글자를 보낸다. 앱이 보낸 오류는 그대로 보낸다. 다만 두 경우는 바꾼다.
-
-- error 규칙의 `To`가 예약 대상 `@seafield`면 그 상태 코드(규칙 `Types`의 `Status`가 있으면 그 코드)의 Seafield 오류 페이지로 답한다.
-- ingress가 스스로 만든 503(백엔드 없음·용량·트리 미적용·교체 중 held)에는 `Retry-After: 5`가 붙는다. `minimal-errors-set`이 켜져 있어도 `Retry-After`는 남기는 헤더라 이 503에도 그대로 남는다(폴백 인증서의 404에는 붙지 않는다).
-- host:port에 트리 `minimal-errors-set`(오류 정보 노출 최소화)을 켜면, 그 아래 앱의 4xx·5xx는 본문과 헤더를 버리고(`WWW-Authenticate`·`Proxy-Authenticate`·`Retry-After`·`Allow`·`Content-Range`는 남긴다) 같은 상태 코드의 Seafield 오류 페이지로 답한다. 1xx·2xx·3xx와 Upgrade는 그대로이고, 걸리는 error 규칙이 있으면 규칙이 먼저다(인그레스 트리).
+ingress가 스스로 만든 오류의 답과 app.yaml 줄의 `errors` 규칙은 [인그레스의 오류 응답과 error 규칙](ingress-errors.md)에 있다.
 
 ## 분배 정책
 
@@ -183,6 +204,8 @@ backend 전체 부재/복귀, 공유 listener 시작/종료, 인증서 missing/�
 
 고정 컨테이너와 복제본을 같은 Ingress의 서로 다른 서비스로 함께 사용할 수 있다. 복제본을 따르는 동적 backend snapshot에서는 고정 backend도 원 Task revision을 표시한다. 이 값은 관측에 사용한 원본 위치이며, 고정 Task의 정확한 generation/revision 참조를 자동 추적 참조로 바꾸지 않는다. 고정 원본이 바뀌면 새 앱 계획 없이 조용히 따라가지 않는다.
 
+게이트웨이에 3초 넘게 머문 요청은 3초가 된 때 `slow request still waiting in <단계>`를, 끝날 때 `slow request done in <ms>`를 INFO로 남긴다. 단계는 `routing`(대기열에 들기 전과 backend를 고르는 동안), `queue`, `backend dial`, `sfcp open`과 `sfcp answer`(다른 노드의 backend로 가는 요청을 보내기까지와 그 답을 기다리기), `request body read`, `first byte`, `response from backend`, `response write to client`다. 줄에는 host, route, service, 프로토콜(h1·h2·h3), client 연결 번호와 나이, 도착 시각(UTC), 단계별 ms가 있고 path, query, header, client 주소는 없다. SSE와 upgrade한 연결은 응답 header가 나간 뒤로는 세지 않는다. 노드마다 1분에 20줄까지 쓰고, 넘은 줄은 수만 한 줄로 남긴다. 요청이 게이트웨이에 닿기 전에 기다린 시간은 여기에 없다. 게이트웨이는 client 연결마다 아직 보내지 못한 응답을 커널에 128KiB까지만 넘기므로, 그보다 큰 응답을 client가 늦게 받으면 `response write to client`에 나타난다.
+
 ## 인그레스 노드 여러 대
 
 인그레스를 받는 노드를 두 대 이상 둘 수 있다. 한 대가 재시작하거나 내려가도 다른 노드가 계속 받는다.
@@ -201,3 +224,38 @@ systemd로 돌리는 sfcd는 게이트웨이의 listen 소켓을 fd store에 맡
 다시 뜬 sfcd는 인그레스 트리를 설치하고, 이 노드가 최신 트리를 적용했다는 보고가 들어간 뒤에야 트리 host를 연다. 그 전에 온 요청은 바로 503을 받지 않고 첫 트리가 열릴 때까지 최대 20초 기다린다. TLS 연결도 트리가 설치될 때까지 handshake에서 기다린다. voter가 아닌 노드는 재시작 직후 인증서 키를 voter에게 받아야 해서, 메시가 다시 이어질 때까지 handshake가 더 기다릴 수 있다. 1초 넘게 기다린 handshake는 남은 단계에 새 10초 기한을 받는다. 20초가 지나면 예전처럼 503(트리 host) 또는 404(트리에 없는 host)로 답한다. 이 기다림은 sfcd가 뜬 뒤 처음 열릴 때만 있다. 클러스터 연결을 잃고 다시 따라잡느라 닫힌 동안에는 기다리지 않고 503으로 답한다.
 
 `FileDescriptorStorePreserve=yes`라서 `systemctl stop sfcd`로 멈춘 뒤에도 systemd가 소켓을 계속 갖고 있다. sfcd를 오래 멈춰 두면 게이트웨이 포트는 연결을 거절하지 않고 받아서 걸어 둔다. 클라이언트는 연결 거부 대신 자기 시간 제한까지 기다리게 된다. 공유 Volume 마운트도 같은 성격이다. 노드를 오래 내릴 때는 먼저 그 노드를 인그레스 배치에서 빼거나, 소켓까지 놓으려면 `systemctl stop sfcd` 뒤 `systemctl clean --what=fdstore sfcd`(systemd 254 이상)로 store를 비운다.
+
+### 재시작 직후의 TLS 연결
+
+sfcd가 막 뜬 뒤 첫 10초 동안은 그 노드가 가져야 할 인증서를 아직 다 읽지 못했을 수 있다. 이때 온 TLS 연결은 자기 host의 인증서 읽기가 끝날 때까지 최대 10초(시작 시각 기준)를 기다렸다가 이어진다. 인증서가 아예 없는 host는 읽기가 실패로 끝나므로 기다리지 않고 지금처럼 거절한다. 시작 10초 뒤에는 짧은 대기(2초)만 한다.
+
+### 다른 노드가 재시작하는 동안
+
+앱 backend가 있는 노드가 sfcd를 재시작하는 동안에는 그 노드로 가는 경로가 없어도 컨테이너는 돈다. 노드가 일부러 멈추면 연결을 닫으며 "shutdown"이라고 말하는데, 이 노드의 인그레스는 그 말을 들은 때부터 10초 동안 그 노드의 backend로 가는 새 요청(SSE·WebSocket 연결 포함)을 503으로 거절하지 않고 붙들고 있다가, backend가 다시 답하면 도착 순서대로 몇백 ms에 걸쳐 내보낸다.
+
+- **붙드는 경우:** 그 서비스에 건강한 backend가 하나도 없고 그중 하나가 그 노드에 있을 때, 그리고 backend에 아무것도 보내기 전에 실패한 요청(접근 허가 거절은 노드가 말을 하기 직전일 수 있어 1초 더 기다린다)이다. 다른 노드에 건강한 복제본이 있으면 기다리지 않고 바로 그쪽으로 간다.
+- **끝나는 때:** backend가 다시 답할 때(건강 확인 결과가 깨운다, 주기적으로 보지 않는다), 그 주소가 꺼져 앱을 더는 서비스하지 않을 때(인스턴스의 한 걸음 안에 바로 끝나고 그 요청은 503이다), 말을 들은 지 10초가 지났을 때, route의 `timeout`이 다 됐을 때, 클라이언트가 떠났을 때. 그 뒤에는 `Retry-After`가 붙은 503이다. 10초 안에 같은 노드가 "shutdown"을 다시 말해도 이미 붙들린 요청의 10초는 늘지 않는다.
+- **한도:** 인그레스마다 기존 대기열 길이(256) 안에서만 붙든다. 넘으면 바로 503이다. 붙든 요청은 backend의 요청 자리를 쓰지 않고 이 인그레스의 다른 서비스를 막지 않는다. 업로드 본문은 읽지 않는다.
+- **붙들지 않는 경우:** "shutdown" 없이 죽은 노드(바로 503), 이미 응답 중이던 요청(그대로 끊긴다), drain·점검 모드·꺼진 slot(원래대로 답한다), 인그레스 노드 자신의 재시작(그 노드의 클라이언트 연결은 끊긴다).
+- **로그:** 노드마다 붙들기가 시작될 때 한 줄, 끝날 때 붙든 수와 한도 때문에 거절한 수를 적은 한 줄.
+
+### 슬롯의 허가
+
+슬롯은 쓰는 순간에만 도메인 허가를 보지 않는다. 트리를 만들 때마다(리비전당 한 번) 슬롯 주인의 허가를 다시 계산한다. 규칙은 쓰기 규칙과 같은 한 함수(`tree.SlotPermit`)다.
+
+- 클러스터 주인 슬롯(관리자가 쓴 것)은 자리(덮는 점)만 있으면 허가된다.
+- 테넌트·앱 슬롯은 가장 깊은 덮는 점의 주인이 그 주인을 허용하고, 위에 승인 대기 호스트가 없어야 한다. 관리자가 호스트를 클러스터로 돌리면(`domain assign --cluster`) 그 아래 테넌트 슬롯은 허가를 잃는다.
+- 허가 없는 슬롯은 알 수 없는 경로처럼 응답한다(더 짧은 접두사나 다른 주인의 와일드카드로 넘어가지 않는다). 앱은 그대로 돌고, 백엔드 허가 표에서도 빠진다.
+- 허가를 잃은 슬롯은 `ingress tree`의 상태에 `no permit: 이유`로 보이고, 노드 로그에 이유가 바뀔 때 한 줄 남는다.
+- `sfcli ingress tree --unpermitted`는 허가를 잃은 슬롯만(주소, 주인, 이유) 읽기 전용으로 나열한다. 허가를 세는 업그레이드 전에, 서비스가 멈출 슬롯이 없는지 클러스터 트리(`--cluster`)로 확인한다. 서버가 전체 트리로 계산해 답에 넣으므로 테넌트가 읽어도 같은 판정이다(그런 서버가 아니면 `--cluster`에서만 sfcli가 직접 계산하고 테넌트로는 거절한다).
+
+## 앱 점검
+
+`sfcli ingress maintenance on APP`은 app.yaml이 만든 APP의 모든 주소를 같은 테넌트의 다른 앱(`--to`) 또는 고정 화면(`--static`)이 답하게 한다. 점검 기록은 앱에 붙어서 다시 배포해도 남고, 점검 중에 배포로 생긴 주소에도 걸린다. 손으로 만든 slot은 바뀌지 않는다. 클러스터 기능 `app-maintenance`가 필요하다.
+
+- 켜면 APP에 열려 있던 요청과 SSE·WebSocket 연결을 몇 초 안에 끝낸다. 끄면 안내 앱이 처리 중인 요청은 끝까지 두고 SSE·WebSocket 연결은 끝낸다.
+- slot을 꺼 둔 상태와 보류에 상관없이 안내가 답한다. 위의 host나 mappable을 끄면 안내도 답하지 않는다.
+- 안내 앱에는 APP의 줄이 있는 노드마다 ingress 줄이 있어야 한다. 밖에 주소를 열지 않으려면 `gateway: none` 줄을 쓴다. 망은 달라도 된다. 안내 앱을 쓸 수 없으면 `503`이다.
+- `on`은 켜기 전에 그 노드들에서 안내 앱의 상태를 읽는다. 어느 노드에도 줄이 없거나 백엔드가 모두 healthy가 아니면 거절하고(`--force`는 뒤의 경우만 넘긴다), 일부 노드에 없거나 상태를 알 수 없으면 그 노드를 알리고 켠다. `list`의 `target`이 같은 상태를 보여 준다.
+- 점검 중인 앱을 `app down` 하거나 다시 배포해도, 배포가 성공하기 전에는 주소가 지워지지 않는다. `app down` 한 앱의 주소는 그 앱의 것으로 남아 안내가 답하고, 다른 앱이 같은 주소를 쓰려 하면 `INGRESS_SLOT_TAKEN`이다. 내려가 있는 동안 `off` 하면 주소가 지워진다.
+- 앱을 지우면 점검 기록도 지워진다.

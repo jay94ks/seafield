@@ -17,7 +17,7 @@ sfcli build run web --logs
 
 | 명령 | 하는 일 |
 |---|---|
-| `sfcli build policy show` | 지금 정책. `-o yaml`은 아래 파일 모양으로 출력한다 |
+| `sfcli build policy show` | 지금 정책을 아래 파일 모양으로 출력한다. `-o json`은 기록 그대로다 |
 | `sfcli build policy set -f build-policy.yaml` | 정책을 정하거나 바꾼다(바꿀 때는 묻는다) |
 
 ```yaml
@@ -81,6 +81,19 @@ git:                         # kind git에만
 
 ZIP 올리기가 중간에 끊기면 같은 명령을 같은 `--id`로 다시 실행하거나 `sfcli op resume ID`로 이어 보낸다. 이미 받은 조각은 다시 보내지 않는다.
 
+## 폴더를 바로 빌드하기
+
+`sfcli build FOLDER -t REPOSITORY[:TAG]`는 컨텍스트를 만들지 않고 폴더를 빌더 노드로 보내 빌드한다. 옵션은 `sfcli build --help`가 보여 준다.
+
+클러스터의 모든 노드가 이 기능(`app-folder-build`)을 가진 버전이어야 한다. 아니면 명령은 아무것도 보내지 않고 거절하며, 계정이 노드 목록을 볼 수 있으면 기능이 없는 노드를 알려 준다.
+
+빌더 노드는 폴더 빌드가 남긴 것을 스스로 지운다.
+
+- 캐시와 지난번에 보낸 폴더: `cleanup.unused` 동안 새 빌드가 없거나, 저장 경로를 비우는 중이거나, 정책이 그 노드·저장 경로·builder를 더는 쓰지 않을 때. `unused`가 없으면 기간으로는 지우지 않는다.
+- 끝난 빌드의 기록과 로그: 테넌트마다 최신 128개를 남긴다.
+
+지운 것은 이유와 함께 빌더 노드의 sfcd 로그에 남는다.
+
 ## 초안(draft)
 
 kind draft 컨텍스트는 파일을 노드에서 바로 고친 뒤 얼려(freeze) 버전으로 저장한다.
@@ -102,12 +115,22 @@ kind draft 컨텍스트는 파일을 노드에서 바로 고친 뒤 얼려(freez
 |---|---|
 | `sfcli build run CONTEXT [VERSION] [--logs] [--no-wait] [--group-password-fd REALM/GROUP=FD ...]` | 버전(기본 최신) 하나를 빌드하고 끝날 때까지 기다린다. 빌드 이름은 작업 ID다. 보호된 Vault 비밀을 쓰면 Group 비밀번호를 터미널에서 묻거나 `--group-password-fd`로 읽는다. 컨텍스트의 노드가 빌드하지 않는다고 새로 보고했으면(`node list`의 `build` 칸) 시작하지 않고 `build-disabled`로 끝난다. 시작할 수 없으면 `conflict (코드)`와 할 일을 한 줄로 보여 준다: `BUILD_REGISTRY_STOPPED`(정책의 저장소가 멈춤, 빌드는 그 저장소로 올리므로 먼저 `sfcli registry start`), `BUILD_REGISTRY_NOT_STARTED`(아직 serving 전), `BUILD_REGISTRY_UNKNOWN`, `BUILD_JOB_EXISTS`(같은 `--id`), `BUILD_CONTEXT_GONE`, `BUILD_POLICY_MISSING`, `BUILD_BUILDER_IMAGE_HELD`(빌드 노드 이미지 캐시에서 builder 이미지를 지우는 중), `BUILD_QUEUE_FULL`(끝나지 않은 빌드 128개), `BUILD_TAG_MAINTENANCE`(쓸 태그에 이미지 삭제·GC 대기) |
 | `sfcli build list [CONTEXT]` | 빌드 목록, 최신부터 |
-| `sfcli build show BUILD` | 빌드 하나의 상태와 결과 이미지. 실패한 빌드는 코드 뒤 괄호에 빌드 노드가 본 원인 한 줄을 보여 준다(예: `failed: SOURCE_FETCH (…)`, URL의 사용자 정보·쿼리는 지운다). base 이미지를 다른 노드의 외부 원천 reader로 받다 실패하면 원인에 그 reader 노드와 답을 적고, 막힌 단계는 그 노드의 sfcd 로그(`sfcli logs --node NODE --sfcd --sub build`)에 남는다. `queued`에서 시작하지 못하는 빌드는 그 이유를 보여 준다: 할당량 부족(노드 전체나 테넌트 할당량에 빌드 정책의 CPU·메모리가 남지 않았거나 테넌트 할당량이 그 노드에 없음), 동시 빌드 수가 다 참, 같은 빌드 캐시 정리 중, 빌드 노드 시계가 뒤처짐 |
+| `sfcli build show BUILD` | 빌드 하나의 상태와 결과 이미지. 실패한 빌드는 코드 뒤 괄호에 빌드 노드가 본 원인 한 줄을 보여 준다(예: `failed: SOURCE_FETCH (…)`, URL의 사용자 정보·쿼리는 지운다). base 이미지를 다른 노드의 외부 원천 reader로 받다 실패하면 원인에 그 reader 노드와 답을 적고, 막힌 단계는 그 노드의 sfcd 로그(`sfcli logs --node NODE --sfcd --sub build`)에 남는다. `queued`에서 시작하지 못하는 빌드는 그 이유를 보여 준다: 할당량 부족(노드 전체나 테넌트 할당량에 빌드 정책의 CPU·메모리가 남지 않았거나 테넌트 할당량이 그 노드에 없음), 동시 빌드 수가 다 참, 같은 빌드 캐시 정리 중, 빌드 노드 시계가 뒤처짐. 로컬 폴더 빌드(`sfcli build 폴더`)는 기록을 남기지 않아 여기에 없다. 결과와 원인은 빌드가 끝날 때 출력되고, 원인은 빌드 노드의 sfcd 로그에도 남는다. 엔진 호출이 실패하면 원인에 어느 단계인지와 엔진의 답을 적는다 |
 | `sfcli build logs BUILD [-f] [--tail]` | 빌드 출력. `-f`는 끝날 때까지 계속 읽는다. 실패한 빌드는 실패한 단계를 `# failed 단계 (exit code N)`로 보여 주고, 그 단계의 출력이 바로 위에 있다. 빌드 노드의 sfcd 로그에는 `queued`에서 기다리는 이유가 바뀔 때마다 한 줄씩 남는다 |
 | `sfcli build cancel BUILD` | 대기 중이거나 도는 빌드를 취소한다 |
 | `sfcli build delete BUILD` | 끝난 빌드의 기록을 지운다 |
 
 컨텍스트가 보호된 Vault 비밀을 쓰면 `run`이 그 Group 비밀번호를 묻는다. 기다리다 Ctrl-C를 누르면 기다리기만 멈춘다. 빌드는 노드에서 계속되고 `sfcli build logs BUILD -f`나 `sfcli op show BUILD`로 다시 본다.
+
+## 빌드의 네트워크
+
+빌드는 테넌트의 컨테이너로 다룬다. 빌드마다 그 빌드 노드에만 있는 네트워크(`198.18.0.0/16`에서 잡은 `/29`)를 만들고, 빌드가 끝나면 지운다.
+
+- `RUN`이 바깥에 닿는 범위는 그 테넌트의 바깥 연결 규칙을 그대로 따른다(클러스터와 테넌트의 `sfcli egress` 목록. 앱 목록은 쓰지 않는다). 허용 목록이 비어 있으면 `apt-get`이나 `npm install`은 막힌다. `sfcli egress allow add 도메인 --tenant 테넌트`로 연다.
+- 도메인은 sfcd의 resolver로 푼다. 공개 이름만 풀리고, 목록에 있는 도메인은 푼 주소가 그때 열린다.
+- 앱의 네트워크, 다른 테넌트, 다른 빌드, 노드의 포트에는 닿지 않는다.
+- `FROM` 이미지를 받는 것과 만든 이미지를 올리는 것은 sfcd가 하므로 목록에 없어도 된다.
+- 빌드 도중 sfcd가 다시 시작하면 그 빌드는 `BUILD_FAILED`(`the builder server restarted`)로 끝나고, 컨테이너와 네트워크는 정리된다.
 
 ## 빌드 캐시
 

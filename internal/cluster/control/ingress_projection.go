@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"github.com/jay94ks/seafield/internal/access"
 	"net/netip"
+	"slices"
 	"sync"
 
 	"github.com/jay94ks/seafield/internal/cluster/state"
@@ -67,6 +68,9 @@ func (p Policy) projectIngress(s state.State, result *ResourceProjection, checke
 			if l.Shared != "" {
 				shared = true
 				for _, route := range deployment.IngressRoutes(d) {
+					if route.Gateway == deployment.GatewayNone {
+						continue
+					}
 					gateway := route.Gateway
 					if gateway == "" {
 						gateway = "local"
@@ -109,7 +113,9 @@ func (p Policy) projectIngress(s state.State, result *ResourceProjection, checke
 				endpoints = append(endpoints, endpoint)
 			}
 		}
-		if len(endpoints) == 0 && !shared {
+		// Only an ingress whose every line is `gateway: none` has no
+		// listener.
+		if len(endpoints) == 0 && !shared && slices.ContainsFunc(deployment.IngressRoutes(d), func(r deployment.IngressRouteDeclaration) bool { return r.Gateway != deployment.GatewayNone }) {
 			return ErrCatalog
 		}
 		// The same accepted app resource is cold-replaced, never concurrently
@@ -352,22 +358,27 @@ func admitConsumerUsage(p ResourceProjection, used map[string]networkConsumerUsa
 	if !gok || !sok || tenant == "" || node == "" || !p.Resources.Quotas.SameOwner(node, global.Owner, owner) || !p.Resources.Quotas.SameOwner(node, scoped.Owner, owner) {
 		return ErrCatalog
 	}
+	// Sums stop past the largest limit, so they never overflow.
+	const past = 1 << 30
 	total, own := 0, 0
 	for _, u := range used {
 		if u.node != node {
 			continue
 		}
-		if !p.Resources.Quotas.SameOwner(node, u.owner, owner) || u.base < 0 || u.base > global.MaxConsumers-total || len(u.consumers) > global.MaxConsumers-total-u.base {
+		if !p.Resources.Quotas.SameOwner(node, u.owner, owner) || u.base < 0 {
 			return ErrCatalog
 		}
-		count := u.base + len(u.consumers)
-		total += count
+		count := min(u.base, past) + len(u.consumers)
+		total = min(total+count, past)
 		if u.tenant == tenant {
-			if count > scoped.MaxConsumers-own {
-				return ErrCatalog
-			}
-			own += count
+			own = min(own+count, past)
 		}
+	}
+	if total > global.MaxConsumers {
+		return &ConsumerLimitError{Node: node, Needed: total, Limit: global.MaxConsumers}
+	}
+	if own > scoped.MaxConsumers {
+		return &ConsumerLimitError{Tenant: tenant, Node: node, Needed: own, Limit: scoped.MaxConsumers}
 	}
 	return nil
 }
@@ -393,7 +404,8 @@ func admitMoveConsumers(p ResourceProjection) error {
 	}
 	for _, d := range p.MoveConsumers {
 		if err := admitConsumerUsage(p, used, d.Tenant, d.Node, d.Owner); err != nil {
-			return err
+			// The projection's refusal keeps its committed text.
+			return ErrCatalog
 		}
 	}
 	return nil

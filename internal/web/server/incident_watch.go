@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -92,15 +93,24 @@ type incidentRule struct {
 }
 
 var incidentRules = map[string]incidentRule{
-	"task-restarted":    {"task-restarted", "app", 3, 10 * time.Minute, "10분 안에 3번 재시작", "컨테이너 재시작 반복", []string{"cd-rollback", "restart-task", "pause-cd", "rollback-previous"}},
-	"probe-failed":      {"probe-failed", "app", 5, 10 * time.Minute, "10분 안에 상태 검사 5번 실패", "상태 검사 연속 실패", []string{"cd-rollback", "restart-task", "pause-cd", "rollback-previous"}},
-	"task-exited":       {"task-exited", "app", 2, 10 * time.Minute, "10분 안에 2번 종료", "컨테이너 시작 직후 종료", []string{"cd-rollback", "pause-cd", "restart-task", "rollback-previous"}},
-	"node-unreachable":  {"node-unreachable", "cluster", 1, incidentRecentKeep, "노드 연결 끊김", "노드 연결 끊김", []string{"cordon-node"}},
-	"node-resource-low": {"node-resource-low", "cluster", 1, incidentRecentKeep, "노드 자원 부족", "노드 자원 부족", []string{"prune-images"}},
-	"tunnel-down":       {"tunnel-down", "cluster", 1, incidentRecentKeep, "노드 간 망 끊김", "노드 간 망 끊김", []string{"reconnect-tunnel"}},
+	"task-restarted": {"task-restarted", "app", 3, 10 * time.Minute, "10분 안에 3번 재시작", "컨테이너 재시작 반복", []string{"cd-rollback", "restart-task", "pause-cd", "rollback-previous"}},
+	"probe-failed":   {"probe-failed", "app", 5, 10 * time.Minute, "10분 안에 상태 검사 5번 실패", "상태 검사 연속 실패", []string{"cd-rollback", "restart-task", "pause-cd", "rollback-previous"}},
+	"task-exited":    {"task-exited", "app", 2, 10 * time.Minute, "10분 안에 2번 종료", "컨테이너 시작 직후 종료", []string{"cd-rollback", "pause-cd", "restart-task", "rollback-previous"}},
+	// The containers of a restarted server that stay stopped after three
+	// tries (the first action starts it once more).
+	"task-start-gave-up": {"task-start-gave-up", "app", 1, incidentRecentKeep, "서버 재부팅 뒤 다시 살리지 못하고 멈춤", "컨테이너 시작 포기", []string{"restart-task", "cd-rollback", "pause-cd", "rollback-previous"}},
+	"node-unreachable":   {"node-unreachable", "cluster", 1, incidentRecentKeep, "노드 연결 끊김", "노드 연결 끊김", []string{"cordon-node"}},
+	"node-resource-low":  {"node-resource-low", "cluster", 1, incidentRecentKeep, "노드 자원 부족", "노드 자원 부족", []string{"prune-images"}},
+	"tunnel-down":        {"tunnel-down", "cluster", 1, incidentRecentKeep, "노드 간 망 끊김", "노드 간 망 끊김", []string{"reconnect-tunnel"}},
+	// Raised from the apps' waiting rows (start_waits.go).
+	ruleStartWait: {ruleStartWait, "app", 1, incidentRecentKeep, "10분 넘게 시작을 기다림", "컨테이너 시작 대기", []string{"restart-task", "cd-rollback", "pause-cd", "rollback-previous"}},
 	// Raised by a failed post-sync webhook check, not by a sfcd event.
 	"cd-post-check-failed": {"cd-post-check-failed", "app", 1, incidentRecentKeep, "배포 후 확인 실패", "배포 후 확인 실패", []string{"rollback-previous"}},
 }
+
+// presentAway is the gap in the reading that an incident found by looking
+// names.
+const presentAway = 5 * time.Minute
 
 // watchOnce is one round: read new events and apply the rules, then
 // settle deadlines and recovery.
@@ -124,6 +134,7 @@ func (s *Server) watchOnce(ctx context.Context) {
 	save := func(state, msg string) {
 		if state != "running" && !(state == "stopped" && read) {
 			st.Since = nil
+			s.startTriesRead = false
 			if st.State != state || st.Error != msg {
 				s.log.Warn("incident watcher", "state", state, "error", msg)
 			}
@@ -158,6 +169,12 @@ func (s *Server) watchOnce(ctx context.Context) {
 			state = "no-automation"
 		}
 		save(state, code)
+		return
+	}
+	// A round that cannot drop an earlier tenant's rows sends nothing:
+	// its webhooks must not receive the current tenant's events.
+	if err := ws.do(ctx, s.syncTenantSince); err != nil && !errors.Is(err, errNoTenantSince) {
+		s.log.Error("earlier tenant rows", "err", err)
 		return
 	}
 	// What was read without a break before this round: CD checks act
@@ -227,7 +244,14 @@ func (s *Server) watchOnce(ctx context.Context) {
 			}
 			continue
 		}
-		if incidentsOff || e.Kind == "cd-post-check-failed" {
+		if e.Kind == "task-start-waiting" {
+			s.noteStartWait(e.Tenant)
+			continue
+		}
+		// The exits of the start tries are the server's own: it hands over
+		// with task-start-gave-up, and a restart from here would run
+		// beside its tries.
+		if incidentsOff || e.Kind == "cd-post-check-failed" || e.StartRetry {
 			continue
 		}
 		sig := store.IncidentSignal{At: time.Unix(e.Time, 0), Kind: e.Kind, Scope: e.Scope, Tenant: e.Tenant, App: e.App, Node: e.Node, Network: e.Network, Target: e.Target, Detail: e.Detail}
@@ -251,6 +275,50 @@ func (s *Server) watchOnce(ctx context.Context) {
 			s.incidentSignal(ctx, ws, rule, sig, n, cluster, st.Recent)
 		}
 	}
+	// The present state is read after a start, after a break in the reading
+	// and when incident response is switched on.
+	// Switching on is remembered until the state has been read.
+	switchedOn := s.incidentsWereOff && !incidentsOff
+	if incidentsOff {
+		s.incidentsWereOff = true
+	}
+	if present, looked := s.lookNow(ctx, ws, now, switchedOn); looked != lookNone {
+		if looked == lookAll {
+			s.incidentsWereOff = incidentsOff
+		} else {
+			switchedOn = switchedOn || s.look.switchedOn
+		}
+		for _, e := range present {
+			sig := store.IncidentSignal{At: now, Kind: e.Kind, Scope: e.Scope, Tenant: e.Tenant, App: e.App, Node: e.Node, Target: e.Target, Present: true}
+			if !readAt.IsZero() && now.Sub(readAt) >= presentAway {
+				sig.Away = int(now.Sub(readAt) / time.Minute)
+			}
+			rule := incidentRules[e.Kind]
+			switch e.Kind {
+			case "task-exited", "probe-failed":
+				// No alert of their own: the incidents say what was raised.
+				if incidentsOff {
+					continue
+				}
+				if done, err := s.raisedSince(incidentKey(rule, sig), e.Since); err != nil || done {
+					continue
+				}
+			default:
+				opened := s.opsAlertEvent(ctx, ws, e)
+				if incidentsOff || !opened && !switchedOn {
+					continue
+				}
+				if e.Kind != "task-start-gave-up" {
+					if done, err := s.raisedSince(incidentKey(rule, sig), s.alertSince(e)); err != nil || done {
+						continue
+					}
+				}
+			}
+			st.Recent = append(st.Recent, sig)
+			s.incidentSignal(ctx, ws, rule, sig, 1, cluster, st.Recent)
+		}
+	}
+	s.startWaitCheck(ctx, ws, incidentsOff, cluster, &st.Recent)
 	s.ingressPoll(ctx, ws)
 	s.ingressDue(now)
 	s.acmeAutoPoll(ctx, ws)
@@ -419,11 +487,20 @@ func (s *Server) incidentSignal(ctx context.Context, ws *webSession, rule incide
 		}
 		return
 	}
+	words, why := rule.Words, ph("incident-rule."+rule.Kind+".words")
+	// Found by looking, not counted from events: the rule's count and
+	// window say nothing about it.
+	if sig.Present {
+		words, why = "지금 상태", ph("incident-rule.present.words")
+		if sig.Away > 0 {
+			why = ph("incident-rule.present-away.words", "minutes", strconv.Itoa(sig.Away))
+		}
+	}
 	in := &store.Incident{ID: "inc-" + now.UTC().Format("20060102-150405") + "-" + strings.ToLower(randomID(3)), Scope: rule.Scope, Tenant: sig.Tenant, App: sig.App, Node: sig.Node, Network: sig.Network,
-		Key: key, Signal: sig.Kind, Target: sig.Target, Rule: rule.Words, Signals: n, LastSignal: sig.At, State: incidentOpen, At: now, UpdatedAt: now,
+		Key: key, Signal: sig.Kind, Target: sig.Target, Rule: words, Present: sig.Present, Signals: n, LastSignal: sig.At, State: incidentOpen, At: now, UpdatedAt: now,
 		Decision: store.IncidentDecision{Kind: decisionNone}}
 	in.Title = rule.Title + ": " + incidentWhere(in)
-	in.Timeline = append(in.Timeline, entry(sig.At, "detect", with(ph("incident.detected", "signal", signalText(sig)), "rule", ph("incident-rule."+rule.Kind+".words"))))
+	in.Timeline = append(in.Timeline, entry(sig.At, "detect", with(ph("incident.detected", "signal", signalText(sig)), "rule", why)))
 	var skipped []store.Phrase
 	for _, id := range rule.Actions {
 		a := incidentActionByID(id)
@@ -553,6 +630,10 @@ func (s *Server) decideIncident(ctx context.Context, ws *webSession, in *store.I
 		why = ph("incident.why.stopped")
 	case level != incidentAutoLow:
 		why = ph("incident.why.suggest-only")
+	// A container found stopped once may be one that must stay so (a
+	// failed migration): a person says whether it runs again.
+	case in.Present && in.Signal == "task-exited":
+		why = ph("incident.why.present")
 	case inQuiet(now, cluster.Quiet) || app != nil && inQuiet(now, app.Quiet):
 		why = ph("incident.why.quiet")
 	case !s.underIncidentRate(in, cluster, app, now):

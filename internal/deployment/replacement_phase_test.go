@@ -37,6 +37,7 @@ func TestMain(m *testing.M) {
 func TestReplacementPhaseTable(t *testing.T) {
 	plain := ReplacementPlan{Waves: []ReplacementWave{{Node: "a"}, {Node: "b"}}}
 	surge := ReplacementPlan{Waves: []ReplacementWave{{Node: "a", Surge: true}}}
+	closing := ReplacementPlan{LineClose: true, Waves: []ReplacementWave{{Node: "a"}, {Close: true}}}
 	cases := []struct {
 		plan     ReplacementPlan
 		wave     int
@@ -56,6 +57,9 @@ func TestReplacementPhaseTable(t *testing.T) {
 		{plain, 1, phaseComplete, phaseRetiring, false, "complete is final"},
 		{surge, 0, phaseApplying, phaseSurging, true, "next wave surges"},
 		{plain, 5, "", phaseRetiring, false, "wave out of the plan"},
+		{closing, 1, phaseApplying, phaseSurging, true, "the Close wave applies first"},
+		{closing, 1, phaseSurging, phaseRetiring, true, "then closes"},
+		{closing, 0, phaseApplying, phaseSurging, false, "a stop wave does not surge"},
 	}
 	saved := replacementPhaseSeen
 	replacementPhaseSeen = nil

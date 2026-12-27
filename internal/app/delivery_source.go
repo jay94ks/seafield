@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"github.com/jay94ks/seafield/internal/buildinfo"
 	"github.com/jay94ks/seafield/internal/logsub"
 	"time"
 
@@ -67,6 +68,10 @@ func (r *Runtime) deliveryProgress(ctx context.Context, permit control.AppDelive
 	progress.Schema, progress.Kind, progress.Cluster, progress.Reporter = 1, "app-delivery", r.controlPolicy.Cluster, r.Identity.Public
 	progress.Tenant, progress.App, progress.Expected = permit.Scope.Tenant, permit.Scope.App, permit.Revision
 	progress.TargetCAS = true
+	switch progress.Action {
+	case "received", "replan", "continue":
+		progress.CarriedPlan = r.Engine().ClusterFeatures().Has(buildinfo.AppCDCarriedPlanV1)
+	}
 	progress.Target = permit.Target
 	progress.RootRevision, progress.Epoch, progress.At = permit.RootRevision, permit.Epoch, uint64(time.Now().Unix())
 	progress.Signature = r.sign(control.AppDeliveryProgressBytes(progress))

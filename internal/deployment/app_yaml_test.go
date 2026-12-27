@@ -10,7 +10,7 @@ import (
 )
 
 func secretsBlockDocument(secrets string) string {
-	return strings.Replace(appInputDocument(), "x-sfc: {node: node-a}", "x-sfc: {node: node-a, "+secrets+"}", 1) + "secrets:\n  db:\n    x-sfc: {key: DB_PASSWORD}\n"
+	return strings.Replace(appInputDocument(), "x-sfc: {node: "+srvA+"}", "x-sfc: {node: "+srvA+", "+secrets+"}", 1) + "secrets:\n  db:\n    x-sfc: {key: DB_PASSWORD}\n"
 }
 
 func TestAppSecretsBlockKeepsFlatModel(t *testing.T) {
@@ -29,7 +29,7 @@ func TestAppSecretsBlockKeepsFlatModel(t *testing.T) {
 		t.Fatal("marshal", string(raw), err)
 	}
 	var back ServiceExtension
-	if err := yaml.Unmarshal(raw, &back); err != nil || len(back.Sources) != 3 || len(back.SecretEnv) != 1 || back.Node != "node-a" {
+	if err := yaml.Unmarshal(raw, &back); err != nil || len(back.Sources) != 3 || len(back.SecretEnv) != 1 || back.Node != srvA {
 		t.Fatal("round trip", back, err)
 	}
 	for _, bad := range []string{

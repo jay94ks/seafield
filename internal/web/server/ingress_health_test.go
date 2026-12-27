@@ -91,13 +91,13 @@ func TestRealServerIngressHealth(t *testing.T) {
 	}
 	var code int
 	var out map[string]any
-	c.Wait("node-0 listed", func() bool {
+	c.Wait(srv0+" listed", func() bool {
 		code, out = f.do("GET", "/api/v1/ingress/health", nil)
 		nodes, _ := out["nodes"].([]any)
 		return code == 200 && len(nodes) == 1
 	})
 	n := out["nodes"].([]any)[0].(map[string]any)
-	if n["node"] != "node-0" || n["error"] != nil || len(out["items"].([]any)) != 0 {
+	if n["node"] != srv0 || n["error"] != nil || len(out["items"].([]any)) != 0 {
 		t.Fatalf("list: %d %v", code, out)
 	}
 	if code, out := f.do("POST", "/api/v1/ingress/health/check", map[string]any{}); code != 200 || out["checked"] != nil {

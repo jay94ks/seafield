@@ -8,6 +8,7 @@ import (
 	"encoding/base32"
 	"encoding/json"
 	"errors"
+	"maps"
 	"math/big"
 	"net/netip"
 	"slices"
@@ -138,11 +139,15 @@ type PlanningContext struct {
 	Features     map[string]bool                                        // verified adapter capability set, not YAML grants
 	// FreshAddresses names the Tasks whose automatic addresses are chosen
 	// anew instead of kept (compile sets it for surge candidates).
-	FreshAddresses map[string]bool                         `json:"-"`
-	Current        map[string]state.Object                 // same committed view used by the plan
-	Reserved       map[string]workload.Resources           // per-resource desired reservation already counted in Nodes.Used
-	Gateways       map[string]ingress.GatewayConfiguration // node -> committed gateway settings (shared listeners for file ingress)
-	IngressLimits  map[string]IngressRuntime               // node -> this tenant's ingress ceiling (requests, connections, buffer)
+	FreshAddresses map[string]bool         `json:"-"`
+	Current        map[string]state.Object // same committed view used by the plan
+	Promoted       map[string]bool         // Tasks whose running generation a takeover keeps as the original
+	// Replaced names the Tasks replaced although their goal is unchanged
+	// (app-surge-replan), from the plan or the tags that moved.
+	Replaced      map[string]bool                         `json:"-"`
+	Reserved      map[string]workload.Resources           // per-resource desired reservation already counted in Nodes.Used
+	Gateways      map[string]ingress.GatewayConfiguration // node -> committed gateway settings (shared listeners for file ingress)
+	IngressLimits map[string]IngressRuntime               // node -> this tenant's ingress ceiling (requests, connections, buffer)
 	// SecretRevisions digests the current value references of the Vault
 	// objects a service's inputs read (hex). A service's inputs step carries
 	// it, so a secret updated since the last deploy makes the same app.yaml
@@ -153,6 +158,10 @@ type PlanningContext struct {
 	ResolveSecret SecretResolver `json:"-"`
 }
 type blueprintRecord struct {
+	// requestsOver refuses a new deploy of the compiled file: a line writes
+	// more `requests` than its ingress serves. It is not part of the plan, so
+	// a stored app compiled again is planned with the limit.
+	requestsOver    *InputError
 	RegistrySources map[string][]Source `json:",omitempty"`
 	// SocketRevisions is each sfev.sock service's socket source revision
 	// digest (PlanningContext.SecretRevisions over x-sfc.secrets.socket),
@@ -188,10 +197,38 @@ type blueprintRecord struct {
 	// (app-replace-all). A change that cannot be rolled node by node is then
 	// planned as one whole stop (ReplacementPlan.All).
 	ReplaceAll bool `json:",omitempty"`
+	// RunOnceEdges: the plan was made with app-oneshot-edge, so a completed
+	// edge between two Tasks orders the dependent's start only (startOnly).
+	RunOnceEdges bool `json:",omitempty"`
+	// PruneRemoved: the plan was made with app-prune-removed, so what a
+	// pruning deploy removes stops in a Close wave at the end.
+	PruneRemoved bool `json:",omitempty"`
 	// IngressDefaults: the plan was made with app-ingress-defaults and has an
 	// ingress step planned from the raised limits, so every replan starts
 	// from them too (CarriedFeatures).
 	IngressDefaults bool `json:",omitempty"`
+	// IngressNone is set when a line of the plan is `gateway: none`.
+	IngressNone bool `json:",omitempty"`
+	// RouteRequests is set when a line of the plan keeps that its file wrote
+	// `requests`.
+	RouteRequests bool `json:",omitempty"`
+	// ErrorRules is set when a line of the plan writes `errors`.
+	ErrorRules bool `json:",omitempty"`
+	// CDCarried is set on a CD plan made with app-cd-carried-plan that
+	// records one of the verdicts in CarriedFeatures: a later recompile of it
+	// takes the same ones.
+	CDCarried bool `json:",omitempty"`
+	// IngressKeptKeys: the plan was made with app-ingress-line-close and
+	// keys a listener step by its committed listener instead of the order
+	// of the lines (CarriedFeatures).
+	IngressKeptKeys bool `json:",omitempty"`
+	// SurgeDependents: the plan was made with app-surge-dependents and gave
+	// unchanged dependents addresses of their own.
+	SurgeDependents bool `json:",omitempty"`
+	// Replaced: the sorted keys of the Tasks that are replaced although
+	// their goal is unchanged, each planned with addresses of its own so
+	// that it surges (app-surge-replan).
+	Replaced []string `json:",omitempty"`
 	// RefOwnShare: the plan was made with network-ref-own-share and has a
 	// network reference, so every replan compares it the same way.
 	RefOwnShare bool `json:",omitempty"`
@@ -257,6 +294,15 @@ func (b Blueprint) SecretEnvironmentServices() []string {
 	return slices.Clone(b.d.SecretEnvRequiresNewGeneration)
 }
 
+// ExitChecksWithoutProbes names services with a check of phase exit while the
+// tenant's policy lets such a check ask about no other service.
+func (b Blueprint) ExitChecksWithoutProbes() []string {
+	if b.d.Checkers == nil || b.d.Checkers.Policy.UsesExit() {
+		return nil
+	}
+	return slices.Sorted(maps.Keys(b.d.Checkers.Program.Exit))
+}
+
 // ReleaseOrder preserves retained objects. Removing their consumers does not
 // authorize provider/volume destruction. Native closure remains required.
 func (b Blueprint) ReleaseOrder() []Step {
@@ -298,6 +344,7 @@ func Compile(c Compose, policy access.Catalog, ctx PlanningContext) (Blueprint, 
 }
 
 func compile(c Compose, policy access.Catalog, ctx PlanningContext, move *VolumeMovePlacement, inputKind string) (Blueprint, error) {
+	c = withWrittenRequests(c, ctx.Features[FeatureIngressRouteRequests])
 	b, err := compileOnce(c, policy, ctx, move, inputKind)
 	if err != nil || !ctx.Features[FeatureTaskSurge] {
 		return b, err
@@ -306,6 +353,24 @@ func compile(c Compose, policy access.Catalog, ctx PlanningContext, move *Volume
 	// addresses of its own: plan again without reusing the original's
 	// automatic addresses for the Tasks a surge may replace.
 	fresh := surgeFreshAddresses(b, ctx)
+	if ctx.Features[FeatureSurgeReplan] && len(ctx.Replaced) != 0 {
+		// Without room for their addresses the plan is the one without
+		// them: they stop first.
+		if wide, err := compileReplaced(c, policy, ctx, move, inputKind, b, fresh); err == nil {
+			return wide, nil
+		}
+	}
+	if ctx.Features[FeatureSurgeDependents] {
+		if all := surgeDependents(b, ctx, fresh); len(all) > len(fresh) {
+			ctx.FreshAddresses = all
+			// Without enough free addresses for the dependents too, the plan
+			// is the one without them: they stop first.
+			if wide, err := compileOnce(c, policy, ctx, move, inputKind); err == nil {
+				wide.d.SurgeDependents = true
+				return wide, nil
+			}
+		}
+	}
 	if len(fresh) == 0 {
 		return b, nil
 	}
@@ -353,6 +418,18 @@ func compileOnce(c Compose, policy access.Catalog, ctx PlanningContext, move *Vo
 	}
 	if !identifier(c.Name) {
 		return Blueprint{}, inputError("PROJECT_NAME_REQUIRED", "name")
+	}
+	// After the name: an entry may name its own app.
+	if c.usesWaitFor() {
+		if c.Standalone {
+			return Blueprint{}, inputError("INVALID_WAIT_FOR", "services")
+		}
+		if !ctx.Features[FeatureWaitFor] {
+			return Blueprint{}, inputError("FEATURE_UNAVAILABLE", FeatureWaitFor)
+		}
+		if err := c.checkWaitFor(); err != nil {
+			return Blueprint{}, err
+		}
 	}
 	if c.Sfc.Tenant == "" {
 		c.Sfc.Tenant = ctx.Tenant
@@ -1044,6 +1121,16 @@ func compileOnce(c Compose, policy access.Catalog, ctx PlanningContext, move *Vo
 	if in := c.Sfc.Ingress; in != nil {
 		// One listener step per server the lines name (IngressByNode).
 		first := in.Node
+		// heldBy is the server of the committed listener under an app
+		// ingress step id, empty when there is none.
+		heldBy := func(id string) string {
+			var current GoalCommand
+			object := ctx.Current[key("ingress", id)]
+			if !object.Present || json.Unmarshal([]byte(object.Value), &current) != nil {
+				return ""
+			}
+			return current.Node
+		}
 		for _, perNode := range IngressByNode(*in) {
 			i := &perNode
 			// An ingress on the node gateway's shared listeners needs no
@@ -1057,6 +1144,21 @@ func compileOnce(c Compose, policy access.Catalog, ctx PlanningContext, move *Vo
 			var identity []string
 			declaration := *i
 			resolvedRoutes := IngressRoutes(*i)
+			if slices.ContainsFunc(resolvedRoutes, func(r IngressRouteDeclaration) bool { return r.Gateway == GatewayNone }) {
+				if !ctx.Features[FeatureIngressNone] {
+					return Blueprint{}, inputError("INGRESS_GATEWAY_NONE_UNAVAILABLE", "x-sfc.ingress: not every server has the app-maintenance feature")
+				}
+				b.d.IngressNone = true
+			}
+			if slices.ContainsFunc(resolvedRoutes, func(r IngressRouteDeclaration) bool { return len(r.Errors) != 0 }) {
+				if !ctx.Features[FeatureIngressErrorRules] {
+					return Blueprint{}, inputError("INGRESS_ERRORS_UNAVAILABLE", "x-sfc.ingress: not every server has the app-error-rules feature")
+				}
+				b.d.ErrorRules = true
+			}
+			if slices.ContainsFunc(resolvedRoutes, func(r IngressRouteDeclaration) bool { return r.Limits != nil && r.Limits.RequestsWritten }) {
+				b.d.RouteRequests = true
+			}
 			for routeAt, route := range resolvedRoutes {
 				when := Applied
 				backend := c.Services[route.Service]
@@ -1156,8 +1258,27 @@ func compileOnce(c Compose, policy access.Catalog, ctx PlanningContext, move *Vo
 					b.d.IngressDefaults = true
 				}
 				declaration.Runtime = LowerIngressRuntime(declaration.Runtime, limit.MaxRequests, limit.MaxConnections, limit.BufferBytes)
+				if b.d.requestsOver == nil {
+					b.d.requestsOver = requestsOverLimit(resolvedRoutes, declaration.Runtime.MaxRequests, limit)
+				}
 			}
-			if e = add(Step{Key: key("ingress", IngressStepID(first, i.Node)), Kind: "ingress", Identity: identity, Node: i.Node, Owner: n.Key, Goal: goal(declaration), Dependencies: deps, Completion: Healthy}); e != nil {
+			stepID := IngressStepID(first, i.Node)
+			if ctx.Features[FeatureIngressLineClose] {
+				// A listener keeps its key while the order of the lines
+				// changes, and a new one takes no key another server holds.
+				switch {
+				case heldBy("http/"+i.Node) == i.Node:
+					stepID = "http/" + i.Node
+				case heldBy("http") == i.Node:
+					stepID = "http"
+				case stepID == "http" && heldBy("http") != "":
+					stepID = "http/" + i.Node
+				}
+				if stepID != IngressStepID(first, i.Node) {
+					b.d.IngressKeptKeys = true
+				}
+			}
+			if e = add(Step{Key: key("ingress", stepID), Kind: "ingress", Identity: identity, Node: i.Node, Owner: n.Key, Goal: goal(declaration), Dependencies: deps, Completion: Healthy}); e != nil {
 				return Blueprint{}, e
 			}
 
@@ -1290,6 +1411,17 @@ func compileOnce(c Compose, policy access.Catalog, ctx PlanningContext, move *Vo
 		}
 	}
 	b.d.ReplaceAll = ctx.Features[FeatureReplaceAll]
+	// Like the permit: recorded only when a Task waits for another to
+	// complete.
+	b.d.RunOnceEdges = ctx.Features[FeatureRunOnceEdges] && slices.ContainsFunc(b.d.Steps, func(s Step) bool {
+		return s.Kind == "task" && slices.ContainsFunc(s.Dependencies, func(d Dependency) bool {
+			return startOnly(d) && slices.ContainsFunc(b.d.Steps, func(p Step) bool { return p.Key == d.Key && p.Kind == "task" })
+		})
+	})
+	// Recorded only for a deploy that prunes, so every other plan is the
+	// one it was before the feature.
+	b.d.PruneRemoved = ctx.Features[FeaturePruneRemoved] && (ctx.Features[FeaturePruneAsked] ||
+		b.d.Input.Sfc.Delivery != nil && b.d.Input.Sfc.Delivery.Enabled && b.d.Input.Sfc.Delivery.Sync.Prune)
 	if ctx.Features[FeatureNetworkRefOwnShare] {
 		for _, s := range b.Steps() {
 			if s.Kind == "network-ref" {
@@ -1316,6 +1448,9 @@ func compileOnce(c Compose, policy access.Catalog, ctx PlanningContext, move *Vo
 	}
 	if _, e = b.Encode(); e != nil {
 		return Blueprint{}, e
+	}
+	if ctx.Features[FeatureCDCarriedPlan] && b.recordsVerdict() {
+		b.d.CDCarried = true
 	}
 	return b, nil
 }

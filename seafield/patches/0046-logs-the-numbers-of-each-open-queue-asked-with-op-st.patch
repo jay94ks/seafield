@@ -1,0 +1,373 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sat, 26 Dec 2026 18:50:31 +0000
+Subject: [PATCH 46/46] logs: the numbers of each open queue, asked with op
+ stats of purpose 33
+
+
+diff --git a/daemon/delete.go b/daemon/delete.go
+index 6d56c20..b65989a 100644
+--- a/daemon/delete.go
++++ b/daemon/delete.go
+@@ -14,6 +14,7 @@
+ 	"github.com/moby/moby/v2/daemon/container"
+ 	"github.com/moby/moby/v2/daemon/internal/containerfs"
+ 	"github.com/moby/moby/v2/daemon/internal/metrics"
++	"github.com/moby/moby/v2/daemon/seafield/logqueue"
+ 	"github.com/moby/moby/v2/daemon/server/backend"
+ 	"github.com/moby/moby/v2/errdefs"
+ 	"github.com/opencontainers/selinux/go-selinux"
+@@ -166,6 +167,7 @@ func (daemon *Daemon) cleanupContainer(ctr *container.Container, config backend.
+ 		ctr.State.SetRemovalError(err)
+ 		return err
+ 	}
++	logqueue.Forget(ctr.ID)
+ 
+ 	linkNames := daemon.linkIndex.delete(ctr)
+ 	if ctr.ProcessLabel != "" {
+diff --git a/daemon/seafield/logqueue/driver.go b/daemon/seafield/logqueue/driver.go
+index f4d21b3..2f97892 100644
+--- a/daemon/seafield/logqueue/driver.go
++++ b/daemon/seafield/logqueue/driver.go
+@@ -4,6 +4,7 @@
+ 
+ import (
+ 	"fmt"
++	"os"
+ 	"path/filepath"
+ 	"sync"
+ 	"time"
+@@ -24,6 +25,9 @@
+ var (
+ 	liveMu sync.Mutex
+ 	live   = map[string]*Queue{}
++	// dropped keeps a closed queue's count, so it is still there when the
++	// container starts again. Guarded by liveMu.
++	dropped = map[string]uint64{}
+ )
+ 
+ func init() {
+@@ -111,6 +115,8 @@ func newDriver(info logger.Info) (logger.Logger, error) {
+ 		q.OnData = func(seq uint64) { n(id, seq) }
+ 	}
+ 	liveMu.Lock()
++	q.addDropped(dropped[info.ContainerID])
++	delete(dropped, info.ContainerID)
+ 	live[info.ContainerID] = q
+ 	liveMu.Unlock()
+ 	return &driver{id: info.ContainerID, q: q}, nil
+@@ -133,7 +139,31 @@ func (d *driver) Close() error {
+ 		delete(live, d.id)
+ 	}
+ 	liveMu.Unlock()
+-	return d.q.Close()
++	err := d.q.Close()
++	keepDropped(d.id, d.q)
++	return err
++}
++
++// keepDropped saves the count of a closed queue while its directory is
++// there: the directory goes away with the container.
++func keepDropped(id string, q *Queue) {
++	n := q.droppedCount()
++	if n == 0 {
++		return
++	}
++	if _, err := os.Stat(q.dir); err != nil {
++		return
++	}
++	liveMu.Lock()
++	defer liveMu.Unlock()
++	dropped[id] = n
++}
++
++// Forget drops what is kept in memory about a removed container.
++func Forget(id string) {
++	liveMu.Lock()
++	defer liveMu.Unlock()
++	delete(dropped, id)
+ }
+ 
+ // lookup returns the open queue of a running container, or nil.
+diff --git a/daemon/seafield/logqueue/queue.go b/daemon/seafield/logqueue/queue.go
+index 0328962..c43fa48 100644
+--- a/daemon/seafield/logqueue/queue.go
++++ b/daemon/seafield/logqueue/queue.go
+@@ -94,6 +94,7 @@ type Queue struct {
+ 	gen     uint64
+ 	since   time.Time // first Append not yet announced
+ 	acked   uint64    // highest number the reader acknowledged; kept in ackFile
++	dropped uint64    // lines removed for the size cap before they were acknowledged
+ }
+ 
+ // ackFile keeps the acknowledged number, so numbering continues after the
+@@ -258,6 +259,10 @@ func (q *Queue) trimLocked() {
+ 		total += s
+ 	}
+ 	for total > q.maxSize && len(q.segs) > 1 {
++		// Lines the reader had acknowledged are no loss.
++		if from := max(q.segs[0], q.acked+1); q.segs[1] > from {
++			q.dropped += q.segs[1] - from
++		}
+ 		_ = os.Remove(filepath.Join(q.dir, segName(q.segs[0])))
+ 		total -= q.sizes[0]
+ 		q.segs, q.sizes = q.segs[1:], q.sizes[1:]
+diff --git a/daemon/seafield/logqueue/session.go b/daemon/seafield/logqueue/session.go
+index 6660ad9..8b59c77 100644
+--- a/daemon/seafield/logqueue/session.go
++++ b/daemon/seafield/logqueue/session.go
+@@ -14,7 +14,7 @@
+ // ContainerResolver maps a name or id prefix to a full container id.
+ type ContainerResolver func(nameOrID string) (string, error)
+ 
+-// Purpose 33 EngineLog (bulk) and 34 EngineLogAck, asked by sfcd.
++// Purpose 33 EngineLog (bulk and stats) and 34 EngineLogAck, asked by sfcd.
+ type (
+ 	BulkQ struct {
+ 		sfcd.Request
+@@ -55,6 +55,9 @@ func refuse(st *sfcd.Stream, opID, reason string) error {
+ // the seafield.logs event says when to come.
+ func ServeBulk(resolve ContainerResolver) sfcd.Handler {
+ 	return func(ctx context.Context, st *sfcd.Stream, req sfcd.Request, body []byte) error {
++		if req.Op == "stats" {
++			return serveStats(st, req)
++		}
+ 		var q BulkQ
+ 		if req.Op != "bulk" || json.Unmarshal(body, &q) != nil || q.MaxBytes < 0 {
+ 			return refuse(st, req.OpID, sfcd.Invalid)
+diff --git a/daemon/seafield/logqueue/stats.go b/daemon/seafield/logqueue/stats.go
+new file mode 100644
+index 0000000..ddf3601
+--- /dev/null
++++ b/daemon/seafield/logqueue/stats.go
+@@ -0,0 +1,114 @@
++// SPDX-License-Identifier: Apache-2.0
++
++package logqueue
++
++import (
++	"encoding/json"
++	"slices"
++	"strings"
++	"time"
++
++	"github.com/moby/moby/v2/daemon/seafield/sfcd"
++)
++
++// started is when this engine process started; drop counts begin there.
++var started = time.Now().UTC()
++
++const (
++	statsWait      = 20 * time.Millisecond  // for one queue's lock
++	statsTotalWait = 500 * time.Millisecond // for all queues' locks together
++)
++
++// Stats are the numbers of one open queue. No line and no name of a
++// container is in them. Busy means the queue stayed locked by a write, and
++// only Container and Limit are filled.
++type Stats struct {
++	Container string `json:"container"`
++	Busy      bool   `json:"busy,omitempty"`
++	Bytes     int64  `json:"bytes"`
++	Limit     int64  `json:"limit"`
++	First     uint64 `json:"first"` // oldest number kept, 0 when empty
++	Last      uint64 `json:"last"`  // newest number given
++	Acked     uint64 `json:"acked"`
++	Dropped   uint64 `json:"dropped"` // lost unread since the engine started
++}
++
++// StatsA answers op "stats" of purpose 33. It is followed by Size bytes of a
++// JSON array of Stats as kind 4 chunks, then FIN.
++type StatsA struct {
++	sfcd.Reply
++	Since time.Time `json:"since"` // when the engine started
++	Size  int       `json:"size"`
++}
++
++// allStats reads the numbers of every open queue, from memory only.
++func allStats() []Stats {
++	liveMu.Lock()
++	queues := make(map[string]*Queue, len(live))
++	for id, q := range live {
++		queues[id] = q
++	}
++	liveMu.Unlock()
++	end := time.Now().Add(statsTotalWait)
++	out := make([]Stats, 0, len(queues))
++	for id, q := range queues {
++		out = append(out, q.stats(id, end))
++	}
++	slices.SortFunc(out, func(a, b Stats) int { return strings.Compare(a.Container, b.Container) })
++	return out
++}
++
++func (q *Queue) stats(id string, end time.Time) Stats {
++	s := Stats{Container: id, Limit: q.maxSize}
++	until := time.Now().Add(statsWait)
++	if end.Before(until) {
++		until = end
++	}
++	for !q.mu.TryLock() {
++		if !time.Now().Before(until) {
++			s.Busy = true
++			return s
++		}
++		time.Sleep(time.Millisecond)
++	}
++	defer q.mu.Unlock()
++	for _, n := range q.sizes {
++		s.Bytes += n
++	}
++	if len(q.segs) > 0 {
++		s.First = max(q.segs[0], q.acked+1)
++		if s.First >= q.next {
++			s.First = 0
++		}
++	}
++	s.Last, s.Acked, s.Dropped = q.next-1, q.acked, q.dropped
++	return s
++}
++
++func (q *Queue) addDropped(n uint64) {
++	q.mu.Lock()
++	defer q.mu.Unlock()
++	q.dropped += n
++}
++
++func (q *Queue) droppedCount() uint64 {
++	q.mu.Lock()
++	defer q.mu.Unlock()
++	return q.dropped
++}
++
++func serveStats(st *sfcd.Stream, req sfcd.Request) error {
++	data, err := json.Marshal(allStats())
++	if err != nil {
++		return st.Answer(&sfcd.Reply{OpID: req.OpID, Result: sfcd.Unknown})
++	}
++	a := StatsA{Since: started, Size: len(data)}
++	a.OpID = req.OpID
++	if err := st.Answer(&a); err != nil {
++		return err
++	}
++	if _, err := st.Write(data); err != nil {
++		return err
++	}
++	return st.Done()
++}
+diff --git a/daemon/seafield/logqueue/stats_test.go b/daemon/seafield/logqueue/stats_test.go
+new file mode 100644
+index 0000000..b98dfa3
+--- /dev/null
++++ b/daemon/seafield/logqueue/stats_test.go
+@@ -0,0 +1,110 @@
++// SPDX-License-Identifier: Apache-2.0
++
++package logqueue
++
++import (
++	"os"
++	"testing"
++	"time"
++)
++
++func fill(t *testing.T, q *Queue, lines int) {
++	t.Helper()
++	line := make([]byte, 64<<10)
++	for range lines {
++		if err := q.Append(time.Now(), "stdout", false, line); err != nil {
++			t.Fatal(err)
++		}
++	}
++}
++
++func statsOf(q *Queue) Stats { return q.stats("c", time.Now().Add(time.Second)) }
++
++func TestStatsDropped(t *testing.T) {
++	q, err := Open(t.TempDir(), 2*minSegment)
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer q.Close()
++	fill(t, q, 30)
++	s := statsOf(q)
++	if s.Last != 30 || s.First == 0 || s.Dropped != s.First-1 || s.Bytes == 0 || s.Limit != 2*minSegment {
++		t.Fatalf("nothing acknowledged: %+v", s)
++	}
++
++	// Everything acknowledged: what the cap removes later is counted only
++	// for the numbers written since.
++	q.Ack(30)
++	before := statsOf(q)
++	fill(t, q, 30)
++	s = statsOf(q)
++	if s.Acked != 30 || s.Dropped-before.Dropped != s.First-31 {
++		t.Fatalf("acknowledged: before %+v after %+v", before, s)
++	}
++}
++
++func TestStatsHalfAcknowledgedSegment(t *testing.T) {
++	q, err := Open(t.TempDir(), 2*minSegment)
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer q.Close()
++	fill(t, q, 2)
++	q.Ack(2) // two of the lines of the first segment
++	fill(t, q, 30)
++	s := statsOf(q)
++	if s.First == 0 || s.Dropped != s.First-3 {
++		t.Fatalf("%+v", s)
++	}
++}
++
++func TestStatsBusyQueueDoesNotHang(t *testing.T) {
++	q, err := Open(t.TempDir(), 0)
++	if err != nil {
++		t.Fatal(err)
++	}
++	q.mu.Lock()
++	start := time.Now()
++	s := q.stats("c", start.Add(statsTotalWait))
++	q.mu.Unlock()
++	if !s.Busy || s.Container != "c" || time.Since(start) > statsTotalWait {
++		t.Fatalf("%+v after %s", s, time.Since(start))
++	}
++	if err := q.Close(); err != nil {
++		t.Fatal(err)
++	}
++}
++
++func TestDroppedCountGoesWithTheContainer(t *testing.T) {
++	kept := func(id string) (uint64, bool) {
++		liveMu.Lock()
++		defer liveMu.Unlock()
++		n, ok := dropped[id]
++		return n, ok
++	}
++	dir := t.TempDir()
++	q, err := Open(dir, 2*minSegment)
++	if err != nil {
++		t.Fatal(err)
++	}
++	fill(t, q, 30)
++	if err := q.Close(); err != nil {
++		t.Fatal(err)
++	}
++	keepDropped("stopped", q)
++	if n, ok := kept("stopped"); !ok || n == 0 {
++		t.Fatal("a stopped container keeps its count", n, ok)
++	}
++	Forget("stopped")
++	if _, ok := kept("stopped"); ok {
++		t.Fatal("a removed container keeps no count")
++	}
++	// Closed after its directory was removed: nothing is kept.
++	if err := os.RemoveAll(dir); err != nil {
++		t.Fatal(err)
++	}
++	keepDropped("gone", q)
++	if _, ok := kept("gone"); ok {
++		t.Fatal("kept a count for a removed directory")
++	}
++}

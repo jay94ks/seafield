@@ -13,6 +13,7 @@ import { useSession } from '../auth/session';
 import { incidentPath, incidents } from '../api/incidents';
 import { useCoordinator } from '../components/Coordinator';
 import { Badge, Card, HelpBox, PageHeader, Segmented, type Tone } from '../components/ui';
+import { ApiError } from '../api/client';
 import { ErrorBand, Load } from '../components/states';
 import { Tabs } from '../components/Tabs';
 import { Dialog } from '../components/Dialog';
@@ -1266,8 +1267,11 @@ function LogsTab({ r, d, task, canDeploy }: { r: TaskRef; d: D.DTaskDetail; task
       setMasked(p.masked);
       setTruncated(!!p.cursor);
       setReq20('ok');
-    } catch {
-      setReq20('waiting');
+      setError(undefined);
+    } catch (e) {
+      // sfcd가 까닭을 말한 거절은 그 까닭을 보인다
+      if (e instanceof ApiError && e.body.inputCode) setError(e);
+      else setReq20('waiting');
     }
   };
 

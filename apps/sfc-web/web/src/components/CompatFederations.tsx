@@ -129,9 +129,8 @@ function useFederationBody({ target, rows, ready, tenants, onChange, admin }: { 
 }
 
 /** 내 계정: 외부 도구용 비밀번호·토큰 카드 아래 별도 카드 */
-export function FederationCard({ own, onChange }: { own: OwnCredentials; onChange: () => void }) {
+export function FederationCard({ own, onChange, features }: { own: OwnCredentials; onChange: () => void; features?: Set<string> }) {
   const session = useSession();
-  const features = useClusterFeatureSet();
   const ready = features ? features.has(FEDERATION_FEATURE) : true;
   const rows = federationRows(own.credentials);
   const target: Target = { id: own.userId, username: own.username, rev: own.accountRevision, forOther: false, systemAdmin: session.user.systemAdmin };

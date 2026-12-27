@@ -110,7 +110,7 @@ func TestClosedOriginalManualCDContinuationCheckpoint(t *testing.T) {
 	if !ok {
 		t.Fatal("original app absent")
 	}
-	entry, err = p.continueCDSync(s, entry, at)
+	entry, err = p.continueCDSync(s, entry, at, false)
 	if err != nil {
 		t.Fatal("original deterministic continue", err)
 	}

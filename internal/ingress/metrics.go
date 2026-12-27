@@ -134,7 +134,8 @@ func (m *Management) Record(key string, e RequestEvent) {
 			add(s)
 		}
 	}
-	if e.Status >= 400 || e.Block != "" || e.Failure != "" {
+	// Clients that leave are counted above but would crowd out real failures.
+	if e.Status >= 400 || e.Block != "" || e.Failure != "" && e.Failure != cutClientGone {
 		source := ""
 		if e.Source.IsValid() {
 			addr := e.Source.Unmap()

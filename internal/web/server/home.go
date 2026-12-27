@@ -6,7 +6,11 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"net/url"
+	"slices"
 	"sort"
+	"strings"
+	"sync"
 	"time"
 
 	"github.com/jay94ks/seafield/internal/certstore"
@@ -181,6 +185,8 @@ type homeView struct {
 	PreviousLogin *homePreviousLogin `json:"previousLogin"`
 	Errors        []homeError        `json:"errors"`
 	AsOf          string             `json:"asOf"`
+	// Sections names what a ?sections= read answers; absent for all.
+	Sections []string `json:"sections,omitempty"`
 }
 
 // homePreviousLoginOf picks, from the newest page of the caller's login
@@ -603,83 +609,263 @@ func (s *Server) homeAlarmsFor(user, lang string, now time.Time) (*homeAlarms, e
 	return out, nil
 }
 
-// GET /home → {cluster, tenants, alarms, errors, asOf}
+// The sections of GET /home. ?sections=a,b reads only those (the screen
+// asks for what a change can have moved); without it, every section.
+const (
+	homeSecNodes         = "nodes" // cluster.nodes and cluster.resources
+	homeSecConsensus     = "consensus"
+	homeSecIngress       = "ingress"
+	homeSecCertificates  = "certificates"
+	homeSecVPS           = "vps"
+	homeSecTenants       = "tenants"
+	homeSecPreviousLogin = "previousLogin"
+	homeSecAlarms        = "alarms"
+)
+
+var homeSections = []string{homeSecNodes, homeSecConsensus, homeSecIngress, homeSecCertificates, homeSecVPS, homeSecTenants, homeSecPreviousLogin, homeSecAlarms}
+
+const (
+	// homeAtOnce is how many sections read sfcd at the same time.
+	homeAtOnce = 4
+	// homeSectionWait is the limit of the whole read, and of each section
+	// and tenant card within what is left of it: under the 10 s an ingress
+	// gives an answer to start in.
+	homeSectionWait = 8 * time.Second
+)
+
+// homeAsk is what one GET /home reads.
+type homeAsk struct {
+	sections map[string]bool
+	// tenants limits the cards of the tenants section; empty: all of mine.
+	tenants []string
+}
+
+// homeAskOf reads ?sections and ?tenant. partial is the list of sections
+// asked for by name, nil for the whole summary.
+func homeAskOf(q url.Values) (ask homeAsk, partial []string) {
+	ask.sections = map[string]bool{}
+	if !q.Has("sections") {
+		for _, sec := range homeSections {
+			ask.sections[sec] = true
+		}
+		return ask, nil
+	}
+	named := strings.Split(q.Get("sections"), ",")
+	partial = []string{}
+	for _, sec := range homeSections {
+		if slices.Contains(named, sec) {
+			ask.sections[sec] = true
+			partial = append(partial, sec)
+		}
+	}
+	ask.tenants = q["tenant"]
+	return ask, partial
+}
+
+// homeJob reads one section and returns how to put it on the answer.
+type homeJob struct {
+	section string
+	run     func(context.Context) (func(*homeView) error, error)
+}
+
+// runHomeJobs runs jobs, homeAtOnce at a time, and applies their results in
+// order. A job that fails leaves its section null with a line in errors.
+func (s *Server) runHomeJobs(ctx context.Context, h *homeView, jobs []homeJob, wait time.Duration) error {
+	type result struct {
+		apply func(*homeView) error
+		err   error
+	}
+	results := make([]result, len(jobs))
+	slots := make(chan struct{}, homeAtOnce)
+	var wg sync.WaitGroup
+	for i, job := range jobs {
+		slots <- struct{}{}
+		wg.Go(func() {
+			defer func() { <-slots }()
+			jctx := ctx
+			// The tenants job limits each card itself.
+			if job.section != homeSecTenants {
+				var cancel context.CancelFunc
+				jctx, cancel = context.WithTimeout(ctx, wait)
+				defer cancel()
+			}
+			results[i].apply, results[i].err = job.run(jctx)
+		})
+	}
+	wg.Wait()
+	for i, r := range results {
+		var err error
+		if r.err != nil {
+			section := jobs[i].section
+			switch section {
+			case homeSecPreviousLogin, homeSecTenants:
+			default:
+				section = "cluster." + section
+			}
+			err = s.homeFail(h, section, r.err)
+		} else {
+			err = r.apply(h)
+		}
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// homeMine is homeMembers, limited to only when it names tenants.
+func homeMine(ctx context.Context, c sfc.Conn, user string, admin bool, only []string) ([]sfc.TenantView, error) {
+	if len(only) == 0 {
+		return homeMembers(ctx, c, user, admin)
+	}
+	all, err := c.Tenants(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var out []sfc.TenantView
+	for _, t := range all {
+		if !slices.Contains(only, t.ID) {
+			continue
+		}
+		if admin {
+			member, err := isTenantMember(ctx, c, t.ID, user)
+			if err != nil {
+				return nil, err
+			}
+			if !member {
+				continue
+			}
+		}
+		out = append(out, t)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	return out, nil
+}
+
+func (s *Server) homeTenantsJob(c sfc.Conn, tenants []sfc.TenantView) homeJob {
+	return homeJob{homeSecTenants, func(ctx context.Context) (func(*homeView) error, error) {
+		cards := make([]homeTenant, len(tenants))
+		errs := make([]error, len(tenants))
+		nctx, cancel := context.WithTimeout(ctx, s.homeWait)
+		names := usernames(nctx, c)
+		cancel()
+		for i, t := range tenants {
+			cctx, cancel := context.WithTimeout(ctx, s.homeWait)
+			cards[i], errs[i] = homeTenantCard(cctx, c, t, names)
+			cancel()
+		}
+		return func(h *homeView) error {
+			for i, t := range tenants {
+				card := cards[i]
+				if errs[i] != nil {
+					if err := s.homeFail(h, "tenants."+t.ID, errs[i]); err != nil {
+						return err
+					}
+					card = homeTenant{ID: t.ID, Role: string(t.Role), State: "problem"}
+				}
+				h.Tenants = append(h.Tenants, card)
+			}
+			return nil
+		}, nil
+	}}
+}
+
+// GET /home[?sections=a,b&tenant=t] → {cluster, tenants, alarms,
+// previousLogin, errors, asOf, sections?}
 func (s *Server) handleHome(w http.ResponseWriter, r *http.Request, ws *webSession) {
 	lang := s.requestLang(r, ws)
+	ask, partial := homeAskOf(r.URL.Query())
 	read(s, w, r, ws, func(ctx context.Context, c sfc.Conn) (homeView, error) {
 		now := s.now()
-		h := homeView{Tenants: []homeTenant{}, Errors: []homeError{}}
-		fail := func(section string, err error) error { return s.homeFail(&h, section, err) }
-		who, err := c.Whoami(ctx)
-		if err != nil {
+		h := homeView{Tenants: []homeTenant{}, Errors: []homeError{}, Sections: partial}
+		// The answer goes out by this end time, with what was read.
+		ctx, cancel := context.WithTimeout(ctx, s.homeWait)
+		defer cancel()
+		admin := ws.user.SystemAdmin
+		if who, err := c.Whoami(ctx); err == nil {
+			admin = who.User.SystemAdmin
+		} else if !errors.Is(ctx.Err(), context.DeadlineExceeded) {
 			return h, err
 		}
-		admin := who.User.SystemAdmin
 		h.Cluster.Admin = admin
-		tenants, err := homeMembers(ctx, c, ws.user.ID, admin)
-		if err != nil {
-			if err := fail("tenants", err); err != nil {
-				return h, err
+		// The nodes a non-administrator sees are their tenants'.
+		var tenants []sfc.TenantView
+		nodesByTenant := ask.sections[homeSecNodes] && !admin
+		if ask.sections[homeSecTenants] || nodesByTenant {
+			only := ask.tenants
+			if nodesByTenant {
+				only = nil
 			}
-		}
-		if rows, err := homeNodeRows(ctx, c, admin, tenants); err != nil {
-			if err := fail("cluster.nodes", err); err != nil {
-				return h, err
-			}
-		} else {
-			h.Cluster.Nodes, h.Cluster.Resources = homeNodeTiles(rows, admin)
-		}
-		if st, err := c.RaftStatus(ctx); err != nil {
-			if err := fail("cluster.consensus", err); err != nil {
-				return h, err
-			}
-		} else {
-			h.Cluster.Consensus = homeConsensusTile(st, admin, now)
-		}
-		if d, err := readIngress(ctx, c, control.IngressQuery{}, true); err != nil {
-			if err := fail("cluster.ingress", err); err != nil {
-				return h, err
-			}
-		} else {
-			h.Cluster.Ingress = homeIngressTile(d)
-		}
-		if certs, err := certAll(ctx, c); err != nil {
-			if err := fail("cluster.certificates", err); err != nil {
-				return h, err
-			}
-		} else {
-			h.Cluster.Certificates = homeCertTile(certs, now)
-		}
-		if st, err := c.QueryVPSStatus(ctx); err != nil {
-			if err := fail("cluster.vps", err); err != nil {
-				return h, err
-			}
-		} else {
-			h.Cluster.VPS = homeVPSTile(st, admin)
-		}
-		names := usernames(ctx, c)
-		for _, t := range tenants {
-			card, err := homeTenantCard(ctx, c, t, names)
+			var err error
+			tenants, err = homeMine(ctx, c, ws.user.ID, admin, only)
 			if err != nil {
-				if err := fail("tenants."+t.ID, err); err != nil {
-					return h, err
+				if ask.sections[homeSecTenants] {
+					if err := s.homeFail(&h, "tenants", err); err != nil {
+						return h, err
+					}
 				}
-				card = homeTenant{ID: t.ID, Role: string(t.Role), State: "problem"}
+				// Without the list the nodes would be counted over none.
+				if nodesByTenant {
+					delete(ask.sections, homeSecNodes)
+					if err := s.homeFail(&h, "cluster.nodes", err); err != nil {
+						return h, err
+					}
+				}
 			}
-			h.Tenants = append(h.Tenants, card)
 		}
-		if p, err := c.LoginRecords(ctx, ""); err != nil {
-			if err := fail("previousLogin", err); err != nil {
-				return h, err
+		var jobs []homeJob
+		add := func(section string, run func(context.Context) (func(*homeView) error, error)) {
+			if ask.sections[section] {
+				jobs = append(jobs, homeJob{section, run})
 			}
-		} else {
-			me, _ := c.Session()
-			h.PreviousLogin = homePreviousLoginOf(p, me.ID)
 		}
-		if a, err := s.homeAlarmsFor(ws.user.ID, lang, now); err != nil {
-			h.Errors = append(h.Errors, homeError{Section: "alarms", Code: "internal", Message: err.Error()})
-		} else {
-			h.Alarms = a
+		add(homeSecNodes, func(ctx context.Context) (func(*homeView) error, error) {
+			rows, err := homeNodeRows(ctx, c, admin, tenants)
+			return func(h *homeView) error {
+				h.Cluster.Nodes, h.Cluster.Resources = homeNodeTiles(rows, admin)
+				return nil
+			}, err
+		})
+		add(homeSecConsensus, func(ctx context.Context) (func(*homeView) error, error) {
+			st, err := c.RaftStatus(ctx)
+			return func(h *homeView) error { h.Cluster.Consensus = homeConsensusTile(st, admin, now); return nil }, err
+		})
+		add(homeSecIngress, func(ctx context.Context) (func(*homeView) error, error) {
+			d, err := readIngress(ctx, c, control.IngressQuery{}, true)
+			return func(h *homeView) error { h.Cluster.Ingress = homeIngressTile(d); return nil }, err
+		})
+		add(homeSecCertificates, func(ctx context.Context) (func(*homeView) error, error) {
+			certs, err := certAll(ctx, c)
+			return func(h *homeView) error { h.Cluster.Certificates = homeCertTile(certs, now); return nil }, err
+		})
+		add(homeSecVPS, func(ctx context.Context) (func(*homeView) error, error) {
+			st, err := c.QueryVPSStatus(ctx)
+			return func(h *homeView) error { h.Cluster.VPS = homeVPSTile(st, admin); return nil }, err
+		})
+		if ask.sections[homeSecTenants] {
+			cards := tenants
+			if len(ask.tenants) > 0 {
+				cards = slices.DeleteFunc(slices.Clone(tenants), func(t sfc.TenantView) bool { return !slices.Contains(ask.tenants, t.ID) })
+			}
+			jobs = append(jobs, s.homeTenantsJob(c, cards))
+		}
+		add(homeSecPreviousLogin, func(ctx context.Context) (func(*homeView) error, error) {
+			p, err := c.LoginRecords(ctx, "")
+			return func(h *homeView) error {
+				me, _ := c.Session()
+				h.PreviousLogin = homePreviousLoginOf(p, me.ID)
+				return nil
+			}, err
+		})
+		if err := s.runHomeJobs(ctx, &h, jobs, s.homeWait); err != nil {
+			return h, err
+		}
+		if ask.sections[homeSecAlarms] {
+			if a, err := s.homeAlarmsFor(ws.user.ID, lang, now); err != nil {
+				h.Errors = append(h.Errors, homeError{Section: "alarms", Code: "internal", Message: err.Error()})
+			} else {
+				h.Alarms = a
+			}
 		}
 		h.AsOf = rfc3339(now)
 		return h, nil

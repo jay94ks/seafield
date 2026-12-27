@@ -244,7 +244,7 @@ func (c Catalog) VerifierReferenced(ref string) bool {
 // compatRevision shows a compat password's revision ("바꾼 시각" in a
 // listing); other credentials keep their old public form.
 func compatRevision(v Credential) uint64 {
-	if !compatMethod(v.Method) {
+	if !compatMethod(v.Method) && v.Method != VPNKey {
 		return 0
 	}
 	return v.Revision

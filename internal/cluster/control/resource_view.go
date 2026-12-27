@@ -212,7 +212,7 @@ func (p Policy) planningResources(s state.State, actor, tenant string, projectio
 	// (deployment.FeatureIngressGatewayGrant). It carries no right.
 	gatewayNode := func(e membership.Entry) {
 		key, _ := identity.ParseKey(e.CurrentPeer().Key)
-		result.GatewayNodes[e.Peer.ID] = deployment.PlanningNode{ResourceKeys: lifecycle.OwnIdentityTransitions(e.Keys), Key: key, Generation: e.Revision, Revision: r.Revision, Voter: e.Peer.Voter, Draining: !d.WorkKey(key) || d.Cordon(e.Peer.ID).Enabled}
+		result.GatewayNodes[e.Peer.ID] = deployment.PlanningNode{ResourceKeys: lifecycle.OwnIdentityTransitions(e.Keys), Key: key, Generation: e.Revision, Revision: r.Revision, Voter: e.Peer.Voter, Draining: !d.WorkKey(key) || d.Cordon(e.Peer.ID).Enabled || d.Pause(e.Peer.ID).Enabled}
 	}
 	for _, e := range d.Entries {
 		if !membership.FullMember(e) {
@@ -281,7 +281,7 @@ func (p Policy) planningResources(s state.State, actor, tenant string, projectio
 			result.Budgets[e.Peer.ID] = nb
 		}
 		result.IngressLimits[e.Peer.ID] = deployment.IngressRuntime{MaxRequests: min(scoped.MaxIngressRequests, global.MaxIngressRequests), MaxConnections: min(scoped.MaxIngressConnections, global.MaxIngressConnections), BufferBytes: min(scoped.IngressBufferBytes, global.IngressBufferBytes)}
-		result.Nodes[e.Peer.ID] = deployment.PlanningNode{ResourceKeys: lifecycle.OwnIdentityTransitions(e.Keys), Key: key, Generation: e.Revision, Revision: r.Revision, Underlay: host, Voter: e.Peer.Voter, Capacity: capacity, Used: own, Draining: !d.WorkKey(key) || d.Cordon(e.Peer.ID).Enabled}
+		result.Nodes[e.Peer.ID] = deployment.PlanningNode{ResourceKeys: lifecycle.OwnIdentityTransitions(e.Keys), Key: key, Generation: e.Revision, Revision: r.Revision, Underlay: host, Voter: e.Peer.Voter, Capacity: capacity, Used: own, Draining: !d.WorkKey(key) || d.Cordon(e.Peer.ID).Enabled || d.Pause(e.Peer.ID).Enabled}
 		// A container with no cpus / mem_limit has no limit of its own (Jay
 		// 2026-11-28) and reserves nothing. It is capped by the server's
 		// node-wide limit an administrator set (memory: its RAM part; swap

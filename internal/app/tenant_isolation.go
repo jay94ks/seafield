@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/jay94ks/seafield/internal/logsub"
 
@@ -233,6 +234,9 @@ func (r *Runtime) buildIsolationSpec(v cluster.View, projection control.Resource
 			spec.Prefixes = append(spec.Prefixes, network.TenantPrefix{Tenant: tenant, Prefix: pool.Prefix})
 			binding.Prefixes = append(binding.Prefixes, pool.Prefix)
 		}
+		if r.isolation.built != nil {
+			r.isolation.built[device] = isolatedBridge{key, generation}
+		}
 		identity := isolationNetworkOf(tenant, key)
 		bridgeNetwork[device] = identity
 		networkPrefixes[identity] = append(networkPrefixes[identity], binding.Prefixes...)
@@ -393,6 +397,28 @@ func (r *Runtime) buildIsolationSpec(v cluster.View, projection control.Resource
 			}
 		}
 	}
+	// Only this node knows its builds' networks: they are no part of what
+	// the nodes agree on (isolationSharedHash).
+	if includeOriginal {
+		builds, err := r.buildNetworkRecords()
+		if err != nil {
+			logsub.WarnEvery(logsub.Network, "build-isolation", time.Minute, "isolation: %v; the other networks keep theirs", err)
+		}
+		for _, row := range builds {
+			bridge, err := network.BuildBridge(r.owner, row.Job, row.Prefix, buildNetworkMTU)
+			if err != nil {
+				return spec, err
+			}
+			raw, err := json.Marshal(bridge)
+			if err != nil {
+				return spec, err
+			}
+			if err := addBridge(row.Tenant, network.BuildBridgeKey(row.Job), 1, reconcile.Resource{Generation: 1, Present: true, Spec: string(raw)}); err != nil {
+				return spec, err
+			}
+			spec.Bridges[len(spec.Bridges)-1].Sealed = true
+		}
+	}
 	if projection.NetworkAuthority != nil {
 		for _, ref := range projection.NetworkAuthority.RouteReferences() {
 			if ref.Native == nil || ref.Local.Owner != r.Identity.Public || ref.Closed != nil {
@@ -410,7 +436,13 @@ func (r *Runtime) buildIsolationSpec(v cluster.View, projection control.Resource
 		}
 	}
 	withBridgeNetworks(&spec, bridgeNetwork, networkPrefixes)
+	builds := takeBuildRows(&spec)
 	contained, faults, err := network.ContainIsolation(spec, base, previous)
+	if err == nil {
+		var left []network.IsolationFault
+		contained, left = addBuildRows(contained, builds)
+		faults = append(faults, left...)
+	}
 	if acrossErr != nil {
 		faults = append(faults, network.IsolationFault{Tenant: "(open bridges)", Err: acrossErr})
 	}
@@ -487,6 +519,21 @@ func (r *Runtime) appliedIsolation() *network.IsolationSpec {
 	return &applied
 }
 
+// countGatewayUse keeps the counting of containers' connections to their
+// gateway on the applied Bridges. It blocks nothing, so a failure is only
+// logged.
+func (r *Runtime) countGatewayUse(ctx context.Context) {
+	applied := r.appliedIsolation()
+	if applied == nil {
+		return
+	}
+	if err := network.CountGatewayUse(ctx, *applied); err != nil {
+		logsub.Changed(logsub.Network, "gateway-use", "connections to the gateway are not counted: %v", err)
+		return
+	}
+	logsub.ClearChanged(logsub.Network, "gateway-use")
+}
+
 // isolationFaultsSeen remembers the faults already logged, so one that
 // stays is logged once, not on every pass. Each pass still reports it.
 var isolationFaultsSeen sync.Map
@@ -514,13 +561,26 @@ func isolationDesired(old, wanted reconcile.Desired) reconcile.Desired {
 	return wanted
 }
 
-func (r *Runtime) reconcileTenantIsolation(ctx context.Context, v cluster.View, projection control.ResourceProjection) error {
+func (r *Runtime) reconcileTenantIsolation(ctx context.Context, v cluster.View, projection control.ResourceProjection) (failure error) {
 	r.isolationMu.Lock()
 	defer r.isolationMu.Unlock()
+	defer func() {
+		if failure == nil {
+			r.countGatewayUse(ctx)
+		}
+	}()
+	r.isolation.built = map[string]isolatedBridge{}
 	spec, err := r.isolationSpec(v, projection)
 	if err != nil {
 		return err
 	}
+	// Only the Bridges the table applied by this call holds open the gate.
+	built := r.isolation.built
+	defer func() {
+		if failure == nil {
+			r.isolationOpened(built)
+		}
+	}()
 	if r.reports == nil && len(spec.Bridges) == 0 {
 		return nil
 	}

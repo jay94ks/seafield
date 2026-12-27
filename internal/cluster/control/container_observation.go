@@ -23,7 +23,7 @@ func (p Policy) ContainerTarget(s state.State, session access.Session, at int64,
 	if q.Validate() != nil {
 		return containerops.Target{}, access.ErrDenied
 	}
-	target, err := p.containerSelectionTarget(s, session, at, tenant, q.Selection)
+	target, err := p.containerSelectionTarget(s, session, at, tenant, q.Selection, true)
 	if err == nil && q.Kind == "inspect" {
 		// A read-only native snapshot can show a new process incarnation and
 		// drift without accepting it as lifecycle Start/Exit/fence evidence.
@@ -34,7 +34,9 @@ func (p Policy) ContainerTarget(s state.State, session access.Session, at int64,
 
 // Shared lookup for finite observations and explicit container-operation plans.
 // It resolves a logical owned Task, never an arbitrary Docker container ID.
-func (p Policy) containerSelectionTarget(s state.State, session access.Session, at int64, tenant string, selection containerops.Selection) (containerops.Target, error) {
+// containerSelectionTarget finds the container a selection names. kept names
+// one a later deploy kept by its newest observation (appEntry.observed).
+func (p Policy) containerSelectionTarget(s state.State, session access.Session, at int64, tenant string, selection containerops.Selection, kept bool) (containerops.Target, error) {
 	deny := func() (containerops.Target, error) { return containerops.Target{}, access.ErrDenied }
 	var err error
 	p, err = p.Current(s)
@@ -81,6 +83,9 @@ func (p Policy) containerSelectionTarget(s state.State, session access.Session, 
 			return deny()
 		}
 		claim, ok := apps.Claim(tenant, use.App, source.Task)
+		if ok {
+			claim = apps.entries[appKey(tenant, use.App)].observed(claim, kept)
+		}
 		if !ok || claim.Removed {
 			continue
 		}

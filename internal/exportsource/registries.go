@@ -48,6 +48,7 @@ func ExternalRegistries(all []ExternalRegistry) ([]exportbundle.Record, error) {
 type HostedRegistry struct {
 	Spec     registry.Specification
 	Revision uint64
+	Life     uint64
 }
 
 // HostedData is the Data of a hosted "registries" item: the definition only.
@@ -57,6 +58,9 @@ type HostedRegistry struct {
 type HostedData struct {
 	Type string
 	Spec registry.Specification
+	// Life names the registry's data folder on its volume
+	// (control.RegistryDataDir); 0, the usual case, is not written.
+	Life uint64 `json:",omitempty"`
 }
 
 // HostedRegistries converts the hosted registry definitions. OldID is
@@ -69,11 +73,41 @@ func HostedRegistries(all []HostedRegistry, volumes map[string]bool) ([]exportbu
 		if key := r.Spec.Volume.Key(); !volumes[key] {
 			return nil, fmt.Errorf("the hosted registry %s/%s keeps its blobs in the volume %s, which is not exported", r.Spec.Tenant, r.Spec.ID, key)
 		}
-		raw, err := json.Marshal(HostedData{Type: "hosted", Spec: r.Spec})
+		raw, err := json.Marshal(HostedData{Type: "hosted", Spec: r.Spec, Life: r.Life})
 		if err != nil {
 			return nil, err
 		}
 		out = append(out, exportbundle.Record{OldID: "hosted/" + r.Spec.Tenant + "/" + r.Spec.ID, OldRevision: max(r.Revision, 1), Data: raw})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].OldID < out[j].OldID })
+	return out, nil
+}
+
+// SourcesOffData is the Data of a "registries" item of Type "sources-off": the
+// cluster registries one tenant switched off (the built-in one or an external
+// registry by id). The new cluster switches them off again after the
+// registries are adopted.
+type SourcesOffData struct {
+	Type     string
+	Tenant   string
+	Disabled []string
+}
+
+// TenantSourcesOff converts the per-tenant switches. A tenant that switched
+// nothing off is not an item.
+func TenantSourcesOff(byTenant map[string][]string, revisions map[string]uint64) ([]exportbundle.Record, error) {
+	var out []exportbundle.Record
+	for tenant, off := range byTenant {
+		if len(off) == 0 {
+			continue
+		}
+		d := SourcesOffData{Type: "sources-off", Tenant: tenant, Disabled: append([]string(nil), off...)}
+		sort.Strings(d.Disabled)
+		raw, err := json.Marshal(d)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, exportbundle.Record{OldID: "sources-off/" + tenant, OldRevision: max(revisions[tenant], 1), Data: raw})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].OldID < out[j].OldID })
 	return out, nil

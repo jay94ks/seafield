@@ -93,6 +93,9 @@ const INPUT_CODE_TEXT: Record<string, string> = {
   NONROOT_USER_REQUIRED: tr('사용자 UID·GID 0은 root로 실행에서만 쓸 수 있습니다'),
   INGRESS_GATEWAY_REQUIRED: tr('게이트웨이가 켜진 노드에 배치(placement)를 두거나, 그 노드의 게이트웨이를 켜 주세요'),
   NODE_ADMISSION_REQUIRED: tr('노드가 지금 일을 받지 못하거나(드레인 중·이름 재사용) 이 테넌트의 허용 노드에 없습니다. 둘 다 확인해 주세요'),
+  LOG_CURSOR_CAPACITY: tr('이 노드에서 이어 읽고 있는 로그가 너무 많습니다. 최대 10분 뒤에 다시 읽어 주세요'),
+  LOG_WINDOW_LIMIT: tr('로그가 한 번에 읽을 수 있는 양을 넘습니다. 줄 수를 줄이거나 시간 범위를 좁혀 주세요'),
+  CURSOR_EXPIRED: tr('이어 읽을 위치가 만료됐습니다. 처음부터 다시 읽어 주세요'),
 };
 
 export function errorText(e: unknown): { code: string; title: string; message: string } {
@@ -142,6 +145,16 @@ export function ErrorBand({ error, what = tr('불러오지 못했습니다'), on
 }
 
 /** 불러오는 중 · 오류 · 내용을 같은 틀로. 다시 읽는 동안은 내용을 유지하고 진행 막대를 보인다. */
+/** 비면 숨는 카드가 읽기에 실패했을 때. 조용히 사라지지 않고 다시 읽기를 둔다 */
+export function FailedCard({ title, error, onRetry }: { title: string; error: unknown; onRetry: () => void }) {
+  return (
+    <section className="card">
+      <h2>{title}</h2>
+      <ErrorBand error={error} what={tr('읽지 못했습니다')} onRetry={onRetry} />
+    </section>
+  );
+}
+
 export function Load<T>({ q, children, what, rows }: { q: Loaded<T>; children: (data: T) => ReactNode; what?: string; rows?: number }) {
   const [slow, setSlow] = useState(false);
   useEffect(() => {

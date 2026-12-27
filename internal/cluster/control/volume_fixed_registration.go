@@ -12,6 +12,7 @@ import (
 	"github.com/jay94ks/seafield/internal/cluster/state"
 	"github.com/jay94ks/seafield/internal/logsub"
 	"github.com/jay94ks/seafield/internal/nodestorage"
+	"github.com/jay94ks/seafield/internal/refusal"
 	"github.com/jay94ks/seafield/internal/workload/volumes"
 )
 
@@ -67,7 +68,16 @@ func fixedSelectionEqual(a, b nodestorage.FixedSelection) bool {
 	return a.Path == b.Path && bytes.Equal(nodestorage.RootFactBytes(a.Root), nodestorage.RootFactBytes(b.Root)) && bytes.Equal(a.Root.Signature, b.Root.Signature)
 }
 
-func (p Policy) reduceFixedRegistration(s state.State, users access.Catalog, v Volumes, op UserOperation, relPaths bool) (map[string][]byte, state.Code) {
+// reduceFixedRegistration refuses with a reason of its own when the entry
+// carries buildinfo.StateRefusalCodesV1 (coded), and as ConditionFailed
+// otherwise.
+func (p Policy) reduceFixedRegistration(s state.State, users access.Catalog, v Volumes, op UserOperation, relPaths, nameReuse, coded bool) (map[string][]byte, state.Code) {
+	refuse := func(why refusal.Entry) (map[string][]byte, state.Code) {
+		if !coded {
+			return nil, state.ConditionFailed
+		}
+		return state.RefuseCode(why.Code, why.Text)
+	}
 	var q VolumeFixedRegister
 	if canonical(op.Change.Payload, &q) != nil || op.Change.Expected != 0 || q.Scope.Cluster != p.Cluster || !q.Scope.TenantManaged() || q.QuotaMode != "observe" || q.RootGeneration == 0 || len(v.creations) >= maxVolumes {
 		return nil, state.Invalid
@@ -103,23 +113,36 @@ func (p Policy) reduceFixedRegistration(s state.State, users access.Catalog, v V
 	if selection.Validate() != nil || spec.Validate() != nil {
 		return nil, state.Invalid
 	}
-	if !rootAdmits(root, v, root.Reference(p.Cluster), q.CapacityBytes) || !v.restoreTargetAvailable(q.Scope) || v.volumeReservations() >= maxVolumes || v.volumeMetadataSlots() >= maxVolumes {
-		return nil, state.ConditionFailed
+	if !rootAdmits(root, v, root.Reference(p.Cluster), q.CapacityBytes) {
+		if q.CapacityBytes == 0 {
+			return refuse(refusal.VolumeSizeNeeded)
+		}
+		return refuse(refusal.StorageNoRoom)
+	}
+	if !v.restoreTargetAvailable(q.Scope) {
+		// A volume created or registered at the scope holds the name itself.
+		if !v.creationTargetAvailable(q.Scope) {
+			return refuse(refusal.VolumeNameTaken)
+		}
+		return refuse(refusal.VolumeHeldByRestore)
+	}
+	if v.volumeReservations() >= maxVolumes || v.volumeMetadataSlots() >= maxVolumes {
+		return refuse(refusal.VolumeLimitReached)
 	}
 	if old, exists := v.entries[volumeKey(q.Scope)]; exists && (!old.State.Fixed() || !old.State.Deleted() || old.State.Scope().Generation >= q.Scope.Generation) {
-		return nil, state.ConditionFailed
+		return refuse(refusal.VolumeNameTaken)
 	}
 	// Reserve physical subtree identity before native dispatch, across all
 	// tenants. A second registration cannot manufacture another writer core
 	// for an alias/ancestor/descendant of the same backing data.
 	for _, other := range v.entries {
 		if other.Native.Fixed != nil && !other.State.Deleted() && selection.Overlaps(other.Native.Fixed.Selection()) {
-			return nil, state.ConditionFailed
+			return refuse(refusal.VolumePathOverlap)
 		}
 	}
 	for _, other := range v.creations {
 		if other.Fixed != nil && creationPending(other.Phase) && selection.Overlaps(*other.Fixed) {
-			return nil, state.ConditionFailed
+			return refuse(refusal.VolumePathOverlap)
 		}
 	}
 	if !v.admitOriginal(q.Scope.Tenant, q.Node, key, q.CapacityBytes) {
@@ -130,6 +153,12 @@ func (p Policy) reduceFixedRegistration(s state.State, users access.Catalog, v V
 		return nil, state.Forbidden
 	}
 	v.creations[creationKey(q.Scope)] = VolumeCreation{Spec: spec, Origin: op, Revision: 1, Capacity: capacity, Phase: "Reserved", Fixed: &selection}
+	// A fixed Volume never moves, so no copies of moves are left to check.
+	if _, replacing := v.entries[volumeKey(q.Scope)]; replacing && nameReuse {
+		job := v.creations[creationKey(q.Scope)]
+		job.NameReuse = true
+		v.creations[creationKey(q.Scope)] = job
+	}
 	return p.volumeCheckpoint(s, v)
 }
 

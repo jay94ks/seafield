@@ -283,7 +283,7 @@ func (r *Runtime) openClusterImages(store control.ClusterImagesStore) error {
 	if err != nil {
 		return err
 	}
-	same := dir.Identity().MatchesOriginal(fixed.Directory)
+	same := nodestorage.SameDisk(dir.Identity(), fixed.Directory) == nil
 	_ = dir.Close()
 	if !same {
 		return volumes.ErrNativeVolume
@@ -511,17 +511,30 @@ func (r *Runtime) registryMergeable(key string) bool {
 }
 
 // registrySharedCheck is the cold-export check of registry Volumes: their
-// data root holds the registry's "registry" store directory.
+// data root holds the registry store directories (control.RegistryDataDir).
 func registrySharedCheck(_ volumes.Scope, root *os.Root) error {
-	dir, err := root.OpenRoot("registry")
-	if errors.Is(err, os.ErrNotExist) {
-		return nil // never started: nothing to fill
-	}
+	top, err := root.Open(".")
 	if err != nil {
 		return err
 	}
-	defer dir.Close()
-	return registry.CheckNoSharedMarkers(dir)
+	names, err := top.Readdirnames(-1)
+	if err = errors.Join(err, top.Close()); err != nil {
+		return err
+	}
+	for _, name := range names {
+		if name != "registry" && !strings.HasPrefix(name, "registry-") {
+			continue
+		}
+		dir, err := root.OpenRoot(name)
+		if err != nil {
+			return err
+		}
+		err = registry.CheckNoSharedMarkers(dir)
+		if err = errors.Join(err, dir.Close()); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func init() { volumes.SetSharedCheck(registrySharedCheck) }

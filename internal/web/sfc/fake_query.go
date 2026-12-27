@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/jay94ks/seafield/internal/userauth/api"
+	"maps"
 	"slices"
 	"sort"
 	"strconv"
@@ -71,6 +72,14 @@ func (c *fakeConn) Whoami(ctx context.Context) (Whoami, error) {
 	u := c.f.w.users[user].rec
 	return Whoami{User: UserView{ID: u.ID, Username: u.Username, Revision: u.Revision, SystemAdmin: u.SystemAdmin},
 		RootRevision: c.f.w.catalogRoot(), LedgerRootRevision: c.f.w.keyRoot(control.StorageKey), LedgerEpoch: c.f.w.ledgerEpoch, Session: *c.session, Roots: c.f.w.rootsView(), Access: &c.f.w.accessPolicy}, nil
+}
+
+func (c *fakeConn) TenantSince(ctx context.Context) (map[string]int64, error) {
+	if _, err := c.lockSession(ctx, "tenant-since"); err != nil {
+		return nil, err
+	}
+	defer c.unlock()
+	return maps.Clone(c.f.w.tenantSince), nil
 }
 
 func (c *fakeConn) Tenants(ctx context.Context) ([]TenantView, error) {
@@ -800,7 +809,7 @@ func (c *fakeConn) Events(ctx context.Context, q EventQuery) (EventsPage, error)
 func eventItem(e FixtureEvent) EventItem {
 	it := EventItem{ID: "ev-" + e.Cursor, Cursor: e.Cursor, SourceNode: e.Node, Event: eventlog.Event{Kind: e.Kind, Scope: e.Scope, At: uint64(max(e.Time, 0)) * 1000,
 		Target: eventlog.Target{Tenant: e.Tenant, App: e.App, Node: e.Node, Network: e.Network, PairID: e.PairID},
-		Detail: eventlog.Detail{Reason: e.Detail}}}
+		Detail: eventlog.Detail{Reason: e.Detail, ExitCode: e.ExitCode, Code: e.Code}}}
 	// The seed's target text carries the task ("tenant/app/service/
 	// instance") or a node filesystem ("node:mount").
 	if parts := strings.Split(e.Target, "/"); len(parts) == 4 && e.Tenant != "" && parts[0] == e.Tenant && parts[1] == e.App {
@@ -1033,6 +1042,7 @@ func (c *fakeConn) AppOperation(ctx context.Context, tenant, app, id string) (Ap
 	}
 	op := *a.ops[id]
 	op.Steps = append([]string(nil), op.Steps...)
+	op.Failures = append([]string(nil), op.Failures...)
 	op.TagMoved = append([]TagMove(nil), op.TagMoved...)
 	return op, nil
 }

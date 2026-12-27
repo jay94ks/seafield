@@ -30,6 +30,12 @@ import (
 // trusted key, or does not hold the image that manifest names.
 func CheckClusterApps(c config.Node) error {
 	for _, name := range c.ClusterApps.Enabled() {
+		if name == clusterapp.Web && c.ClusterApps.Web.Daemon() {
+			if _, err := daemonUID(); err != nil {
+				return fmt.Errorf("cluster app web: run: daemon needs the sfwd package: %w", err)
+			}
+			continue
+		}
 		if _, err := openClusterAppImage(name); err != nil {
 			return fmt.Errorf("cluster app %s: %w", name, err)
 		}
@@ -38,6 +44,12 @@ func CheckClusterApps(c config.Node) error {
 		uid := web.UID
 		if uid == 0 {
 			uid = clusterapp.DefaultUID
+		}
+		if web.Daemon() {
+			var err error
+			if uid, err = daemonUID(); err != nil {
+				return fmt.Errorf("cluster app web: %w", err)
+			}
 		}
 		if err := ensureSealKey(web.SealKeyFile, uid); err != nil {
 			return fmt.Errorf("cluster app web: seal key file: %w", err)
@@ -150,10 +162,15 @@ func (r *Runtime) reconcileClusterApps(ctx context.Context, v cluster.View) erro
 	}
 	// The web's cluster-wide address reaches its container only here, on
 	// the server that runs it; any other server keeps no forward.
+	// The host daemon has no container: nothing to forward to or to let out.
+	pool := target
+	if r.installation.config.ClusterApps.Web.Daemon() {
+		pool = netip.AddrPort{}
+	}
 	var forwards []network.ClusterAppForward
-	if cluster, ok := network.ClusterAppAddress(clusterapp.Web); ok && target.IsValid() {
+	if cluster, ok := network.ClusterAppAddress(clusterapp.Web); ok && pool.IsValid() {
 		in := r.systemTunnelDevice(v)
-		forward := network.ClusterAppForward{Cluster: cluster, Pool: target.Addr(), In: in}
+		forward := network.ClusterAppForward{Cluster: cluster, Pool: pool.Addr(), In: in}
 		if in != "" {
 			forward.To = r.clusterAppRegistryServices(v)
 		}
@@ -165,7 +182,7 @@ func (r *Runtime) reconcileClusterApps(ctx context.Context, v cluster.View) erro
 			err = errors.Join(err, fmt.Errorf("cluster app address: %w", errClusterAppAddress))
 		}
 	}
-	if eerr := r.setEgress(v, target.Addr()); eerr != nil {
+	if eerr := r.setEgress(v, pool.Addr()); eerr != nil {
 		err = errors.Join(err, fmt.Errorf("container egress: %w", eerr))
 	}
 	listen := ""
@@ -215,7 +232,7 @@ func (r *Runtime) reconcileWeb(ctx context.Context, v cluster.View) (netip.AddrP
 	}
 	web := r.installation.config.ClusterApps.Web
 	if web == nil || !web.Enabled {
-		return netip.AddrPort{}, r.clusterApps.owner.Set(ctx, clusterapp.Web, nil)
+		return netip.AddrPort{}, r.stopWeb(ctx)
 	}
 	resources, err := r.controlPolicy.Resources(v.State)
 	if err != nil {
@@ -239,19 +256,29 @@ func (r *Runtime) reconcileWeb(ctx context.Context, v cluster.View) (netip.AddrP
 		} else {
 			r.clusterApps.problems.set(clusterapp.Web, "", "")
 		}
-		return netip.AddrPort{}, r.clusterApps.owner.Set(ctx, clusterapp.Web, nil)
+		return netip.AddrPort{}, r.stopWeb(ctx)
 	}
 	if _, refused := r.clusterApps.problems.refusedBy(clusterapp.Web); refused {
 		r.clusterApps.problems.set(clusterapp.Web, "", "")
-		return netip.AddrPort{}, r.clusterApps.owner.Set(ctx, clusterapp.Web, nil)
+		return netip.AddrPort{}, r.stopWeb(ctx)
 	}
 	runner, addr, ok := resources.Networks.ClusterAppPoolAddress(clusterapp.Web, r.controlPolicy.SystemNetworkUsers(v.State, resources.Networks))
 	if !ok || runner != node {
 		// not claimed yet (claimClusterApps), or about to be refused
 		r.clusterApps.problems.set(clusterapp.Web, "", "")
-		return netip.AddrPort{}, r.clusterApps.owner.Set(ctx, clusterapp.Web, nil)
+		return netip.AddrPort{}, r.stopWeb(ctx)
 	}
-	spec, err := r.webSpec(ctx, *web, key, o.Generation, addr, *member)
+	if web.Daemon() {
+		target, err := r.runWebDaemon(ctx, *web)
+		state, reason := clusterAppOutcome(err)
+		r.clusterApps.problems.set(clusterapp.Web, state, reason)
+		return target, err
+	}
+	err = r.leaveWebDaemon(ctx, *web)
+	var spec clusterapp.ContainerSpec
+	if err == nil {
+		spec, err = r.webSpec(ctx, *web, key, o.Generation, addr, *member)
+	}
 	if err == nil {
 		err = r.clusterApps.owner.Set(ctx, clusterapp.Web, &spec)
 		if errors.Is(err, clusterapp.ErrImageNotFound) {

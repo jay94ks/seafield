@@ -20,6 +20,8 @@ func legacyCommandKey(action string) string {
 	switch action {
 	case "put-certificate", "delete-certificate", "disable-certificate", "add-domain", "assign-domain", "remove-domain", "approve-ingress-host", "deny-ingress-host", "revoke-ingress-host", "set-acme-responder":
 		return CertificatesKey
+	case GrantTransitPermitAction, RevokeTransitPermitAction:
+		return TransitPermitsKey
 	case "set-node-gateways", "set-ingress-balance", "drain-ingress", "undrain-ingress", "ingress-block", "ingress-unblock", "ingress-block-extend", "put-cluster-app-route", "remove-cluster-app-route":
 		return IngressManagementKey
 	case ImageBuildCachePruneAction:
@@ -28,7 +30,7 @@ func legacyCommandKey(action string) string {
 		return ImageBuildKey
 	case "delete-build-version":
 		return ImageBuildKey
-	case "set-image-build-policy", "delete-image-build-policy", "put-build-context", "delete-build-context", "begin-build-zip-upload", "put-build-zip-part", "abort-build-zip-upload", "upload-build-zip", "publish-build-draft", "publish-build-git":
+	case "set-image-build-policy", "delete-image-build-policy", "put-build-context", "delete-build-context", "begin-build-zip-upload", "put-build-zip-part", "abort-build-zip-upload", "upload-build-zip", "publish-build-draft", "publish-build-git", "publish-build-zip":
 		return ImageBuildKey
 	case "delete-registry-image", "gc-registry", RegistryPruneAction:
 		return RegistryMaintenanceKey
@@ -50,7 +52,7 @@ func legacyCommandKey(action string) string {
 		return VolumesKey
 	case "rotate-ledger":
 		return StorageKey
-	case "rotate-node-identity", "set-node-endpoint", "drain-node", "cordon-node", "uncordon-node", "invite-node", "cancel-node-invite", "abort-node-join", "promote-node", "demote-node", "isolate-node", "restore-node", "remove-node", "force-remove-node", "resume-node-operation", "rotate-node-operations":
+	case "rotate-node-identity", "set-node-endpoint", "drain-node", "cordon-node", "uncordon-node", "pause-node", "resume-node", "invite-node", "cancel-node-invite", "abort-node-join", "promote-node", "demote-node", "isolate-node", "restore-node", "remove-node", "force-remove-node", "resume-node-operation", "rotate-node-operations":
 		return MembersKey
 	case "set-node-quota", "reserve-task", "drain-reservation", "release-reservation", "create-tun-network", "join-tun-network", "leave-tun-network", "set-network-toggle", "set-network-packet-queue", "configure-network-dns", "plan-network-change", "cancel-network-change", "fence-network-change", "commit-network-change", "reconfigure-tun-network", "propose-route", "approve-route", "withdraw-route", "create-virtual-bridge", "approve-virtual-bridge", "close-virtual-bridge", "drain-network":
 		return ResourcesKey

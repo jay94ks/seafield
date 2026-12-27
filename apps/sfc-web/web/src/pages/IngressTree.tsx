@@ -4,9 +4,9 @@
 // 테넌트 › 인그레스 › 경로와 클러스터 › 인그레스 › 경로 전체가 같은 트리를 쓴다. 트래픽은 slot의 켜기·끄기로만 열고 닫는다.
 // auto 자리(앱·단독 컨테이너 정의가 만든 것)는 주인 정의에서 바꾸고, 여기서는 켜기·끄기와 바꿔 끼우기만 한다.
 // 노드별 임시 정지(ingress-slot-hold)는 GET /ingress/holds로 따로 읽어 배지와 자리 상세의 노드별 표를 그린다(#1235).
-import { createContext, useContext, useMemo, useState, type ReactNode } from 'react';
+import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
-import { ApiError } from '../api/client';
+import { ApiError, noEndpoint } from '../api/client';
 import { clusterFeatures, registries } from '../api/endpoints';
 import {
   CLUSTER_SCOPE,
@@ -47,10 +47,11 @@ import { DataTable, type Column } from '../components/DataTable';
 import { Dialog } from '../components/Dialog';
 import { Menu } from '../components/Menu';
 import { MutationError, OpPanel, sendOp, useMutation } from '../components/OpPanel';
-import { Empty, Load } from '../components/states';
+import { Empty, Load, FailedCard } from '../components/states';
 import { Badge, Card, Field, KV, Segmented, type Tone } from '../components/ui';
 import { tr } from '../i18n';
 import { ingressTreeLive, registriesLive, serversLive } from '../lib/liveTopics';
+import { stopStage } from '../lib/stopOrder';
 import { usePoll } from '../lib/usePoll';
 import { MyHostsCard, myHostRequests } from './IngressDomains';
 import { NodeName, nodeName } from '../lib/nodeNames';
@@ -64,7 +65,7 @@ export const STATE: Record<TreeState, [Tone, string]> = {
   on: ['ok', tr('켜짐')],
 };
 /** 노드별 임시 정지 목록(읽지 못했으면 h 없음). now는 Unix 초 */
-const HoldsCtx = createContext<{ h?: IngressHolds; now: number }>({ now: 0 });
+const HoldsCtx = createContext<{ h?: IngressHolds; now: number; error?: unknown; retry?: () => void }>({ now: 0 });
 /** ingress-tree-v1(0.1.0 기본 기능)을 모든 노드가 가졌는지 (최소 오류 페이지 · @seafield). 못 읽으면 undefined = 막지 않음(sfcd가 거절) */
 const TreeV2Ctx = createContext<boolean | undefined>(undefined);
 const V2_OFF = tr('사용 불가: 모든 노드가 ingress-tree-v1을 가져야 합니다');
@@ -188,6 +189,7 @@ type Dlg =
   | { kind: 'decide'; m: TMappable; approve: boolean }
   | { kind: 'hold'; s: TSlot }
   | { kind: 'release'; hold: THold }
+  | { kind: 'stop'; s: TSlot }
   | { kind: 'rotation'; s: TSlot }
   | { kind: 'delegate' }
   | { kind: 'minimal'; m: TMappable; on: boolean }
@@ -207,13 +209,13 @@ export function IngressTreeTab({ scope }: { scope: string }) {
   const [sel, setSel] = useState<string>();
   const [dlg, setDlg] = useState<Dlg>();
   // 노드마다 묻는 목록이라 트리와 따로 읽는다. 읽지 못하면 기록만으로 상태를 낸다
-  const holds = usePoll((s) => ingressHolds(undefined, s).catch(() => undefined), [], 15000);
+  const holds = usePoll((s) => ingressHolds(undefined, s), [], 15000);
   const feats = usePoll((s) => clusterFeatures(s).catch(() => undefined), [], 0, serversLive);
   const v2 = feats.data ? feats.data.cluster.includes('ingress-tree-v1') : undefined;
   const done = () => (setDlg(undefined), q.refresh());
   const holdDone = () => (setDlg(undefined), holds.refresh());
   return (
-    <HoldsCtx.Provider value={{ h: holds.data, now: nowSec() }}>
+    <HoldsCtx.Provider value={{ h: holds.data, now: nowSec(), error: noEndpoint(holds.error) ? undefined : holds.error, retry: holds.refreshByUser }}>
     <TreeV2Ctx.Provider value={v2}>
     <Load q={q} what={tr('인그레스 트리를 읽지 못했습니다')}>
       {(v) => {
@@ -332,7 +334,8 @@ export function IngressTreeTab({ scope }: { scope: string }) {
             {dlg?.kind === 'domain' && <DomainDialog scope={scope} v={v} onClose={() => setDlg(undefined)} onDone={done} />}
             {dlg?.kind === 'decide' && <DecideDialog m={dlg.m} approve={dlg.approve} v={v} onClose={() => setDlg(undefined)} onDone={done} />}
             {dlg?.kind === 'hold' && <HoldDialog s={dlg.s} onClose={() => setDlg(undefined)} onDone={holdDone} />}
-            {dlg?.kind === 'release' && <ReleaseDialog v={v} hold={dlg.hold} onClose={() => setDlg(undefined)} onDone={holdDone} />}
+            {dlg?.kind === 'release' && <ReleaseDialog v={v} hold={dlg.hold} onClose={() => setDlg(undefined)} onDone={holdDone} onVoteFirst={(s) => setDlg({ kind: 'stop', s })} />}
+            {dlg?.kind === 'stop' && <StopDialog scope={scope} v={v} s={v.slots.find((x) => x.id === dlg.s.id) ?? dlg.s} onClose={() => (setDlg(undefined), q.refresh(), holds.refresh())} onHolds={holds.refresh} onVoted={q.refresh} />}
             {dlg?.kind === 'rotation' && <RotationDialog scope={scope} v={v} s={dlg.s} onClose={() => setDlg(undefined)} onDone={done} />}
             {dlg?.kind === 'minimal' && <MinimalDialog scope={scope} v={v} m={dlg.m} on={dlg.on} onClose={() => setDlg(undefined)} onDone={done} />}
             {dlg?.kind === 'error-add' && <ErrorRuleDialog scope={scope} v={v} s={dlg.s} onClose={() => setDlg(undefined)} onDone={done} />}
@@ -541,6 +544,9 @@ function SlotPanel({ v, s, scope, admin, canWrite, onClose, onDialog }: { v: Ing
         )}
         <button type="button" className="btn" disabled={!own || x.state === 'pending'} title={tr('의결을 기다리지 않고 노드에 바로 막습니다')} onClick={() => onDialog({ kind: 'hold', s })}>
           {tr('임시 정지…')}
+        </button>
+        <button type="button" className="btn" disabled={!own || x.state === 'pending'} title={tr('임시 정지, 정지 의결, 임시 정지 풀기를 차례로 합니다')} onClick={() => onDialog({ kind: 'stop', s })}>
+          {tr('정지 순서대로…')}
         </button>
         {!s.auto && (
           <Menu
@@ -1673,10 +1679,10 @@ function SlotNodes({ s, own, onRelease }: { s: TSlot; own: boolean; onRelease: (
 
 /** 걸려 있는 임시 정지 모두 (세션이 다룰 수 있는 자리만 온다) */
 function HoldsCard({ v, scope, admin, canWrite, onSel, onRelease }: { v: IngressTreeView; scope: string; admin: boolean; canWrite: boolean; onSel: (id: string) => void; onRelease: (h: THold) => void }) {
-  const { h, now } = useContext(HoldsCtx);
+  const { h, now, error, retry } = useContext(HoldsCtx);
   const live = liveHolds(h, now);
   const down = (h?.nodes ?? []).filter((n) => n.error).map((n) => n.node);
-  if (!live.length && !down.length) return null;
+  if (!live.length && !down.length) return error && retry ? <FailedCard title={tr('걸려 있는 임시 정지')} error={error} onRetry={retry} /> : null;
   return (
     <Card title={tr('걸려 있는 임시 정지 ({n})', { n: live.length })}>
       {down.length > 0 && <div className="note wa small">{tr('읽지 못한 노드: {n}. 그 노드에 걸린 임시 정지는 보이지 않습니다.', { n: down.join(', ') })}</div>}
@@ -1849,7 +1855,7 @@ function HoldDialog({ s, onClose, onDone }: { s: TSlot; onClose: () => void; onD
           <Field label={tr('까닭 (선택)')}>
             <input value={reason} maxLength={200} onChange={(e) => setReason(e.target.value)} placeholder={tr('예: 침입 의심')} />
           </Field>
-          <span className="small muted">{tr('의결을 기다리지 않고 노드에 바로 겁니다(다음 요청부터 {code}). 의결 상태는 그대로 켜짐이라, 오래 막으려면 의결로 끄세요.', { code: s.disabled?.hold ?? 503 })}</span>
+          <span className="small muted">{tr('의결을 기다리지 않고 노드에 바로 겁니다(다음 요청부터 {code}). 의결 상태는 그대로 켜짐이라, 오래 막으려면 ‘정지 순서대로’로 의결까지 이어 가세요.', { code: s.disabled?.hold ?? 503 })}</span>
         </>
       )}
     </Dialog>
@@ -1857,7 +1863,7 @@ function HoldDialog({ s, onClose, onDone }: { s: TSlot; onClose: () => void; onD
 }
 
 /** 임시 정지 풀기. 의결이 켜져 있으면 바로 다시 받는다 */
-function ReleaseDialog({ v, hold, onClose, onDone }: { v: IngressTreeView; hold: THold; onClose: () => void; onDone: () => void }) {
+function ReleaseDialog({ v, hold, onClose, onDone, onVoteFirst }: { v: IngressTreeView; hold: THold; onClose: () => void; onDone: () => void; onVoteFirst: (s: TSlot) => void }) {
   const s = v.slots.find((x) => x.id === hold.slot);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string>();
@@ -1883,8 +1889,13 @@ function ReleaseDialog({ v, hold, onClose, onDone }: { v: IngressTreeView; hold:
           <button type="button" className="btn" onClick={onClose}>
             {tr('취소')}
           </button>
-          <button type="button" className="btn primary" disabled={busy} onClick={() => void send()}>
-            {tr('풀기')}
+          {on && s && !s.off && (
+            <button type="button" className="btn" onClick={() => onVoteFirst(s)}>
+              {tr('정지 의결 먼저')}
+            </button>
+          )}
+          <button type="button" className={`btn ${on ? 'danger' : 'primary'}`} disabled={busy} onClick={() => void send()}>
+            {on ? tr('그래도 풀기') : tr('풀기')}
           </button>
         </>
       }
@@ -1899,6 +1910,160 @@ function ReleaseDialog({ v, hold, onClose, onDone }: { v: IngressTreeView; hold:
       />
       {on ? <div className="note wa small">{tr('이 자리는 의결 상태가 켜짐입니다. 풀면 {node}에서 바로 다시 요청을 받습니다.', { node: nodeName(hold.node) })}</div> : <span className="small muted">{tr('의결 상태가 꺼져 있거나 위가 막혀 있어, 풀어도 요청은 들어오지 않습니다.')}</span>}
       {err && <div className="note er small">{err}</div>}
+    </Dialog>
+  );
+}
+
+/** 정지 순서대로: ① 임시 정지 → ② 정지 의결 → ③ 임시 정지 풀기. 창을 닫았다 열면 지금 상태의 단계부터 잇는다 */
+function StopDialog({ scope, v, s, onClose, onHolds, onVoted }: { scope: string; v: IngressTreeView; s: TSlot; onClose: () => void; onHolds: () => void; onVoted: () => void }) {
+  const { h, now } = useContext(HoldsCtx);
+  const holds = liveHolds(h, now, s.id).filter((x) => !x.entry);
+  const held = [...new Set(holds.map((x) => x.node))];
+  const reachable = (h?.nodes ?? []).filter((n) => !n.error).map((n) => n.node);
+  const down = (h?.nodes ?? []).filter((n) => n.error).map((n) => n.node);
+  // 고르지 않았으면 닿는 노드 모두
+  const [only, setOnly] = useState<string[]>();
+  const picked = only ?? reachable;
+  const [secs, setSecs] = useState(HOLD_FOR[1][0]);
+  const [reason, setReason] = useState('');
+  const [busy, setBusy] = useState(false);
+  // 방금 보낸 ①·③의 노드별 결과. 실패가 있으면 다음 단계로 넘어가지 않고 여기서 멈춘다
+  const [sent, setSent] = useState<{ release: boolean; results: NodeResult[] }>();
+  const p = usePlanned(scope, v, s.id);
+  const applied = p.m.op?.state === 'applied';
+  useEffect(() => {
+    if (applied) onVoted();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [applied]);
+  const failed = sent?.results.filter((r) => r.error) ?? [];
+  // 못 건 채 두고 의결로 넘어간 노드
+  const [skipped, setSkipped] = useState<string[]>();
+  const stage = failed.length ? (sent!.release ? 'release' : 'hold') : stopStage(!!s.off, held.length, !!skipped);
+  // 죽은 노드가 있어도 의결로 갈 수 있다
+  const canSkip = stage === 'hold' && (failed.length > 0 || reachable.length === 0);
+  const passed = skipped ?? (canSkip ? [...new Set([...failed.map((r) => r.node), ...down])] : []);
+  const toNodes = async (release: boolean, nodes: string[]) => {
+    setBusy(true);
+    const until = nowSec() + secs;
+    const results: NodeResult[] = [];
+    for (const node of nodes) {
+      try {
+        await setIngressHold(node, release ? { slot: s.id, hold: false } : { slot: s.id, hold: true, until, ...(reason.trim() ? { reason: reason.trim() } : {}) });
+        results.push({ node });
+      } catch (e) {
+        results.push({ node, error: holdErrText(e) });
+      }
+    }
+    setSent({ release, results });
+    if (!release) setSkipped(undefined);
+    setBusy(false);
+    onHolds();
+  };
+  const step = (at: number, label: string) => {
+    const now = { hold: 1, vote: 2, release: 3, done: 4 }[stage];
+    return <Badge tone={at < now ? 'ok' : at === now ? 'pr' : 'un'}>{label}</Badge>;
+  };
+  const ok = sent?.results.filter((r) => !r.error) ?? [];
+  const soonest = holds.length ? Math.min(...holds.map((x) => x.until)) : 0;
+  const pendingVote = !!p.m.op && !applied;
+  return (
+    <Dialog
+      title={tr('정지 순서대로 · {at}', { at: s.at })}
+      width={560}
+      onClose={onClose}
+      footer={
+        <>
+          <button type="button" className="btn" onClick={onClose}>
+            {stage === 'done' ? tr('닫기') : tr('취소')}
+          </button>
+          {canSkip && (
+            <button
+              type="button"
+              className="btn"
+              disabled={busy}
+              onClick={() => {
+                setSkipped(passed);
+                setSent(undefined);
+              }}
+            >
+              {tr('못 건 노드는 두고 정지 의결로')}
+            </button>
+          )}
+          {stage === 'hold' && (
+            <button type="button" className="btn primary" disabled={busy || !(failed.length || picked.length)} onClick={() => void toNodes(false, failed.length ? failed.map((r) => r.node) : picked)}>
+              {failed.length ? tr('못 건 노드에만 다시') : tr('임시 정지')}
+            </button>
+          )}
+          {stage === 'vote' && (
+            <button type="button" className="btn primary" disabled={p.m.busy || pendingVote} onClick={() => void p.send([{ op: 'enable', slot: s.id, value: { on: false } }], s.revision)}>
+              {tr('정지 의결')}
+            </button>
+          )}
+          {stage === 'release' && (
+            <button type="button" className="btn primary" disabled={busy} onClick={() => void toNodes(true, held)}>
+              {tr('임시 정지 풀기')}
+            </button>
+          )}
+        </>
+      }
+    >
+      <span className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
+        {step(1, tr('① 임시 정지'))}
+        {step(2, tr('② 정지 의결'))}
+        {step(3, tr('③ 임시 정지 풀기'))}
+      </span>
+      {held.length > 0 && (
+        <div className="note ok small">{tr('임시 정지가 {n}에 걸려 있습니다 · {left} 남음', { n: held.map(nodeName).join(', '), left: leftText(soonest, now) })}</div>
+      )}
+      {failed.length > 0 && (
+        <div className="note er small" role="alert">
+          {ok.length > 0 && <div>{sent!.release ? tr('풀림: {n}', { n: ok.map((r) => nodeName(r.node)).join(', ') }) : tr('걸림: {n}', { n: ok.map((r) => nodeName(r.node)).join(', ') })}</div>}
+          {sent!.release ? tr('못 풂:') : tr('못 걸림:')}
+          <ul style={{ margin: '4px 0 0' }}>
+            {failed.map((r) => (
+              <li key={r.node}>
+                <NodeName id={r.node} />: {r.error}
+              </li>
+            ))}
+          </ul>
+          {sent!.release && <div>{tr('답하지 않는 노드의 임시 정지는 끝나는 시각까지 남습니다.')}</div>}
+        </div>
+      )}
+      {stage === 'hold' && !sent && (
+        <>
+          <Field label={tr('노드')} hint={tr('일부만 고르면 다른 노드로 붙은 접속자는 계속 들어옵니다.')}>
+            <span className="row" style={{ gap: 10, flexWrap: 'wrap' }}>
+              {reachable.length === 0 && <span className="small muted">{tr('닿는 노드가 없습니다.')}</span>}
+              {reachable.map((n) => (
+                <label key={n} className="check small">
+                  <input type="checkbox" checked={picked.includes(n)} onChange={(e) => setOnly(e.target.checked ? [...picked, n] : picked.filter((x) => x !== n))} /> {nodeName(n)}
+                </label>
+              ))}
+            </span>
+          </Field>
+          <Field label={tr('얼마 동안')} hint={tr('길어도 하루. 끝나면 저절로 풀립니다.')}>
+            <select value={secs} onChange={(e) => setSecs(Number(e.target.value))}>
+              {HOLD_FOR.map(([x, l]) => (
+                <option key={x} value={x}>
+                  {l()}
+                </option>
+              ))}
+            </select>
+          </Field>
+          <Field label={tr('까닭 (선택)')}>
+            <input value={reason} maxLength={200} onChange={(e) => setReason(e.target.value)} placeholder={tr('예: 침입 의심')} />
+          </Field>
+        </>
+      )}
+      {down.length > 0 && stage !== 'done' && <div className="note wa small">{tr('닿지 않는 노드: {n}. 그 노드에는 걸 수 없습니다.', { n: down.map(nodeName).join(', ') })}</div>}
+      {passed.length > 0 && (stage === 'hold' || stage === 'vote') && (
+        <div className="note wa small">{tr('{n}: 의결이 닿을 때까지 계속 요청을 받습니다.', { n: passed.map(nodeName).join(', ') })}</div>
+      )}
+      {stage === 'vote' && <span className="small">{tr('이 자리를 의결로 끕니다. 의결이 적용되면 ③에서 임시 정지를 풀어도 계속 꺼져 있습니다(의결 정지 응답 {code}).', { code: s.disabled?.voted ?? 404 })}</span>}
+      {pendingVote && held.length === 0 && !skipped && <div className="note wa small">{tr('의결이 적용되기 전에 임시 정지가 끝났습니다. 지금은 요청이 들어옵니다.')}</div>}
+      {stage === 'done' && <div className="note ok small">{tr('의결로 꺼져 있고 남은 임시 정지가 없습니다.')}</div>}
+      <OpResult m={p.m} />
+      <span className="small muted">{tr('세 단계를 차례로 보냅니다. 창을 닫아도 지금 상태는 자리 상세에 남고, 다시 열면 이어서 할 수 있습니다.')}</span>
     </Dialog>
   );
 }

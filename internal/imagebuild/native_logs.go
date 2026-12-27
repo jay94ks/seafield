@@ -99,9 +99,9 @@ func (n *NativeJobs) AttachLogs(ctx context.Context, spec JobSpec, filter *conta
 	}
 	got, err := n.docker.ContainerInspect(ctx, r.NativeID)
 	if err != nil {
-		return fail(nativeFailure(ctx))
+		return fail(nativeFailure(ctx, "look at the build container", err))
 	}
-	if !matchNativeContainer(got.Container, r, plan) {
+	if !n.matchNativeContainer(got.Container, r, plan) {
 		return fail(engine.ErrOwnership)
 	}
 	if _, err := n.current(ctx, &r, false); err != nil {
@@ -111,7 +111,7 @@ func (n *NativeJobs) AttachLogs(ctx context.Context, spec JobSpec, filter *conta
 	attached, err := api.ContainerAttach(streamCtx, r.NativeID, client.ContainerAttachOptions{Stream: true, Stdout: true, Stderr: true})
 	if err != nil {
 		cancel()
-		return fail(nativeFailure(ctx))
+		return fail(nativeFailure(ctx, "attach to the build container", err))
 	}
 	closeConnection := sync.OnceFunc(attached.Close)
 	stop := context.AfterFunc(streamCtx, closeConnection)
@@ -134,7 +134,7 @@ func (n *NativeJobs) AttachLogs(ctx context.Context, spec JobSpec, filter *conta
 		closeConnection()
 		closeErr := errors.Join(api.Close(), files.Close())
 		if copyErr != nil || streamCtx.Err() != nil {
-			logs.err = nativeFailure(streamCtx) // no raw Engine/system-error body
+			logs.err = nativeFailure(streamCtx, "stream the build log", nil) // no raw Engine/system-error body
 		}
 		if closeErr != nil {
 			logs.err = errors.Join(logs.err, ErrStorage)

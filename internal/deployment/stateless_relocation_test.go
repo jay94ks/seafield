@@ -19,9 +19,9 @@ func TestStatelessRelocationUsesOriginalClosureBeforeNewOwnerGeneration(t *testi
 	if len(service.Volumes) != 0 {
 		t.Fatal("stateless fixture unexpectedly uses a Volume")
 	}
-	service.Sfc.Node = "node-b"
+	service.Sfc.Node = srvB
 	for alias, attachment := range service.Networks {
-		gateway := mustAddr(input.Networks[alias].Sfc.Pools["node-b"].Gateway)
+		gateway := mustAddr(input.Networks[alias].Sfc.Pools[srvB].Gateway)
 		attachment.IPv4 = gateway.Next().Next().String()
 		service.Networks[alias] = attachment
 	}
@@ -35,13 +35,13 @@ func TestStatelessRelocationUsesOriginalClosureBeforeNewOwnerGeneration(t *testi
 	key := ResourceKey("task", "tenant", "php-mysql", "web")
 	old := x.a.d.Claims[x.a.claim(key)]
 	plan, err := x.a.ReplacementPlan(target, false)
-	if err != nil || plan == nil || plan.BlockedCode != "" || len(plan.Waves) != 1 || plan.Waves[0].Node != "node-b" {
+	if err != nil || plan == nil || plan.BlockedCode != "" || len(plan.Waves) != 1 || plan.Waves[0].Node != srvB {
 		t.Fatal("singleton move did not use the original replacement closure", plan, err)
 	}
 	x.keep(x.a.Begin(x.a.Revision(), x.f.c, ctx, target, "relocation", "submitter", 1, false))
-	x.b, x.e = target, Execution{*x.a.d.Active}
+	x.b, x.e = target, Execution{d: *x.a.d.Active}
 	stage, _ := x.e.Stage(key)
-	if stage.Previous == nil || stage.Previous.Step.Node != "node-a" || stage.Command != nil {
+	if stage.Previous == nil || stage.Previous.Step.Node != srvA || stage.Command != nil {
 		t.Fatal("new owner started before original owner closure")
 	}
 	closeReplacementWave(t, x)

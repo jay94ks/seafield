@@ -11,7 +11,7 @@ func TestOnlyIngressDiffersNamesAnyOtherChangedStep(t *testing.T) {
 	f := makeFixture(t)
 	build := func(host, image string) Blueprint {
 		c := smallCompose(t)
-		i := &IngressDeclaration{Node: "node-b", Host: host, Listeners: []ListenerDeclaration{{Address: "192.0.2.12:8080"}}, Runtime: DefaultIngressRuntime}
+		i := &IngressDeclaration{Node: srvB, Host: host, Listeners: []ListenerDeclaration{{Address: "192.0.2.12:8080"}}, Runtime: DefaultIngressRuntime}
 		i.Backend.Service, i.Backend.Port, i.Backend.HealthPath = "web", 8080, "/readyz"
 		c.Sfc.Ingress = i
 		if image != "" {

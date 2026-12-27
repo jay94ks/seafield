@@ -72,7 +72,7 @@ func TestInventoryMovedVolumeRequiresRetainedProofAndArmedOwner(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	target := volumes.Owner{Node: "node-a", Key: public(x.f.na), Native: "target-mysql"}
+	target := volumes.Owner{Node: srvA, Key: public(x.f.na), Native: "target-mysql"}
 	_, revision := core.Owner()
 	core, err = core.Prepare(x.f.c, "alice", core.Revision(), revision, "move", target, [32]byte{2}, 1<<20)
 	if err != nil {
@@ -103,11 +103,11 @@ func TestInventoryMovedVolumeRequiresRetainedProofAndArmedOwner(t *testing.T) {
 	}
 	input := smallCompose(t)
 	db := input.Services["db"]
-	db.Sfc.Node = "node-a"
+	db.Sfc.Node = srvA
 	db.Networks["app"] = Attachment{IPv4: "10.240.10.20"}
 	input.Services["db"] = db
 	v := input.Volumes["mysql-data"]
-	v.Sfc.Node = "node-a"
+	v.Sfc.Node = srvA
 	input.Volumes["mysql-data"] = v
 	ctx := contextFor(t, x.f)
 	ctx.Current = x.shared.Objects("")

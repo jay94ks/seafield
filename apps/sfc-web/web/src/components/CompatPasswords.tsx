@@ -6,7 +6,7 @@ import { useState } from 'react';
 import { COMPAT_FEATURE, COMPAT_PASSWORDS_PATH, COMPAT_PURPOSES, MAX_COMPAT, compatPasswordError, expiryState, overlapping, type CompatSetResult } from '../api/compatPasswords';
 import type { OwnCredentials, UserCredential } from '../api/types';
 import { useSession } from '../auth/session';
-import { EXPIRY, ExpiryCell, passwordRows, purposeText, RevokeDialog, scopeText, useClusterFeatureSet, useExpiry, type CompatRow } from './compatShared';
+import { EXPIRY, ExpiryCell, passwordRows, purposeText, RevokeDialog, scopeText, useExpiry, type CompatRow } from './compatShared';
 import { AdminTokens, MyTokens } from './CompatTokens';
 import { AdminFederations } from './CompatFederations';
 import { Dialog } from './Dialog';
@@ -20,8 +20,7 @@ import { ApiError } from '../api/client';
 type Row = CompatRow;
 
 /** ④ 내 계정 › 외부 도구용 비밀번호 */
-export function CompatCard({ own, onChange }: { own: OwnCredentials; onChange: () => void }) {
-  const features = useClusterFeatureSet();
+export function CompatCard({ own, onChange, features }: { own: OwnCredentials; onChange: () => void; features?: Set<string> }) {
   const feature = features ? features.has(COMPAT_FEATURE) : undefined;
   const rows = passwordRows(own.credentials);
   const [dlg, setDlg] = useState<{ kind: 'set'; fixed?: Row } | { kind: 'revoke'; c: Row }>();

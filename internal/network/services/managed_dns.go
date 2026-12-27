@@ -58,6 +58,9 @@ type DNSRegistration struct {
 	Task                          string `json:",omitempty"` // exact replica key; omitted for historical singleton registrations
 	Aliases                       []string
 	Addresses                     []DNSAddressReference
+	// ServerID lets the server in Task be a server id that starts with a
+	// digit (buildinfo.AppReplicaServerIDV1).
+	ServerID bool `json:"-"`
 }
 
 type DNSAddressReference struct {
@@ -224,7 +227,7 @@ func (d ManagedDNSDefinition) registrationNames(zone string, registrations []DNS
 		task := "workload/task/" + r.Tenant + "/" + r.App + "/" + r.Service
 		if r.Task != "" {
 			parts := strings.Split(strings.TrimPrefix(r.Task, task+"/"), "/")
-			if !strings.HasPrefix(r.Task, task+"/") || len(parts) != 2 || !id(parts[0]) || !strings.HasPrefix(parts[1], "r") {
+			if !strings.HasPrefix(r.Task, task+"/") || len(parts) != 2 || !id(parts[0]) && !(r.ServerID && node(parts[0])) || !strings.HasPrefix(parts[1], "r") {
 				return nil, ErrProtocol
 			}
 			ordinal, err := strconv.ParseUint(strings.TrimPrefix(parts[1], "r"), 10, 32)

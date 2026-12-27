@@ -275,14 +275,14 @@ func TestRegistryUploadIncompleteBodyQuotaAndDigestFailurePreserveOriginal(t *te
 		t.Fatal(err)
 	}
 	f.reopen(t)
-	if err = f.b.Cancel(ctx, "app", u.ID); err != nil || f.b.used != 0 {
-		t.Fatal("cancel receipt not reusable", err, f.b.used)
+	if err = f.b.Cancel(ctx, "app", u.ID); !errors.Is(err, oci.ErrNotFound) || f.b.used != 0 {
+		t.Fatal("a canceled upload is unknown and holds nothing", err, f.b.used)
 	}
 	if _, err = f.b.Status(ctx, "app", u.ID); !errors.Is(err, oci.ErrNotFound) {
 		t.Fatal("canceled upload is active", err)
 	}
-	if f.b.uploads[u.ID].Phase != "canceled" {
-		t.Fatal("original cancellation floor lost")
+	if _, kept := f.b.uploads[u.ID]; kept {
+		t.Fatal("canceled record kept")
 	}
 }
 

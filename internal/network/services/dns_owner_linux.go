@@ -31,6 +31,10 @@ import (
 
 // DNSOwnerPolicy must come from one committed control snapshot. Current is
 // called again for admission; a captured configuration is not lasting authority.
+//
+// The policy is shared by every query of the same view: the owner and the
+// Current callback treat every slice in it as read-only, and a function that
+// has to sort or extend one copies it first.
 type DNSOwnerPolicy struct {
 	Unavailable []DNSAddressReference // current serving filter only; names/allocations remain reserved
 	// Upstreams is the per-app upstream list (nil: the view's own list).
@@ -58,6 +62,9 @@ type DNSOwnerOptions struct {
 	MaxViews, MaxQueries, MaxConnections int
 	IdleTimeout                          time.Duration
 	Current                              func(context.Context, string, string) (DNSOwnerPolicy, error)
+	// Serving is Current for answering a query: it may give the published
+	// view while a newer one is not published yet. Nil uses Current.
+	Serving func(context.Context, string, string) (DNSOwnerPolicy, error)
 	// Permit checks the installed member/current quorum immediately before a
 	// new native effect. It is not inferred from a read-only policy snapshot.
 	Permit func(context.Context, DNSOwnerPolicy) error
@@ -112,8 +119,16 @@ type DNSOwner struct {
 	lastErr        error
 	queryFailures  uint64
 	lastQueryError string
-	requests       chan struct{}
-	connections    chan struct{}
+	// held counts the queries waiting for an endpoint to be proven (awaitOrigin).
+	held map[string]int
+	// viewChanged is when each network\'s applied view was last replaced, and
+	// policies the last policy read for it.
+	viewChanged map[string]time.Time
+	policies    map[string]readPolicy
+	// holding counts the queries waiting now, over all endpoints.
+	holding     int
+	requests    chan struct{}
+	connections chan struct{}
 }
 
 func dnsNativeBoot() ([32]byte, error) {
@@ -354,6 +369,19 @@ func (o *DNSOwner) Apply(ctx context.Context, tenant, id string) (err error) {
 
 	o.effects.Lock()
 	defer o.effects.Unlock()
+	o.mu.Lock()
+	before := o.dns.Applied(tenant, id)
+	o.mu.Unlock()
+	defer func() {
+		o.mu.Lock()
+		defer o.mu.Unlock()
+		if o.dns.Applied(tenant, id) != before {
+			if o.viewChanged == nil {
+				o.viewChanged = map[string]time.Time{}
+			}
+			o.viewChanged[tenant+"/"+id] = time.Now()
+		}
+	}()
 	p, err := o.options.Current(ctx, tenant, id)
 	if err != nil {
 		return err
@@ -608,7 +636,7 @@ func (o *DNSOwner) origin(ctx context.Context, p DNSOwnerPolicy, b *network.Serv
 			}) {
 				continue
 			}
-			native, running, err := tasks.NetworkIdentity(ctx, key, found.Generation)
+			native, running, err := tasks.CachedNetworkIdentity(ctx, key, found.Generation)
 			if err != nil || !running {
 				return found, errors.Join(err, ErrLease)
 			}
@@ -621,61 +649,78 @@ func (o *DNSOwner) origin(ctx context.Context, p DNSOwnerPolicy, b *network.Serv
 	return found, ErrLease
 }
 
-func (o *DNSOwner) query(ctx context.Context, g *dnsSocketGroup, peer netip.Addr, raw []byte, tcp bool) (wire []byte, release func(), failure error) {
+// attempt answers a query from what the node holds now. wait says why the
+// same query may be answered a moment later; stage names where it failed.
+func (o *DNSOwner) attempt(ctx context.Context, g *dnsSocketGroup, peer netip.Addr, raw []byte, tcp bool, deadline time.Time, later func() bool) (wire []byte, release func(), wait dnsWait, stage string, failure error) {
 	started := time.Now()
 	var policyTime, originTime, waitTime, acquireTime, saveTime, answerTime time.Duration
-	stage := "policy"
+	stage = "policy"
 	defer func() {
 		if elapsed := time.Since(started); elapsed >= 200*time.Millisecond {
 			logsub.WarnEvery(logsub.DNS, "query-slow", 10*time.Second, "DNS query slow: elapsed=%s policy=%s origin=%s lock_wait=%s acquire=%s save=%s answer=%s stage=%s failed=%t", elapsed, policyTime, originTime, waitTime, acquireTime, saveTime, answerTime, stage, failure != nil)
 		}
-		if failure != nil {
-			o.queryFailure(stage, failure)
-		}
 	}()
-	p, err := o.options.Current(ctx, g.tenant, g.id)
+	p, err := o.policy(ctx, g.tenant, g.id)
 	policyTime = time.Since(started)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, dnsWait{reason: "the committed DNS policy cannot be read"}, stage, err
 	}
 	timeout := p.RequestTimeout
 	if timeout == 0 {
 		timeout = time.Duration(p.Config.QuerySeconds) * time.Second
 	}
 	if timeout <= 0 || timeout > time.Duration(p.Config.QuerySeconds)*time.Second {
-		return nil, nil, ErrLease
+		return nil, nil, wait, stage, ErrLease
 	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	stage = "origin"
 	at := time.Now()
-	a, err := o.origin(ctx, p, g.binding, peer)
+	// The proof may wait for the engine: not past the query's own hold.
+	proof, proved := context.WithDeadline(ctx, deadline)
+	a, err := o.origin(proof, p, g.binding, peer)
+	proved()
 	originTime = time.Since(at)
 	if err != nil {
 		cancel()
-		return nil, nil, err
+		wait.endpoint = a.Endpoint
+		if o.ownTask(a.Endpoint) {
+			wait.reason = "its container is not proven"
+		}
+		return nil, nil, wait, stage, err
 	}
 	stage = "admission"
 	at = time.Now()
 	o.mu.Lock()
 	waitTime = time.Since(at)
 	at = time.Now()
-	if o.closed || o.failed || o.sockets[g.group] != g || o.dns.Applied(g.tenant, g.id) != p.Config.Source {
+	if o.closed || o.failed || o.sockets[g.group] != g {
 		o.mu.Unlock()
 		cancel()
-		return nil, nil, ErrLease
+		return nil, nil, dnsWait{endpoint: a.Endpoint}, stage, ErrLease
+	}
+	// The view this node applied answers until the next one is published
+	// here; the committed state still refuses what is being taken away.
+	if o.dns.Applied(g.tenant, g.id) == 0 {
+		o.mu.Unlock()
+		cancel()
+		return nil, nil, dnsWait{a.Endpoint, "the node has not applied a DNS view"}, stage, ErrLease
 	}
 	protected, err := o.dns.ProtectZones(p.ProtectedZones)
 	if err != nil {
 		o.mu.Unlock()
 		cancel()
-		return nil, nil, err
+		return nil, nil, dnsWait{endpoint: a.Endpoint}, stage, err
 	}
 	m, d, h, err := o.settings.AcquireDNS(p.Catalog, p.Networks, p.Authority, protected, g.tenant, g.id, a, raw, o.clock())
 	acquireTime = time.Since(at)
 	if err != nil {
 		o.mu.Unlock()
 		cancel()
-		return nil, nil, err
+		wait.endpoint = a.Endpoint
+		if errors.Is(err, ErrProtocol) || errors.Is(err, ErrLease) {
+			wait.reason = "the applied DNS view is not current for it"
+		}
+		return nil, nil, wait, stage, err
 	}
 	// The query's pin is held by this very process: a restart is itself the
 	// proof that it ended, and recovery returns whatever pin an older save
@@ -687,6 +732,17 @@ func (o *DNSOwner) query(ctx context.Context, g *dnsSocketGroup, peer netip.Addr
 	at = time.Now()
 	result, err := o.dns.AnswerShort(p.Catalog, p.Networks, p.Authority, h.Query, raw, o.clock(), p.Upstreams, o.options.ShortNames != nil && o.options.ShortNames(), p.Unavailable)
 	answerTime = time.Since(at)
+	wait.endpoint = a.Endpoint
+	behind := o.dns.Applied(g.tenant, g.id) != p.Config.Source
+	switch {
+	case behind && err == nil && missedName(raw, result):
+		wait.reason = "the name may be in the committed view this node has not applied"
+	case errors.Is(err, ErrProtocol):
+		wait.reason = "the applied DNS view is not current for it"
+	case err == nil && result.Response != nil && result.Response.Rcode == dns.RcodeServerFailure && time.Since(o.viewChanged[g.tenant+"/"+g.id]) < originHold:
+		// An address of the name is gone and the view was just replaced.
+		wait.reason = "the name's address changed with the DNS view just now"
+	}
 	o.mu.Unlock()
 	finish := func() {
 		started := time.Now()
@@ -714,14 +770,17 @@ func (o *DNSOwner) query(ctx context.Context, g *dnsSocketGroup, peer netip.Addr
 			o.lastErr = e
 		}
 	}
+	if err == nil && waitsBeforeForward(wait, result, later) {
+		return nil, finish, wait, stage, errDNSNotYet
+	}
 	if err == nil && result.Forward != nil {
 		result.Response, err = o.forward(ctx, p, *result.Forward)
 	}
 	if err != nil {
-		o.queryFailure("answer/forward", err)
+		failure, stage = err, "answer/forward"
 		request, e := DecodeDNSQuery(raw, 4096)
 		if e != nil {
-			return nil, finish, e
+			return nil, finish, wait, stage, e
 		}
 		response := new(dns.Msg)
 		response.SetReply(request)
@@ -731,9 +790,237 @@ func (o *DNSOwner) query(ctx context.Context, g *dnsSocketGroup, peer netip.Addr
 	if err == nil && o.options.Answered != nil && result.Response != nil {
 		o.options.Answered(peer, result.Response)
 	}
-	stage = "encoding"
 	wire, err = EncodeDNSReply(raw, result.Response, tcp, p.Config.MaxResponseBytes)
-	return wire, finish, err
+	if err != nil {
+		return wire, finish, wait, "encoding", err
+	}
+	if failure != nil {
+		// The client gets SERVFAIL; the failure is still counted.
+		o.queryFailure(stage, failure)
+	}
+	return wire, finish, wait, stage, nil
+}
+
+// ownTask says whether endpoint is an attachment of a Task of this node.
+func (o *DNSOwner) ownTask(endpoint string) bool {
+	if endpoint == "" || o.options.Workload == nil {
+		return false
+	}
+	owners := []*workload.Manager{o.options.Workload}
+	if o.options.Workloads != nil {
+		owners = o.options.Workloads()
+	}
+	for _, tasks := range owners {
+		if tasks != nil && slices.ContainsFunc(tasks.Keys(), func(key string) bool { return strings.HasPrefix(endpoint, key+"/") }) {
+			return true
+		}
+	}
+	return false
+}
+
+// originHold is how long one query waits for what a container that has just
+// started still lacks, looked at again every originRetry; maxHeldQueries bounds
+// how many of one endpoint wait at once.
+const (
+	originHold     = 3500 * time.Millisecond
+	originRetry    = 100 * time.Millisecond
+	maxHeldQueries = 8
+)
+
+// dnsWait is why an attempt's query may be answered a moment later.
+type dnsWait struct{ endpoint, reason string }
+
+// query answers raw, and waits up to originHold, counted from its arrival,
+// where the answer is only not there yet: the engine's resolver, which asks for
+// the container, turns silence into SERVFAIL after its own 4 s. A Task of this
+// node gets SERVFAIL from here then. o.mu is not held while waiting.
+func (o *DNSOwner) query(ctx context.Context, g *dnsSocketGroup, peer netip.Addr, raw []byte, tcp bool) ([]byte, func(), error) {
+	var wire []byte
+	var release func()
+	var stage string
+	var last dnsWait
+	held := ""
+	defer func() {
+		if held != "" {
+			o.unhold(held)
+		}
+	}()
+	deadline := time.Now().Add(originHold)
+	// later says whether this query is looked at again, and takes its place
+	// among the waiting ones.
+	later := func() bool {
+		if time.Until(deadline) <= originRetry {
+			return false
+		}
+		if held == "" && o.hold(peer.String()) {
+			held = peer.String()
+		}
+		return held != ""
+	}
+	err := retryFor(ctx, originHold, originRetry, func() (bool, error) {
+		if release != nil {
+			release()
+		}
+		var wait dnsWait
+		var err error
+		wire, release, wait, stage, err = o.attempt(ctx, g, peer, raw, tcp, deadline, later)
+		if wait.endpoint == "" {
+			wait.endpoint = last.endpoint
+		}
+		last = wait
+		if wait.reason == "" {
+			return false, err
+		}
+		if !later() {
+			return false, err
+		}
+		logsub.Changed(logsub.DNS, "hold/"+g.tenant+"/"+g.id+"/"+wait.reason, "DNS query on network %s/%s waits: %s", g.tenant, g.id, wait.reason)
+		return true, err
+	})
+	if err == nil {
+		return wire, release, nil
+	}
+	o.queryFailure(stage, err)
+	logsub.Changed(logsub.DNS, "refused/"+g.tenant+"/"+g.id+"/"+stage, "DNS query on network %s/%s not answered at %s: %v", g.tenant, g.id, stage, err)
+	if o.ownTask(last.endpoint) {
+		if failed, e := serverFailure(raw, tcp); e == nil {
+			return failed, release, nil
+		}
+	}
+	return wire, release, err
+}
+
+// ErrDNSNotServing marks a Look the node's DNS cannot answer now.
+var ErrDNSNotServing = errors.New("the DNS of this network does not answer yet")
+
+var errDNSNotYet = errors.New("the DNS query is not answerable yet")
+
+// waitsBeforeForward says whether a name that may still appear in the cluster
+// is looked at again instead of being asked outside: it goes outside once, on
+// the last look.
+func waitsBeforeForward(wait dnsWait, result DNSResult, later func() bool) bool {
+	return wait.reason != "" && result.Forward != nil && later()
+}
+
+// forget drops what is remembered of a network for its queries. o.mu is held.
+func (o *DNSOwner) forget(tenant, id string) {
+	delete(o.policies, tenant+"/"+id)
+	delete(o.viewChanged, tenant+"/"+id)
+}
+
+// missedName says whether result found nothing for the name in the cluster: it
+// does not exist, or a single label name, which only the cluster can know, is
+// about to be asked outside.
+func missedName(raw []byte, result DNSResult) bool {
+	if result.Response != nil {
+		return result.Response.Rcode == dns.RcodeNameError
+	}
+	request, err := DecodeDNSQuery(raw, 4096)
+	return err == nil && result.Forward != nil && dns.CountLabel(request.Question[0].Name) == 1
+}
+
+func (o *DNSOwner) overLimit() {
+	logsub.WarnEvery(logsub.DNS, "query-limit", 10*time.Second, "DNS query dropped: %d queries are in work, the node's limit", cap(o.requests))
+}
+
+func serverFailure(raw []byte, tcp bool) ([]byte, error) {
+	request, err := DecodeDNSQuery(raw, 4096)
+	if err != nil {
+		return nil, err
+	}
+	response := new(dns.Msg)
+	response.SetReply(request)
+	response.Rcode = dns.RcodeServerFailure
+	return EncodeDNSReply(raw, response, tcp, 512)
+}
+
+// readPolicy is a network's last policy that could be read.
+type readPolicy struct {
+	policy DNSOwnerPolicy
+	at     time.Time
+}
+
+// policyKept is how long the last read policy answers while the committed one
+// cannot be read, as while the state is between two settled ones.
+const policyKept = 15 * time.Second
+
+// ErrDNSRefused marks a policy read that did read the state and found the
+// network's row not allowed. The last read policy does not answer then.
+var ErrDNSRefused = errors.New("the committed state does not allow this DNS row")
+
+func (o *DNSOwner) policy(ctx context.Context, tenant, id string) (DNSOwnerPolicy, error) {
+	read := o.options.Current
+	if o.options.Serving != nil {
+		read = o.options.Serving
+	}
+	p, err := read(ctx, tenant, id)
+	key := tenant + "/" + id
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if err == nil {
+		if o.policies == nil {
+			o.policies = map[string]readPolicy{}
+		}
+		for other, read := range o.policies {
+			if time.Since(read.at) >= policyKept {
+				delete(o.policies, other)
+			}
+		}
+		o.policies[key] = readPolicy{p, time.Now()}
+		return p, nil
+	}
+	if errors.Is(err, ErrDNSRefused) {
+		delete(o.policies, key)
+		return p, err
+	}
+	last, ok := o.policies[key]
+	if !ok || time.Since(last.at) >= policyKept || ctx.Err() != nil {
+		return p, err
+	}
+	logsub.Changed(logsub.DNS, "policy/"+key, "DNS queries on network %s answer from the last read policy: %v", key, err)
+	return last.policy, nil
+}
+
+func (o *DNSOwner) hold(endpoint string) bool {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	// Waiting queries keep their share of the node's query limit: the rest
+	// stays for the queries that can be answered now.
+	if o.held[endpoint] >= maxHeldQueries || o.holding >= max(cap(o.requests)/4, 1) {
+		return false
+	}
+	o.holding++
+	if o.held == nil {
+		o.held = map[string]int{}
+	}
+	o.held[endpoint]++
+	return true
+}
+
+func (o *DNSOwner) unhold(endpoint string) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.holding--
+	if o.held[endpoint]--; o.held[endpoint] == 0 {
+		delete(o.held, endpoint)
+	}
+}
+
+// retryFor calls ask, and again every pause while it says so, until limit has
+// passed or ctx ends. It returns the last call's error.
+func retryFor(ctx context.Context, limit, pause time.Duration, ask func() (again bool, err error)) error {
+	deadline := time.Now().Add(limit)
+	for {
+		again, err := ask()
+		if !again || !time.Now().Before(deadline) {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return err
+		case <-time.After(pause):
+		}
+	}
 }
 
 // Query denials are expected for foreign/stale clients and never poison the
@@ -776,7 +1063,7 @@ func (o *DNSOwner) forward(ctx context.Context, p DNSOwnerPolicy, plan DNSForwar
 			if err != nil {
 				return nil, err
 			}
-			current, err := o.options.Current(ctx, p.Config.Tenant, p.Config.ID)
+			current, err := o.policy(ctx, p.Config.Tenant, p.Config.ID)
 			if err != nil {
 				return nil, err
 			}
@@ -811,18 +1098,27 @@ type DNSOwnerStatus struct {
 	LastQueryError  string `json:",omitempty"`
 }
 
+// readyLocked reports whether the sockets of the network's current settings
+// serve. o.mu is held.
+func (o *DNSOwner) readyLocked(tenant, id string) bool {
+	slot, ok := o.settings.slots[o.settings.scopes["dns/"+dnsKey(tenant, id)].Current]
+	if !ok {
+		return false
+	}
+	g := o.sockets[slot.Group]
+	if g == nil {
+		return false
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.started && !g.closed && !o.closed && !o.failed
+}
+
 func (o *DNSOwner) Status(tenant, id string) DNSOwnerStatus {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	key := "dns/" + dnsKey(tenant, id)
-	ready := false
-	if slot, ok := o.settings.slots[o.settings.scopes[key].Current]; ok {
-		if g := o.sockets[slot.Group]; g != nil {
-			g.mu.Lock()
-			ready = g.started && !g.closed && !o.closed && !o.failed
-			g.mu.Unlock()
-		}
-	}
+	ready := o.readyLocked(tenant, id)
 	views := o.dns.Views()
 	queries := 0
 	views = slices.DeleteFunc(views, func(view DNSViewStatus) bool {

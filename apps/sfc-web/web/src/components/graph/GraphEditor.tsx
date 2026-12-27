@@ -5,7 +5,9 @@
  * app.yaml이 원본이다. 그래프를 고치면 원문을 고쳐 onChange로 돌려주고,
  * 밖에서 원문이 바뀌면(app.yaml 칸 직접 편집) 그래프를 다시 그린다. 배치 좌표는 원문에 넣지 않는다.
  */
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { ServiceInspector } from './ServiceInspector';
+import { defaultProps, EDGE_LABEL, EdgePanel } from './EdgePanel';
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { ClassicPreset, NodeEditor, type GetSchemes } from 'rete';
 import { AreaExtensions, AreaPlugin } from 'rete-area-plugin';
@@ -13,9 +15,6 @@ import { ConnectionPlugin, Presets as ConnectionPresets } from 'rete-connection-
 import { Presets, ReactPlugin, type ReactArea2D, type RenderEmit } from 'rete-react-plugin';
 import { autoLayout, checkGraph, edgeId, edgeKindFor, graphToYaml, nodeId, yamlToGraph, type AppGraph, type EdgeKind, type GEdge, type GNode, type NodeKind } from '../../lib/appGraph';
 import { Field } from '../ui';
-import { PortsField } from '../PortsField';
-import { Pick } from '../Selector';
-import { NODE_KIND, idItems } from '../../lib/pickSources';
 import { tr } from '../../i18n';
 import { nodeName } from '../../lib/nodeNames';
 
@@ -44,7 +43,6 @@ type AreaExtra = ReactArea2D<Schemes>;
 const KIND_LABEL: Record<NodeKind, string> = { service: tr('서비스'), network: tr('망'), volume: tr('데이터 저장소'), secret: tr('비밀값'), ingress: tr('인그레스') };
 const KIND_COLOR: Record<NodeKind, string> = { service: '#3b6fd8', network: '#2e9b5f', volume: '#b7791f', secret: '#9b4dca', ingress: '#178a9a' };
 const EDGE_COLOR: Record<EdgeKind, string> = { network: '#2e9b5f', volume: '#b7791f', secret: '#9b4dca', depends: '#8a94a6', route: '#178a9a' };
-const EDGE_LABEL: Record<EdgeKind, string> = { network: tr('망 연결'), volume: tr('마운트'), secret: tr('비밀값 공급'), depends: tr('시작 순서'), route: tr('인그레스 경로') };
 /** 나가는 연결점: 블록 종류별 */
 const OUTPUTS: Partial<Record<NodeKind, { key: string; label: string; to: NodeKind }[]>> = {
   service: [
@@ -81,7 +79,7 @@ function makeBlock(n: GNode, g: AppGraph): Block {
 function BlockView({ data, emit }: { data: Block & { selected?: boolean }; emit: RenderEmit<Schemes> }) {
   const color = KIND_COLOR[data.kind];
   return (
-    <div className={`g-node${data.selected ? ' selected' : ''}`} style={{ borderColor: color }} data-testid="node">
+    <div className={`g-node${data.selected ? ' selected' : ''}`} style={{ borderColor: color }} data-testid="node" data-gid={data.gid}>
       <div className="g-title" style={{ background: color }} data-testid="title">
         {data.label}
         <small>{data.summary}</small>
@@ -108,26 +106,13 @@ function BlockView({ data, emit }: { data: Block & { selected?: boolean }; emit:
   );
 }
 
-const defaultProps = (kind: EdgeKind, to: GNode): GEdge['props'] => {
-  switch (kind) {
-    case 'volume':
-      return { target: `/data/${to.name}`, readOnly: false };
-    case 'secret':
-      return { mode: 'file', envName: '' };
-    case 'route':
-      return { path: '/', port: to.service?.ports[0]?.split(':').pop()?.split('/')[0] ?? '', node: to.service?.node ?? '', gateway: 'external' };
-    case 'network':
-      return { alias: '' };
-    default:
-      return {};
-  }
-};
-
 export interface GraphChoices {
   networks: string[];
   volumes: string[];
   secrets: string[];
   nodes: string[];
+  /** 공유 자원 블록(`kind:name`)에 보이는 [이름, 값] */
+  info?: Record<string, [string, string][]>;
 }
 
 export default function GraphEditor({
@@ -165,11 +150,29 @@ export default function GraphEditor({
   yamlRef.current = yaml;
 
   /** 모델을 바꾸고 원문을 다시 만든다 */
+  // 되돌리기: 그래프에서 고친 원문의 앞뒤. 원문 칸에서 직접 고치면 비운다
+  const past = useRef<string[]>([]);
+  const future = useRef<string[]>([]);
+  const lastEdit = useRef({ at: 0, what: '' });
+  const [history, setHistory] = useState({ undo: false, redo: false });
+  const syncHistory = () => setHistory({ undo: past.current.length > 0, redo: future.current.length > 0 });
+  const selNow = useRef('');
   const commit = useCallback(
     (next: AppGraph) => {
+      const text = graphToYaml(next, yamlRef.current);
+      if (text !== yamlRef.current) {
+        // 같은 칸에 이어 치는 글자는 한 번으로 묶는다
+        const what = selNow.current;
+        const now = Date.now();
+        if (!what || what !== lastEdit.current.what || now - lastEdit.current.at > 800) past.current.push(yamlRef.current);
+        lastEdit.current = { at: now, what };
+        future.current = [];
+        syncHistory();
+      }
+      // 쓴 뒤에는 서비스의 원문 키가 지금 이름이다(이름을 바꾼 블록의 다른 칸이 남는다)
+      next = { ...next, nodes: next.nodes.map((n) => (n.kind === 'service' ? { ...n, key: n.name } : n)) };
       graphRef.current = next;
       setGraph(next);
-      const text = graphToYaml(next, yamlRef.current);
       lastEmitted.current = text;
       onChange(text);
     },
@@ -203,7 +206,7 @@ export default function GraphEditor({
               const { path } = Presets.classic.useConnection();
               if (!path) return null;
               return (
-                <svg className="g-conn" data-kind={kind}>
+                <svg className="g-conn" data-kind={kind} data-edge={props.data.gid}>
                   <path d={path} fill="none" stroke="transparent" strokeWidth={14} style={{ pointerEvents: 'auto', cursor: 'pointer' }} onPointerDown={(e) => (e.stopPropagation(), selRef.current({ edge: props.data.gid }))} />
                   <path d={path} fill="none" stroke={EDGE_COLOR[kind]} strokeWidth={2.5} strokeDasharray={kind === 'depends' ? '6 5' : undefined} />
                 </svg>
@@ -345,6 +348,9 @@ export default function GraphEditor({
       setParseError((e as Error).message);
       return;
     }
+    past.current = [];
+    future.current = [];
+    syncHistory();
     const first = !graphRef.current;
     graphRef.current = g;
     setGraph(g);
@@ -406,6 +412,71 @@ export default function GraphEditor({
     commit(next);
     await rebuild(next, false);
   };
+  const restore = async (from: string[], to: string[]) => {
+    const text = from.pop();
+    if (text === undefined || readOnlyRef.current) return;
+    to.push(yamlRef.current);
+    syncHistory();
+    lastEdit.current = { at: 0, what: '' };
+    const g = yamlToGraph(text);
+    graphRef.current = g;
+    setGraph(g);
+    setSel({});
+    lastEmitted.current = text;
+    onChange(text);
+    await rebuild(g, false);
+  };
+  const undo = () => void restore(past.current, future.current);
+  const redo = () => void restore(future.current, past.current);
+  const keys = useRef({ undo, redo });
+  keys.current = { undo, redo };
+  useEffect(() => {
+    const on = (e: KeyboardEvent) => {
+      const t = e.target as HTMLElement;
+      // 입력 칸의 되돌리기는 브라우저 것을 쓴다
+      if (!(e.ctrlKey || e.metaKey) || /INPUT|TEXTAREA|SELECT/.test(t.tagName) || t.isContentEditable) return;
+      const k = e.key.toLowerCase();
+      if (k !== 'z' && k !== 'y') return;
+      e.preventDefault();
+      if (k === 'y' || e.shiftKey) keys.current.redo();
+      else keys.current.undo();
+    };
+    window.addEventListener('keydown', on);
+    return () => window.removeEventListener('keydown', on);
+  }, []);
+  // 오른쪽 클릭 메뉴: 블록·선이면 지우기, 빈 곳이면 편집 동작
+  const [menu, setMenu] = useState<{ x: number; y: number; node?: string; edge?: string }>();
+  const openMenu = (e: MouseEvent) => {
+    const t = e.target as Element;
+    const node = t.closest('[data-gid]')?.getAttribute('data-gid') ?? undefined;
+    const edge = node ? undefined : (t.closest('[data-edge]')?.getAttribute('data-edge') ?? undefined);
+    e.preventDefault();
+    const box = shell.current!.getBoundingClientRect();
+    setMenu({ x: e.clientX - box.left, y: e.clientY - box.top, node, edge });
+    if (node || edge) setSel({ node, edge });
+  };
+  useEffect(() => {
+    if (!menu) return;
+    const close = () => setMenu(undefined);
+    window.addEventListener('click', close);
+    return () => window.removeEventListener('click', close);
+  }, [menu]);
+  // 캔버스 안은 Rete가 그리는 다른 React 뿌리라 DOM 이벤트로 받는다
+  const openRef = useRef(openMenu);
+  openRef.current = openMenu;
+  useEffect(() => {
+    const el = host.current;
+    const on = (e: MouseEvent) => openRef.current(e);
+    el?.addEventListener('contextmenu', on, true);
+    return () => el?.removeEventListener('contextmenu', on, true);
+  }, []);
+  const removeLines = async (node: string) => {
+    const g = graphRef.current;
+    if (!g) return;
+    const next = { ...g, edges: g.edges.filter((e) => e.from !== node && e.to !== node) };
+    commit(next);
+    await rebuild(next, false);
+  };
   const arrange = async () => {
     const g = graphRef.current;
     if (!g) return;
@@ -453,13 +524,42 @@ export default function GraphEditor({
 
   const selNode = graph?.nodes.find((n) => n.id === sel.node);
   const selEdge = graph?.edges.find((e) => e.id === sel.edge);
+  selNow.current = sel.node ?? sel.edge ?? '';
+  const menuItems: [string, boolean, () => void][] = menu?.node
+    ? [
+        [tr('지우기'), readOnly, () => void removeSelected()],
+        [tr('이 블록의 선 모두 빼기'), readOnly || !graph?.edges.some((e) => e.from === menu.node || e.to === menu.node), () => void removeLines(menu.node!)],
+      ]
+    : menu?.edge
+      ? [[tr('지우기'), readOnly, () => void removeSelected()]]
+      : [
+          [tr('실행 취소'), readOnly || !history.undo, undo],
+          [tr('다시 실행'), readOnly || !history.redo, redo],
+          [tr('자동 정렬'), !graph, () => void arrange()],
+          [tr('화면에 맞추기'), false, fit],
+        ];
   return (
-    <div ref={shell} className={`graph-shell${full ? ' full' : ''}`}>
+    <div ref={shell} className={`graph-shell${full ? ' full' : ''}`} style={full ? undefined : { position: 'relative' }}>
+      {menu && (
+        <div className="menu pop" role="menu" style={{ left: menu.x, top: menu.y, right: 'auto' }}>
+          {menuItems.map(([label, off, run]) => (
+            <button key={label} type="button" role="menuitem" className="pop-item" disabled={off} onClick={run}>
+              {label}
+            </button>
+          ))}
+        </div>
+      )}
       <div className="graph-toolbar row">
         <AddMenu disabled={readOnly || !graph} choices={choices} graph={graph} onAdd={(k, n) => void addNode(k, n)} />
         <button type="button" className="btn sm" disabled={readOnly || (!sel.node && !sel.edge)} onClick={() => void removeSelected()}>
           
           {tr('고른 것 지우기')}
+        </button>
+        <button type="button" className="btn sm" disabled={readOnly || !history.undo} onClick={undo} title="Ctrl+Z">
+          {tr('실행 취소')}
+        </button>
+        <button type="button" className="btn sm" disabled={readOnly || !history.redo} onClick={redo} title="Ctrl+Shift+Z">
+          {tr('다시 실행')}
         </button>
         <span className="grow" />
         <button type="button" className="btn sm" onClick={() => void arrange()} disabled={!graph}>
@@ -488,7 +588,7 @@ export default function GraphEditor({
         <div ref={host} className="graph-canvas" aria-label={tr('앱 그래프')} />
         <aside className="graph-side">
           {selNode ? (
-            <NodePanel key={selNode.id} n={selNode} graph={graph!} choices={choices} readOnly={readOnly} onChange={(p) => updateNode(selNode.id, p)} />
+            <NodePanel key={selNode.id} n={selNode} graph={graph!} choices={choices} readOnly={readOnly} onChange={(p) => updateNode(selNode.id, p)} onEdge={updateEdge} />
           ) : selEdge ? (
             <EdgePanel key={selEdge.id} e={selEdge} graph={graph!} nodes={choices.nodes} readOnly={readOnly} onChange={(p) => updateEdge(selEdge.id, p)} />
           ) : (
@@ -542,7 +642,7 @@ function AddMenu({ disabled, choices, graph, onAdd }: { disabled: boolean; choic
   );
 }
 
-function NodePanel({ n, graph, choices, readOnly, onChange }: { n: GNode; graph: AppGraph; choices: GraphChoices; readOnly: boolean; onChange: (p: (n: GNode) => GNode) => void }) {
+function NodePanel({ n, graph, choices, readOnly, onChange, onEdge }: { n: GNode; graph: AppGraph; choices: GraphChoices; readOnly: boolean; onChange: (p: (n: GNode) => GNode) => void; onEdge: (id: string, p: GEdge['props']) => void }) {
   const links = graph.edges.filter((e) => e.from === n.id || e.to === n.id);
   const name = (id: string) => graph.nodes.find((x) => x.id === id)?.name ?? id;
   const s = n.service;
@@ -558,28 +658,25 @@ function NodePanel({ n, graph, choices, readOnly, onChange }: { n: GNode; graph:
           <Field label={tr('이름')}>
             <input defaultValue={n.name} disabled={readOnly} onBlur={(e) => e.target.value.trim() && e.target.value !== n.name && onChange((x) => ({ ...x, name: e.target.value.trim(), id: nodeId('service', e.target.value.trim()) }))} />
           </Field>
-          <Field label={tr('이미지')} hint={tr('저장소/이름:태그. 컨테이너를 만들 때 digest가 정해집니다')}>
-            <input value={s.image} disabled={readOnly} onChange={(e) => onChange((x) => ({ ...x, service: { ...x.service!, image: e.target.value } }))} />
-          </Field>
-          <div className="row" style={{ flexWrap: 'nowrap' }}>
-            <Field label={tr('복제본')}>
-              <input type="number" min={1} max={64} value={s.replicas} disabled={readOnly} onChange={(e) => onChange((x) => ({ ...x, service: { ...x.service!, replicas: Math.max(1, Number(e.target.value) || 1) } }))} style={{ width: 70 }} />
-            </Field>
-            <Field label={tr('노드')}>
-              <Pick kind={NODE_KIND} items={idItems([...new Set([...choices.nodes, ...(s.node ? [s.node] : [])])])} value={s.node} readOnly={readOnly} onChange={(node) => onChange((x) => ({ ...x, service: { ...x.service!, node } }))} none={tr('자동')} where={tr('그래프 › 서비스 노드')} />
-            </Field>
-          </div>
-          <GraphPorts key={n.id} ports={s.ports} readOnly={readOnly} onCommit={(ports) => onChange((x) => ({ ...x, service: { ...x.service!, ports } }))} />
-          <p className="small muted" style={{ margin: 0 }}>
-            
-            {tr('환경 변수·명령·상태 검사 등 다른 칸은 app.yaml에서 고칩니다. 그래프는 건드리지 않고 그대로 둡니다.')}
-          </p>
+          <ServiceInspector key={n.id} s={s} nodes={choices.nodes} readOnly={readOnly} onChange={(patch) => onChange((x) => ({ ...x, service: { ...x.service!, ...patch } }))} />
         </>
       )}
       {n.kind === 'ingress' && (
         <Field label={tr('호스트 이름')}>
           <input defaultValue={n.name} disabled={readOnly} onBlur={(e) => e.target.value.trim() && e.target.value !== n.name && onChange((x) => ({ ...x, name: e.target.value.trim(), id: nodeId('ingress', e.target.value.trim()) }))} />
         </Field>
+      )}
+      {n.kind === 'ingress' &&
+        links.map((e) => <EdgePanel key={e.id} e={e} graph={graph} nodes={choices.nodes} readOnly={readOnly} onChange={(p) => onEdge(e.id, p)} />)}
+      {choices.info?.[n.id] && (
+        <dl className="small" style={{ margin: 0, display: 'grid', gridTemplateColumns: 'auto 1fr', gap: '4px 10px' }}>
+          {choices.info[n.id].map(([k, v]) => (
+            <Fragment key={k}>
+              <dt className="muted">{k}</dt>
+              <dd style={{ margin: 0, overflowWrap: 'anywhere' }}>{v}</dd>
+            </Fragment>
+          ))}
+        </dl>
       )}
       {(n.kind === 'network' || n.kind === 'volume' || n.kind === 'secret') && <p className="small muted" style={{ margin: 0 }}>{tr('테넌트의 공유 자원입니다. 이름으로만 참조하고 여기서 만들거나 지우지 않습니다.')}</p>}
       <div>
@@ -605,80 +702,6 @@ function NodePanel({ n, graph, choices, readOnly, onChange }: { n: GNode; graph:
   );
 }
 
-function EdgePanel({ e, graph, nodes, readOnly, onChange }: { e: GEdge; graph: AppGraph; nodes: string[]; readOnly: boolean; onChange: (p: GEdge['props']) => void }) {
-  const from = graph.nodes.find((n) => n.id === e.from)!;
-  const to = graph.nodes.find((n) => n.id === e.to)!;
-  const p = e.props;
-  return (
-    <div className="form" style={{ gap: 10 }}>
-      <b>
-        {EDGE_LABEL[e.kind]}: {from.name} → {to.name}
-      </b>
-      {e.kind === 'network' && (
-        <Field label={tr('별칭')} hint={tr('이 망에서 이 서비스를 부를 다른 이름. 비우면 서비스 이름만')}>
-          <input value={p.alias ?? ''} disabled={readOnly} onChange={(x) => onChange({ alias: x.target.value })} />
-        </Field>
-      )}
-      {e.kind === 'volume' && (
-        <>
-          <Field label={tr('마운트 경로')}>
-            <input value={p.target ?? ''} disabled={readOnly} onChange={(x) => onChange({ target: x.target.value })} />
-          </Field>
-          <label className="row small">
-            <input type="checkbox" checked={!!p.readOnly} disabled={readOnly} onChange={(x) => onChange({ readOnly: x.target.checked })} />  {tr('읽기 전용')}
-          </label>
-        </>
-      )}
-      {e.kind === 'secret' && (
-        <>
-          <Field label={tr('공급 방식')}>
-            <select value={p.mode ?? 'file'} disabled={readOnly} onChange={(x) => onChange({ mode: x.target.value as 'file' | 'file+env', envName: x.target.value === 'file+env' ? p.envName || `${to.name.replace(/[^A-Za-z0-9]/g, '_').toUpperCase()}_FILE` : '' })}>
-              <option value="file">{tr('파일로 넣기')}</option>
-              <option value="file+env">{tr('파일 + 경로 변수')}</option>
-              <option value="env" disabled>
-                
-                {tr('환경 변수 값으로 넣기')}
-              </option>
-              <option value="path" disabled>
-                
-                {tr('지정 경로에 파일')}
-              </option>
-            </select>
-          </Field>
-          <Field label={tr('파일 이름')} hint={tr('비우면 /run/secrets/{name}', { name: to.name })}>
-            <input value={p.target ?? ''} disabled={readOnly} onChange={(x) => onChange({ target: x.target.value || undefined })} />
-          </Field>
-          {p.mode === 'file+env' && (
-            <Field label={tr('경로 변수 이름')} hint={tr('이 환경 변수에 파일 경로가 들어갑니다')}>
-              <input value={p.envName ?? ''} disabled={readOnly} onChange={(x) => onChange({ envName: x.target.value })} />
-            </Field>
-          )}
-        </>
-      )}
-      {e.kind === 'route' && (
-        <>
-          <Field label={tr('경로(앞부분)')}>
-            <input value={p.path ?? '/'} disabled={readOnly} onChange={(x) => onChange({ path: x.target.value })} />
-          </Field>
-          <Field label={tr('서비스 포트')}>
-            <input value={p.port ?? ''} disabled={readOnly} onChange={(x) => onChange({ port: x.target.value })} style={{ width: 100 }} />
-          </Field>
-          <Field label={tr('여는 노드')} hint={tr('이 경로를 받는 게이트웨이가 있는 노드')}>
-            <Pick kind={NODE_KIND} items={idItems([...new Set([...nodes, ...(p.node ? [p.node] : [])])])} value={p.node ?? ''} readOnly={readOnly} onChange={(node) => onChange({ node })} where={tr('그래프 › 여는 노드')} />
-          </Field>
-          <Field label={tr('게이트웨이')}>
-            <select value={p.gateway ?? 'external'} disabled={readOnly} onChange={(x) => onChange({ gateway: x.target.value as 'local' | 'external' })}>
-              <option value="external">{tr('외부망')}</option>
-              <option value="local">{tr('로컬망')}</option>
-            </select>
-          </Field>
-        </>
-      )}
-      {e.kind === 'depends' && <p className="small muted" style={{ margin: 0 }}>{to.name}{tr('을 먼저 띄운 뒤')} {from.name}{tr('을 띄웁니다.')}</p>}
-    </div>
-  );
-}
-
 function Issues({ issues, onPick }: { issues: ReturnType<typeof checkGraph>; onPick: (i: ReturnType<typeof checkGraph>[number]) => void }) {
   if (!issues.length) return <div className="small" style={{ color: 'var(--ok)', marginTop: 12 }}>{tr('검사: 문제 없음')}</div>;
   return (
@@ -698,22 +721,3 @@ function Issues({ issues, onPick }: { issues: ReturnType<typeof checkGraph>; onP
   );
 }
 
-/** 속성 칸 포트: 입력 중에는 미리 보기만 바꾸고, 칸을 벗어날 때 그래프에 넣는다 */
-function GraphPorts({ ports, readOnly, onCommit }: { ports: string[]; readOnly?: boolean; onCommit: (ports: string[]) => void }) {
-  const [text, setText] = useState(ports.join(', '));
-  return (
-    <PortsField
-      value={text}
-      disabled={readOnly}
-      onChange={setText}
-      onBlur={() =>
-        onCommit(
-          text
-            .split(',')
-            .map((p) => p.trim())
-            .filter(Boolean),
-        )
-      }
-    />
-  );
-}

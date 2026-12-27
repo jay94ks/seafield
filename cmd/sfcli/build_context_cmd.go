@@ -654,7 +654,7 @@ version. For kind git, saves the configured ref's current commit; no file is
 given. A draft is saved with 'sfcli build draft freeze'.
 
 If the upload stops part way, run the same command again with the same --id
-(or 'sfcli op resume ID') to continue it.`,
+(or 'sfcli op resume ID'): only what the builder node does not hold is sent.`,
 		Flags: func(fs *flag.FlagSet) {
 			fs.Var(&id, "id", "operation `id`; give the earlier one to continue (default: a new one)")
 		},
@@ -679,16 +679,10 @@ If the upload stops part way, run the same command again with the same --id
 				if len(args) != 2 {
 					return cli.Usagef("context %s takes a ZIP: sfcli build context upload %s FILE.zip", name, name)
 				}
-				if len(opID) > 40 {
-					return cli.Usagef("--id for an upload is at most 40 characters")
-				}
 				if strings.ContainsAny(args[1], " \t\n") {
 					return cli.Usagef("the ZIP path must not contain spaces")
 				}
-				if err = g.Record(s, "build-upload", "build context upload "+name+" "+args[1], opID); err != nil {
-					return err
-				}
-				return g.uploadZIP(c, s, tenant, name, args[1], opID, id.String() != "")
+				return g.uploadZIP(c, s, tenant, x, args[1], opID, id.String() != "")
 			case "git":
 				if len(args) != 1 {
 					return cli.Usagef("context %s is a Git context; it takes no file", name)
@@ -700,9 +694,78 @@ If the upload stops part way, run the same command again with the same --id
 	}
 }
 
-// uploadZIP sends a ZIP under the op's ID (upload ID and request prefix).
-// The whole transfer has the session's time, not one --timeout per call.
-func (g *globals) uploadZIP(c *cli.Context, s *session, tenant, name, path, opID string, resume bool) error {
+// uploadZIP sends a ZIP under the op's ID and publishes it: as one stream to
+// the context's builder node when every server can take it, in chunks
+// otherwise and for an upload that was begun in chunks. resume says the ID may
+// already have an upload. The transfer has its own time limit, not --timeout.
+func (g *globals) uploadZIP(c *cli.Context, s *session, tenant string, x *control.ImageBuildContextView, path, opID string, resume bool) error {
+	name := x.Spec.ID
+	summary := "build context upload " + name + " " + path
+	chunked, err := g.chunkedUpload(c, s, opID)
+	if err != nil {
+		return err
+	}
+	if chunked && len(opID) > 40 {
+		return cli.Usagef("--id for an upload is at most 40 characters")
+	}
+	if err := g.Record(s, "build-upload", summary, opID); err != nil {
+		return err
+	}
+	if chunked {
+		return g.uploadZIPChunks(c, s, tenant, name, path, opID, resume)
+	}
+	var version string
+	err = g.sendSaved(c, s, "build-upload", summary, opID, func() (change, error) {
+		fmt.Fprintf(c.Err, "%s: uploading %s to %s\n", opID, path, name)
+		var ch change
+		var err error
+		if g.zip != nil {
+			ch, err = g.zip.send(opID, path)
+		} else {
+			ch, err = sendContextZIP(c.Ctx, s, tenant, x, path, opID, nil)
+		}
+		if zipFinal(err) {
+			g.settle(opID, cli.Failed, err.Error())
+			return change{}, err
+		}
+		if err != nil {
+			g.settle(opID, cli.Accepted, "incomplete: "+err.Error())
+			return change{}, fmt.Errorf("%w; continue with 'sfcli op resume %s'", err, opID)
+		}
+		version = zipVersion(ch.Payload)
+		return ch, nil
+	})
+	if err != nil {
+		return err
+	}
+	if version == "" {
+		fmt.Fprintf(c.Out, "build context %s: new version saved (%s)\n", name, opID)
+		return nil
+	}
+	fmt.Fprintf(c.Out, "build context %s: new version %s (%s)\n", name, version, opID)
+	return nil
+}
+
+// chunkedUpload says whether the ZIP of this op is sent in chunks.
+func (g *globals) chunkedUpload(c *cli.Context, s *session, opID string) (bool, error) {
+	if g.zip != nil {
+		return false, nil
+	}
+	_, err := userauth.LoadOperation(s.Home, s.Client, s.Stored.Session, opID+"-begin")
+	if err == nil {
+		return true, nil
+	}
+	if !errors.Is(err, userauth.ErrOperationMissing) {
+		return false, err
+	}
+	ctx, cancel := g.Deadline(c)
+	defer cancel()
+	ready, err := folderBuildReady(ctx, s)
+	return !ready, err
+}
+
+// uploadZIPChunks sends a ZIP under the op's ID (upload ID and request prefix).
+func (g *globals) uploadZIPChunks(c *cli.Context, s *session, tenant, name, path, opID string, resume bool) error {
 	fmt.Fprintf(c.Err, "%s: uploading %s to %s\n", opID, path, name)
 	r, err := uploadBuildZIP(c.Ctx, s, tenant, path, buildUploadTarget{Context: name, Upload: opID, Prefix: opID, Resume: resume})
 	if err != nil {
@@ -719,6 +782,28 @@ func (g *globals) uploadZIP(c *cli.Context, s *session, tenant, name, path, opID
 	return nil
 }
 
+// showChunkedUpload reports an upload that was begun in chunks, from the state
+// the cluster holds for it.
+func (g *globals) showChunkedUpload(c *cli.Context, s *session, tenant, opID string) (cli.State, string, error) {
+	ctx, cancel := g.Deadline(c)
+	defer cancel()
+	p, err := s.Client.ImageBuilds(ctx, s.Target, s.Stored.Session, tenant, control.ImageBuildQuery{Part: "uploads", Upload: opID}, "")
+	if err != nil {
+		return "", "", err
+	}
+	if len(p.Uploads) == 0 {
+		return cli.Failed, "not started; run the upload again", nil
+	}
+	u := p.Uploads[0]
+	switch {
+	case u.Closed && u.Version != ([32]byte{}):
+		return cli.Done, "saved version " + short(hex.EncodeToString(u.Version[:])), nil
+	case u.ExpiredAt != 0 || u.ReclaimedAt != 0:
+		return cli.Failed, "expired before it was complete", nil
+	}
+	return cli.Accepted, fmt.Sprintf("incomplete: %d of %d parts; 'sfcli op resume %s' continues it", u.Received, u.Scope.Parts(), opID), nil
+}
+
 func short(hexID string) string {
 	if len(hexID) > 12 {
 		return hexID[:12]
@@ -726,11 +811,13 @@ func short(hexID string) string {
 	return hexID
 }
 
-// buildUploadHandler settles "build context upload CONTEXT PATH" ops: Show
-// reads the upload, Resume sends the rest of the same file.
+// buildUploadHandler settles "build context upload CONTEXT PATH" ops: once the
+// publish change is saved it is settled like any change; before that, Resume
+// sends the rest of the same file.
 func buildUploadHandler(g *globals) cli.Handler {
 	run := func(c *cli.Context, op cli.Op, resume bool) (cli.State, string, error) {
-		words := opWords(op)
+		// The path is the rest of the summary and may contain spaces.
+		words := strings.SplitN(op.Summary, " ", 5)
 		if len(words) != 5 {
 			return "", "", fmt.Errorf("op %s has an unexpected summary", op.ID)
 		}
@@ -740,29 +827,49 @@ func buildUploadHandler(g *globals) cli.Handler {
 			return "", "", err
 		}
 		defer s.Close()
-		if resume {
-			if err = g.uploadZIP(c, s, op.Tenant, name, path, op.ID, true); err != nil {
+		if g.zip == nil {
+			_, err = userauth.LoadOperation(s.Home, s.Client, s.Stored.Session, op.ID+"-begin")
+			switch {
+			case err == nil:
+				if !resume {
+					return g.showChunkedUpload(c, s, op.Tenant, op.ID)
+				}
+				if err = g.uploadZIPChunks(c, s, op.Tenant, name, path, op.ID, true); err != nil {
+					return "", "", err
+				}
+				return cli.Done, "saved", nil
+			case !errors.Is(err, userauth.ErrOperationMissing):
 				return "", "", err
 			}
-			return cli.Done, "saved", nil
 		}
-		ctx, cancel := g.Deadline(c)
-		defer cancel()
-		p, err := s.Client.ImageBuilds(ctx, s.Target, s.Stored.Session, op.Tenant, control.ImageBuildQuery{Part: "uploads", Upload: op.ID}, "")
+		_, err = userauth.LoadOperation(s.Home, s.Client, s.Stored.Session, op.ID)
+		switch {
+		case err == nil:
+			published := changeHandler(g, nil, false)
+			if resume {
+				return published.Resume(c, op)
+			}
+			return published.Show(c, op)
+		case !errors.Is(err, userauth.ErrOperationMissing):
+			return "", "", err
+		case !resume:
+			return cli.Accepted, fmt.Sprintf("not published; 'sfcli op resume %s' continues it", op.ID), nil
+		}
+		var x *control.ImageBuildContextView
+		if g.zip != nil {
+			x, err = g.zip.context(op.Tenant, name)
+		} else {
+			ctx, cancel := g.Deadline(c)
+			x, err = mustContext(ctx, s, op.Tenant, name)
+			cancel()
+		}
 		if err != nil {
 			return "", "", err
 		}
-		if len(p.Uploads) == 0 {
-			return cli.Failed, "not started; run the upload again", nil
+		if err = g.uploadZIP(c, s, op.Tenant, x, path, op.ID, true); err != nil {
+			return "", "", err
 		}
-		u := p.Uploads[0]
-		switch {
-		case u.Closed && u.Version != ([32]byte{}):
-			return cli.Done, "saved version " + short(hex.EncodeToString(u.Version[:])), nil
-		case u.ExpiredAt != 0 || u.ReclaimedAt != 0:
-			return cli.Failed, "expired before it was complete", nil
-		}
-		return cli.Accepted, fmt.Sprintf("incomplete: %d of %d parts; 'sfcli op resume %s' continues it", u.Received, u.Scope.Parts(), op.ID), nil
+		return cli.Done, "saved", nil
 	}
 	return cli.Handler{
 		Show:   func(c *cli.Context, op cli.Op) (cli.State, string, error) { return run(c, op, false) },
@@ -773,7 +880,7 @@ func buildUploadHandler(g *globals) cli.Handler {
 // sendSaved sends a change whose payload comes from a one-time step on the
 // server (a Git save, a draft freeze): when --id already names a saved
 // change it is sent again as it is, and build is not called.
-func (g *globals) sendSaved(c *cli.Context, s *session, summary, id string, build func() (change, error)) error {
+func (g *globals) sendSaved(c *cli.Context, s *session, kind, summary, id string, build func() (change, error)) error {
 	record, err := userauth.LoadOperation(s.Home, s.Client, s.Stored.Session, id)
 	var ch change
 	switch {
@@ -786,7 +893,10 @@ func (g *globals) sendSaved(c *cli.Context, s *session, summary, id string, buil
 	default:
 		ch = change{Action: record.Operation.Change.Action, Expected: record.Operation.Change.Expected, Payload: json.RawMessage(record.Operation.Change.Payload)}
 	}
-	ch.Summary, ch.ID = summary, id
+	ch.Kind, ch.Summary, ch.ID = kind, summary, id
+	if g.zip != nil {
+		return g.zip.publish(ch)
+	}
 	_, err = g.send(c, s, ch)
 	return err
 }
@@ -794,7 +904,7 @@ func (g *globals) sendSaved(c *cli.Context, s *session, summary, id string, buil
 // saveGit fetches the Git context's ref on its server and publishes it as a
 // new version.
 func (g *globals) saveGit(c *cli.Context, s *session, tenant, name, opID string) error {
-	err := g.sendSaved(c, s, "build context upload "+name, opID, func() (change, error) {
+	err := g.sendSaved(c, s, "", "build context upload "+name, opID, func() (change, error) {
 		ctx, cancel := g.Deadline(c)
 		defer cancel()
 		plan, err := s.Client.PlanGitSave(ctx, s.Target, s.Stored.Session, tenant, name, opID)

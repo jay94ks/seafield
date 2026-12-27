@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
+import { reasonWithCode } from '../lib/reasonText';
+import { downloadText } from '../lib/download';
 import { nodeName } from '../lib/nodeNames';
 import { useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
@@ -30,6 +32,15 @@ export function OperationsPage() {
 }
 
 function DesktopOperations() {
+  const [requestError, setRequestError] = useState<unknown>();
+  const saveRequest = async (id: string) => {
+    setRequestError(undefined);
+    try {
+      downloadText(`request-${id.slice(0, 8)}.json`, JSON.stringify(await api.get(`/ops/${encodeURIComponent(id)}/request`), null, 2), 'application/json');
+    } catch (e) {
+      setRequestError(e);
+    }
+  };
   const [params, setParams] = useSearchParams();
   const focus = params.get('focus') ?? '';
   const [filter, setFilter] = useState<Filter>('all');
@@ -93,7 +104,7 @@ function DesktopOperations() {
                   [tr('작업 ID'), <code className="break-any">{selected.id}</code>],
                   [tr('요청 ID'), selected.requestId ?? '—'],
                   [tr('결과 코드'), selected.resultCode !== undefined ? `${selected.resultCode} (${ResultCodeName[selected.resultCode] ?? '?'})` : '—'],
-                  ...(selected.resultReason ? [[tr('거절 이유'), <span className="mono">{selected.resultReason}</span>] as [string, JSX.Element]] : []),
+                  ...(selected.resultReason ? [[tr('거절 이유'), <span className="mono">{reasonWithCode(selected.resultReason, selected.resultReasonCode)}</span>] as [string, JSX.Element]] : []),
                   [tr('오류 코드'), selected.errorCode || '—'],
                   [tr('위치'), selected.index ?? '—'],
                   [tr('적용 버전'), selected.revision ?? '—'],
@@ -102,6 +113,12 @@ function DesktopOperations() {
                   [tr('마지막 갱신'), fmtTime(selected.updatedAt)],
                 ]}
               />
+              <div className="row">
+                <button type="button" className="btn sm" onClick={() => void saveRequest(selected.id)}>
+                  {tr('원 요청 내려받기')}
+                </button>
+              </div>
+              {requestError !== undefined && <span className="small" style={{ color: 'var(--er)' }}>{tr('원 요청을 받지 못했습니다')}</span>}
               {canRevert(selected) && (
                 <div className="row">
                   <button type="button" className="btn" onClick={() => setReverting(selected)}>
@@ -308,7 +325,7 @@ function MOpDetail({ op, onChange }: { op: OpView; onChange: (o: OpView) => void
           {op.resultReason && (
             <>
               <dt>{tr('거절 이유')}</dt>
-              <dd className="mono">{op.resultReason}</dd>
+              <dd className="mono">{reasonWithCode(op.resultReason, op.resultReasonCode)}</dd>
             </>
           )}
           {op.errorCode && (

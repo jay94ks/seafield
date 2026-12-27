@@ -113,6 +113,29 @@ func TestU0WalletCLIProtectedDescriptorsAndOriginalKeys(t *testing.T) {
 	call(2, []string{"list", "--password", "must-not-be-accepted"})
 	call(0, []string{"status"})
 	call(0, []string{"recover"})
+	// A crash while the commit record was written leaves it empty: every command
+	// but abort refuses (naming abort), and abort removes the record and the
+	// candidate and leaves the installed wallet and its keys.
+	installed, e := os.ReadFile(filepath.Join(home, ".sfc", "wallet.bin"))
+	if e != nil {
+		t.Fatal(e)
+	}
+	if e = os.WriteFile(filepath.Join(home, ".sfc", "wallet.next"), installed, 0600); e != nil {
+		t.Fatal(e)
+	}
+	if e = os.WriteFile(filepath.Join(home, ".sfc", "wallet.intent"), nil, 0600); e != nil {
+		t.Fatal(e)
+	}
+	call(1, []string{"status"})
+	call(1, []string{"list", "--no-input"}, next)
+	call(1, []string{"recover"})
+	call(0, []string{"recover", "--abort"})
+	for _, f := range []string{"wallet.next", "wallet.intent"} {
+		if _, e = os.Stat(filepath.Join(home, ".sfc", f)); !os.IsNotExist(e) {
+			t.Fatal(f, "stayed", e)
+		}
+	}
+	call(0, []string{"list", "--no-input"}, next)
 }
 func TestU0WalletStandaloneProductDoesNotLoadClusterConfiguration(t *testing.T) {
 	repo, e := filepath.Abs("../..")
@@ -140,5 +163,41 @@ func TestU0WalletStandaloneProductDoesNotLoadClusterConfiguration(t *testing.T) 
 	}
 	if _, e = os.Stat(filepath.Join(home, ".sfc")); !os.IsNotExist(e) {
 		t.Fatal("status created user wallet", e)
+	}
+}
+
+// With no installed wallet and an unreadable commit record, abort keeps the
+// candidate (it may be the only copy of the keys) under another name, removes
+// only the record, and says where the file is.
+func TestU0WalletCLIAbortKeepsTheCandidateWhenNoWalletIsInstalled(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	dir := filepath.Join(home, ".sfc")
+	if e := os.Mkdir(dir, 0700); e != nil {
+		t.Fatal(e)
+	}
+	candidate := bytes.Repeat([]byte{7}, 200)
+	for name, data := range map[string][]byte{"wallet.next": candidate, "wallet.intent": nil} {
+		if e := os.WriteFile(filepath.Join(dir, name), data, 0600); e != nil {
+			t.Fatal(e)
+		}
+	}
+	var out, diag bytes.Buffer
+	if code := run([]string{"wallet", "recover", "--abort"}, &out, &diag); code != 0 {
+		t.Fatalf("abort: code %d: %s", code, diag.String())
+	}
+	entries, _ := os.ReadDir(dir)
+	var kept string
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), "wallet.kept-") {
+			kept = e.Name()
+		}
+		if e.Name() == "wallet.next" || e.Name() == "wallet.intent" {
+			t.Fatal(e.Name(), "stayed")
+		}
+	}
+	got, e := os.ReadFile(filepath.Join(dir, kept))
+	if kept == "" || e != nil || !bytes.Equal(got, candidate) || !strings.Contains(diag.String(), "~/.sfc/"+kept) {
+		t.Fatalf("kept %q (%v), message %q", kept, e, diag.String())
 	}
 }

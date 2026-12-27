@@ -54,6 +54,12 @@ func fromPrivateKey(key ed25519.PrivateKey) (*Identity, error) {
 // LoadPrivateKeyFile accepts a private regular PKCS8 Ed25519 PEM. It neither
 // sends this key to a server nor requires a preexisting TLS/node certificate.
 func LoadPrivateKeyFile(path string) (ed25519.PrivateKey, error) {
+	return LoadPrivateKeyFileAsking(path, nil)
+}
+
+// LoadPrivateKeyFileAsking also opens a locked (ENCRYPTED PRIVATE KEY) file,
+// with the passphrase ask returns. A nil ask refuses such a file.
+func LoadPrivateKeyFileAsking(path string, ask func() ([]byte, error)) (ed25519.PrivateKey, error) {
 	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
 	if err != nil {
 		return nil, err
@@ -61,7 +67,7 @@ func LoadPrivateKeyFile(path string) (ed25519.PrivateKey, error) {
 	defer f.Close()
 	info, err := f.Stat()
 	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 {
-		return nil, errors.New("key file must be private and regular")
+		return nil, errors.New("key file must be private and regular (a downloaded file needs chmod 600 FILE)")
 	}
 	stat, ok := info.Sys().(*syscall.Stat_t)
 	if !ok || stat.Uid != uint32(os.Geteuid()) {
@@ -73,11 +79,30 @@ func LoadPrivateKeyFile(path string) (ed25519.PrivateKey, error) {
 	}
 	block, rest := pem.Decode(raw)
 	defer clear(raw)
-	if block == nil || block.Type != "PRIVATE KEY" || len(bytes.TrimSpace(rest)) != 0 {
+	if block == nil || (block.Type != "PRIVATE KEY" && block.Type != "ENCRYPTED PRIVATE KEY") || len(bytes.TrimSpace(rest)) != 0 {
 		return nil, errors.New("key file must contain one PKCS8 private key")
 	}
-	parsed, err := x509.ParsePKCS8PrivateKey(block.Bytes)
-	clear(block.Bytes)
+	der := block.Bytes
+	locked := block.Type == "ENCRYPTED PRIVATE KEY"
+	if locked {
+		if ask == nil {
+			return nil, errors.New("key file is locked with a passphrase; add it to the wallet with 'sfcli key import' on a terminal")
+		}
+		pass, err := ask()
+		if err != nil {
+			return nil, err
+		}
+		der, err = unlockPKCS8(block.Bytes, pass)
+		clear(pass)
+		if err != nil {
+			return nil, err
+		}
+	}
+	parsed, err := x509.ParsePKCS8PrivateKey(der)
+	clear(der)
+	if err != nil && locked {
+		return nil, ErrKeyPassphrase
+	}
 	key, ok := parsed.(ed25519.PrivateKey)
 	if err != nil || !ok || len(key) != ed25519.PrivateKeySize {
 		return nil, errors.New("key file requires Ed25519")

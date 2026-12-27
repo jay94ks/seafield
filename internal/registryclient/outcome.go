@@ -7,14 +7,20 @@ package registryclient
 type PullOutcome struct{ Stage, Code string }
 
 func (o PullOutcome) Valid() bool {
-	return (o.Stage == "resolve" && o.Code != "OK" || o.Stage == "load") && ValidResultCode(o.Code)
+	return (o.Stage == "resolve" && o.Code != "OK" || o.Stage == "load") &&
+		// Only storing into a registry answers with RECORDS_FULL.
+		o.Code != "RECORDS_FULL" && ValidResultCode(o.Code)
 }
+
+// RecordsFullMessage is the part of the built-in registry's refusal that says
+// its record limit is reached; the registry protocol has no code for it.
+const RecordsFullMessage = "upload and blob records"
 
 // A foreign error body or an arbitrary Error.Code must not become observation
 // text. Keep the finite public vocabulary at the registry I/O boundary.
 func ValidResultCode(code string) bool {
 	switch code {
-	case "OK", "CANCELLED", "TIMEOUT", "UNAUTHORIZED", "DENIED", "NOT_FOUND", "UNSUPPORTED", "UNAVAILABLE", "CLOSED", "INVALID_IMAGE", "IMAGE_BUDGET", "METADATA_BUDGET", "INVALID_CA", "INVALID_CREDENTIAL", "INVALID_SOURCE", "AUTHORITY_MISMATCH", "AUTH_SCOPE", "IMAGE_LOAD_FAILED", "PRIVATE_INPUT", "CATALOGUE_CHANGED", "PLAIN_HTTP", "PLATFORM_MISMATCH", "RATE_LIMITED":
+	case "OK", "CANCELLED", "TIMEOUT", "UNAUTHORIZED", "DENIED", "NOT_FOUND", "UNSUPPORTED", "UNAVAILABLE", "CLOSED", "INVALID_IMAGE", "IMAGE_BUDGET", "METADATA_BUDGET", "INVALID_CA", "INVALID_CREDENTIAL", "INVALID_SOURCE", "AUTHORITY_MISMATCH", "AUTH_SCOPE", "IMAGE_LOAD_FAILED", "PRIVATE_INPUT", "CATALOGUE_CHANGED", "PLAIN_HTTP", "PLATFORM_MISMATCH", "RATE_LIMITED", "RECORDS_FULL":
 		return true
 	}
 	return false

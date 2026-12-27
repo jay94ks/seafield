@@ -29,6 +29,10 @@ const (
 	alertCertExpiring = "certificate-expiring"
 	alertCertExpired  = "certificate-expired"
 	alertBlind        = "alerts-blind"
+	alertStartGaveUp  = "start-gave-up"
+	alertStartWaiting = "start-waiting"
+	// the automation account's key does not list an operation the web does
+	alertAutomationDenied = "automation-denied"
 
 	alertScopeCluster = "cluster"
 	alertScopeTenant  = "tenant"
@@ -45,7 +49,7 @@ const (
 )
 
 // The events of the `alerts` webhook point (webhook_links.go).
-var opsAlertEvents = []string{alertNodeDown, alertQuorum, alertDiskLow, alertMemoryLow, alertCertExpiring, alertCertExpired, alertBlind}
+var opsAlertEvents = []string{alertNodeDown, alertQuorum, alertDiskLow, alertMemoryLow, alertCertExpiring, alertCertExpired, alertStartGaveUp, alertStartWaiting, alertBlind, alertAutomationDenied}
 
 // opsAlertState is the memory side: when sfcd was last asked.
 type opsAlertState struct {
@@ -53,15 +57,15 @@ type opsAlertState struct {
 }
 
 // opsAlertEvent opens an alert for an sfcd event read this round.
-func (s *Server) opsAlertEvent(ctx context.Context, ws *webSession, e webEvent) {
+func (s *Server) opsAlertEvent(ctx context.Context, ws *webSession, e webEvent) (opened bool) {
 	at := time.Unix(e.Time, 0)
 	switch e.Kind {
 	case "node-unreachable":
 		if e.Node == "" {
-			return
+			return false
 		}
 		a := &store.OpsAlert{Key: alertNodeDown + "|" + e.Node, Kind: alertNodeDown, Scope: alertScopeCluster, Node: e.Node, PairID: e.PairID, Detail: e.Detail}
-		if s.opsAlertOpen(a, at) {
+		if opened = s.opsAlertOpen(a, at); opened {
 			a.Apps = s.nodeApps(ctx, ws, e.Node)
 			s.opsAlertTell(ctx, ws, a, false)
 		}
@@ -76,10 +80,10 @@ func (s *Server) opsAlertEvent(ctx context.Context, ws *webSession, e webEvent) 
 		// not told while the cluster, as sfcd answers, has a leader and a
 		// quorum responding.
 		if s.consensusHealthy(ctx, ws) {
-			return
+			return false
 		}
 		a := &store.OpsAlert{Key: alertQuorum, Kind: alertQuorum, Scope: alertScopeCluster, Node: e.Node, Detail: e.Detail}
-		if s.opsAlertOpen(a, at) {
+		if opened = s.opsAlertOpen(a, at); opened {
 			s.opsAlertTell(ctx, ws, a, false)
 		}
 	case "node-resource-low":
@@ -91,12 +95,58 @@ func (s *Server) opsAlertEvent(ctx context.Context, ws *webSession, e webEvent) 
 		if kind == alertDiskLow {
 			a.Mount = s.diskMount(ctx, ws, e.Node, e.FS)
 		}
-		if s.opsAlertOpen(a, at) {
+		if opened = s.opsAlertOpen(a, at); opened {
 			s.opsAlertTell(ctx, ws, a, false)
 		}
 	case "cert-expiring", "cert-expired", "ingress-certificate-missing":
 		s.opsAlertCert(ctx, ws, e, at)
+	case "task-start-gave-up":
+		opened = s.opsAlertGaveUp(ctx, ws, e, at)
 	}
+	return opened
+}
+
+// opsAlertGaveUp: a container sfcd no longer tries to start. It is told
+// whether or not incident response is on.
+func (s *Server) opsAlertGaveUp(ctx context.Context, ws *webSession, e webEvent, at time.Time) (opened bool) {
+	task, ok := strings.CutPrefix(e.Target, e.Tenant+"/"+e.App+"/")
+	if e.Tenant == "" || e.App == "" || !ok {
+		return false
+	}
+	a := &store.OpsAlert{Key: strings.Join([]string{alertStartGaveUp, e.Tenant, e.App, task}, "|"), Kind: alertStartGaveUp, Scope: alertScopeApp,
+		Tenant: e.Tenant, App: e.App, Node: e.Node, Task: task, ExitCode: e.ExitCode, Detail: e.Detail}
+	if !s.opsAlertOpen(a, at) {
+		return false
+	}
+	s.opsAlertTell(ctx, ws, a, false)
+	return true
+}
+
+// gaveUpState: whether the container of a start-gave-up alert runs again,
+// or is gone (known false when sfcd could not be asked).
+func (s *Server) gaveUpState(ctx context.Context, ws *webSession, a *store.OpsAlert) (running, gone, known bool) {
+	gone = true
+	err := ws.do(ctx, func(ctx context.Context, c sfc.Conn) error {
+		after := ""
+		for i := 0; i < incidentMaxPages; i++ {
+			p, err := c.Tasks(ctx, sfc.TaskFilter{Tenant: a.Tenant, App: a.App}, after)
+			if err != nil {
+				return err
+			}
+			for _, t := range p.Items {
+				if t.Tenant == a.Tenant && t.App == a.App && t.Service+"/"+t.Instance == a.Task {
+					running, gone = t.Observed == "running" && t.Health != "unhealthy", false
+					return nil
+				}
+			}
+			if after = p.Next; after == "" {
+				return nil
+			}
+		}
+		gone = false
+		return nil
+	})
+	return running, gone && err == nil, err == nil
 }
 
 // opsAlertOpen stores a as a new open alert (false when one with its key
@@ -303,8 +353,9 @@ func (s *Server) opsAlertTell(ctx context.Context, ws *webSession, a *store.OpsA
 			s.notify(&store.Notification{User: u, Kind: kind, Severity: sev, Tenant: tenant, Text: text, Link: link, Action: !recovered && a.Kind != alertBlind})
 		}
 	}
-	code := "ops-alert." + a.Kind
+	code := alertTitle(a)
 	if recovered {
+		code = "ops-alert." + a.Kind
 		code += ".recovered"
 	}
 	args := alertArgs(a)
@@ -324,12 +375,29 @@ func (s *Server) opsAlertTell(ctx context.Context, ws *webSession, a *store.OpsA
 		}
 	case a.Kind == alertQuorum:
 		send(admins, "", notice(code, args), "/c/nodes/consensus")
+	case a.Kind == alertStartGaveUp, a.Kind == alertStartWaiting:
+		users := append(slices.Clone(admins), s.tenantManagers(ctx, ws, a.Tenant)...)
+		send(users, a.Tenant, notice(code, args), "/t/"+a.Tenant+"/apps/"+a.App)
 	case a.Kind == alertBlind:
 		send(admins, "", notice(code, args, bodyIf(!recovered, code+".body")...), "/incidents")
+	case a.Kind == alertAutomationDenied:
+		send(admins, "", notice(code, args, bodyIf(!recovered, code+".body")...), "/c/settings/backup")
 	default:
 		send(admins, "", notice(code, args), "/c/nodes/"+a.Node)
 	}
 	s.opsAlertHooks(a, recovered)
+}
+
+// alertTitle is the text code of an alert's title.
+func alertTitle(a *store.OpsAlert) string {
+	// A hand-over taken from the present state has no exit code.
+	if a.Kind == alertStartGaveUp && a.ExitCode == nil {
+		return "ops-alert.start-gave-up-state"
+	}
+	if a.Blocking {
+		return "ops-alert.start-waiting-blocks"
+	}
+	return "ops-alert." + a.Kind
 }
 
 // alertArgs: the words of an alert's title. A filesystem is named by
@@ -342,7 +410,11 @@ func alertArgs(a *store.OpsAlert) map[string]string {
 			fs = fs[:12]
 		}
 	}
-	return map[string]string{"node": a.Node, "fs": fs, "host": a.Host, "tenant": a.Tenant, "app": a.App, "days": strconv.Itoa(a.Days)}
+	code := "?"
+	if a.ExitCode != nil {
+		code = strconv.Itoa(*a.ExitCode)
+	}
+	return map[string]string{"node": a.Node, "fs": fs, "host": a.Host, "tenant": a.Tenant, "app": a.App, "days": strconv.Itoa(a.Days), "task": a.Task, "code": code}
 }
 
 // diskMount: where filesystem id is mounted on node, with the storage
@@ -452,6 +524,12 @@ func (s *Server) opsAlertHooks(a *store.OpsAlert, recovered bool) {
 		}
 		if a.Days > 0 {
 			body["days"] = a.Days
+		}
+		if a.Task != "" {
+			body["task"] = a.Task
+		}
+		if a.ExitCode != nil {
+			body["exitCode"] = *a.ExitCode
 		}
 		if a.Detail != "" {
 			body["detail"] = a.Detail
@@ -592,6 +670,17 @@ func (s *Server) opsAlertCheck(ctx context.Context, ws *webSession) {
 				a.NotifiedAt = now
 				_ = s.opt.Store.PutOpsAlert(a)
 				s.opsAlertTell(ctx, ws, a, false)
+			}
+		case alertStartGaveUp:
+			switch running, gone, known := s.gaveUpState(ctx, ws, a); {
+			case known && running:
+				s.opsAlertResolve(ctx, ws, a, now)
+			case gone:
+				// The app went down or was deployed anew: closed quietly.
+				a.ResolvedAt = now
+				if err := s.opt.Store.PutOpsAlert(a); err != nil {
+					s.log.Error("ops alert", "err", err, "key", a.Key)
+				}
 			}
 		case alertCertExpiring, alertCertExpired:
 			// sfcd sends no recovery: the certificate store says.
@@ -774,7 +863,7 @@ func (s *Server) handleOpsAlerts(w http.ResponseWriter, r *http.Request, ws *web
 			continue
 		}
 		args := alertArgs(a)
-		n := &store.Notification{Text: notice("ops-alert."+a.Kind, args)}
+		n := &store.Notification{Text: notice(alertTitle(a), args)}
 		renderNotice(lang, n)
 		it := map[string]any{"key": a.Key, "kind": a.Kind, "scope": a.Scope, "title": n.Title, "openedAt": rfc3339(a.OpenedAt)}
 		for k, v := range map[string]string{"node": a.Node, "fs": a.FS, "mount": a.Mount, "tenant": a.Tenant, "app": a.App, "host": a.Host, "incident": a.Incident, "detail": a.Detail} {
@@ -789,4 +878,29 @@ func (s *Server) handleOpsAlerts(w http.ResponseWriter, r *http.Request, ws *web
 	}
 	slices.SortFunc(items, func(x, y map[string]any) int { return strings.Compare(y["openedAt"].(string), x["openedAt"].(string)) })
 	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+}
+
+// GET /api/v1/t/{t}/apps/{app}/alerts: the app's open start-gave-up alerts
+// for its page. The caller must see the app's containers in sfcd.
+func (s *Server) handleAppAlerts(w http.ResponseWriter, r *http.Request, ws *webSession) {
+	read(s, w, r, ws, func(ctx context.Context, c sfc.Conn) (map[string][]*store.OpsAlert, error) {
+		tenant, app := r.PathValue("t"), r.PathValue("app")
+		p, err := c.Tasks(ctx, sfc.TaskFilter{Tenant: tenant, App: app}, "")
+		if err != nil {
+			return nil, err
+		}
+		out := []*store.OpsAlert{}
+		if len(p.Items) > 0 {
+			all, err := s.opt.Store.ListOpsAlerts()
+			if err != nil {
+				return nil, err
+			}
+			for _, a := range all {
+				if a.Open() && (a.Kind == alertStartGaveUp || a.Kind == alertStartWaiting) && a.Tenant == tenant && a.App == app {
+					out = append(out, a)
+				}
+			}
+		}
+		return map[string][]*store.OpsAlert{"items": out}, nil
+	})
 }

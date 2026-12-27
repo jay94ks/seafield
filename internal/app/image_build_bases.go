@@ -16,10 +16,14 @@ import (
 )
 
 func (r *Runtime) imageBuildBaseWork(ctx context.Context, spec imagebuild.JobSpec, source imagebuild.Source) (control.ImageBuildBaseRead, error) {
-	if spec.Validate() != nil || spec.Cluster != r.controlPolicy.Cluster || spec.Scope.Root.Key != r.Identity.Public || !source.Valid() {
+	if spec.Validate() != nil || spec.Cluster != r.controlPolicy.Cluster || spec.Root().Key != r.Identity.Public || !source.Valid() {
 		return control.ImageBuildBaseRead{}, sfcp.ErrAdmission
 	}
 	q := control.ImageBuildBaseQuery{Tenant: spec.Tenant, Job: spec.ID, Snapshot: spec.Digest(), Source: source, At: time.Now().Unix()}
+	q, err := r.folderBaseQuery(spec, q)
+	if err != nil {
+		return control.ImageBuildBaseRead{}, err
+	}
 	raw, _ := json.Marshal(q)
 	reply, err := r.appCall(ctx, "image-build-base-work", raw)
 	if err != nil || reply.Local {

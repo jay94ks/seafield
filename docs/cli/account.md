@@ -18,7 +18,7 @@ sfcli version
 |---|---|
 | `key list` | 키 이름과 공개키(hex) |
 | `key create NAME` | 새 키를 만든다 |
-| `key import NAME FILE` | PKCS#8 Ed25519 PEM 개인키를 넣는다 |
+| `key import NAME FILE` | PKCS#8 Ed25519 PEM 개인키를 넣는다. 암호로 잠근 PEM(`ENCRYPTED PRIVATE KEY`)은 터미널에서 암호 문구를 묻는다. 파일은 본인만 읽을 수 있어야 하므로 브라우저로 내려받은 파일은 먼저 `chmod 600 FILE` |
 | `key show NAME` | 공개키 |
 | `key passwd` | wallet 비밀번호를 바꾼다(터미널에서만) |
 

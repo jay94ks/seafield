@@ -242,6 +242,22 @@ func (c Catalog) Links(at int64) []Link {
 	})
 	return out
 }
+
+// NextBoundary is the earliest time after at at which any certificate's
+// validity starts or ends (a link can change with the clock alone), or 0 when
+// none does.
+func (c Catalog) NextBoundary(at int64) int64 {
+	next := int64(0)
+	for _, e := range c.Certificates {
+		m := e.Certificate.Metadata
+		for _, t := range []int64{m.NotBefore, m.NotAfter} {
+			if t > at && (next == 0 || t < next) {
+				next = t
+			}
+		}
+	}
+	return next
+}
 func (c Catalog) LinksOf(id ID, at int64) []Link {
 	return slices.DeleteFunc(c.Links(at), func(l Link) bool { return l.ID != id })
 }

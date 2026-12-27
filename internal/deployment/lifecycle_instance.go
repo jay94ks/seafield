@@ -91,7 +91,7 @@ func (e Execution) validTaskInstance(i int, o Observation) bool {
 		return false
 	}
 	if p.User != nil {
-		return p.User.Operation != "" && p.User.Request == c.RequestDigest && p.Program == ([32]byte{}) && p.Checker == "" && p.Status == "" && (c.Action == checker.RestartContainer || taskService.Standalone && c.Action == checker.StartContainer)
+		return p.User.Operation != "" && p.User.Request == c.RequestDigest && p.Program == ([32]byte{}) && p.Checker == "" && p.Status == "" && (c.Action == checker.RestartContainer || taskService.Standalone && c.Action == checker.StartContainer || e.appTaskStarts || e.recordedStart(i, o))
 	}
 	var checks []checker.ResolvedCheck
 	var program [32]byte
@@ -114,6 +114,19 @@ func (e Execution) validTaskInstance(i int, o Observation) bool {
 		return action == c.Action || action == checker.RestartContainer && c.Action == checker.StartContainer
 	}
 	return false
+}
+
+// WithAppTaskStarts is e for an entry that records, when on, the completed
+// start of an app Task that is not standalone (buildinfo.AppTaskStartV1).
+func (e Execution) WithAppTaskStarts(on bool) Execution {
+	e.appTaskStarts = on
+	return e
+}
+
+// recordedStart reports whether stage i already holds o's start.
+func (e Execution) recordedStart(i int, o Observation) bool {
+	old := e.d.Stages[i].Observation
+	return old != nil && bytes.Equal(goal(old.Restart), goal(o.Restart))
 }
 
 func validInstanceTransition(old, o Observation) bool {

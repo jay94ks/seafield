@@ -177,6 +177,8 @@ func TestRealBoundaryBackendUpdateStreamsRestartAndWholeDrain(t *testing.T) {
 	if len(seen) != 2 || !seen["b\n"] || !seen["c\n"] {
 		t.Fatal("actual replacement distribution", seen)
 	}
+	// The update below waits for requests whose return is not finished yet.
+	wait("replacement requests returned", func() bool { o, _ := m.Observe(key); return o.Requests == 0 })
 	// Whole app termination can arrive with a newer, empty projected pool.
 	// It must return both the actual old pins and the unknown pending acquire.
 	pending, err := DecodeSpec(marshal(target))

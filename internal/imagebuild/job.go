@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/distribution/reference"
 	"github.com/jay94ks/seafield/internal/cluster/lifecycle"
+	"github.com/jay94ks/seafield/internal/nodestorage"
 )
 
 // JobSpec fixes the accepted inputs. Public ARGs and Secret references remain
@@ -35,11 +37,39 @@ type JobSpec struct {
 	RegistrySpec                    [32]byte
 	Commit                          string `json:",omitempty"`
 	CreatedAt                       uint64
+	// Folder replaces Version, Number, Scope, Seal and ContextRevision, which
+	// are then zero, and Context.ID is empty.
+	Folder *FolderInput `json:",omitempty"`
+}
+
+// Root is the node storage root the job's input and workspace are on.
+func (s JobSpec) Root() nodestorage.Reference {
+	if s.Folder != nil {
+		return s.Folder.Root
+	}
+	return s.Scope.Root
+}
+
+// Dockerfile is the path of the Dockerfile inside the job's context.
+func (s JobSpec) Dockerfile() string {
+	if s.Folder != nil {
+		return s.Folder.Dockerfile
+	}
+	return s.Scope.Dockerfile
 }
 
 func (s JobSpec) Digest() [32]byte { return digestJSON("sfc-imagebuild-job-1", s) }
 func (s JobSpec) Shape() error {
-	if s.Schema != 1 || !lifecycle.ValidID(s.ID) || s.Cluster == ([32]byte{}) || s.Policy.Validate(s.Cluster) != nil || s.Context.Validate() != nil || !s.Context.Under(s.Policy) || s.Context.Tenant != s.Tenant || s.Scope.Validate() != nil || s.Scope.Cluster != s.Cluster || s.Scope.Tenant != s.Tenant || s.Scope.Context != s.Context.ID || s.Scope.Root != s.Context.Root || s.Scope.Dockerfile != s.Context.Dockerfile || s.Seal.Schema != 1 || s.Seal.Scope != s.Scope.Hash() || s.Seal.ZIP != s.Scope.Digest || s.Seal.Tree == ([32]byte{}) || s.Seal.Entries == 0 || s.Seal.Entries > MaxTreeEntries || s.Seal.ExpandedBytes < 0 || s.Seal.ExpandedBytes > s.Scope.ExpandedLimit || s.Seal.ExpandedBytes > s.Policy.WorkspaceBytes || len(s.Seal.Signature) != ed25519.SignatureSize || s.Version != VersionID(s.Seal) || s.Number == 0 || s.ContextRevision == 0 || s.PolicyRevision == 0 || s.RegistryGeneration == 0 || s.RegistrySpec == ([32]byte{}) || s.CreatedAt == 0 || s.CreatedAt > math.MaxInt64-s.Policy.Seconds {
+	context := s.Context
+	if s.Folder != nil {
+		// No build context can have an empty ID; the rules of the other
+		// fields are the same.
+		if context.ID != "" {
+			return ErrInvalid
+		}
+		context.ID = "folder"
+	}
+	if s.Schema != 1 || !lifecycle.ValidID(s.ID) || s.Cluster == ([32]byte{}) || s.Policy.Validate(s.Cluster) != nil || context.Validate() != nil || !context.Under(s.Policy) || s.Context.Tenant != s.Tenant || s.PolicyRevision == 0 || s.RegistryGeneration == 0 || s.RegistrySpec == ([32]byte{}) || s.CreatedAt == 0 || s.CreatedAt > math.MaxInt64-s.Policy.Seconds || s.Root() != s.Context.Root || s.Dockerfile() != s.Context.Dockerfile || !s.validInput() {
 		return ErrInvalid
 	}
 	if s.Commit != "" && (len(s.Commit) != 40 || strings.IndexFunc(s.Commit, func(r rune) bool { return !(r >= '0' && r <= '9' || r >= 'a' && r <= 'f') }) >= 0) {
@@ -50,8 +80,16 @@ func (s JobSpec) Shape() error {
 	}
 	return nil
 }
+
+// validInput holds exactly one of Folder and Scope with Seal.
+func (s JobSpec) validInput() bool {
+	if s.Folder != nil {
+		return s.Scope == (UploadScope{}) && reflect.ValueOf(s.Seal).IsZero() && s.Version == ([32]byte{}) && s.Number == 0 && s.ContextRevision == 0 && s.Folder.valid(s.Cluster) && s.Folder.Bytes <= s.Policy.WorkspaceBytes
+	}
+	return s.Scope.Validate() == nil && s.Scope.Cluster == s.Cluster && s.Scope.Tenant == s.Tenant && s.Scope.Context == s.Context.ID && s.Seal.Schema == 1 && s.Seal.Scope == s.Scope.Hash() && s.Seal.ZIP == s.Scope.Digest && s.Seal.Tree != ([32]byte{}) && s.Seal.Entries != 0 && s.Seal.Entries <= MaxTreeEntries && s.Seal.ExpandedBytes >= 0 && s.Seal.ExpandedBytes <= s.Scope.ExpandedLimit && s.Seal.ExpandedBytes <= s.Policy.WorkspaceBytes && len(s.Seal.Signature) == ed25519.SignatureSize && s.Version == VersionID(s.Seal) && s.Number != 0 && s.ContextRevision != 0
+}
 func (s JobSpec) Validate() error {
-	if s.Shape() != nil || !s.Seal.Valid(s.Scope) {
+	if s.Shape() != nil || s.Folder == nil && !s.Seal.Valid(s.Scope) {
 		return ErrInvalid
 	}
 	return nil
@@ -64,7 +102,8 @@ func (s JobSpec) OutputTags() ([]string, error) {
 	}
 	var out []string
 	for _, rule := range s.Context.Tags {
-		if strings.Contains(rule, "{commit}") && s.Commit == "" {
+		// A folder build has no version number.
+		if strings.Contains(rule, "{commit}") && s.Commit == "" || strings.Contains(rule, "{version}") && s.Folder != nil {
 			return nil, ErrInvalid
 		}
 		tag := strings.ReplaceAll(strings.ReplaceAll(rule, "{version}", fmt.Sprint(s.Number)), "{commit}", s.Commit)
@@ -84,6 +123,10 @@ func (s JobSpec) Own() JobSpec {
 	s.Policy.Nodes = slices.Clone(s.Policy.Nodes)
 	s.Policy.Platforms = slices.Clone(s.Policy.Platforms)
 	s.Seal.Signature = slices.Clone(s.Seal.Signature)
+	if s.Folder != nil {
+		folder := *s.Folder
+		s.Folder = &folder
+	}
 	return s
 }
 
@@ -153,7 +196,8 @@ func JobClosureBytes(r JobClosure) []byte {
 	return append([]byte("sfc-imagebuild-job-closure-1\x00"), raw...)
 }
 func (c JobClosure) Valid(s JobSpec) bool {
-	return c.Schema == 1 && (c.Builder == "" || nativeImageID(c.Builder)) && c.Job == s.Digest() && c.Native != ([32]byte{}) && c.At >= s.CreatedAt && c.At <= math.MaxInt64 && c.Result.Valid(s) && ed25519.Verify(s.Scope.Root.Key[:], JobClosureBytes(c), c.Signature)
+	key := s.Root().Key
+	return c.Schema == 1 && (c.Builder == "" || nativeImageID(c.Builder)) && c.Job == s.Digest() && c.Native != ([32]byte{}) && c.At >= s.CreatedAt && c.At <= math.MaxInt64 && c.Result.Valid(s) && ed25519.Verify(key[:], JobClosureBytes(c), c.Signature)
 }
 
 type JobRun struct {

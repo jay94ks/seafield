@@ -6,8 +6,10 @@ import (
 	"context"
 	"net/http"
 	"net/netip"
+	"slices"
 	"strings"
 
+	"github.com/jay94ks/seafield/internal/buildinfo"
 	"github.com/jay94ks/seafield/internal/cluster/control"
 	"github.com/jay94ks/seafield/internal/ingress"
 	"github.com/jay94ks/seafield/internal/registry"
@@ -179,9 +181,18 @@ func (s *Server) handlePutRegistry(w http.ResponseWriter, r *http.Request, ws *w
 		}
 		var spec registry.Specification
 		var rev uint64
+		// A deleted registry's ID is taken again over its record.
+		if cur != nil && cur.Deleted {
+			v, err := c.ServerVersion(ctx)
+			if err != nil {
+				return "", nil, 0, "", err
+			}
+			if !slices.Contains(v.ClusterFeatures, buildinfo.AppDeletedNameReuseV1.String()) {
+				return "", nil, 0, "", &httpErr{http.StatusConflict, "deleted", "this registry ID was deleted; it can be used again once every server is updated"}
+			}
+			rev, cur = cur.Revision, nil
+		}
 		switch {
-		case cur != nil && cur.Deleted:
-			return "", nil, 0, "", &httpErr{http.StatusConflict, "deleted", "this registry ID was deleted; use another ID"}
 		case cur != nil:
 			spec, rev = cur.Spec, cur.Revision
 			if req.Volume != "" && req.Volume != spec.Volume.ID {

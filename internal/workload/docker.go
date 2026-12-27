@@ -530,11 +530,22 @@ func (d *DockerDriver) matchContainer(ctx context.Context, got container.Inspect
 	image, command, env := s.RunImage(), s.Command, s.Env
 	if s.Process != nil {
 		image, command, env = s.Process.ImageID, s.Process.Command, s.Process.Env
-		env, err = inputEnvironment(ctx, env, files)
+		kept, actual := files, []string(nil)
+		if got.Config != nil {
+			actual = got.Config.Env
+		}
+		// The value of a lost environment input cannot be compared: its name
+		// is left out of both sides.
+		if lost := lostEnvironment(files); len(lost) > 0 {
+			named := func(v string) bool { name, _, _ := strings.Cut(v, "="); return lost[name] }
+			kept = slices.DeleteFunc(slices.Clone(files), func(f InputFile) bool { return f.Lost && f.Kind == "env" })
+			env, actual = slices.DeleteFunc(slices.Clone(env), named), slices.DeleteFunc(slices.Clone(actual), named)
+		}
+		env, err = inputEnvironment(ctx, env, kept)
 		if err != nil {
 			return false
 		}
-		if got.Config == nil || got.HostConfig == nil || got.Image != image || got.Config.User != s.Process.User || got.Config.WorkingDir != s.Process.WorkingDir || !slices.Equal(got.Config.Entrypoint, s.Process.Entrypoint) || !slices.Equal(got.Config.Cmd, command) || !slices.Equal(got.Config.Env, env) || !reflect.DeepEqual(got.Config.Healthcheck, s.Process.Healthcheck) || got.Config.StopSignal != s.Process.StopSignal || !s.privilegesMatch(got.HostConfig) {
+		if got.Config == nil || got.HostConfig == nil || got.Image != image || got.Config.User != s.Process.User || got.Config.WorkingDir != s.Process.WorkingDir || !slices.Equal(got.Config.Entrypoint, s.Process.Entrypoint) || !slices.Equal(got.Config.Cmd, command) || !slices.Equal(actual, env) || !reflect.DeepEqual(got.Config.Healthcheck, s.Process.Healthcheck) || got.Config.StopSignal != s.Process.StopSignal || !s.privilegesMatch(got.HostConfig) {
 			return false
 		}
 	} else if got.Config != nil && (!reflect.DeepEqual(got.Config.Cmd, command) || !reflect.DeepEqual(got.Config.Env, env)) {
@@ -601,7 +612,8 @@ func (d *DockerDriver) Execute(ctx context.Context, key string, op reconcile.Ope
 		options, optionErr := d.options(ctx, s, id, key, op.Target.Generation)
 		if optionErr != nil {
 			// Execute alone knows create has not been called. Recover must not
-			// infer this from a later absence after a persisted dispatch.
+			// infer this from a later absence after a persisted dispatch;
+			// RecoverCheckpoint may, while no Start checkpoint exists.
 			return d.beforeCreateFailed(ctx, s, id, key, op, optionErr)
 		}
 		var auth engine.RegistryAuth
@@ -824,6 +836,7 @@ func (d *DockerDriver) Recover(ctx context.Context, key string, op reconcile.Ope
 	}
 	if got.Container.State.Running || exited {
 		// Positive evidence that an earlier Start ran.
+		startTries.Delete(got.Container.ID)
 		if err = d.endRemoteStart(s); err != nil {
 			return reconcile.EffectUnknown, err
 		}
@@ -834,7 +847,7 @@ func (d *DockerDriver) Recover(ctx context.Context, key string, op reconcile.Ope
 		}
 	}
 	if !got.Container.State.Running && !exited && !engine.ContainerStartable(got.Container.State) && !engine.ContainerStartFailed(got.Container.State) {
-		return reconcile.EffectUnknown, reconcile.ErrPending
+		return reconcile.EffectUnknown, containerWait(got.Container.State.Paused, got.Container.State.Dead)
 	}
 	if !got.Container.State.Running && !exited {
 		if err = d.rootGate(key, s); err != nil {
@@ -882,6 +895,16 @@ func (d *DockerDriver) Recover(ctx context.Context, key string, op reconcile.Ope
 		// error, no start time) is that proof: the same Start goes again
 		// under the same witness.
 		again := engine.ContainerStartFailed(got.Container.State) && d.startCheckpoint != nil && d.startIdentity(op, got.Container.ID) == nil
+		if !again && engine.ContainerStartable(got.Container.State) && d.startCheckpoint != nil && d.startIdentity(op, got.Container.ID) == nil {
+			// The Engine shows the witnessed container as Created, never
+			// started (no start time, no error, no exit code): that is the
+			// proof that the Start did not run. The same Start goes again,
+			// not before an interval that doubles with each attempt.
+			if !startRetryDue(got.Container.ID) {
+				return reconcile.EffectUnknown, reconcile.ErrPending
+			}
+			again = true
+		}
 		if !again {
 			if err = d.dispatchStart(op, got.Container.ID); err != nil {
 				return reconcile.EffectUnknown, err
@@ -890,6 +913,7 @@ func (d *DockerDriver) Recover(ctx context.Context, key string, op reconcile.Ope
 		if err = ctx.Err(); err != nil {
 			return reconcile.EffectUnknown, err
 		}
+		startTried(got.Container.ID, again)
 		if err = d.Engine.ContainerStart(ctx, got.Container.ID); err != nil {
 			return reconcile.EffectUnknown, err
 		}
@@ -902,6 +926,7 @@ func (d *DockerDriver) Recover(ctx context.Context, key string, op reconcile.Ope
 		}
 	}
 	if got.Container.State.Running || engine.ObserveContainerExit(got.Container.State) != nil {
+		startTries.Delete(got.Container.ID)
 		if err = d.endRemoteStart(s); err != nil {
 			return reconcile.EffectUnknown, err
 		}
@@ -950,6 +975,8 @@ type Manager struct {
 	// held is, under controlMu, the last reason logged for each sent
 	// control that stays held (checker_control.go holdSent).
 	held map[string]string
+	// identities keeps NetworkIdentity answers (identity_cache.go).
+	identities identityCache
 }
 
 func OpenManager(path string, c *engine.Client, n BridgeProvider) (*Manager, error) {
@@ -1176,7 +1203,21 @@ func (m *Manager) NativeIdentity(ctx context.Context, key string) (string, bool,
 // NetworkIdentity proves the original container for an allocated endpoint.
 // Mount identities still match the original spec, but Volume availability is
 // not packet provenance. All workload/Volume consumers keep their full checks.
+// It asks the engine which container is running for the task's
+// applied generation. It always asks: a caller that proves something from the
+// answer (an address may be released) must not rely on a remembered one.
 func (m *Manager) NetworkIdentity(ctx context.Context, key string, generation uint64) (string, bool, error) {
+	return m.identity(ctx, key, generation, false)
+}
+
+// CachedNetworkIdentity is NetworkIdentity for a question that only checks a
+// querier (DNS). It may answer from the engine's answer of a moment ago, which
+// the engine's events and a 5 s bound keep current (identity_cache.go).
+func (m *Manager) CachedNetworkIdentity(ctx context.Context, key string, generation uint64) (string, bool, error) {
+	return m.identity(ctx, key, generation, true)
+}
+
+func (m *Manager) identity(ctx context.Context, key string, generation uint64, cached bool) (string, bool, error) {
 	if ctx == nil || generation == 0 {
 		return "", false, ErrPlacement
 	}
@@ -1187,15 +1228,21 @@ func (m *Manager) NetworkIdentity(ctx context.Context, key string, generation ui
 	if before.State.Pending != nil || !before.State.Applied.Present || before.State.Applied.Generation != generation {
 		return "", false, reconcile.ErrPending
 	}
-	status, err := m.statusRecord(ctx, key, before, false, false, true)
-	if err != nil {
-		return "", false, err
+	check := func() (string, bool, error) {
+		status, err := m.statusRecord(ctx, key, before, false, false, true)
+		if err != nil {
+			return "", false, err
+		}
+		after, err := m.journal.Read(key)
+		if err != nil || !sameProbeTask(before, after) || ctx.Err() != nil {
+			return "", false, errors.Join(reconcile.ErrPending, err, ctx.Err())
+		}
+		return status.NativeID, status.Running, nil
 	}
-	after, err := m.journal.Read(key)
-	if err != nil || !sameProbeTask(before, after) || ctx.Err() != nil {
-		return "", false, errors.Join(reconcile.ErrPending, err, ctx.Err())
+	if !cached {
+		return check()
 	}
-	return status.NativeID, status.Running, nil
+	return m.networkIdentity(ctx, key, before, check)
 }
 
 func (m *Manager) status(ctx context.Context, key string, probe bool) (ContainerStatus, error) {
@@ -1209,11 +1256,46 @@ func (m *Manager) status(ctx context.Context, key string, probe bool) (Container
 	return m.statusRecord(ctx, key, r, probe, true, true)
 }
 
+// startedRoutes gives a container that was just started again the routes of
+// its spec, as a new start does: until they are there its identity is not
+// proven and its queries are refused. A failure is left to the next pass.
+func (d *DockerDriver) startedRoutes(ctx context.Context, key string, op reconcile.Operation) {
+	err := func() error {
+		s, id, err := d.parameters(key, op)
+		if err != nil || len(s.allRoutes()) == 0 {
+			return err
+		}
+		l, err := d.inspectNetworks(ctx, s, id)
+		if err != nil {
+			return err
+		}
+		got, err := d.Engine.ContainerInspect(ctx, id.Name)
+		if err != nil {
+			return err
+		}
+		inputs, err := d.inputLease(ctx, s, id, key, op.Target.Generation, "inspect")
+		if err != nil {
+			return err
+		}
+		if !d.matchContainer(ctx, got.Container, s, id, l, inputs.Files) {
+			return engine.ErrOwnership
+		}
+		ready, err := containerRoutes(ctx, s, bridgeSpecs(l), got.Container, true)
+		if err == nil && !ready {
+			err = engine.ErrOwnership
+		}
+		return err
+	}()
+	if err != nil {
+		logsub.Warnf(logsub.Engine, "task %s: routes not set after its start: %v", key, err)
+	}
+}
+
 func (m *Manager) statusRecord(ctx context.Context, key string, r reconcile.Record, probe, inspectVolumes, inspectRoutes bool) (ContainerStatus, error) {
 	started := time.Now()
 	stage := "parameters"
 	var networkTime, containerTime, inputTime, routeTime, volumeTime time.Duration
-	if !probe && inspectVolumes && inspectRoutes {
+	if !probe && inspectRoutes {
 		defer func() {
 			if elapsed := time.Since(started); elapsed >= 200*time.Millisecond {
 				logsub.Infof(logsub.Engine, "native identity stages: elapsed=%s network=%s container=%s inputs=%s routes=%s volumes=%s stage=%s", elapsed, networkTime, containerTime, inputTime, routeTime, volumeTime, stage)
@@ -1370,6 +1452,19 @@ const WorkloadsSlice = "sfc-workloads.slice"
 // the memory budget feature, under the engine's default system.slice, so the
 // daemons' memory bound (node.yaml memory.daemons) never caps a workload.
 const DaemonsSlice = "sfc-daemons.slice"
+
+// SliceDir is the cgroup v2 directory of a systemd slice. systemd nests a
+// slice under the slices its name spells out: a-b.slice is a.slice/a-b.slice.
+func SliceDir(slice string) string {
+	dir := "/sys/fs/cgroup"
+	name := strings.TrimSuffix(slice, ".slice")
+	for i := range name {
+		if name[i] == '-' {
+			dir += "/" + name[:i] + ".slice"
+		}
+	}
+	return dir + "/" + slice
+}
 
 // Label keys the engine reads (sfed patch 0042); memory.swap.high only on a
 // kernel that has it.

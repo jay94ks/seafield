@@ -46,3 +46,18 @@ func TestVolumesRefuseBusyAndOrphanedOnes(t *testing.T) {
 		}
 	}
 }
+
+// A shared volume carries its network access setting; one that is not shared
+// leaves the field out, so its Data is unchanged.
+func TestVolumesCarryTheRemoteSettingOnlyWhenShared(t *testing.T) {
+	recs, err := Volumes([]VolumeFact{
+		{Scope: volumes.Scope{Tenant: "shop", App: "web", ID: "a"}, Node: "n", Native: "x", Owner: "o", Remote: "shared"},
+		{Scope: volumes.Scope{Tenant: "shop", App: "web", ID: "b"}, Node: "n", Native: "y", Owner: "o"},
+	})
+	if err != nil || len(recs) != 2 {
+		t.Fatalf("%+v %v", recs, err)
+	}
+	if !strings.Contains(string(recs[0].Data), `"Remote":"shared"`) || strings.Contains(string(recs[1].Data), "Remote") {
+		t.Fatalf("%s | %s", recs[0].Data, recs[1].Data)
+	}
+}

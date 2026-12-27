@@ -14,6 +14,8 @@ import (
 // AppDNSUnavailable filters answers for explicit replicas without releasing
 // their committed names, IPAM reservations or retirement references. now is
 // supplied by the serving adapter; it is never used in an FSM state transition.
+// While a filtered address has an older generation that is still held, the
+// answer names that one instead (services.DNSManager.zoneAnswer).
 func (p Policy) AppDNSUnavailable(s state.State, config services.DNSConfig, now uint64) ([]services.DNSAddressReference, error) {
 	if now == 0 {
 		return nil, ErrCatalog
@@ -26,26 +28,20 @@ func (p Policy) AppDNSUnavailable(s state.State, config services.DNSConfig, now 
 	if err != nil {
 		return nil, err
 	}
+	paused := members.Pause
 	byApp := map[string]map[string]taskProjection{}
 	seen := map[services.DNSAddressReference]bool{}
-	// A surged Task has two generations of one endpoint (surgeServingNames).
-	newest := map[string]uint64{}
-	pairs := map[string]bool{}
-	for _, name := range config.Names {
-		if g, found := newest[name.Endpoint]; found && g != name.Generation {
-			pairs[name.Endpoint] = true
-		}
-		newest[name.Endpoint] = max(newest[name.Endpoint], name.Generation)
-	}
 	var unavailable []services.DNSAddressReference
 	for _, name := range config.Names {
 		parts := strings.Split(name.Endpoint, "/")
-		// endpoint = workload/task/tenant/app/service/node/rN/alias/family.
-		// Existing singleton/legacy DNS keeps its established publication rule.
-		if len(parts) != 9 || parts[0] != "workload" || parts[1] != "task" || parts[2] != config.Tenant {
+		// endpoint = workload/task/tenant/app/service/node/rN/alias/family,
+		// without node/rN for a singleton. A singleton's name keeps its
+		// publication rule and leaves only while its server is paused.
+		if len(parts) != 9 && len(parts) != 7 || parts[0] != "workload" || parts[1] != "task" || parts[2] != config.Tenant {
 			continue
 		}
-		key := strings.Join(parts[:7], "/")
+		singleton := len(parts) == 7
+		key := strings.Join(parts[:len(parts)-2], "/")
 		app := parts[3]
 		rows, loaded := byApp[app]
 		if !loaded {
@@ -66,16 +62,11 @@ func (p Policy) AppDNSUnavailable(s state.State, config services.DNSConfig, now 
 		available := false
 		if exists && json.Unmarshal(row.goal.Config, &service) == nil {
 			instance, identityErr := deployment.TaskInstanceForKey(config.Tenant, app, key, service)
-			if pairs[name.Endpoint] {
-				// Serve the original until its successor is available, then
-				// only the successor; never both.
-				successor := identityErr == nil && instance.Node == row.goal.Node && row.ref.Generation == newest[name.Endpoint] && taskCandidateAvailable(s, row, now, members.WorkKey(p.currentResourceKey(s, row.goal.Owner, true)))
-				available = successor == (name.Generation == newest[name.Endpoint])
-			} else {
-				available = identityErr == nil && instance.Ordinal != 0 && instance.Node == row.goal.Node && row.ref.Generation == name.Generation && taskCandidateAvailable(s, row, now, members.WorkKey(p.currentResourceKey(s, row.goal.Owner, true)))
-			}
-		} else if pairs[name.Endpoint] {
-			available = name.Generation != newest[name.Endpoint]
+			available = identityErr == nil && instance.Ordinal != 0 && instance.Node == row.goal.Node && row.ref.Generation == name.Generation && taskCandidateAvailable(s, row, now, members.WorkKey(p.currentResourceKey(s, row.goal.Owner, true)))
+		}
+		if singleton {
+			// Off while the paused server does not report it healthy.
+			available = !exists || !paused(row.goal.Node).Enabled || row.ref.Generation == name.Generation && taskCandidateAvailable(s, row, now, true)
 		}
 		ref := services.DNSAddressReference{Endpoint: name.Endpoint, Generation: name.Generation}
 		if !available && !seen[ref] {

@@ -5,6 +5,7 @@ package userauth
 import (
 	"context"
 	"errors"
+	"slices"
 	"time"
 
 	"github.com/jay94ks/seafield/internal/access"
@@ -37,6 +38,15 @@ var (
 		if err != nil {
 			return api.DNSUpstreamStatusReply{}, "unavailable"
 		}
+		if q.Tenant != "" {
+			since, err := s.Policy.EarlierTenantSince(view.State, session, time.Now().Unix(), q.Tenant)
+			if err != nil {
+				return api.DNSUpstreamStatusReply{}, "unavailable"
+			}
+			for i := range out.Nodes {
+				out.Nodes[i].Items = slices.DeleteFunc(out.Nodes[i].Items, func(v upstreamlog.Status) bool { return max(v.LastOK, v.LastFailure) < since*1000 })
+			}
+		}
 		return out, "ok"
 	})
 	_ = define(api.DNSUpstreamFailuresMethod, true, func(ctx context.Context, s Service, view cluster.View, session access.Session, q api.DNSUpstreamFailuresQuery) (upstreamlog.Page, string) {
@@ -52,6 +62,13 @@ var (
 		}
 		if err != nil {
 			return upstreamlog.Page{}, "unavailable"
+		}
+		if q.Tenant != "" {
+			since, err := s.Policy.EarlierTenantSince(view.State, session, time.Now().Unix(), q.Tenant)
+			if err != nil {
+				return upstreamlog.Page{}, "unavailable"
+			}
+			out.Items = slices.DeleteFunc(out.Items, func(v upstreamlog.Record) bool { return v.At < since*1000 })
 		}
 		return out, "ok"
 	})

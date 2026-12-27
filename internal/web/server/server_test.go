@@ -54,6 +54,8 @@ func (c *testClient) Dial(ctx context.Context) (sfc.Conn, error) {
 
 func (t *testConn) Close() error { t.closed = true; return nil }
 
+func (t *testConn) TenantSince(context.Context) (map[string]int64, error) { return nil, nil }
+
 func (t *testConn) CredentialChallenge(ctx context.Context, username string, m sfc.AuthMethod, cred string) (sfc.Ticket, error) {
 	if username == "nobody" {
 		return sfc.Ticket{}, &sfc.Error{Code: sfc.CodeDenied, Method: "credential-challenge"}

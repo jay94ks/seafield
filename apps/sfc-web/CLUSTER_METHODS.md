@@ -48,6 +48,7 @@ Ticket·KeyProof·Session·SessionApproval·Change·UserOperation·Result는 실
 | `OpenStream` | `open` | 실제 호출·웹 타입 | `OpenContainerSession` |  |
 | `OwnCredentials` | `my-credentials` | 실제 | `MyCredentials` | `access.PublicUser`. 화면용 accountRevision은 server가 붙임 |
 | `LoginRecords` | `login-records` | 실제 | `LoginRecords` | 자기 최근 로그인(`loginlog.Page`, 서버별 기록을 리더가 합침)과 `LoginBudget`. 로그인 때 `WithLoginClient`로 브라우저 user agent·주소를 보낸다 |
+| `UserSessions` | `user-sessions` | 실제 | `UserSessions` | 시스템 관리자가 다른 계정의 열린 세션을 읽는다 |
 | `OwnSessions` | `own-sessions` | 실제 | `OwnSessions` | 성공한 로그인 기록 가운데 아직 열려 있을 수 있는 세션(만료·끊김·계정 변경 제외). 끊기는 `revoke-session` |
 | `NetworkDNSNames` | `network-dns-names` | 실제 | `QueryRequest` | 네트워크 관리 DNS가 답하는 이름·앱 서비스·예약 주소와 직접 더한 레코드(A·AAAA·CNAME·TXT·MX·SRV·CAA)(`control.NetworkDNSNames`). 작업 공간 Read. 직접 더한 이름 쓰기는 `configure-network-dns` 정책의 `Records` |
 | `PlanNodeDemotion` | `node-demote-plan` | 실제 | `NodeDemotePlan` |  |

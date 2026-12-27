@@ -39,7 +39,12 @@ var engineCodec = wire.Rules(func(_ wire.Purpose, kind uint8) (wire.Rule, bool) 
 func (e *Engine) ConnectSFCD(socket string) {
 	ctx, cancel := context.WithCancel(context.Background())
 	e.mu.Lock()
-	e.stopSFCD = append(e.stopSFCD, cancel)
+	// An engine serves one sfcd: a restarted one takes the place of the
+	// session kept so far.
+	for _, stop := range e.stopSFCD {
+		stop()
+	}
+	e.stopSFCD = []context.CancelFunc{cancel}
 	e.mu.Unlock()
 	go func() {
 		for ctx.Err() == nil {
@@ -130,10 +135,10 @@ func (e *Engine) serveSFCD(ctx context.Context, st *enginemux.Stream) {
 		}
 		e.mu.Unlock()
 		if c == nil {
-			e.answer(st, f.Purpose, engine.Reply{OpID: q.OpID, Result: engine.OpsNotApplied, Reason: engine.OpsNotFound})
+			e.answer(st, f.Purpose, engine.Reply{Schema: 1, OpID: q.OpID, Result: engine.OpsNotApplied, Reason: engine.OpsNotFound})
 			return
 		}
-		e.answer(st, f.Purpose, engine.Reply{OpID: q.OpID, Result: engine.OpsApplied})
+		e.answer(st, f.Purpose, engine.Reply{Schema: 1, OpID: q.OpID, Result: engine.OpsApplied})
 	case sfcp.EngineExec:
 		var q struct {
 			engine.Request
@@ -219,15 +224,28 @@ func (e *Engine) serveEvents(ctx context.Context, st *enginemux.Stream, q engine
 		}
 		pending = pending[:min(len(pending), 200)]
 		b := engine.EventsBatch{Boot: boot}
+		size := 0
 		for i, ev := range pending {
-			b.Records = append(b.Records, engine.EventsRecord{Seq: after + uint64(i) + 1, Boot: boot, Event: ev})
+			r := engine.EventsRecord{Seq: after + uint64(i) + 1, Boot: boot, Event: ev}
+			// As sfed's feed: a batch ends before it passes the byte budget.
+			raw, err := json.Marshal(r)
+			if err != nil {
+				return
+			}
+			if size += len(raw); size > batchBytes && len(b.Records) > 0 {
+				break
+			}
+			b.Records = append(b.Records, r)
 		}
 		if !e.push(st, b) {
 			return
 		}
-		after += uint64(len(pending))
+		after += uint64(len(b.Records))
 	}
 }
+
+// batchBytes keeps one event batch under the engine frame budget.
+const batchBytes = 96 << 10
 
 // push sends one kind 16 batch.
 func (e *Engine) push(st *enginemux.Stream, b engine.EventsBatch) bool {
@@ -265,7 +283,7 @@ func (e *Engine) serveBulk(st *enginemux.Stream, request []byte, opID, ref strin
 		if l.seq <= after || l.seq <= c.logAcked {
 			continue
 		}
-		rec := logstore.Record{Seq: l.seq, Time: l.Time, Stderr: l.Stderr, Data: []byte(l.Text + "\n")}
+		rec := logstore.Record{Seq: l.seq, Time: l.Time, Stderr: l.Stderr, Data: []byte(l.Text)}
 		next := logstore.Encode(nil, rec)
 		if count > 0 && len(body)+len(next) > maxBytes {
 			break

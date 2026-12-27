@@ -190,3 +190,10 @@ func (c *clusterAppResolver) answer(ctx context.Context, source netip.Addr, q *d
 	}
 	return fail(dns.RcodeServerFailure)
 }
+
+// address is where the resolver listens; invalid while it does not.
+func (c *clusterAppResolver) address() netip.Addr {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.listen.Addr()
+}

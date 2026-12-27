@@ -1,0 +1,8 @@
+#!/bin/sh
+# SPDX-License-Identifier: Apache-2.0
+# Removing (not upgrading) stops the unit. The web data in /var/lib/sfwd stays.
+set -e
+if [ "$1" = remove ] && [ -d /run/systemd/system ]; then
+	deb-systemd-invoke stop sfwd.service || true
+fi
+exit 0

@@ -18,10 +18,10 @@ import (
 func gatewayProgress(t *testing.T, f *backupCoreFixture, keys map[[32]byte]ed25519.PrivateKey, step deployment.Step, action string, observation *deployment.Observation, consumers ...bool) state.Result {
 	t.Helper()
 	apps, _ := f.p.Apps(f.s)
-	i, _ := apps.Inventory("tenant", "gw")
-	execution, _ := apps.Execution("tenant", "gw")
+	i, _ := apps.Inventory("tenant", gatewayApp)
+	execution, _ := apps.Execution("tenant", gatewayApp)
 	key := keys[step.Owner]
-	r := AppProgress{Schema: 1, Cluster: f.p.Cluster, Reporter: [32]byte(key.Public().(ed25519.PublicKey)), Tenant: "tenant", App: "gw", Operation: execution.ActiveOperation(), Key: step.Key, Action: action, Observation: observation, Expected: i.Revision(), At: 1 << 40, Epoch: f.s.ModuleEpoch(), RootRevision: f.s.Object(AppsKey).Revision, RequestID: fmt.Sprintf("gw-%d-%s", f.s.Index(), action), GatewayConsumers: len(consumers) > 0 && consumers[0]}
+	r := AppProgress{Schema: 1, Cluster: f.p.Cluster, Reporter: [32]byte(key.Public().(ed25519.PublicKey)), Tenant: "tenant", App: gatewayApp, Operation: execution.ActiveOperation(), Key: step.Key, Action: action, Observation: observation, Expected: i.Revision(), At: 1 << 40, Epoch: f.s.ModuleEpoch(), RootRevision: f.s.Object(AppsKey).Revision, RequestID: fmt.Sprintf("gw-%d-%s", f.s.Index(), action), GatewayConsumers: len(consumers) > 0 && consumers[0]}
 	if StageReport(r.Action) {
 		r.Stage = f.p.StageDigest(f.s, r.Tenant, r.App, r.Key)
 	}
@@ -72,8 +72,18 @@ func gatewayRun(t *testing.T, grant, stamp bool) (*backupCoreFixture, map[[32]by
 	command.Features = features
 	applyDownCAS(t, f, command, state.Applied)
 	keys := map[[32]byte]ed25519.PrivateKey{[32]byte(f.node.Public().(ed25519.PublicKey)): f.node, [32]byte(b.Public().(ed25519.PublicKey)): b}
+	return f, keys, gatewaySteps(t, f, keys, stamp)
+}
+
+// gatewayApp is the app gatewayProgress and gatewaySteps drive.
+var gatewayApp = "gw"
+
+// gatewaySteps runs every step of the begun app and returns the key of the
+// step whose command was refused.
+func gatewaySteps(t *testing.T, f *backupCoreFixture, keys map[[32]byte]ed25519.PrivateKey, stamp bool) string {
+	t.Helper()
 	apps, _ := f.p.Apps(f.s)
-	execution, _ := apps.Execution("tenant", "gw")
+	execution, _ := apps.Execution("tenant", gatewayApp)
 	for _, step := range execution.Steps() {
 		t.Log("step", step.Kind, step.Key, "on", step.Node)
 	}
@@ -84,7 +94,7 @@ func gatewayRun(t *testing.T, grant, stamp bool) (*backupCoreFixture, map[[32]by
 			}
 		}
 		apps, _ = f.p.Apps(f.s)
-		execution, _ = apps.Execution("tenant", "gw")
+		execution, _ = apps.Execution("tenant", gatewayApp)
 		stage, _ := execution.Stage(step.Key)
 		if stage.Command != nil && !stage.Noop {
 			var result state.Result
@@ -101,7 +111,7 @@ func gatewayRun(t *testing.T, grant, stamp bool) (*backupCoreFixture, map[[32]by
 				t.Fatal(err)
 			}
 			if result.Code != state.Applied {
-				return f, keys, step.Key
+				return step.Key
 			}
 		}
 		if r := gatewayProgress(t, f, keys, step, "collect", nil, stamp); r.Code != state.Applied {
@@ -112,15 +122,15 @@ func gatewayRun(t *testing.T, grant, stamp bool) (*backupCoreFixture, map[[32]by
 		}
 		// The owner's applied, healthy fact: later steps wait for it.
 		apps, _ = f.p.Apps(f.s)
-		execution, _ = apps.Execution("tenant", "gw")
+		execution, _ = apps.Execution("tenant", gatewayApp)
 		stage, _ = execution.Stage(step.Key)
-		o := deployment.Observation{Cluster: f.p.Cluster, Plan: execution.Blueprint().Digest(), Operation: execution.ActiveOperation(), Key: step.Key, Native: "native-" + step.Kind, Owner: step.Owner, Command: state.Digest(*stage.Command), Generation: stage.Result.Generation, Revision: stage.Result.Revision, Sequence: 1, At: 1 << 20, Applied: true, Healthy: true, Facts: execution.Facts()}
+		o := deployment.Observation{Cluster: f.p.Cluster, Plan: execution.Blueprint().Digest(), Operation: execution.ActiveOperation(), Key: step.Key, Native: "native-" + step.Kind + "-" + gatewayApp, Owner: step.Owner, Command: state.Digest(*stage.Command), Generation: stage.Result.Generation, Revision: stage.Result.Revision, Sequence: 1, At: 1 << 20, Applied: true, Healthy: true, Facts: execution.Facts()}
 		o.Signature = ed25519.Sign(keys[step.Owner], deployment.ObservationBytes(o))
 		if r := gatewayProgress(t, f, keys, step, "observe", &o, stamp); r.Code != state.Applied {
 			t.Fatalf("observe %s %s: %+v", step.Kind, step.Key, r)
 		}
 	}
-	return f, keys, ""
+	return ""
 }
 
 // gatewayAdmitted asks what 0.1.2.27 denied: the consumer admission of every
@@ -200,7 +210,7 @@ func TestPermitRetriesOnOneStateBuildTheProjectionOnce(t *testing.T) {
 		t.Fatal(refused)
 	}
 	apps, _ := f.p.Apps(f.s)
-	execution, _ := apps.Execution("tenant", "gw")
+	execution, _ := apps.Execution("tenant", gatewayApp)
 	var key string
 	for _, step := range execution.Steps() {
 		if step.Kind == "ingress" {
@@ -362,5 +372,40 @@ func TestIngressDefaultsRaiseTheDefaultNodeLimitOnceAnEntryUsedThem(t *testing.T
 	lim, ok := after.Quotas.Limit("", "node-b")
 	if !ok || lim.MaxIngressRequests != 4096 || lim.IngressBufferBytes != 256<<20 || lim.MaxIngressInstances != 16 || lim.MaxIngressConnections != 16384 {
 		t.Fatalf("after the feature: %+v", lim)
+	}
+	// A projection counts reservations, which is a change of the quotas:
+	// the raised limit stays on it only with app-ingress-defaults-kept.
+	projected := func(f *backupCoreFixture, s state.State) int {
+		projection, err := f.p.ProjectResources(s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		lim, ok := projection.Resources.Quotas.Limit("", "node-b")
+		if !ok {
+			t.Fatal("node-b has no limit")
+		}
+		return lim.MaxIngressRequests
+	}
+	if n := projected(g, g.s); n != 2048 {
+		t.Fatal("without the feature the projection changed:", n)
+	}
+	gatewayWithIngressKept = true
+	defer func() { gatewayWithIngressKept = false }()
+	k, _, refused := gatewayRun(t, true, false)
+	if refused != "" {
+		t.Fatal(refused)
+	}
+	raw, err := state.Encode(k.s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	restored, err := state.Decode(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range []state.State{k.s, restored} {
+		if n := projected(k, s); n != 4096 {
+			t.Fatal("with the feature the projection has", n)
+		}
 	}
 }

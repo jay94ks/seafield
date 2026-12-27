@@ -46,6 +46,8 @@ export interface OwnSession {
 export const ownLogins = (after?: string, signal?: AbortSignal) =>
   api.get<OwnLogins>(`/me/logins${q({ after })}`, signal).then((r) => ({ ...r, items: r.items ?? [], missing: r.missing ?? [] }));
 export const ownSessions = (signal?: AbortSignal) => api.get<{ items: OwnSession[] | null; missing?: string[] | null }>('/me/sessions', signal).then((r) => ({ items: r.items ?? [], missing: r.missing ?? [] }));
+/** 다른 계정의 열린 세션 (시스템 관리자) */
+export const userSessions = (username: string, signal?: AbortSignal) => api.get<{ items: OwnSession[] | null; missing?: string[] | null }>(`/users/${encodeURIComponent(username)}/sessions`, signal).then((r) => ({ items: r.items ?? [], missing: r.missing ?? [] }));
 export const sessionPath = (id: string) => `/me/sessions/${encodeURIComponent(id)}`;
 
 export const LOGIN_METHOD: Record<string, string> = { password: tr('비밀번호'), token: tr('API 토큰'), 'private-key': tr('개인키'), key: tr('개인키') };

@@ -4,6 +4,7 @@ package sfc
 
 import (
 	"context"
+	"github.com/jay94ks/seafield/internal/nodeengine"
 	"github.com/jay94ks/seafield/internal/userauth/api"
 	"io"
 
@@ -71,6 +72,14 @@ type Conn interface {
 
 	Whoami(ctx context.Context) (Whoami, error)
 	Tenants(ctx context.Context) ([]TenantView, error)
+	// TenantSince is when each tenant made under a used name was made.
+	TenantSince(ctx context.Context) (map[string]int64, error)
+	// TenantSummaries pages `tenant-summaries`; ErrNoTenantSummaries from an
+	// sfcd without it.
+	TenantSummaries(ctx context.Context, after string) (Page[TenantSummary], error)
+	// VolumeMounts lists the servers that use a Volume from away
+	// (`volume-mounts`); ErrNoVolumeMounts from an sfcd without it.
+	VolumeMounts(ctx context.Context, tenant string, q control.VolumeSelector) ([]VolumeMount, error)
 	SelectTenant(ctx context.Context, tenant string) (TenantView, error)
 	// UserCredentials: `user-credentials` (typed Data, system
 	// admin).
@@ -106,6 +115,9 @@ type Conn interface {
 	// OwnSessions: `own-sessions` — the caller's sessions that may still be
 	// open, newest first. Ending one is `revoke-session`.
 	OwnSessions(ctx context.Context) (SessionsPage, error)
+	// UserSessions: `user-sessions` — the same for the account with this ID
+	// (system admin).
+	UserSessions(ctx context.Context, user string) (SessionsPage, error)
 	// Users: `users` (userauth.UsersPage, system admin).
 	Users(ctx context.Context, after string) (Page[PublicUser], error)
 	// TenantMembers: `tenant-members` (userauth.TenantMembersPage, system
@@ -153,6 +165,14 @@ type Conn interface {
 	// without the feature, or unreachable); CodeMissing when path is not a
 	// directory there; CodeInvalid for a path the node refuses to list.
 	NodeDirs(ctx context.Context, node, path, after string) (NodeDirsPage, error)
+	// NodeEngine: `node-engine`, system administrators. The node's container
+	// engine read now; disk also measures its data directory.
+	// CodeUnavailable when the node cannot answer.
+	NodeEngine(ctx context.Context, node string, disk bool) (NodeEngineReport, error)
+	// NodeEngineChange: `node-engine-change`, system administrators. The
+	// node saves engine settings, says what a restart would end, restarts its
+	// engine or says how that went.
+	NodeEngineChange(ctx context.Context, change nodeengine.Change) (nodeengine.ChangeResult, error)
 	// MeshLinks: `mesh-links`. tenant as NodeDisks but Read is enough;
 	// node empty = every pair. Ends (each side's observation) only in the
 	// cluster-wide admin view. Timestamps are Unix ms.
@@ -230,6 +250,9 @@ type Conn interface {
 	// AppSource / AppRevisions: REQ-5 (mock). version 0 = running version.
 	AppSource(ctx context.Context, tenant, app string, version uint64) (AppSource, error)
 	AppRevisions(ctx context.Context, tenant, app, after string) (Page[AppRevision], error)
+	// AppHistoryStatus: `app-history-status`; ErrNoHistoryStatus while the
+	// cluster lacks it.
+	AppHistoryStatus(ctx context.Context, tenant, app string) (control.AppHistoryStatus, error)
 	// ResolveImage: REQ-31 (real) `image-resolve` (tenant Read or
 	// ManageRegistry), the same shape as userauth.Client.ResolveImage.
 	// docs/reference/image-resolution.md.
@@ -357,6 +380,10 @@ type Conn interface {
 	// ManageRoutes; rows the session may not see are left out. A node
 	// without an ingress answers Code INGRESS_HEALTH_UNAVAILABLE.
 	IngressHealth(ctx context.Context, op control.IngressHealth) (control.IngressHealthResult, error)
+	// QueryIngressHealthList and NodeDrains read every node in one call.
+	// ErrNoHealthList while the cluster lacks member-health-list-v1.
+	QueryIngressHealthList(ctx context.Context, q control.IngressHealthListQuery) (control.IngressHealthList, error)
+	NodeDrains(ctx context.Context) (control.NodeDrains, error)
 	// ClusterImages: `cluster-images`, ManageCluster. One page (500 by
 	// digest) of one server's shared image blobs with the store's totals;
 	// Code "no-store" when the server has none. Which tenant or repository
@@ -466,6 +493,10 @@ type Conn interface {
 	DraftEditResult(ctx context.Context, scope imagebuild.DraftScope, edit imagebuild.DraftEdit) (imagebuild.DraftResponse, error)
 	FreezeBuildDraft(ctx context.Context, plan imagebuild.DraftFreezePlan) (imagebuild.DraftResponse, error)
 	DraftFreezeResult(ctx context.Context, plan imagebuild.DraftFreezePlan) (imagebuild.DraftResponse, error)
+	// SendZIPRange (as userauth.Client): one stretch of a context zip to its
+	// builder node, from where the node is; with Commit, the saved evidence
+	// for publish-build-zip. A refusal is a *userauth.FolderBuildError.
+	SendZIPRange(ctx context.Context, q userauth.FolderBuildBegin, r userauth.ZIPRange) (userauth.ZIPRangeSent, error)
 	// build-zip-transfer (as userauth.Client): one ≤24 KiB part of a
 	// real-shape zip upload, signed with the session key → the owner's
 	// PartReceipt for put-build-zip-part; SealBuildZIP once every part is
@@ -510,6 +541,10 @@ type Conn interface {
 	// ingress-unblock / ingress-block-extend {control.IngressBlockSelection}
 	// Expected = block Revision.
 	QueryIngresses(ctx context.Context, q control.IngressQuery) (control.IngressPage, error)
+	// QueryIngressList: `ingress-list`, up to control.IngressListMax mappings
+	// in one call. ErrNoIngressList while the cluster lacks the feature; read
+	// them with QueryIngresses then.
+	QueryIngressList(ctx context.Context, q control.IngressListQuery) (control.IngressList, error)
 
 	// --- standalone containers: REQ-29 (mock) ---
 
@@ -615,6 +650,15 @@ type Conn interface {
 	// until ExpiresAt, and drops it once the accounts' revision moves past
 	// Revision.
 	BorrowProviderKey(ctx context.Context, q userauth.ProviderKeyRequest) (userauth.ProviderKey, error)
+	// ProviderKeyCarried: every member takes a carried loan
+	// (member-provider-key-carrier-v1). An error means it is not known.
+	ProviderKeyCarried(ctx context.Context) (bool, error)
+	// BorrowProviderKeyFor: the same key lent to the person whose session
+	// this is, with carrier (the web's borrow key) vouching that it stays
+	// in this process (§4.1). sfcd checks the person's own right: a system
+	// administrator, or with q.Tenant a member (dns-read) or manager
+	// (dns-change) of that tenant. The answer's Public is the account.
+	BorrowProviderKeyFor(ctx context.Context, q userauth.ProviderKeyRequest, carrier userauth.ProviderKeySigner) (userauth.ProviderKey, error)
 	// QueryOwnedVPS: the owned VPS servers and only the Owned-vendor
 	// accounts (devel/design/vps-hostinger.md); QueryVPS shows only
 	// managed ones.
@@ -716,6 +760,7 @@ const (
 	ActionBeginVolumeRestore  = "begin-volume-restore"
 	ActionCancelVolumeRestore = "cancel-volume-restore"
 	ActionSetVolumeCapacity   = "set-volume-capacity"
+	ActionSetVolumeRemote     = "set-volume-remote"
 	ActionDeleteVolume        = "delete-volume"
 	ActionBeginVolumeMove     = "begin-volume-move"
 	ActionCancelVolumeMove    = "cancel-volume-move"

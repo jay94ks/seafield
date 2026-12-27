@@ -8,8 +8,8 @@
     "Ref": "refs/tags/v0.3.0"
   },
   "source": "existing verified Go module cache; no fetch or version update",
-  "change": "decode NFTA_CT_SREG into Register/SourceRegister for exact conntrack setter readback",
-  "patch_sha256": "60c3d0cf32bc887a9480f4956c4cdf6633d14f94c216f7447d165062a9399ac8",
+  "change": "decode NFTA_CT_SREG into Register/SourceRegister for exact conntrack setter readback; count set IDs atomically, as every Conn shares the counter",
+  "patch_sha256": "843f109bfd136f2ffba3913f4ccd3149df7393aa32d087c383e714afc00aee9e",
   "files": [
     {
       "path": ".github/workflows/push.yml",
@@ -379,7 +379,7 @@
     {
       "path": "set.go",
       "upstream_sha256": "1527b9814ac6ec83ea58d97e5fafca60c82fe8e44aa7b5e332e92b0edb638a30",
-      "local_sha256": "1527b9814ac6ec83ea58d97e5fafca60c82fe8e44aa7b5e332e92b0edb638a30"
+      "local_sha256": "04db3514e979376d11ba45fcca383e8714da5bb94aeaf1ce5a0cfb1e7a9af437"
     },
     {
       "path": "set_test.go",

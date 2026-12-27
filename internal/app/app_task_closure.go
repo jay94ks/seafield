@@ -5,6 +5,7 @@ package app
 import (
 	"context"
 	"crypto/ed25519"
+	"fmt"
 	"time"
 
 	"github.com/jay94ks/seafield/internal/cluster/control"
@@ -23,7 +24,7 @@ func (r *Runtime) CollectAppTaskClosure(ctx context.Context, request control.App
 	var stopped deployment.Observation
 	var proof deployment.Closure
 	if r.ctx.Err() != nil || r.workload == nil || r.activations == nil {
-		return stopped, proof, deployment.ErrInputs
+		return stopped, proof, fmt.Errorf("this server has no task adapter or activation store, or is stopping: %w", deployment.ErrInputs)
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -40,19 +41,26 @@ func (r *Runtime) CollectAppTaskClosure(ctx context.Context, request control.App
 	b, ok := a.Binding(request.Task)
 	source, found := a.BindingSource(request.Digest)
 	if !ok || !found || b.Digest() != request.Digest || source.Task != request.Task || b.Needs().Use.NodeKey != r.Identity.Public {
-		return stopped, proof, deployment.ErrInputs
+		return stopped, proof, fmt.Errorf("binding of revision %d: found %t, source %t, on this server %t: %w", request.Task.Revision, ok, found, ok && b.Needs().Use.NodeKey == r.Identity.Public, deployment.ErrInputs)
 	}
 	var claim deployment.Claim
+	abandoned := false
 	if request.Carried {
 		// The Task was updated in place and its binding never carried to
 		// the new position: it closes against that newer claim.
 		claim, ok = a.CarryingClaim(b.Needs().Use.Tenant, b.Needs().Use.App, request.Task)
 	} else {
 		claim, ok = a.Claim(b.Needs().Use.Tenant, b.Needs().Use.App, request.Task)
+		// A generation a takeover left behind has its own claim.
+		if inventory, found := a.Inventory(b.Needs().Use.Tenant, b.Needs().Use.App); found {
+			if left, found := inventory.AbandonedClaim(request.Task); found {
+				claim, ok, abandoned = left, true, true
+			}
+		}
 	}
 	stage := deployment.StageRecord{Key: claim.Step.Key, Command: &claim.Command, Result: &claim.Result, Observation: claim.Observation}
 	if !ok || stage.Command == nil || stage.Result == nil || stage.Result.Code != state.Applied || stage.Result.Generation != request.Task.Generation || !request.Carried && stage.Result.Revision != request.Task.Revision || request.Carried && stage.Result.Revision <= request.Task.Revision {
-		return stopped, proof, deployment.ErrInputs
+		return stopped, proof, fmt.Errorf("claim of the task: found %t, generation %d revision %d, binding names generation %d revision %d: %w", ok, claim.Result.Generation, claim.Result.Revision, request.Task.Generation, request.Task.Revision, deployment.ErrInputs)
 	}
 	// A Task whose command committed but whose container this owner never
 	// created (or never observed) has no native ID to carry forward. The
@@ -69,7 +77,14 @@ func (r *Runtime) CollectAppTaskClosure(ctx context.Context, request control.App
 	}
 	if parked {
 		if gone, err := r.workload.ParkedGone(ctx, request.Task.Key, request.Task.Generation); err != nil || !gone {
-			return stopped, proof, deployment.ErrInputs
+			return stopped, proof, fmt.Errorf("parked record not proven gone (gone %t, %v): %w", gone, err, deployment.ErrInputs)
+		}
+	} else if abandoned {
+		// A takeover left this generation behind: nothing runs it again, and
+		// this server may never have got a command after it (or created its
+		// container). Only the absence of its own generation counts.
+		if gone, err := r.workload.GenerationGone(ctx, request.Task.Key, request.Task.Generation); err != nil || !gone {
+			return stopped, proof, fmt.Errorf("abandoned generation not proven gone (gone %t, %v): %w", gone, err, deployment.ErrInputs)
 		}
 	} else if row, err := r.workload.View(request.Task.Key); err != nil {
 		return stopped, proof, err
@@ -79,14 +94,14 @@ func (r *Runtime) CollectAppTaskClosure(ctx context.Context, request control.App
 		// only the absence of the original's own generation counts (lab
 		// 2026-12-02: the closure read the successor and refused forever).
 		if gone, err := r.workload.GenerationGone(ctx, request.Task.Key, request.Task.Generation); err != nil || !gone {
-			return stopped, proof, deployment.ErrInputs
+			return stopped, proof, fmt.Errorf("generation under a successor not proven gone (gone %t, %v): %w", gone, err, deployment.ErrInputs)
 		}
 	} else {
 		if row.State.Desired.Revision <= request.Task.Revision {
-			return stopped, proof, deployment.ErrInputs
+			return stopped, proof, fmt.Errorf("desired revision %d is not past the binding's %d: %w", row.State.Desired.Revision, request.Task.Revision, deployment.ErrInputs)
 		}
 		if gone, err := r.workload.Gone(ctx, request.Task.Key, row.State.Desired.Revision, request.Task.Generation); err != nil || !gone {
-			return stopped, proof, deployment.ErrInputs
+			return stopped, proof, fmt.Errorf("container not proven gone at desired revision %d (gone %t, %v): %w", row.State.Desired.Revision, gone, err, deployment.ErrInputs)
 		}
 	}
 	if err = r.retireTaskCheckers(ctx, request.Task); err != nil {
@@ -108,12 +123,12 @@ func (r *Runtime) CollectAppTaskClosure(ctx context.Context, request control.App
 	stopped.Signature = ed25519.Sign(r.Identity.Private, deployment.ObservationBytes(stopped))
 	request.At = time.Now().Unix()
 	if _, err = r.controlPolicy.AppInputClosure(v.State, r.commandIdentity().Public, request, stopped); err != nil {
-		return deployment.Observation{}, proof, err
+		return deployment.Observation{}, proof, fmt.Errorf("closure admission: %w", err)
 	}
 	if source.Inputs.Key != "" {
 		proof, err = r.retireAppInputs(ctx, request, stopped)
 		if err != nil {
-			return deployment.Observation{}, deployment.Closure{}, err
+			return deployment.Observation{}, deployment.Closure{}, fmt.Errorf("retiring the input files: %w", err)
 		}
 	}
 	if socket := append(b.SocketGrants(), b.RetiringSocketGrants()...); len(socket) != 0 {
@@ -121,7 +136,7 @@ func (r *Runtime) CollectAppTaskClosure(ctx context.Context, request control.App
 		// once the container is gone (checked above): the projection store
 		// keeps only the file side of the binding and proves only that.
 		if b.Needs().Use.NodeKey != r.Identity.Public || len(proof.Secrets)+len(socket) != len(b.Grants()) {
-			return deployment.Observation{}, deployment.Closure{}, deployment.ErrInputs
+			return deployment.Observation{}, deployment.Closure{}, fmt.Errorf("socket grants: %d proven of %d: %w", len(proof.Secrets)+len(socket), len(b.Grants()), deployment.ErrInputs)
 		}
 		r.closeSecretSocket(source.Task.Key, "task closed")
 		proof.Secrets = append(proof.Secrets, r.socketUseGone(socket)...)

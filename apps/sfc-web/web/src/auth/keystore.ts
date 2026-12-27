@@ -14,6 +14,7 @@ const noble = {
 };
 import { bufferSource, randomUUID } from '../lib/cryptoCompat';
 import { tr } from '../i18n';
+import { lockPkcs8, unlockPkcs8 } from './pkcs8lock';
 
 const STORE_KEY = 'sfc.browser-keys.v1';
 export const PBKDF2_ITERATIONS = 600_000;
@@ -156,10 +157,10 @@ export async function createKey(username: string, label: string, passphrase: str
  * 원문은 저장하지 않고 새 키처럼 암호 문구로 암호화해 둔다. 가져온 키는 이미 계정에 등록된 것으로 보고
  * registered로 둔다. 등록되지 않은 키면 로그인 때 클러스터가 거절한다.
  */
-export async function importKey(username: string, label: string, pem: string, passphrase: string, iterations = PBKDF2_ITERATIONS): Promise<StoredKey> {
+export async function importKey(username: string, label: string, pem: string, passphrase: string, iterations = PBKDF2_ITERATIONS, pemPassphrase = ''): Promise<StoredKey> {
   if (!username.trim()) throw new Error(tr('사용자 이름을 넣어 주세요.'));
   if (passphrase.length < 8) throw new Error(tr('암호 문구는 8자 이상이어야 합니다.'));
-  const pkcs8 = parsePrivateKeyPem(pem);
+  const pkcs8 = await readPrivateKeyPem(pem, pemPassphrase);
   try {
     const publicKey = await publicKeyOf(pkcs8);
     if (listKeys().some((k) => k.publicKey === publicKey)) throw new Error(tr('같은 키가 이미 이 브라우저에 있습니다. 다른 사용자로 쓰려면 로그인할 때 사용자 이름만 바꾸세요.'));
@@ -184,24 +185,37 @@ async function publicKeyOf(pkcs8: Uint8Array): Promise<string> {
   }
 }
 
-/** `-----BEGIN PRIVATE KEY-----` PEM 하나를 PKCS#8 바이트로 푼다. 암호화된 PEM과 다른 형식은 받지 않는다. */
-export function parsePrivateKeyPem(pem: string): Uint8Array {
-  const m = /^\s*-----BEGIN PRIVATE KEY-----([A-Za-z0-9+/=\s]+)-----END PRIVATE KEY-----\s*$/.exec(pem);
-  if (!m) {
-    if (/-----BEGIN ENCRYPTED PRIVATE KEY-----/.test(pem)) throw new Error(tr('암호화된 PEM은 가져올 수 없습니다. 암호를 푼 PKCS#8 PEM(BEGIN PRIVATE KEY)을 넣어 주세요.'));
-    throw new Error(tr('PKCS#8 PEM(-----BEGIN PRIVATE KEY-----) 하나만 넣어 주세요.'));
-  }
-  let der: Uint8Array;
+export const isLockedPem = (pem: string) => pem.includes('-----BEGIN ENCRYPTED PRIVATE KEY-----');
+
+function pemBody(m: RegExpExecArray): Uint8Array {
   try {
-    der = b64d(m[1].replace(/\s+/g, ''));
+    return b64d(m[1].replace(/\s+/g, ''));
   } catch {
     throw new Error(tr('PEM 본문이 base64가 아닙니다.'));
   }
+}
+
+function ed25519Pkcs8(der: Uint8Array): Uint8Array {
   if (der.length !== PKCS8_PREFIX.length + 32 || PKCS8_PREFIX.some((b, i) => der[i] !== b)) {
     der.fill(0);
     throw new Error(tr('Ed25519 개인키가 아닙니다. Ed25519 PKCS#8 PEM만 가져올 수 있습니다.'));
   }
   return der;
+}
+
+/** PEM 하나(잠그지 않았거나 passphrase로 잠근 것)를 PKCS#8 바이트로 풉니다 */
+export async function readPrivateKeyPem(pem: string, passphrase = ''): Promise<Uint8Array> {
+  if (!isLockedPem(pem)) return parsePrivateKeyPem(pem);
+  const m = /^\s*-----BEGIN ENCRYPTED PRIVATE KEY-----([A-Za-z0-9+/=\s]+)-----END ENCRYPTED PRIVATE KEY-----\s*$/.exec(pem);
+  if (!m) throw new Error(tr('PKCS#8 PEM(-----BEGIN PRIVATE KEY-----) 하나만 넣어 주세요.'));
+  return ed25519Pkcs8(await unlockPkcs8(pemBody(m), passphrase));
+}
+
+/** 잠그지 않은 `-----BEGIN PRIVATE KEY-----` PEM 하나를 PKCS#8 바이트로 풉니다 */
+export function parsePrivateKeyPem(pem: string): Uint8Array {
+  const m = /^\s*-----BEGIN PRIVATE KEY-----([A-Za-z0-9+/=\s]+)-----END PRIVATE KEY-----\s*$/.exec(pem);
+  if (!m) throw new Error(tr('PKCS#8 PEM(-----BEGIN PRIVATE KEY-----) 하나만 넣어 주세요.'));
+  return ed25519Pkcs8(pemBody(m));
 }
 
 async function storeKey(username: string, label: string, publicKey: string, pkcs8: Uint8Array, passphrase: string, iterations: number, registered: boolean): Promise<StoredKey> {
@@ -240,6 +254,25 @@ export async function unlockKey(key: StoredKey, passphrase: string): Promise<Unl
       throw new Error(tr('저장된 개인키가 공개키와 맞지 않습니다.'));
     }
     return { kind: 'js', seed };
+  } finally {
+    pkcs8.fill(0);
+  }
+}
+
+/**
+ * 저장된 키를 filePassphrase로 잠근 PEM으로 돌려줍니다. 잠그지 않은 내보내기는 없습니다.
+ * 저장된 키의 암호 문구가 틀리면 예외.
+ */
+export async function exportKeyPem(key: StoredKey, passphrase: string, filePassphrase: string, rounds?: number): Promise<string> {
+  const wrap = await deriveWrapKey(passphrase, b64d(key.kdf.salt), key.kdf.iterations);
+  let pkcs8: Uint8Array;
+  try {
+    pkcs8 = await wrap.decrypt(b64d(key.cipher.iv), aad(key.username, key.publicKey), b64d(key.cipher.data));
+  } catch {
+    throw new Error(tr('암호 문구가 맞지 않습니다.'));
+  }
+  try {
+    return await lockPkcs8(pkcs8, filePassphrase, rounds);
   } finally {
     pkcs8.fill(0);
   }

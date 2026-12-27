@@ -46,6 +46,9 @@ func (r *Runtime) completeImageBuild(ctx context.Context, native *imagebuild.Nat
 		}
 		return nil // recover a lost acknowledgement of this original completion
 	}
+	if spec.Folder != nil {
+		return r.publishImageBuildJob(ctx, work, control.ImageBuildJobReport{Action: "complete", Closure: &closure})
+	}
 	view, err := r.Engine().ReadAtLeast(ctx, work.Index)
 	if err != nil || view.State.ModuleEpoch() != work.Epoch {
 		return imagebuild.ErrConflict
@@ -64,7 +67,7 @@ func (r *Runtime) completeImageBuild(ctx context.Context, native *imagebuild.Nat
 			Purpose: secrets.PurposeImageBuild, Cluster: spec.Cluster,
 			Realm: grant.Realm, Tenant: spec.Tenant, App: grant.Use.App,
 			Deployment: grant.Use.Deployment, Consumer: grant.Consumer,
-			Generation: grant.Generation, NodeKey: spec.Scope.Root.Key,
+			Generation: grant.Generation, NodeKey: spec.Root().Key,
 			Selection: grant.Selection, Lifetime: grant.Lifetime,
 			Stopped: true, MountsGone: true,
 		}
@@ -76,6 +79,9 @@ func (r *Runtime) completeImageBuild(ctx context.Context, native *imagebuild.Nat
 
 func (r *Runtime) publishImageBuildJob(ctx context.Context, work control.ImageBuildJobWork, report control.ImageBuildJobReport) error {
 	spec := work.Run.Spec
+	if spec.Folder != nil {
+		return r.reportFolderJob(work, report)
+	}
 	report.Schema, report.Kind, report.Cluster, report.Owner = 1, "job", spec.Cluster, r.Identity.Public
 	report.Tenant, report.Job = spec.Tenant, spec.ID
 	report.Expected, report.RootRevision, report.Epoch = work.Run.Revision, work.RootRevision, work.Epoch

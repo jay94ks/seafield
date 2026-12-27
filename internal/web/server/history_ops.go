@@ -5,6 +5,7 @@ package server
 import (
 	"context"
 	"net/http"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -41,7 +42,9 @@ type historyRow struct {
 	Target      string         `json:"target,omitempty"`
 	Version     uint64         `json:"version,omitempty"` // the app revision it made
 	Result      *historyResult `json:"result,omitempty"`
-	at          time.Time
+	// Earlier marks a row of an earlier tenant of the name.
+	Earlier bool `json:"earlierTenant,omitempty"`
+	at      time.Time
 }
 
 type historyPage struct {
@@ -123,6 +126,13 @@ func (s *Server) writeHistory(w http.ResponseWriter, r *http.Request, ws *webSes
 		if err != nil {
 			return historyPage{}, err
 		}
+		since, err := s.opt.Store.TenantSince(tenant)
+		if err != nil {
+			return historyPage{}, err
+		}
+		if !ws.user.SystemAdmin {
+			ops = slices.DeleteFunc(ops, func(o *store.Op) bool { return o.SubmittedAt.Unix() < since })
+		}
 		rows := make([]historyRow, 0, len(ops)+len(revs))
 		byOperation := map[string]int{}
 		for _, o := range ops {
@@ -144,6 +154,9 @@ func (s *Server) writeHistory(w http.ResponseWriter, r *http.Request, ws *webSes
 			at := time.Unix(v.AcceptedAt, 0)
 			rows = append(rows, historyRow{ID: v.Operation, Source: "sfcd", Action: "deploy", State: strings.ToLower(v.Status), Submitter: by,
 				SubmittedAt: rfc3339(at), Version: v.Version, at: at})
+		}
+		for i := range rows {
+			rows[i].Earlier = rows[i].at.Unix() < since
 		}
 		sort.SliceStable(rows, func(i, j int) bool {
 			if rows[i].at.Equal(rows[j].at) {

@@ -115,6 +115,7 @@ func (p Policy) ObserveAppCD(s state.State, a Apps, c access.Catalog, row *AppVi
 		return
 	}
 	carryDomainPermit(&ctx, entry)
+	carryForCandidate(&ctx, entry)
 	ctx.Project, ctx.Deployment = row.App, row.Deployment
 	if begin, err := appOriginBegin(entry.Origin, entry.Inventory.Scope()); err == nil {
 		ctx.DefaultNode = begin.DefaultNode
@@ -138,6 +139,15 @@ func (p Policy) ObserveAppCD(s state.State, a Apps, c access.Catalog, row *AppVi
 	} else if !entry.Delivery.Paused() && status.Sync != "InSync" && now > 0 && now <= math.MaxInt64 {
 		if candidate, ok := entry.Delivery.CandidateBlueprint(); ok && p.checkCDGroupApprovals(s, c, entry, candidate, int64(now)) != nil {
 			row.CD.Blocked, status.Operation = "group-approval", "AwaitingApproval"
+		}
+	}
+	// A change of an app that runs on a paused server is not planned until the
+	// pause is over: name the server.
+	if row.CD.Blocked == "" && !entry.Delivery.Paused() && status.Sync != "InSync" {
+		if d, err := p.Members(s); err == nil {
+			if node := entry.Inventory.ClaimNode(func(n string) bool { return d.Pause(n).Enabled }); node != "" {
+				row.CD.Blocked = PausedReason(d, node)
+			}
 		}
 	}
 	row.CD.Status = &status

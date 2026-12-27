@@ -32,7 +32,7 @@ const maxExportSnapshot = 1 << 30
 // data in a bundle for the new cluster to re-register (adopt). It only reads
 // the old cluster. Secrets leave sealed to the new cluster's import key.
 func clusterExportCommand(g *globals) *cli.Command {
-	var out, recipient, fingerprint string
+	var out, recipient, fingerprint, recipientsFile, recipientsFP string
 	var check bool
 	return &cli.Command{
 		Name:  "export",
@@ -51,6 +51,8 @@ operator can dry-run before the new cluster exists.`,
 		Flags: func(fs *flag.FlagSet) {
 			fs.StringVar(&out, "out", "", "empty or new `directory` to write the bundle to")
 			fs.StringVar(&recipient, "import-key", "", "import public key: 64 hex digits, or a `file` holding them (not needed with --check)")
+			fs.StringVar(&recipientsFile, "import-recipients", "", "import recipients `file` of the new cluster's voters (instead of --import-key): every secret is sealed once per voter")
+			fs.StringVar(&recipientsFP, "import-recipients-fingerprint", "", "fingerprint the new cluster printed for that recipients file")
 			fs.StringVar(&fingerprint, "import-key-fingerprint", "", "fingerprint the new cluster printed for that key")
 			fs.BoolVar(&check, "check", false, "print what would be exported and run the seal and read-back against a throwaway key; write nothing")
 		},
@@ -62,7 +64,22 @@ operator can dry-run before the new cluster exists.`,
 				return cli.Usagef("give --out")
 			}
 			var rcpt [32]byte
-			if check && recipient == "" {
+			var recipients exportbundle.Recipients
+			if recipientsFile != "" {
+				if recipient != "" || fingerprint != "" {
+					return cli.Usagef("give --import-recipients or --import-key, not both")
+				}
+				raw, err := os.ReadFile(recipientsFile)
+				if err != nil {
+					return cli.Usagef("--import-recipients: %v", err)
+				}
+				recipients, _, err = exportbundle.ParseRecipients(raw, strings.ToLower(strings.TrimSpace(recipientsFP)))
+				if err != nil {
+					return cli.Usagef("the recipients file or its fingerprint is not accepted: %v", err)
+				}
+			} else if recipientsFP != "" {
+				return cli.Usagef("--import-recipients-fingerprint needs --import-recipients")
+			} else if check && recipient == "" {
 				// A dry run needs no real key: seal to one that exists only in
 				// this process and is dropped with it.
 				pub, priv, err := exportseal.GenerateKey()
@@ -85,22 +102,47 @@ operator can dry-run before the new cluster exists.`,
 				return err
 			}
 			defer s.Close()
+			var taken exportsnapshot.Snapshot
 			fetch := func(ctx context.Context) (exportbundle.Source, error) {
 				snap, err := takeExportSnapshot(ctx, s)
 				if err != nil {
 					return nil, err
 				}
+				taken = snap
 				return exportsnapshot.New(snap), nil
 			}
 			src, err := fetch(c.Ctx)
 			if err != nil {
 				return err
 			}
+			// Images that only a server's shared store holds would be lost
+			// without a word: nothing is written while there are any.
+			stores, err := registriesByImageStore(taken)
+			if err != nil {
+				return err
+			}
+			refused := sharedImageRefusals(c.Ctx, stores, func(ctx context.Context, q control.ClusterImagesQuery) (control.ClusterImagesPage, error) {
+				return s.Client.ClusterImages(ctx, s.Target, s.Stored.Session, q)
+			})
+			names, err := serverNames(taken)
+			if err != nil {
+				return err
+			}
+			for _, p := range nameServers(refused, names) {
+				fmt.Fprintf(c.Out, "refused: %s\n", p)
+			}
+			if len(refused) > 0 && !check {
+				return fmt.Errorf("%d server(s) hold images only in their cluster image store; nothing was written", len(refused))
+			}
 			sealer := newUserSealer(func(ctx context.Context, q api.SealExportQuery) (api.SealExportReply, error) {
 				return s.Client.SealExport(ctx, s.Target, s.Stored.Session, q)
 			})
+			bundleID, err := newBundleID()
+			if err != nil {
+				return err
+			}
 			rep, err := exportsnapshot.Run(c.Ctx, src, sealer, exportsnapshot.Options{
-				BundleID: operationIDFresh(), Recipient: rcpt, Fingerprint: strings.ToLower(fingerprint),
+				BundleID: bundleID, Recipient: rcpt, Recipients: recipients, Fingerprint: strings.ToLower(fingerprint),
 				Out: out, Check: check, Fresh: fetch,
 			})
 			for _, n := range rep.Notes {
@@ -128,14 +170,21 @@ operator can dry-run before the new cluster exists.`,
 			if rep.Written {
 				fmt.Fprintf(c.Out, "wrote the bundle to %s\n", out)
 			}
+			if len(refused) > 0 {
+				return fmt.Errorf("%d server(s) hold images only in their cluster image store", len(refused))
+			}
 			return nil
 		},
 	}
 }
 
-func operationIDFresh() string {
-	id, _ := operationID("")
-	return id
+// newBundleID names one export. Every bundle gets its own.
+func newBundleID() (string, error) {
+	id, err := operationID(cli.NewID())
+	if err != nil {
+		return "", fmt.Errorf("no bundle id: %w", err)
+	}
+	return id, nil
 }
 
 // parseImportKey reads the import public key from 64 hex digits or a file.
@@ -223,7 +272,7 @@ func (u userSealer) Seal(ctx context.Context, recipient [32]byte, reqs []exportb
 	}
 	out := make([]exportbundle.SealedBox, 0, len(rep.Boxes))
 	for _, b := range rep.Boxes {
-		out = append(out, exportbundle.SealedBox{Kind: b.Kind, OldID: b.OldID, OldRevision: b.OldRevision, Box: b.Box})
+		out = append(out, exportbundle.SealedBox{Kind: b.Kind, OldID: b.OldID, OldRevision: b.OldRevision, Box: b.Box, Tag: b.Tag})
 	}
 	return out, nil
 }

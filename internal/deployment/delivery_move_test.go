@@ -29,17 +29,17 @@ func TestCDExplicitMoveKeepsSourceAndRequiresPositiveRetainedHandoff(t *testing.
 	input.Secrets = nil
 	input.Networks = map[string]ComposeNetwork{"source": {External: true, Name: "db-services"}}
 	var err error
-	ctx.Networks, err = ctx.Networks.Create(f.c, "alice", ctx.Networks.Revision(), tenancy.Network{Tenant: "tenant", ID: "db-services", Node: "node-b", Owner: public(f.nb), Pools: []tenancy.Subnet{{ID: "pool", Prefix: mustPrefix("10.240.20.0/24"), Gateway: mustAddr("10.240.20.1"), MTU: 1280}}})
+	ctx.Networks, err = ctx.Networks.Create(f.c, "alice", ctx.Networks.Revision(), tenancy.Network{Tenant: "tenant", ID: "db-services", Node: srvB, Owner: public(f.nb), Pools: []tenancy.Subnet{{ID: "pool", Prefix: mustPrefix("10.240.20.0/24"), Gateway: mustAddr("10.240.20.1"), MTU: 1280}}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	sourceKey := ResourceKey("bridge", "tenant", "shared-db", "lan/node-b")
+	sourceKey := ResourceKey("bridge", "tenant", "shared-db", "lan/"+srvB)
 	nodeKey := public(f.nb)
 	owner := hex.EncodeToString(f.cluster[:]) + "/" + hex.EncodeToString(nodeKey[:])
 	sourceSpec := network.BridgeSpec{Schema: 1, Network: "db-services", Owner: owner, MTU: 1280, Pools: []network.Pool{{ID: "pool", Network: "db-services", Owner: owner, Prefix: mustPrefix("10.240.20.0/24"), Gateway: mustAddr("10.240.20.1"), MTU: 1280}}}
 	rawSource, _ := json.Marshal(sourceSpec)
 	ctx.Current[sourceKey] = state.Object{Present: true, Revision: 32, Generation: 18, Value: string(rawSource)}
-	ctx.ExternalNetworks["source"] = map[string]NetworkBinding{"node-b": {NetworkID: "db-services", SourceKey: sourceKey}}
+	ctx.ExternalNetworks["source"] = map[string]NetworkBinding{srvB: {NetworkID: "db-services", SourceKey: sourceKey}}
 	ctx.ExternalNetworks["target"] = ctx.ExternalNetworks["app"]
 	external := map[string]state.Object{}
 	for key, object := range ctx.Current {
@@ -84,14 +84,14 @@ func TestCDExplicitMoveKeepsSourceAndRequiresPositiveRetainedHandoff(t *testing.
 		t.Fatal(err)
 	}
 	db = next.Services["db"]
-	db.Sfc.Node = "node-a"
+	db.Sfc.Node = srvA
 	db.Networks = map[string]Attachment{"target": {IPv4: "10.240.10.20"}}
 	next.Services["db"] = db
 	next.Networks = map[string]ComposeNetwork{"target": {External: true, Name: "shared-lan"}}
 	volume := next.Volumes["mysql-data"]
-	volume.Sfc.Node = "node-a"
+	volume.Sfc.Node = srvA
 	next.Volumes["mysql-data"] = volume
-	target := volumes.Owner{Node: "node-a", Key: public(f.na), Native: "target-data"}
+	target := volumes.Owner{Node: srvA, Key: public(f.na), Native: "target-data"}
 	placement := VolumeMovePlacement{Scope: core.Scope(), Source: source, SourceOwnerRevision: revision, Target: target}
 	frozen, err := d.PlanMoved(next, f.c, ctx, placement)
 	if err != nil {

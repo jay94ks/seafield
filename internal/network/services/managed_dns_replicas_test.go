@@ -58,3 +58,31 @@ func TestManagedDNSReplicaNamesShareLogicalOwnerButKeepExactTaskEndpoints(t *tes
 		}
 	}
 }
+
+// Server ids are 16 hex digits, so most start with a digit. A registration
+// that may not name one is refused, as builds before
+// buildinfo.AppReplicaServerIDV1 refuse it.
+func TestManagedDNSReplicaNamesOnServerIDs(t *testing.T) {
+	d := ManagedDNSDefinition{Schema: 1, Tenant: "tenant", Network: "services"}
+	on := func(server string, serverID bool) []DNSRegistration {
+		task := "workload/task/tenant/shop/web/" + server + "/r1"
+		return []DNSRegistration{{Tenant: "tenant", Network: "services", App: "shop", Service: "web", Task: task, ServerID: serverID, Addresses: []DNSAddressReference{{Endpoint: task + "/app/0", Generation: 7}}}}
+	}
+	for _, c := range []struct {
+		server         string
+		serverID, want bool
+	}{
+		{"75fbb68ec15068b4", true, true},
+		{"75fbb68ec15068b4", false, false},
+		{"fa91f65a00000001", true, true},
+		{"fa91f65a00000001", false, true},
+		{"node-a", true, true},
+		{"75fbb68ec15068b", true, false},  // 15 digits
+		{"75FBB68EC15068B4", true, false}, // not canonical
+	} {
+		names, err := d.registrationNames("apps.sfc.test.", on(c.server, c.serverID))
+		if (err == nil) != c.want || c.want && len(names) != 1 {
+			t.Errorf("server %q (server ids %v): names %v, %v, want accepted %v", c.server, c.serverID, names, err, c.want)
+		}
+	}
+}

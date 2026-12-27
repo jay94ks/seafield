@@ -83,7 +83,7 @@ func (n *NativeJobs) RetireTenantCache(ctx context.Context, g NativeCacheRetirem
 	}); err != nil {
 		return err
 	}
-	if cache.Owner != ([32]byte{}) || cache.RootHold == nil {
+	if cache.Owner != ([32]byte{}) || cache.RootHold == nil || cache.Removing {
 		return ErrUsed
 	}
 	if cache.Retirement != nil {

@@ -62,7 +62,7 @@ func (s *Store) GetDNSServerLinks(domain string) (*DNSServerLinks, error) {
 func (s *Store) UpdateDNSServerLinks(domain string, expected uint64, fn func(l *DNSServerLinks) error) (*DNSServerLinks, error) {
 	var out *DNSServerLinks
 	var tenants []string
-	err := s.db.Update(func(tx *bolt.Tx) error {
+	err := s.update(func(tx *bolt.Tx) error {
 		tenants = domainTenants(tx, domain)
 		b := tx.Bucket(bucketDNSServers)
 		l := &DNSServerLinks{Domain: domain, Rows: map[string]*DNSServerLink{}}
@@ -93,7 +93,7 @@ func (s *Store) UpdateDNSServerLinks(domain string, expected uint64, fn func(l *
 func (s *Store) SetDNSReach(domain string, reach map[string]*DNSReach) error {
 	var tenants []string
 	moved := false
-	err := s.db.Update(func(tx *bolt.Tx) error {
+	err := s.update(func(tx *bolt.Tx) error {
 		b := tx.Bucket(bucketDNSServers)
 		if b.Get([]byte(domain)) == nil {
 			return nil

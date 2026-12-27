@@ -138,7 +138,9 @@ func (p Policy) EventAccess(s state.State, session access.Session, at int64, q e
 		return nil, access.ErrDenied
 	}
 	var nodes []string
+	var since uint64 // Unix ms
 	if q.Tenant != "" {
+		since = uint64(p.earlierTenantSince(users, session, at, q.Tenant)) * 1000
 		tenant, known := users.Tenant(q.Tenant)
 		if !known {
 			return nil, access.ErrDenied
@@ -159,7 +161,7 @@ func (p Policy) EventAccess(s state.State, session access.Session, at int64, q e
 		if q.Tenant == "" {
 			return true
 		}
-		if record.Event.Target.Tenant != q.Tenant {
+		if record.Event.Target.Tenant != q.Tenant || record.Event.At < since {
 			return false
 		}
 		if node := record.Event.Target.Node; node != "" {

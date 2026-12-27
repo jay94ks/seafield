@@ -16,6 +16,7 @@ import (
 // asks a person, whose approval calls it once.
 func TestIncidentMCPCandidates(t *testing.T) {
 	f, fake, clock := incidentFixture(t)
+	eventsOnly(f)
 	m := newMCPFake(t, f)
 	ctx := context.Background()
 	fakeLogin(t, f, "admin")

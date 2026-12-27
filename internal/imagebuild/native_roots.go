@@ -72,7 +72,7 @@ func (n *NativeJobs) editRoot(spec JobSpec, use RootUse, edit func(NativeRecord,
 			if err := edit(r, &c, &c.RootHold); err != nil {
 				return err
 			}
-			if c.RootHold != nil && c.RootHold.validate(spec.Scope.Root.Generation) != nil {
+			if c.RootHold != nil && c.RootHold.validate(spec.Root().Generation) != nil {
 				return ErrStorage
 			}
 			raw, err := json.Marshal(c)
@@ -123,7 +123,7 @@ func (n *NativeJobs) PlanRootHold(ctx context.Context, spec JobSpec, use RootUse
 		return err
 	}
 	return n.editRoot(spec, use, func(r NativeRecord, c *nativeCacheBorrow, h **NativeRootHold) error {
-		if c != nil && c.Retirement != nil {
+		if c != nil && (c.Retirement != nil || c.Removing) {
 			return ErrUsed
 		}
 		if *h != nil {
@@ -145,11 +145,11 @@ func (n *NativeJobs) PlanRootHold(ctx context.Context, spec JobSpec, use RootUse
 func (n *NativeJobs) BindRootHold(spec JobSpec, use RootUse, lease reconcile.Lease) error {
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	if lease.Token == 0 || lease.Generation != spec.Scope.Root.Generation {
+	if lease.Token == 0 || lease.Generation != spec.Root().Generation {
 		return ErrInvalid
 	}
 	return n.editRoot(spec, use, func(r NativeRecord, c *nativeCacheBorrow, h **NativeRootHold) error {
-		if c != nil && c.Retirement != nil {
+		if c != nil && (c.Retirement != nil || c.Removing) {
 			return ErrUsed
 		}
 		if *h == nil || (*h).Returning || (*h).Returned || r.Completion != nil {

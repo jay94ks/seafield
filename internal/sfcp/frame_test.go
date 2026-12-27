@@ -248,18 +248,17 @@ func TestPurposeSchemasAndAuthenticationAdmission(t *testing.T) {
 // Transit numbers stay free until transit sessions define them (0.1.1), and
 // a frame using them is refused like any unknown purpose or kind.
 func TestTransitNumbersReserved(t *testing.T) {
-	if _, taken := purposes[reservedTransitPurpose]; taken {
-		t.Fatalf("purpose %d is reserved for transit", reservedTransitPurpose)
+	// Purpose 25 is Transit, a DATAGRAM purpose: no stream frame carries it.
+	if !isDatagram(Transit) {
+		t.Fatal("transit is not a datagram purpose")
 	}
-	if _, taken := kindOf(Observation, reservedTransitLoad); taken || ReportKind(reservedTransitLoad) {
-		t.Fatalf("Observation kind %d is reserved for transit load reports", reservedTransitLoad)
+	// KindOwn+5 is the transit load report: an Observation report kind.
+	if _, taken := kindOf(Observation, KindTransitLoad); !taken || !ReportKind(KindTransitLoad) || KindTransitLoad != KindOwn+5 {
+		t.Fatal("the transit load report is not the Observation report kind KindOwn+5")
 	}
-	for _, f := range []Frame{
-		{Purpose: reservedTransitPurpose, Kind: KindRequest, Request: 1},
-		{Purpose: Observation, Kind: reservedTransitLoad, Request: 1, Fields: []Field{{Tag: 1, Required: true, Value: []byte("x")}}},
-	} {
-		if _, err := Encode(f); err == nil {
-			t.Fatalf("reserved frame %d/%d encoded", f.Purpose, f.Kind)
-		}
+	// Datagram purposes carry no stream kinds: a Transit frame as a stream is refused.
+	f := Frame{Purpose: Transit, Kind: 1, Request: 1, Fields: []Field{{Tag: 1, Required: true, Value: []byte("x")}}}
+	if _, err := Encode(f); err == nil {
+		t.Fatalf("a malformed frame %d/%d encoded", f.Purpose, f.Kind)
 	}
 }

@@ -55,7 +55,7 @@ func admitManagedDNSConsumers(projection ResourceProjection, definition services
 		}
 		target := deployment.GoalResources{Goal: deployment.GoalCommand{Tenant: network.Tenant, Node: network.Node, Owner: network.Owner}}
 		if err := admitIngressConsumers(projection, target); err != nil {
-			return err
+			return ErrCatalog
 		}
 	}
 	return nil

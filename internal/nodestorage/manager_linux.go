@@ -220,8 +220,8 @@ func (d rootDriver) Recover(ctx context.Context, key string, op reconcile.Operat
 		return reconcile.EffectUnknown, err
 	}
 	defer h.Close()
-	if !h.Identity().MatchesOriginal(d.original.Directory) {
-		return reconcile.EffectUnknown, ErrStorage
+	if err := SameDisk(h.Identity(), d.original.Directory); err != nil {
+		return reconcile.EffectUnknown, err
 	}
 	return reconcile.EffectApplied, nil
 }
@@ -307,8 +307,8 @@ func (m *RootManager) fact(ctx context.Context, root Root) (RootFact, error) {
 		return RootFact{}, err
 	}
 	defer h.Close()
-	if !h.Identity().MatchesOriginal(f.Directory) {
-		return RootFact{}, ErrStorage
+	if err := SameDisk(h.Identity(), f.Directory); err != nil {
+		return RootFact{}, err
 	}
 	return ownFact(f), nil
 }
@@ -348,9 +348,9 @@ func (m *RootManager) Pin(ctx context.Context, root Root, consumer string) (Root
 	if err != nil {
 		return result, err
 	}
-	if !h.Identity().MatchesOriginal(f.Directory) {
+	if err := SameDisk(h.Identity(), f.Directory); err != nil {
 		_ = h.Close()
-		return result, ErrStorage
+		return result, err
 	}
 	result.Directory = h
 	// If the open fails, retain and return the original durable pin. The
@@ -427,9 +427,9 @@ func (m *RootManager) OpenRecordedPin(ref Reference, consumer string) (RootPin, 
 	if err != nil {
 		return pin, err
 	}
-	if !handle.Identity().MatchesOriginal(fact.Directory) {
+	if err := SameDisk(handle.Identity(), fact.Directory); err != nil {
 		_ = handle.Close()
-		return pin, ErrStorage
+		return pin, err
 	}
 	pin.Directory = handle
 	return pin, nil

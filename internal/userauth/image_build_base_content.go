@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/jay94ks/seafield/internal/cluster/control"
+	"github.com/jay94ks/seafield/internal/logsub"
 	"github.com/jay94ks/seafield/internal/registryclient"
 	"github.com/jay94ks/seafield/internal/schema"
 	"github.com/jay94ks/seafield/internal/sfcp"
@@ -58,9 +59,13 @@ func (s Service) handleImageBuildBaseContent(base context.Context, conn *sfcp.Se
 		return err
 	}
 	admit, done := context.WithTimeout(ctx, 5*time.Second)
-	view, err := s.Engine.Read(admit, true)
+	view, err := s.authenticationView(admit)
 	done()
-	if err != nil || view.Local || s.Enabled != nil && !s.Enabled(view.State) {
+	if err != nil {
+		logsub.Warnf(logsub.Vault, "base image content for a build refused: the cluster state cannot be read: %v", err)
+		return respond("unavailable")
+	}
+	if s.Enabled != nil && !s.Enabled(view.State) {
 		return respond("unavailable")
 	}
 	policy, err := s.Policy.Current(view.State)

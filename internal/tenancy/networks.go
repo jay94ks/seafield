@@ -143,6 +143,15 @@ func (n Networks) Network(tenant, id string) (Network, bool) {
 	return ownNetwork(v), ok
 }
 
+// All lists every network, in no order.
+func (n Networks) All() []Network {
+	out := make([]Network, 0, len(n.networks))
+	for _, v := range n.networks {
+		out = append(out, v)
+	}
+	return out
+}
+
 // LogicalName is a member network's logical name, the member ID for a plain
 // network, or "" when there is no such member.
 func (n Networks) LogicalName(tenant, id string) string {
@@ -577,4 +586,26 @@ func (n Networks) Abandon(tenant, id string, owner [32]byte) (Networks, error) {
 	delete(q.networks, key(v.Tenant, v.ID))
 	q.settleBridges()
 	return q, nil
+}
+
+// PacketTag is the network tag the packet plane puts in the frames of a
+// network: network.NetworkID of the PacketNamespace of its logical name (the
+// Tunnel.Network of its TUNSources). name is the logical name or the ID of one
+// of its members. ok is false when the tenant has no such network.
+func (n Networks) PacketTag(tenant, name string) (tag [16]byte, ok bool) {
+	for _, v := range n.networks {
+		if v.Tenant != tenant || v.Logical != name && v.ID != name {
+			continue
+		}
+		logical := v.Logical
+		if logical == "" {
+			logical = v.ID
+		}
+		space := PacketNamespace(tenant, logical)
+		if space == "" {
+			return tag, false
+		}
+		return network.NetworkID(n.cluster, space), true
+	}
+	return tag, false
 }

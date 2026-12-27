@@ -64,7 +64,7 @@ func (p Policy) ServiceCallTarget(s state.State, session access.Session, at int6
 		if c.AuthorizeSession(session, p.Cluster, p.Issuer(session.Issuer), at, tenant, access.CallService, goal.Node) != nil {
 			continue
 		}
-		claim, ok := apps.Claim(tenant, q.App, source.Task)
+		claim, ok := apps.observedClaim(tenant, q.App, source.Task)
 		if !ok || claim.Removed || claim.Observation == nil {
 			continue
 		}

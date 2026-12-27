@@ -2,10 +2,15 @@
 
 package sfc
 
-import "context"
+import (
+	"context"
+
+	"github.com/jay94ks/seafield/internal/buildinfo"
+)
 
 // FixtureServerVersion is what the fake answers until SetServerVersion.
-var FixtureServerVersion = ServerVersion{Version: "1", Protocol: 1, Commit: "f1fe471", BuildTime: "2026-11-15T08:00:00Z"}
+var FixtureServerVersion = ServerVersion{Version: "1", Protocol: 1, Commit: "f1fe471", BuildTime: "2026-11-15T08:00:00Z",
+	ClusterFeatures: []string{buildinfo.AppFolderBuildV1.String(), buildinfo.MemberProviderKeyCarrierV1.String(), buildinfo.AppDeletedNameReuseV1.String()}}
 
 // SetServerVersion changes the server-version answer (e.g. an older
 // Protocol to test the web's mismatch notice).

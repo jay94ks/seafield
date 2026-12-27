@@ -115,16 +115,15 @@ func TestRegistryUploadCreatingAndCancelingRecoverOnlyOriginalID(t *testing.T) {
 				t.Fatal(err)
 			}
 			f.reopen(t)
-			if len(f.b.uploads) != 1 {
-				t.Fatal("recovery created replacement ID")
+			// A creating upload is finished under its ID; a canceling one goes.
+			if phase == "creating" && len(f.b.uploads) != 1 || phase != "creating" && len(f.b.uploads) != 0 {
+				t.Fatal("recovery left other records", f.b.uploads)
 			}
 			if phase == "creating" {
 				status, err := f.b.Status(ctx, "app", u.ID)
 				if err != nil || status.ID != u.ID || status.Offset != 0 {
 					t.Fatal(status, err)
 				}
-			} else if f.b.uploads[u.ID].Phase != "canceled" {
-				t.Fatal("original cancellation not closed")
 			}
 		})
 	}

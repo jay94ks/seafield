@@ -153,7 +153,10 @@ func cdShowCommand(g *globals, r cdRef) *cli.Command {
 				fmt.Fprintf(c.Out, "Operation:  %s\n", v.Status.Operation)
 			}
 			if v.SourceError != "" {
-				fmt.Fprintf(c.Out, "Error:      %s\n", v.SourceError)
+				fmt.Fprintf(c.Out, "Error:      %s%s\n", v.SourceError, sourceErrorWords(v.SourceError))
+			}
+			if v.Blocked != "" {
+				fmt.Fprintf(c.Out, "Blocked:    %s\n", v.Blocked)
 			}
 			if row.Health != "" {
 				fmt.Fprintf(c.Out, "Health:     %s\n", row.Health)
@@ -750,4 +753,12 @@ deployed; approve or sync the new plan as usual.`,
 			return g.sendAndPrint(c, s, fmt.Sprintf("Plan the candidate of %s again.", r.label(app)), change{ID: id.Get(), Summary: r.cmd("replan", app), Action: "replan-app", Expected: expected, Payload: control.AppCDChange{Tenant: tenant, App: r.scope(tenant, app), Target: target}})
 		}),
 	}
+}
+
+// sourceErrorWords says what a source error that needs it means.
+func sourceErrorWords(code string) string {
+	if code == "requests-limit" {
+		return " (a line of the commit writes more requests than its ingress serves; 'sfcli app diff' on that file names the line and the limit)"
+	}
+	return ""
 }

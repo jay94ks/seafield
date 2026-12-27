@@ -35,7 +35,7 @@ func (n *NativeJobs) SealCompletion(grant NativeGrant, result JobResult, at uint
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	spec := grant.Run.Spec
-	if len(key) != ed25519.PrivateKeySize || [32]byte(key.Public().(ed25519.PublicKey)) != spec.Scope.Root.Key || grant.Run.Shape() != nil || grant.Index == 0 || grant.Epoch == 0 || !result.Valid(spec) || result.Code == "CANCELLED" && !grant.Run.Cancel {
+	if len(key) != ed25519.PrivateKeySize || [32]byte(key.Public().(ed25519.PublicKey)) != spec.Root().Key || grant.Run.Shape() != nil || grant.Index == 0 || grant.Epoch == 0 || !result.Valid(spec) || result.Code == "CANCELLED" && !grant.Run.Cancel {
 		return JobClosure{}, ErrInvalid
 	}
 	r, err := n.load(spec)

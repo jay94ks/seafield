@@ -6,6 +6,9 @@ import (
 	"cmp"
 	"crypto/sha256"
 	"encoding/json"
+	"fmt"
+	"github.com/jay94ks/seafield/internal/buildinfo"
+	"strings"
 
 	"github.com/jay94ks/seafield/internal/access"
 	"github.com/jay94ks/seafield/internal/cluster/state"
@@ -29,7 +32,10 @@ type AppPlanRequest struct {
 	Diff                      bool                                            `json:",omitempty"`
 	// ReplaceAll asks the plan to replace everything at once when the change
 	// cannot be rolled node by node (needs the cluster's app-replace-all).
-	ReplaceAll     bool                          `json:",omitempty"`
+	ReplaceAll bool `json:",omitempty"`
+	// Prune asks the diff to remove what left the file; a deploy asks the
+	// same in its begin-app.
+	Prune          bool                          `json:",omitempty"`
 	CheckerSources map[string]checker.SourceFact `json:",omitempty"`
 }
 type AppPlanPart struct {
@@ -53,6 +59,12 @@ type AppDiff struct {
 	// under /.well-known/acme-challenge; certificate automation keeps that
 	// path for registered-domain hosts, so they are ignored there (warning).
 	IgnoredAutomationRoutes []string `json:",omitempty"`
+	// ExitChecksWithoutProbes: services with a check of phase exit while
+	// both exit-resolve and exit-connect are off for the tenant (warning).
+	ExitChecksWithoutProbes []string `json:",omitempty"`
+	// MissingWaitTargets: wait_for entries that name an app or a service
+	// that is not there (warning); a start waits until it is and is healthy.
+	MissingWaitTargets []deployment.ServiceWait `json:",omitempty"`
 	// WaitingHosts: route hosts under cluster-level domains that are not yet
 	// approved for this tenant; they deploy but take no traffic until a
 	// system administrator approves them (sfcli domain requests).
@@ -84,6 +96,35 @@ type AppPlanOptions struct {
 	// (buildinfo.AppIngressSharedRuntimeV1): the diff gives the verdict a
 	// begin-app entry using it gives.
 	IngressSharedRuntime bool
+	// IngressRouteSet is the cluster's app-ingress-route-set feature
+	// (buildinfo.AppIngressRouteSetV1): the diff gives the verdict a
+	// begin-app entry using it gives.
+	IngressRouteSet bool
+	// IngressServiceSet is the cluster's app-ingress-service-set feature
+	// (buildinfo.AppIngressServiceSetV1), used with IngressRouteSet.
+	IngressServiceSet bool
+	// IngressLineClose is the cluster's app-ingress-line-close feature
+	// (buildinfo.AppIngressLineCloseV1): the diff removes an ingress that
+	// left the file.
+	IngressLineClose bool
+	// TakeoverAddresses is the cluster's app-takeover-addresses feature.
+	TakeoverAddresses bool
+	// IngressNone is the cluster's app-maintenance feature
+	// (buildinfo.AppMaintenanceV1): a line may be `gateway: none`.
+	IngressNone bool
+	// WaveSplit is the cluster's app-wave-split feature.
+	WaveSplit bool
+	// WaveSplitAdded is the cluster's app-wave-split-added feature.
+	WaveSplitAdded bool
+	// RunOnceEdges is the cluster's app-oneshot-edge feature.
+	RunOnceEdges bool
+	// PruneRemoved is the cluster's app-prune-removed feature.
+	PruneRemoved bool
+	// Takeover is the cluster's app-deploy-takeover feature: the plan keeps
+	// off the addresses a taken over rollout's originals still use.
+	Takeover bool
+	// TakeoverInputs is the cluster's app-takeover-inputs feature.
+	TakeoverInputs bool
 	// IngressDomainPermit is the cluster's ingress-domain-permit feature
 	// (buildinfo.AppIngressDomainPermitV1): the diff gives the verdict a
 	// begin-app entry using it gives.
@@ -109,6 +150,58 @@ type AppPlanOptions struct {
 	// BindingNeeds is the cluster's app-binding-needs feature: a Task whose
 	// live binding's needs differ from the plan's is planned as Replace.
 	BindingNeeds bool
+	// ExitCheck is the cluster's app-exit-check feature.
+	ExitCheck bool
+	// PauseWait is the cluster's app-pause-wait feature.
+	PauseWait bool
+	// WaitFor is the cluster's app-wait-for feature.
+	WaitFor bool
+	// SurgeDependents is the cluster's app-surge-dependents feature.
+	SurgeDependents bool
+	// RouteRequests is the cluster's app-route-requests feature.
+	RouteRequests bool
+	// ErrorRules is the cluster's app-error-rules feature.
+	ErrorRules bool
+	// SurgeReplan is the cluster's app-surge-replan feature.
+	SurgeReplan bool
+}
+
+// AppPlanOptionsFor are the plan options of a cluster that has these
+// features. A verdict the plan records must be here: begin-app compiles the
+// plan again with the features its entry names (planningFeatures), and
+// refuses a plan that differs.
+func AppPlanOptionsFor(cluster buildinfo.Features) AppPlanOptions {
+	return AppPlanOptions{
+		Takeover:             cluster.Has(buildinfo.AppDeploymentTakeoverV1),
+		TakeoverAddresses:    cluster.Has(buildinfo.AppTakeoverAddressesV1),
+		TakeoverInputs:       cluster.Has(buildinfo.AppTakeoverInputsV1),
+		IngressSharedRuntime: cluster.Has(buildinfo.AppIngressSharedRuntimeV1),
+		IngressRouteSet:      cluster.Has(buildinfo.AppIngressRouteSetV1),
+		IngressDomainPermit:  cluster.Has(buildinfo.AppIngressDomainPermitV1),
+		MemoryBudget:         cluster.Has(buildinfo.AppWorkloadMemoryBudgetV1),
+		IngressGatewayGrant:  cluster.Has(buildinfo.AppIngressGatewayGrantV1),
+		NetworkRefOwnShare:   cluster.Has(buildinfo.AppNetworkRefOwnShareV1),
+		GatewayStepNode:      cluster.Has(buildinfo.AppGatewayStepNodeV1),
+		GatewayApproval:      cluster.Has(buildinfo.AppGatewayApprovalV1),
+		GatewayBackendGrant:  cluster.Has(buildinfo.AppGatewayBackendGrantV1),
+		ReplaceAll:           cluster.Has(buildinfo.AppReplaceAllV1),
+		BindingNeeds:         cluster.Has(buildinfo.AppBindingNeedsV1),
+		IngressDefaults:      cluster.Has(buildinfo.AppIngressDefaultsV1),
+		ExitCheck:            cluster.Has(buildinfo.AppExitCheckV1),
+		PauseWait:            cluster.Has(buildinfo.AppPauseWaitV1),
+		WaitFor:              cluster.Has(buildinfo.AppWaitForV1),
+		SurgeDependents:      cluster.Has(buildinfo.AppSurgeDependentsV1),
+		IngressLineClose:     cluster.Has(buildinfo.AppIngressLineCloseV1),
+		IngressNone:          cluster.Has(buildinfo.AppMaintenanceV1),
+		RouteRequests:        cluster.Has(buildinfo.AppRouteRequestsV1),
+		ErrorRules:           cluster.Has(buildinfo.AppIngressErrorRulesV1),
+		IngressServiceSet:    cluster.Has(buildinfo.AppIngressServiceSetV1),
+		RunOnceEdges:         cluster.Has(buildinfo.AppOneShotEdgeV1),
+		PruneRemoved:         cluster.Has(buildinfo.AppPruneRemovedV1),
+		WaveSplit:            cluster.Has(buildinfo.AppWaveSplitV1),
+		WaveSplitAdded:       cluster.Has(buildinfo.AppWaveSplitAddedV1),
+		SurgeReplan:          cluster.Has(buildinfo.AppSurgeReplanV1),
+	}
 }
 
 func (p Policy) PlanApp(s state.State, session access.Session, at int64, tenant string, r AppPlanRequest) (AppPlanPart, error) {
@@ -159,9 +252,19 @@ func (p Policy) AppPlanArtifactWith(s state.State, session access.Session, at in
 	if err != nil {
 		return nil, err
 	}
-	ctx, err := p.AppPlanning(s, session.User, tenant)
+	takeoverApp := ""
+	if opt.Takeover {
+		// The app the file names, as the compile below takes it.
+		takeoverApp = cmp.Or(input.Name, r.Project)
+	}
+	ctx, err := p.appPlanningWith(s, session.User, tenant, takeoverApp, opt.TakeoverAddresses, opt.TakeoverInputs)
 	if err != nil {
 		return nil, err
+	}
+	if opt.PauseWait {
+		if err = p.admitPaused(s, &ctx); err != nil {
+			return nil, err
+		}
 	}
 	ctx.Project, ctx.Deployment, ctx.DefaultNode, ctx.ExternalNetworks = r.Project, r.Deployment, r.Node, r.External
 	ctx.CheckerSources = r.CheckerSources
@@ -173,6 +276,21 @@ func (p Policy) AppPlanArtifactWith(s state.State, session access.Session, at in
 	ctx.Features[deployment.FeatureGatewayApproval] = opt.GatewayApproval
 	ctx.Features[deployment.FeatureGatewayBackendGrant] = opt.GatewayBackendGrant
 	ctx.Features[deployment.FeatureIngressDefaults] = opt.IngressDefaults
+	ctx.Features[deployment.FeatureExitCheck] = opt.ExitCheck
+	ctx.Features[deployment.FeatureWaitFor] = opt.WaitFor
+	ctx.Features[deployment.FeatureSurgeDependents] = opt.SurgeDependents
+	ctx.Features[deployment.FeatureSurgeReplan] = opt.SurgeReplan
+	ctx.Features[deployment.FeatureIngressRouteSet] = opt.IngressRouteSet
+	ctx.Features[deployment.FeatureIngressServiceSet] = opt.IngressServiceSet
+	ctx.Features[deployment.FeatureIngressLineClose] = opt.IngressLineClose
+	ctx.Features[deployment.FeatureIngressNone] = opt.IngressNone
+	ctx.Features[deployment.FeatureIngressRouteRequests] = opt.RouteRequests
+	ctx.Features[deployment.FeatureIngressErrorRules] = opt.ErrorRules
+	ctx.Features[deployment.FeatureRunOnceEdges] = opt.RunOnceEdges
+	ctx.Features[deployment.FeaturePruneRemoved] = opt.PruneRemoved
+	ctx.Features[deployment.FeaturePruneAsked] = r.Prune
+	ctx.Features[deployment.FeatureWaveSplit] = opt.WaveSplit
+	ctx.Features[deployment.FeatureWaveSplitAdded] = opt.WaveSplitAdded
 	if r.ReplaceAll && !opt.ReplaceAll {
 		return nil, &deployment.InputError{Code: "FEATURE_UNAVAILABLE", Path: "replace-all"}
 	}
@@ -274,6 +392,38 @@ func (p Policy) AppPlanArtifactWith(s state.State, session access.Session, at in
 	if err != nil {
 		return nil, err
 	}
+	// A Task replaced for what it needs from a binding, its goal unchanged,
+	// surges with addresses of its own.
+	if r.Standalone == nil && opt.SurgeReplan && opt.BindingNeeds {
+		apps, e := p.readOnlyApps(s)
+		if e != nil {
+			return nil, e
+		}
+		if i, exists := apps.Inventory(tenant, plan.Scope().App); exists {
+			i = i.WithBoundNeeds(apps.BoundNeeds(tenant, plan.Scope().App))
+			plan, err = i.SurgeReplaced(plan, ctx, func(wider deployment.PlanningContext) (deployment.Blueprint, error) {
+				return deployment.CompileAppDocument(r.Document, c, wider)
+			})
+			if err != nil {
+				return nil, err
+			}
+		}
+	}
+	if err := plan.RequestsOverLimit(); err != nil {
+		return nil, err
+	}
+	asked := r.Prune
+	if asked && !opt.PruneRemoved {
+		return nil, &deployment.InputError{Code: "PRUNE_NEEDS_EVERY_SERVER_UPGRADED", Path: "prune"}
+	}
+	// An app that follows Git keeps or removes what left the file as its
+	// x-sfc.cd sync.prune says; a request cannot say otherwise.
+	if policy, cd := plan.DeliveryPolicy(); cd && opt.PruneRemoved {
+		if asked && !policy.Sync.Prune {
+			return nil, &deployment.InputError{Code: "PRUNE_SET_BY_GIT_POLICY", Path: "x-sfc.cd.sync.prune"}
+		}
+		r.Prune = policy.Sync.Prune
+	}
 	if r.Standalone != nil {
 		node := r.Node
 		for _, step := range plan.Steps() {
@@ -315,6 +465,19 @@ func (p Policy) AppPlanArtifactWith(s state.State, session access.Session, at in
 			return nil, err
 		}
 	}
+	{
+		apps, err := p.readOnlyApps(s)
+		if err != nil {
+			return nil, err
+		}
+		resources, err := p.Resources(s)
+		if err != nil {
+			return nil, err
+		}
+		if err := admitAppPlanLimits(plan, session.Key, resources, ctx.Volumes, apps); err != nil {
+			return nil, err
+		}
+	}
 	if err := planIngressWeights(plan, standaloneName(r), opt); err != nil {
 		return nil, err
 	}
@@ -338,17 +501,31 @@ func (p Policy) AppPlanArtifactWith(s state.State, session access.Session, at in
 				return nil, err
 			}
 		}
-		i = i.WithIngressSharedRuntime(opt.IngressSharedRuntime)
+		i = i.WithIngressSharedRuntime(opt.IngressSharedRuntime).WithIngressRouteSet(opt.IngressRouteSet).WithIngressLineClose(opt.IngressLineClose).WithIngressServiceSet(opt.IngressServiceSet)
 		if opt.BindingNeeds {
 			i = i.WithBoundNeeds(apps.BoundNeeds(tenant, scope.App))
 		}
-		changes, err := i.Changes(plan, false)
+		if opt.Takeover {
+			i = i.WithTakeoverInputs(opt.TakeoverInputs).PreviewTakeover(plan)
+			if i.TakesOver() && !opt.TakeoverAddresses && planHasAddresses(plan) {
+				return nil, &deployment.InputError{Code: "TAKEOVER_NEEDS_EVERY_SERVER_UPGRADED", Path: scope.App}
+			}
+		}
+		changes, err := i.Changes(plan, r.Prune)
 		if err != nil {
 			return nil, err
 		}
-		replacement, err := i.DeployReplacementPlan(plan, false)
+		noteRouteRequests(changes, plan)
+		replacement, err := i.DeployReplacementPlan(plan, r.Prune)
 		if err != nil {
 			return nil, err
+		}
+		// A client that did not ask to prune may be one that reads no
+		// Prune field: its plan has the changes and waves all the same.
+		if !asked && replacement != nil && replacement.Prune {
+			shown := *replacement
+			shown.Prune = false
+			replacement = &shown
 		}
 		waiting, err := p.waitingIngressHosts(s, tenant, planIngressDeclarations(plan))
 		if err != nil {
@@ -358,7 +535,7 @@ func (p Policy) AppPlanArtifactWith(s state.State, session access.Session, at in
 		if err != nil {
 			return nil, err
 		}
-		raw, err = json.Marshal(AppDiff{Schema: 1, Tenant: tenant, App: scope.App, Deployment: scope.Deployment, RootRevision: s.Object(AppsKey).Revision, InventoryRevision: revision, Plan: plan.Digest(), Changes: changes, SecretEnvRequiresNewGeneration: plan.SecretEnvironmentServices(), Replacement: replacement, IgnoredAutomationRoutes: plan.AutomationPathRoutes(), WaitingHosts: waiting, IngressSlots: slots})
+		raw, err = json.Marshal(AppDiff{Schema: 1, Tenant: tenant, App: scope.App, Deployment: scope.Deployment, RootRevision: s.Object(AppsKey).Revision, InventoryRevision: revision, Plan: plan.Digest(), Changes: changes, SecretEnvRequiresNewGeneration: plan.SecretEnvironmentServices(), Replacement: replacement, IgnoredAutomationRoutes: plan.AutomationPathRoutes(), WaitingHosts: waiting, IngressSlots: slots, ExitChecksWithoutProbes: plan.ExitChecksWithoutProbes(), MissingWaitTargets: apps.missingWaitTargets(tenant, plan.Scope().App, plan)})
 		if err != nil {
 			return nil, err
 		}
@@ -371,4 +548,53 @@ func (p Policy) AppPlanArtifactWith(s state.State, session access.Session, at in
 		return nil, access.ErrConflict
 	}
 	return raw, nil
+}
+
+// planHasAddresses reports a Task of the plan attached to a network with a
+// book address: a takeover of it needs a third address.
+func planHasAddresses(plan deployment.Blueprint) bool {
+	for _, step := range plan.Steps() {
+		var service struct {
+			Networks map[string]struct{ IPv4, IPv6 string }
+		}
+		if step.Kind != "task" || json.Unmarshal(step.Goal, &service) != nil {
+			continue
+		}
+		for _, attachment := range service.Networks {
+			if attachment.IPv4 != "" || attachment.IPv6 != "" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// noteRouteRequests adds to the change of each listener the `requests` its
+// lines hold it to.
+func noteRouteRequests(changes []deployment.Change, plan deployment.Blueprint) {
+	for _, step := range plan.Steps() {
+		var d deployment.IngressDeclaration
+		if step.Kind != "ingress" || json.Unmarshal(step.Goal, &d) != nil {
+			continue
+		}
+		var lines []string
+		for _, r := range d.Routes {
+			if r.Limits != nil && r.Limits.RequestsWritten {
+				lines = append(lines, fmt.Sprintf("%s%s %d", r.Host, r.Path, r.Limits.Requests))
+			}
+		}
+		if len(lines) == 0 {
+			continue
+		}
+		note := "requests at once, more wait: " + strings.Join(lines, ", ")
+		for at := range changes {
+			if changes[at].Key != step.Key {
+				continue
+			}
+			if changes[at].Reason != "" {
+				note = changes[at].Reason + "; " + note
+			}
+			changes[at].Reason = note
+		}
+	}
 }

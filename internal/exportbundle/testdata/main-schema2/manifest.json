@@ -1,0 +1,82 @@
+{
+ "schema": 2,
+ "id": "cross-line-fixture",
+ "importCluster": "0900000000000000000000000000000000000000000000000000000000000000",
+ "importEpoch": 1,
+ "snapshotIndex": 77,
+ "snapshotAt": 1700000000000,
+ "dropped": [
+  "request-ledger",
+  "v1-flags",
+  "tombstones",
+  "workaround-rows"
+ ],
+ "entries": [
+  {
+   "kind": "nodes",
+   "oldId": "nodes-1",
+   "digest": "bf36693997db9899b265d44f8cfdc6394c63f7e573923c916e81612558a8c93d"
+  },
+  {
+   "kind": "tenants",
+   "oldId": "tenants-1",
+   "digest": "488ad17e10c1f4c59c33f354bc0de6ed1d1764cf37ddc3be4e31d027e2156539"
+  },
+  {
+   "kind": "storage",
+   "oldId": "storage-1",
+   "digest": "8a6778106374c46811a4b7a432a961b40f241964144dcd2ed7b4532e0f96f217"
+  },
+  {
+   "kind": "networks",
+   "oldId": "networks-1",
+   "digest": "968ef7fbdfc22d816e83443239c67448a9045bb280c123a3f97c07b07246a68a"
+  },
+  {
+   "kind": "domains",
+   "oldId": "domains-1",
+   "digest": "8f00b1faba0188170c7d3e989e705b3ff1db3a16b77f0036f0195164a205d3a4"
+  },
+  {
+   "kind": "certs",
+   "oldId": "certs-1",
+   "digest": "6d5d0cb0cc872f437b0def277baf3c26812ae89595a2db8d86077a41290eb7ea"
+  },
+  {
+   "kind": "users",
+   "oldId": "users-1",
+   "digest": "fb072db17395051a52314d412b410e363112aba3e03c3e2c674169a88e25b6d8"
+  },
+  {
+   "kind": "user-credentials",
+   "oldId": "user-credentials-1",
+   "digest": "d51783625a3fe269b32950362601a12029a2199da44762ac04b3ad4e2c552326"
+  },
+  {
+   "kind": "volumes",
+   "oldId": "volumes-1",
+   "digest": "622571ebd831052fe5b932e55e1a7b459f90ea725f7025a2417c29c24c9cb5b6"
+  },
+  {
+   "kind": "group",
+   "oldId": "group-1",
+   "digest": "9f0d7a8e97757346e4180abd99ff05b78db4bc795376df61032d4a32d1064391"
+  },
+  {
+   "kind": "secrets",
+   "oldId": "secrets-1",
+   "digest": "93c052bbcd76ddee20f1e255158ecbdc517be74356ce740a2c02f0ce29ad0563"
+  },
+  {
+   "kind": "registries",
+   "oldId": "hosted/shop/r1",
+   "digest": "7def51759d60240997879edb2531907379a50b46779375a6ea6b6718a3323dd5"
+  },
+  {
+   "kind": "apps",
+   "oldId": "shop/web",
+   "digest": "da9fdcbf470f74868ef27b5ef34fa71dfe780692a6eb6fe9e0ea9fc95a4cb6e8"
+  }
+ ],
+ "digest": "fdbf3863f3b57d277f1ba59d147909785b0207ca0083661b08747b130cce5130"
+}

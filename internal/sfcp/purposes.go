@@ -181,11 +181,17 @@ var purposes = map[Purpose]purposeSpec{
 		KindAppRenewal:     report(),
 		KindBackendReport:  report(),
 		KindHoldSync:       report(),
-	}, limit: 8, perPeer: 4},
+		KindReachReport:    report(),
+		KindTransitLoad:    report(),
+	}, limit: 8, perPeer: 4, kindNeeds: map[uint8][]buildinfo.Range{KindReachReport: {buildinfo.From(buildinfo.NetworkTransitV1)}, KindTransitLoad: {buildinfo.From(buildinfo.NetworkTransitV1)}}},
 	Packet: {name: "packet", shape: ShapeDatagram, kinds: map[uint8]kindSpec{
 		1: {fields: []int{32, 16, 16, -1}, budget: 65535 + 128, allow: byTunnel},
 		2: {fields: []int{32, 16, 16, -1}, budget: 65535 + 128, allow: byTunnel},
 	}},
+	Transit: {name: "transit", shape: ShapeDatagram, kinds: map[uint8]kindSpec{
+		TransitToRelay:   {fields: []int{32, -1}, budget: 65535 + 128, allow: byMember},
+		TransitFromRelay: {fields: []int{32, -1}, budget: 65535 + 128, allow: byMember},
+	}, needs: []buildinfo.Range{buildinfo.From(buildinfo.NetworkTransitV1)}},
 	PathControl: {name: "path-control", shape: ShapeUnary, kinds: map[uint8]kindSpec{
 		KindRequest:  envelope(4096, byPath),
 		KindResponse: envelope(4096, byPath),
@@ -237,6 +243,15 @@ var purposes = map[Purpose]purposeSpec{
 		KindRecord:   envelope(8<<10, byUser),
 		KindChunk:    chunk(byUser),
 	}, limit: 2, local: true, longLived: true},
+	// Begin is signed (kind 1, relayed as kind 3); steps (kind 5) and chunks
+	// (kind 4) come from the user or the member relaying them.
+	FolderBuild: {name: "folder-build", shape: ShapeBulk, kinds: map[uint8]kindSpec{
+		KindRequest:  envelope(envelopeBudget, byUser),
+		KindResponse: envelope(envelopeBudget, byRespond),
+		KindRelay:    envelope(envelopeBudget, byMember),
+		KindRecord:   envelope(envelopeBudget, byAnyEnd),
+		KindChunk:    {fields: []int{8, -1, 32}, budget: FolderChunkSize + 64, allow: byAnyEnd},
+	}, limit: 4, local: true, longLived: true},
 	ImageContent:        {name: "image-content", shape: ShapeBulk, kinds: imageContentKinds(), limit: 2, local: true, longLived: true},
 	CertificateMaterial: {name: "certificate-material", shape: ShapeSensitive, kinds: sensitive(64 << 10), limit: 2},
 	VolumeFile:          {name: "volume-file", shape: ShapeBulk, kinds: userTransfer(), limit: 2, local: true, longLived: true},
@@ -272,13 +287,28 @@ var purposes = map[Purpose]purposeSpec{
 		KindRequest:  envelope(nodeDirsBudget, byMember),
 		KindResponse: envelope(nodeDirsBudget, byMember),
 	}, limit: 8, perPeer: 4, needs: []buildinfo.Range{buildinfo.From(buildinfo.MemberNodeDirsV1)}},
+	// BackendSync: an owner node sends one of its live ingress backends, or its
+	// whole set, to a gateway and gets an answer per item plus the hash of
+	// what the gateway holds of that owner (kind 1 asks, kind 2 answers).
+	BackendSync: {name: "backend-sync", shape: ShapeUnary, kinds: map[uint8]kindSpec{
+		KindRequest:  envelope(backendSyncBudget, byMember),
+		KindResponse: envelope(backendSyncBudget, byMember),
+	}, limit: 64, perPeer: 8, needs: []buildinfo.Range{buildinfo.From(buildinfo.MemberBackendReportSyncV1)}},
+	// NodeEngine: a member asks another node what its container engine runs
+	// and how it is set (the node's engine screen).
+	NodeEngine: {name: "node-engine", shape: ShapeUnary, kinds: map[uint8]kindSpec{
+		KindRequest:  envelope(nodeEngineBudget, byMember),
+		KindResponse: envelope(nodeEngineBudget, byMember),
+	}, limit: 8, perPeer: 4, needs: []buildinfo.Range{buildinfo.From(buildinfo.MemberNodeEngineV1)}},
 	// IngressConnect: a placed gateway's ingress asks the node running a task
 	// for one backend connection (kind 1 asks, kind 2 answers; raw bytes
 	// follow an accepted answer on the same stream). Needs the feature so no
 	// node is asked that cannot judge the request.
 	IngressConnect: {name: "ingress-connect", shape: ShapeDuplex, kinds: map[uint8]kindSpec{
-		KindRequest:  envelope(ingressConnectBudget, byMember),
-		KindResponse: envelope(ingressConnectBudget, byMember),
+		KindRequest:       envelope(ingressConnectBudget, byMember),
+		KindResponse:      envelope(ingressConnectBudget, byMember),
+		KindIngressOpen:   {fields: []int{1, 8, 8, 16}, budget: ingressConnectBudget, allow: byMember},
+		KindIngressOpened: {fields: []int{4, 8, 16, 1}, budget: ingressConnectBudget, allow: byMember},
 	}, limit: 2048, perPeer: 1024, longLived: true, needs: []buildinfo.Range{buildinfo.From(buildinfo.MemberIngressBackendGrantV1)}},
 	// Subscribe/publish (devel/design/sfcp-topics.md): one long-lived stream
 	// per subscription, with no stream limit (Jay 2026-11-28 10:27 KST); the

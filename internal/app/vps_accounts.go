@@ -79,9 +79,10 @@ func (r *Runtime) sealProviderCredential(ctx context.Context, session access.Ses
 	return vps.Seal(r.controlPolicy.Cluster, q.Account, q.Request, c, key, r.commandIdentity().Private)
 }
 
-// lendProviderKey opens a DNS or ACME key for the web (§4): a voter, a
-// session whose credential lists borrow-provider-key, an account with that
-// feature on. Each loan is recorded in this voter's event log, never the key.
+// lendProviderKey opens a DNS or ACME key for the web (§4): a voter, an
+// account with that feature on, and either a session whose credential lists
+// borrow-provider-key or a person's session the web's borrow key vouches
+// for (§4.1, control.ProviderKeyLoanAllowed). Each loan is recorded in this voter's event log, never the key.
 func (r *Runtime) lendProviderKey(ctx context.Context, session access.Session, q userauth.ProviderKeyRequest) (userauth.ProviderKey, error) {
 	r.life.RLock()
 	defer r.life.RUnlock()
@@ -90,7 +91,16 @@ func (r *Runtime) lendProviderKey(ctx context.Context, session access.Session, q
 	}
 	view, err := r.physicalOwners()[0].currentView(ctx)
 	now := time.Now()
-	if err != nil || view.Local || r.controlPolicy.ProviderKeyAllowed(view.State, session, now.Unix()) != nil {
+	if err != nil || view.Local {
+		return userauth.ProviderKey{}, sfcp.ErrAdmission
+	}
+	var carrier *control.ProviderKeyCarrierProof
+	if c := q.Carrier; c != nil {
+		carrier = &control.ProviderKeyCarrierProof{PublicKey: c.PublicKey, At: c.At, Signature: c.Signature, Window: int64(userauth.ProviderKeyCarrierWindow / time.Second),
+			Message: userauth.ProviderKeyCarrierMessage(r.controlPolicy.Cluster, session, q, c.At)}
+	}
+	loan, err := r.controlPolicy.ProviderKeyLoanAllowed(view.State, session, now.Unix(), q.Feature, q.Purpose, q.Tenant, carrier)
+	if err != nil {
 		return userauth.ProviderKey{}, sfcp.ErrAdmission
 	}
 	members, err := r.controlPolicy.Members(view.State)
@@ -109,8 +119,9 @@ func (r *Runtime) lendProviderKey(ctx context.Context, session access.Session, q
 	if err != nil {
 		return userauth.ProviderKey{}, sfcp.ErrAdmission
 	}
+	public := account.Public(accounts.Uses)
 	out := userauth.ProviderKey{Account: account.Name, Feature: q.Feature, Revision: accounts.Revision, ExpiresAt: now.Add(userauth.ProviderKeyLifetime).Unix(),
-		AccessKey: []byte(cred.AccessKey), SecretKey: []byte(cred.SecretKey)}
+		AccessKey: []byte(cred.AccessKey), SecretKey: []byte(cred.SecretKey), Public: &public}
 	if q.Feature == control.ProviderACME {
 		der, err := hex.DecodeString(cred.AccountKey)
 		if err != nil || len(der) == 0 {
@@ -119,11 +130,14 @@ func (r *Runtime) lendProviderKey(ctx context.Context, session access.Session, q
 		}
 		out.AccountKey = der
 	}
-	r.recordProviderKeyLent(session, q, now)
+	r.recordProviderKeyLent(session, q, loan, now)
 	return out, nil
 }
 
-func (r *Runtime) recordProviderKeyLent(session access.Session, q userauth.ProviderKeyRequest, now time.Time) {
+// recordProviderKeyLent: Actor and Code are the session that asked (the
+// person, for a carried loan). For a carried loan Reason names the carrier
+// ("carrier <user>/<credential>") and the tenant asked through, if any.
+func (r *Runtime) recordProviderKeyLent(session access.Session, q userauth.ProviderKeyRequest, loan control.ProviderKeyLoan, now time.Time) {
 	if r.events == nil {
 		return
 	}
@@ -137,6 +151,16 @@ func (r *Runtime) recordProviderKeyLent(session access.Session, q userauth.Provi
 	at := uint64(now.UnixMilli())
 	e := eventlog.Event{Kind: "provider-key-lent", Scope: "node", At: at, Target: eventlog.Target{Node: r.Engine().ObservedNodeID()},
 		Detail: eventlog.Detail{Actor: user, Code: credential, Resource: q.Account, State: q.Feature, Operation: q.Purpose}}
+	if loan.CarrierUser != "" {
+		reason := "carrier " + loan.CarrierUser + "/" + loan.CarrierCredential
+		if q.Tenant != "" {
+			reason += " tenant " + q.Tenant
+		}
+		if len(reason) > 200 {
+			reason = reason[:200]
+		}
+		e.Detail.Reason = reason
+	}
 	if _, err := r.events.Append("provider-key/"+q.Account+"/"+q.Feature+"/"+strconv.FormatUint(at, 10), e, at); err != nil {
 		logsub.Warnf(logsub.Members, "provider key loan event: account=%s feature=%s error=%v", q.Account, q.Feature, err)
 	}

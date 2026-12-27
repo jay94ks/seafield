@@ -128,6 +128,14 @@ func ingressDefaultsUsed(s state.State) bool {
 	return ok && used.Has(buildinfo.AppIngressDefaultsV1)
 }
 
+// ingressDefaultsKeptUsed reports whether an applied entry of s used
+// buildinfo.AppIngressDefaultsKeptV1: from then on the raised default node
+// limit stays on quotas a change returns, on every node and on replay.
+func ingressDefaultsKeptUsed(s state.State) bool {
+	used, ok := s.FeaturesUsed()
+	return ok && used.Has(buildinfo.AppIngressDefaultsKeptV1)
+}
+
 // followedAbsentUsed reports whether an applied entry of s used
 // buildinfo.AppFollowedAbsentV1: from then on a followed singleton Task whose
 // goal is gone adds no consumer demand and no refusal. Entries before it keep

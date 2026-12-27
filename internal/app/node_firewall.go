@@ -25,6 +25,7 @@ import (
 	"github.com/jay94ks/seafield/internal/eventlog"
 	"github.com/jay94ks/seafield/internal/firewall"
 	"github.com/jay94ks/seafield/internal/identity"
+	"github.com/jay94ks/seafield/internal/network"
 	"github.com/jay94ks/seafield/internal/observability"
 	"github.com/jay94ks/seafield/internal/schema"
 	"github.com/jay94ks/seafield/internal/sfcp"
@@ -277,7 +278,24 @@ func (r *Runtime) nodeFirewallLocal(ctx context.Context, read control.NodeFirewa
 	if err != nil || view.State.Index() < current.Index || view.State.ModuleEpoch() != current.Epoch || live.Owner != current.Owner || live.MembersRoot != current.MembersRoot {
 		return control.NodeFirewallResult{}, sfcp.ErrAdmission
 	}
+	if current.Op.Action == "gateway" {
+		return r.gatewayUseResult(current.Op), nil
+	}
 	return f.serve(ctx, current, r.recordNodeFirewallEvent), nil
+}
+
+func (r *Runtime) gatewayUseResult(op control.NodeFirewallOp) control.NodeFirewallResult {
+	res := control.NodeFirewallResult{Schema: 1, Node: op.Node, Action: op.Action}
+	uses, full, err := network.GatewayUses(r.owner)
+	if err != nil {
+		res.Code, res.Error = "apply-failed", bounded(err.Error())
+		return res
+	}
+	for _, u := range uses {
+		res.Gateway = append(res.Gateway, control.NodeGatewayUse{Container: u.Container.String(), Protocol: u.Protocol, Port: u.Port})
+	}
+	res.GatewayFull = full
+	return res
 }
 
 func sameFirewallOp(a, b control.NodeFirewallOp) bool {

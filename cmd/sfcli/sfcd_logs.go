@@ -94,6 +94,10 @@ func (g *globals) sfcdLogs(c *cli.Context, s *session, t logsTarget, follow bool
 	if err != nil {
 		return err
 	}
+	// The server answers with the node's id, whatever the query named.
+	if q.Node, err = g.node(c, s, q.Node); err != nil {
+		return err
+	}
 	format := g.output.Format()
 	if follow && format == cli.YAML {
 		return cli.Usagef("-o yaml cannot follow; use -o json")
@@ -116,7 +120,7 @@ func (g *globals) sfcdLogs(c *cli.Context, s *session, t logsTarget, follow bool
 			if follow && ctx.Err() != nil {
 				return nil
 			}
-			return err
+			return fmt.Errorf("read the sfcd log of node %s: %w", t.Node, err)
 		}
 		if page.Gap {
 			fmt.Fprintln(c.Err, "some lines left sfcd's memory before they could be read")

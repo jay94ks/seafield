@@ -17,11 +17,11 @@ func TestRouteOnlyRedeployKeepsEveryTask(t *testing.T) {
 		return IngressRouteDeclaration{Host: host, Service: "web", Port: 8080, HealthPath: "/readyz", Node: node, Gateway: "local"}
 	}
 	inventory, target, _, _ := replacementEditFixtureWith(t, nil, func(input Compose) {
-		input.Sfc.Ingress.Routes = append(input.Sfc.Ingress.Routes, route("other.test", "node-b"))
+		input.Sfc.Ingress.Routes = append(input.Sfc.Ingress.Routes, route("other.test", srvB))
 	}, func(i *IngressDeclaration) {
 		i.Host, i.Gateway = "", ""
 		i.Backend.Service, i.Backend.Port, i.Backend.HealthPath = "", 0, ""
-		i.Routes = []IngressRouteDeclaration{route("app.test", "node-a")}
+		i.Routes = []IngressRouteDeclaration{route("app.test", srvA)}
 	})
 	changes, err := inventory.changes(target, false, nil)
 	if err != nil {
@@ -30,7 +30,7 @@ func TestRouteOnlyRedeployKeepsEveryTask(t *testing.T) {
 	created := 0
 	for _, c := range changes {
 		switch {
-		case c.Action == "Create" && strings.HasPrefix(c.Key, "ingress/app/") && strings.HasSuffix(c.Key, "/http/node-b"):
+		case c.Action == "Create" && strings.HasPrefix(c.Key, "ingress/app/") && strings.HasSuffix(c.Key, "/http/"+srvB):
 			created++
 		case c.Action != "Keep":
 			t.Fatal("a route-only redeploy touched an existing step", c.Key, c.Action, c.Reason)

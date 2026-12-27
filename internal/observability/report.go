@@ -5,25 +5,35 @@
 package observability
 
 import (
+	"bytes"
+	"cmp"
 	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"github.com/jay94ks/seafield/internal/access"
+	"github.com/jay94ks/seafield/internal/buildinfo"
+	"github.com/jay94ks/seafield/internal/cluster/lifecycle"
+	"github.com/jay94ks/seafield/internal/cluster/nodeid"
+	"github.com/jay94ks/seafield/internal/containerops"
+	"github.com/jay94ks/seafield/internal/registryclient"
+	"github.com/jay94ks/seafield/internal/schema"
 	"math"
 	"net/netip"
 	"slices"
 	"strings"
-
-	"github.com/jay94ks/seafield/internal/cluster/lifecycle"
-	"github.com/jay94ks/seafield/internal/containerops"
-	"github.com/jay94ks/seafield/internal/registryclient"
-	"github.com/jay94ks/seafield/internal/schema"
+	"unicode"
 )
 
 const MaxAge = uint64(120_000) // report timestamps/freshness use Unix milliseconds
 const MaxReportBytes = 60 << 10
+
+// The fixed transit lines of Host.Transit.
+const (
+	TransitOff = "transit off: no permit book"
+	TransitOn  = "transit on"
+)
 
 var ErrReport = errors.New("invalid node observation")
 
@@ -46,9 +56,16 @@ type Host struct {
 	// TunnelWaits names managed TUN networks whose path this server cannot
 	// open yet, with a fixed-format reason (never peer data or secrets).
 	TunnelWaits []TunnelWait `json:",omitempty"`
+	// VolumeWaits names running containers whose volume disk this server
+	// no longer has, or has back and serves only after a restart. Sent only
+	// while the cluster has app-volume-wait: older readers refuse it.
+	VolumeWaits []VolumeWait `json:",omitempty"`
 	// ClusterApps are the cluster apps this server's node.yaml turns on
 	// (devel/design/cluster-apps.md), with their container's state.
 	ClusterApps []ClusterApp `json:",omitempty"`
+	// Fetches answer for the app waves that wait for this server to have
+	// their images before they stop the old containers.
+	Fetches []ImageFetch `json:",omitempty"`
 	// Build says whether this server runs image builds. Absent means an
 	// older daemon that did not say.
 	Build *Build `json:",omitempty"`
@@ -56,9 +73,85 @@ type Host struct {
 	// forwarded packets (containers, TUN networks), such as a forward policy
 	// drop Docker left behind. sfcd only warns (devel/design/node-firewall.md).
 	ForwardBlocks []ForwardBlock `json:",omitempty"`
+	// Transit is the node's transit state in one fixed line (the Transit*
+	// constants): "transit off: no permit book" while no permit source has
+	// turned transit on, so an unfinished feature is not read as broken.
+	Transit string `json:",omitempty"`
 	// RootTenants is this server's node.yaml containers.root: the tenants
 	// it lets run root-mode containers, or ["*"] for all. Empty: none.
 	RootTenants []string `json:",omitempty"`
+	// StartTries says how often containers the engine stopped were started.
+	StartTries *StartTries `json:",omitempty"`
+	// WebDaemon is the server's sfwd, on a server that runs one.
+	WebDaemon *WebDaemon `json:",omitempty"`
+	// Pause says how far a paused server is with stopping what it runs.
+	Pause *PauseProgress `json:",omitempty"`
+}
+
+// WebDaemon says whether sfwd is there. Seen (Unix seconds) is set only
+// while it is not: a time that moved while it is there would make a new
+// report every round.
+type WebDaemon struct {
+	Up      bool
+	Version string `json:",omitempty"`
+	Seen    uint64 `json:",omitempty"`
+}
+
+// The codes of a VolumeWait.
+const (
+	VolumeRemoved = "REMOVED" // the disk is not there
+	VolumeBack    = "BACK"    // the disk is back; a restart uses it again
+	// VolumeNoFolder: a volume being registered names a folder this server
+	// does not have. The row has no App and no Task.
+	VolumeNoFolder = "NO_FOLDER"
+)
+
+// MaxVolumeWaits bounds a report's VolumeWaits.
+const MaxVolumeWaits = 32
+
+// VolumeWait is one volume, and for a disk the running task that uses it. No path and no error
+// text: those stay in the server's log.
+type VolumeWait struct {
+	Tenant, App, Task, Volume, Code string
+}
+
+// CompareVolumeWaits orders a report's rows.
+func CompareVolumeWaits(a, b VolumeWait) int {
+	return cmp.Or(strings.Compare(a.Tenant, b.Tenant), strings.Compare(a.App, b.App), strings.Compare(a.Task, b.Task), strings.Compare(a.Volume, b.Volume))
+}
+
+// Valid reports whether a report may carry w. A sender leaves out a row
+// that is not: one bad row would cost it the whole report.
+func (w VolumeWait) Valid() bool {
+	if !lifecycle.ValidID(w.Tenant) || w.Volume == "" || len(w.Volume) > 128 || len(w.Task) > 256 || strings.ContainsAny(w.Task+w.Volume, "\x00\r\n") {
+		return false
+	}
+	switch w.Code {
+	case VolumeRemoved, VolumeBack:
+		return lifecycle.ValidID(w.App) && w.Task != ""
+	case VolumeNoFolder:
+		return w.App == "" && w.Task == ""
+	}
+	return false
+}
+
+func validVolumeWaits(rows []VolumeWait) bool {
+	if len(rows) > MaxVolumeWaits {
+		return false
+	}
+	for i, w := range rows {
+		if !w.Valid() || i > 0 && CompareVolumeWaits(rows[i-1], w) >= 0 {
+			return false
+		}
+	}
+	return true
+}
+
+// PauseProgress counts a node pause; absent when the server is not paused.
+type PauseProgress struct {
+	Revision       uint64
+	Done           bool
+	Stopped, Total int
 }
 
 // validRootTenants: at most 256 tenant names, or "*" alone.
@@ -136,6 +229,24 @@ type Cause struct {
 	Node   string `json:",omitempty"`
 }
 
+// CodeDiskFull is the Cause code of a step that found its disk full.
+const CodeDiskFull = "DISK_FULL"
+
+// CodeVolumeUnavailable is the Cause code of a Task whose volume cannot be
+// opened as the one it was registered as.
+const CodeVolumeUnavailable = "VOLUME_UNAVAILABLE"
+
+// CodeStorageRootUnavailable is the Cause code of a storage root whose disk
+// is not there; Cause.Task names the root.
+const CodeStorageRootUnavailable = "STORAGE_ROOT_UNAVAILABLE"
+
+// The Cause codes of a container the Engine shows in a state no step of ours
+// ends by itself.
+const (
+	CodeContainerPaused = "CONTAINER_PAUSED"
+	CodeContainerDead   = "CONTAINER_DEAD"
+)
+
 // MaxCauses bounds Unready.Causes.
 const MaxCauses = 16
 
@@ -200,8 +311,11 @@ func (u Unready) valid() bool {
 	return true
 }
 
-// validPeer: a server name (lifecycle.ValidID grammar).
+// validPeer: a server id or name (lifecycle.ValidID grammar).
 func validPeer(s string) bool {
+	if nodeid.Text(s) {
+		return true
+	}
 	if s == "" || len(s) > 63 || s[0] < 'a' || s[0] > 'z' {
 		return false
 	}
@@ -385,6 +499,11 @@ type Link struct {
 	// Via is the member whose transit session carries the pair's traffic;
 	// empty when the link is direct (devel/design/sfcp-transit.md).
 	Via string `json:",omitempty"`
+	// Transit is why this node cannot open a transit session to the peer
+	// now (a fixed text such as "the outer DATAGRAM limit is under 1244
+	// bytes: the inner QUIC cannot start"); empty when it works or was not
+	// tried.
+	Transit string `json:",omitempty"`
 }
 
 type Consensus struct {
@@ -413,13 +532,31 @@ type Report struct {
 	DNSUpstream  *DNSUpstream  `json:",omitempty"`
 	Volume       *VolumeUsage  `json:",omitempty"`
 	Devices      *Devices      `json:",omitempty"`
-	Signature    []byte
+	// Signature stays the last field: the signed bytes of a report with
+	// fields this build does not know are found by cutting it off.
+	Signature []byte
+	// signed is set by Decode for a report that is not the form this build
+	// writes (a newer build's, with more fields): the bytes its signature
+	// covers. Such a report is passed on as received, never rewritten.
+	signed []byte
 }
 
 func SigningBytes(r Report) []byte {
 	r.Signature = nil
 	raw, _ := json.Marshal(r)
 	return append([]byte("sfc-node-observation-1\x00"), raw...)
+}
+
+// signedBytes is what the signature of the received report raw covers: raw
+// with the value of its last field, Signature, null.
+func signedBytes(raw []byte) ([]byte, bool) {
+	const mark = `,"Signature":"`
+	i := bytes.LastIndex(raw, []byte(mark))
+	if i < 0 || !bytes.HasSuffix(raw, []byte(`"}`)) || bytes.IndexByte(raw[i+len(mark):len(raw)-2], '"') >= 0 {
+		return nil, false
+	}
+	out := append([]byte("sfc-node-observation-1\x00"), raw[:i]...)
+	return append(out, `,"Signature":null}`...), true
 }
 
 func (r Report) Valid() bool {
@@ -473,8 +610,22 @@ func (r Report) Valid() bool {
 		if len(h.TunnelWaits) > 32 || h.Build != nil && !h.Build.valid() || h.Unready != nil && (h.ModuleReady || !h.Unready.valid()) {
 			return false
 		}
-		if len(h.ForwardBlocks) > 16 || !validRootTenants(h.RootTenants) {
+		if !validVolumeWaits(h.VolumeWaits) || len(h.ForwardBlocks) > 16 || !validRootTenants(h.RootTenants) || len(h.Fetches) > MaxImageFetches || !validTransitLine(h.Transit) {
 			return false
+		}
+		if w := h.WebDaemon; w != nil && (len(w.Version) > 64 || w.Up && w.Seen != 0) {
+			return false
+		}
+		if p := h.Pause; p != nil && (p.Revision == 0 || p.Stopped < 0 || p.Stopped > p.Total) {
+			return false
+		}
+		if h.StartTries != nil && !h.StartTries.valid() {
+			return false
+		}
+		for _, f := range h.Fetches {
+			if !f.valid() {
+				return false
+			}
 		}
 		for _, b := range h.ForwardBlocks {
 			if !b.valid() {
@@ -540,23 +691,43 @@ func (r Report) Valid() bool {
 	if count != 1 || err != nil || len(raw) > MaxReportBytes {
 		return false
 	}
+	message := r.signed
+	if message != nil {
+		raw = append(append(raw, 0), message...)
+	}
 	sum := sha256.Sum256(raw)
 	if signatures.has(sum) {
 		return true
 	}
-	if !ed25519.Verify(ed25519.PublicKey(r.Key[:]), SigningBytes(r), r.Signature) {
+	if message == nil {
+		message = SigningBytes(r)
+	}
+	if !ed25519.Verify(ed25519.PublicKey(r.Key[:]), message, r.Signature) {
 		return false
 	}
 	signatures.add(sum)
 	return true
 }
 
+// Decode reads a report received from a server or read back from the store.
+// Fields this build does not know are ignored, so a newer server's report is
+// still read; size, signature and content checks are the same for both.
 func Decode(raw []byte) (Report, error) {
 	if len(raw) > MaxReportBytes {
 		return Report{}, ErrReport
 	}
-	r, err := schema.Decode[Report](raw)
-	if err != nil || !r.Valid() {
+	r, err := schema.DecodeLenient[Report](raw)
+	if err != nil {
+		return Report{}, ErrReport
+	}
+	if canonical, err := json.Marshal(r); err != nil || !bytes.Equal(canonical, raw) {
+		signed, ok := signedBytes(raw)
+		if !ok {
+			return Report{}, ErrReport
+		}
+		r.signed = signed
+	}
+	if !r.Valid() {
 		return Report{}, ErrReport
 	}
 	return r, nil
@@ -612,12 +783,12 @@ func FreshWithin(at, now uint64, skew int64) bool {
 	return at != 0 && skew >= 0 && access.FreshMillisWithin(at, now, MaxAge, uint64(skew))
 }
 
-// validFeatureNames: at most 64 distinct lowercase written names
+// validFeatureNames: at most buildinfo.MaxFeatures distinct lowercase written names
 // (group-set-vN[-postfix], buildinfo), each 1-64 bytes of a-z, 0-9 and '-'.
 // Names a newer build defines are accepted as long as they are well formed;
 // order is the reporter's, not checked.
 func validFeatureNames(names []string) bool {
-	if len(names) > 64 {
+	if len(names) > buildinfo.MaxFeatures {
 		return false
 	}
 	seen := map[string]bool{}
@@ -631,6 +802,60 @@ func validFeatureNames(names []string) bool {
 			}
 		}
 		seen[n] = true
+	}
+	return true
+}
+
+// ImageFetch is a server's answer for one app wave. Images names the set of
+// images the answer is for (deployment.ImagesDigest); Image and Code name the
+// first image that could not be pulled or checked.
+type ImageFetch struct {
+	Tenant, App, Operation string
+	Wave                   int
+	Images                 string
+	State                  string
+	Image                  string `json:",omitempty"`
+	Code                   string `json:",omitempty"`
+}
+
+// The states of an ImageFetch. Ready and Unchecked let the wave start:
+// Unchecked says this server cannot tell before the old containers stop.
+const (
+	FetchPulling   = "fetching"
+	FetchReady     = "ready"
+	FetchUnchecked = "unchecked"
+	FetchError     = "error"
+
+	MaxImageFetches = 32
+	// MaxImageFetchAge is how long an answer counts: two idle rounds.
+	MaxImageFetchAge = uint64(10 * 60_000)
+)
+
+func (f ImageFetch) valid() bool {
+	for _, v := range []string{f.Tenant, f.App, f.Operation} {
+		if v == "" || len(v) > 128 || strings.ContainsFunc(v, unicode.IsControl) {
+			return false
+		}
+	}
+	switch f.State {
+	case FetchPulling, FetchReady, FetchUnchecked, FetchError:
+	default:
+		return false
+	}
+	return f.Wave > 0 && f.Wave <= 1024 && len(f.Images) == 16 && len(f.Image) <= 512 && !strings.ContainsFunc(f.Image, unicode.IsControl) && (f.Code == "" || validCode(f.Code))
+}
+
+// validTransitLine accepts the fixed lines and any other short printable
+// line: a newer node may send a line this build does not know, and the
+// whole report must not be dropped for it.
+func validTransitLine(s string) bool {
+	if len(s) > 64 {
+		return false
+	}
+	for _, r := range s {
+		if r < 0x20 || r == 0x7f {
+			return false
+		}
 	}
 	return true
 }

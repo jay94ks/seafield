@@ -41,10 +41,14 @@ func (r *Runtime) currentImageBuildBaseContent(ctx context.Context, q control.Im
 // credentials are consumed by that source's owner, even for a local owner.
 func (r *Runtime) readImageBuildBaseContent(ctx context.Context, spec imagebuild.JobSpec, source imagebuild.Source, query registryclient.GraphContentQuery, to io.Writer) (registryclient.ContentInfo, error) {
 	view, err := r.currentView(ctx)
-	if err != nil || view.Local || spec.Scope.Root.Key != r.Identity.Public || spec.Cluster != r.controlPolicy.Cluster {
+	if err != nil || view.Local || spec.Root().Key != r.Identity.Public || spec.Cluster != r.controlPolicy.Cluster {
 		return registryclient.ContentInfo{}, sfcp.ErrAdmission
 	}
-	read, err := r.controlPolicy.ImageBuildBaseRead(view.State, r.Identity.Public, control.ImageBuildBaseQuery{Tenant: spec.Tenant, Job: spec.ID, Snapshot: spec.Digest(), Source: source, At: time.Now().Unix()})
+	ask, err := r.folderBaseQuery(spec, control.ImageBuildBaseQuery{Tenant: spec.Tenant, Job: spec.ID, Snapshot: spec.Digest(), Source: source, At: time.Now().Unix()})
+	if err != nil {
+		return registryclient.ContentInfo{}, err
+	}
+	read, err := r.controlPolicy.ImageBuildBaseRead(view.State, r.Identity.Public, ask)
 	if err != nil {
 		return registryclient.ContentInfo{}, err
 	}

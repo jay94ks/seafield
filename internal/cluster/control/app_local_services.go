@@ -285,7 +285,7 @@ func (p Policy) authorizeLocalBlueprint(s state.State, c access.Catalog, entry a
 	return nil
 }
 
-func (p Policy) reduceAppLocal(s state.State, a Apps, op UserOperation) (map[string][]byte, state.Code) {
+func (p Policy) reduceAppLocal(s state.State, a Apps, op UserOperation, carried bool) (map[string][]byte, state.Code) {
 	var q AppLocalChange
 	if canonical(op.Change.Payload, &q) != nil || !q.valid(op.Change.Action) {
 		return nil, state.Invalid
@@ -299,6 +299,7 @@ func (p Policy) reduceAppLocal(s state.State, a Apps, op UserOperation) (map[str
 	if err != nil {
 		return nil, state.Forbidden
 	}
+	carryForNewFile(&ctx, entry, carried)
 	volumes, err := p.Volumes(s)
 	if err != nil || volumes.appMovePending(q.Tenant, q.App) {
 		return state.Refuse("the volumes do not read, or a volume move for the app is pending")

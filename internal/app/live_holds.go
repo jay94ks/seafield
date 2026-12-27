@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -14,6 +15,7 @@ import (
 	"github.com/jay94ks/seafield/internal/cluster"
 	"github.com/jay94ks/seafield/internal/identity"
 	"github.com/jay94ks/seafield/internal/live"
+	"github.com/jay94ks/seafield/internal/logsub"
 	"github.com/jay94ks/seafield/internal/sfcp"
 )
 
@@ -42,6 +44,13 @@ func (r *Runtime) liveHoldsActive() bool {
 	// file cannot be used, this node takes no part in holds.
 	r.holdInit.Do(func() {
 		err := r.holds.PersistPromises(filepath.Join(r.nativeRoot, "live-hold-promise"), r.Engine().CurrentObservedTerm())
+		if err == nil {
+			// The web's writer must not wander when every voter restarts.
+			err = r.holds.Keep(filepath.Join(r.nativeRoot, "live-hold-web"), "web/")
+		}
+		if err != nil {
+			logsub.Warnf(logsub.Web, "live holds: this server takes no part, its files cannot be used: %v", err)
+		}
 		r.holdInitOK = err == nil
 	})
 	return r.holdInitOK
@@ -165,7 +174,7 @@ func (r *Runtime) holdLeader(ctx context.Context) (*live.Leader, error) {
 			r.holdMu.Unlock()
 			return nil, err
 		}
-		l = &live.Leader{Table: &r.holds, Voters: &liveVoters{r: r, count: count, list: list}, Term: term, Lost: r.holdHolderLost}
+		l = &live.Leader{Table: &r.holds, Voters: &liveVoters{r: r, count: count, list: list}, Term: term, Lost: r.holdLost, Same: r.sameMember}
 		r.holdLead = l
 	}
 	r.holdMu.Unlock()
@@ -175,6 +184,17 @@ func (r *Runtime) holdLeader(ctx context.Context) (*live.Leader, error) {
 		}
 	}
 	return l, nil
+}
+
+// holdLost says when a hold may be taken away. A web/ resource does not wander
+// with a lost node: each server has its own web data, so it goes to another
+// server only once it was released, or some time after its holder stopped
+// being a member.
+func (r *Runtime) holdLost(h live.Hold) bool {
+	if strings.HasPrefix(h.Resource, "web/") {
+		return r.webHolderLost(h)
+	}
+	return r.holdHolderLost(h.Holder)
 }
 
 // holdHolderLost is the liveness verdict for a holder key: not this node, and
@@ -222,7 +242,7 @@ type holdTermRequest struct{ Term uint64 }
 
 func (r *Runtime) nodeReadLiveHoldTable(_ context.Context, _, _ string, input []byte, _ cluster.View) (json.RawMessage, error) {
 	var q holdTermRequest
-	if json.Unmarshal(input, &q) != nil || !r.holds.Promise(q.Term) {
+	if json.Unmarshal(input, &q) != nil || !r.liveHoldsActive() || !r.holds.Promise(q.Term) {
 		return nil, sfcp.ErrAdmission
 	}
 	return json.Marshal(r.holds.Snapshot())
@@ -265,7 +285,7 @@ func holdAnswerErr(code string) error {
 func (r *Runtime) nodeReadLiveHoldAcquire(ctx context.Context, _, key string, input []byte, _ cluster.View) (json.RawMessage, error) {
 	var q holdRequest
 	holder, err := identity.ParseKey(key)
-	if json.Unmarshal(input, &q) != nil || err != nil || !r.liveHoldsActive() {
+	if json.Unmarshal(input, &q) != nil || err != nil || !r.liveHoldsActive() || strings.HasPrefix(q.Resource, "web/") {
 		return nil, sfcp.ErrAdmission
 	}
 	l, err := r.holdLeader(ctx)
@@ -279,7 +299,7 @@ func (r *Runtime) nodeReadLiveHoldAcquire(ctx context.Context, _, key string, in
 func (r *Runtime) nodeReadLiveHoldRelease(ctx context.Context, _, key string, input []byte, _ cluster.View) (json.RawMessage, error) {
 	var q holdRequest
 	holder, err := identity.ParseKey(key)
-	if json.Unmarshal(input, &q) != nil || err != nil || !r.liveHoldsActive() {
+	if json.Unmarshal(input, &q) != nil || err != nil || !r.liveHoldsActive() || strings.HasPrefix(q.Resource, "web/") {
 		return nil, sfcp.ErrAdmission
 	}
 	l, err := r.holdLeader(ctx)

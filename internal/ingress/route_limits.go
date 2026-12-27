@@ -16,7 +16,8 @@ import (
 // declaration fills its defaults) and stays within the ingress caps below;
 // tenant quotas are checked where the route is declared.
 type RouteLimits struct {
-	// TimeoutMS bounds the whole request, from the first byte to the last.
+	// TimeoutMS bounds the whole request, from the first byte to the last. Time
+	// spent waiting for the client to take the answer is added, up to clientGrace.
 	TimeoutMS int64
 	// IdleMS ends a request when no byte moved either way for this long.
 	IdleMS int64
@@ -27,6 +28,13 @@ type RouteLimits struct {
 	// Requests bounds this route's concurrent requests on the listener; it
 	// cannot exceed the Spec's MaxRequests.
 	Requests int
+	// RequestsWritten: the app.yaml line writes Requests. The listener holds
+	// such a line to it, and a request over it waits in the queue. A line
+	// without it has the listener's own bound.
+	RequestsWritten bool `json:",omitempty"`
+	// RequestsGiven: the text these limits were read from writes Requests.
+	// It is not stored; a plan keeps it as RequestsWritten when it may.
+	RequestsGiven bool `json:"-"`
 }
 
 // Ingress caps for RouteLimits.

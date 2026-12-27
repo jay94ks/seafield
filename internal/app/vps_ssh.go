@@ -509,6 +509,31 @@ func (l *limitedBuffer) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
+// vpsSSHSetUp puts the engine and sfcd on the server, or sfcd alone when the
+// leader cannot send a checked engine, and returns the server's public key.
+func (r *Runtime) vpsSSHSetUp(ctx context.Context, sh vpsShell, name string, build control.VPSBuild) (string, error) {
+	source, err := leaderEngineSource(r.stateDir)
+	if err != nil {
+		err = noEngine(err.Error())
+	} else {
+		err = vpsSSHEngine(ctx, sh, source)
+	}
+	switch {
+	case err == nil:
+		r.noteEngine(name, "")
+		return vpsSSHIdentity(ctx, sh)
+	case !errors.Is(err, errVPSNoEngine):
+		return "", err
+	}
+	r.noteEngine(name, strings.TrimPrefix(err.Error(), errVPSNoEngine.Error()+": "))
+	f, err := openOwnBinary()
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	return vpsSSHInstall(ctx, sh, f, build)
+}
+
 // vpsSSHInstall puts the leader's sfcd on the server and returns the
 // public key of the identity there (made once, read again on a retry).
 func vpsSSHInstall(ctx context.Context, sh vpsShell, binary io.Reader, build control.VPSBuild) (string, error) {
@@ -518,6 +543,11 @@ func vpsSSHInstall(ctx context.Context, sh vpsShell, binary io.Reader, build con
 	if _, err := sh.Run(ctx, install, binary); err != nil {
 		return "", fmt.Errorf("install sfcd: %w", err)
 	}
+	return vpsSSHIdentity(ctx, sh)
+}
+
+// vpsSSHIdentity makes the server's identity once and reads its public key.
+func vpsSSHIdentity(ctx context.Context, sh vpsShell) (string, error) {
 	out, err := sh.Run(ctx, "set -e; umask 077; if [ -d /var/lib/sfc/identity ]; then sfcd identity show /var/lib/sfc/identity; else sfcd identity create /var/lib/sfc/identity; fi", nil)
 	if err != nil {
 		return "", fmt.Errorf("identity: %w", err)
@@ -530,17 +560,77 @@ func vpsSSHInstall(ctx context.Context, sh vpsShell, binary io.Reader, build con
 }
 
 // vpsNodeYAML is the node.yaml of a VPS server: inbound only (dial: false),
-// listening on its public endpoint; its identity is /var/lib/sfc/identity. The enrollment script in docs/reference/vps-enroll.md
-// writes the same file.
-func vpsNodeYAML(name, endpoint string) string {
+// listening on its public endpoint; its identity is /var/lib/sfc/identity.
+// With the container engine it runs containers and ingress, which opens no
+// port until the cluster names gateways for it (A716). Both ways of
+// installing take the text from here; the enrollment script in
+// docs/reference/vps-enroll.md writes the same file.
+func vpsNodeYAML(name, endpoint, port string, engine bool) string {
 	// A VPS's public address is often NAT'd to a private one on the server
 	// (lab 2026-12-03, iwinv): bind every address on the port so sfcd does
 	// not wait 30s at each start for listen to appear (reviewer, #1575).
 	bind := ""
-	if _, port, err := net.SplitHostPort(endpoint); err == nil {
+	if port != "" {
 		bind = "bind: \"0.0.0.0:" + port + "\"\n"
 	}
-	return "version: 1\nname: " + name + "\ndata: /var/lib/sfc\nlisten: \"" + endpoint + "\"\n" + bind + "dial: false\n"
+	modules := ""
+	if engine {
+		modules = "containers:\n  enabled: true\ningress:\n  enabled: true\n"
+	}
+	return "version: 1\nname: " + name + "\ndata: /var/lib/sfc\nlisten: \"" + endpoint + "\"\n" + bind + "dial: false\n" + modules
+}
+
+// vpsEngineStartWait bounds the wait for the engine to come up.
+const vpsEngineStartWait = "120"
+
+// vpsNodeSetup is the shell that writes node.yaml under root and, where the
+// engine was set up, starts it before the server joins: with containers on,
+// 'sfcd join' needs it. An engine that does not start leaves a server
+// without containers, never outside the cluster; "why" then says why. The
+// file is written only when there is none or it is one of the two written
+// here and sfcd does not run yet: an admin's changes stay. quote is the
+// heredoc word ('YAML' for literal text, YAML for one with variables).
+func vpsNodeSetup(root, quote, name, endpoint, port string) string {
+	f, unit := root+"/etc/sfc/node.yaml", root+vpsEngineUnit
+	body := "why=; ours=; t=$(mktemp -d); mkdir -p " + root + "/etc/sfc\n"
+	for _, v := range []struct {
+		file   string
+		engine bool
+	}{{"engine", true}, {"plain", false}} {
+		body += "cat > $t/" + v.file + " <<" + quote + "\n" + vpsNodeYAML(name, endpoint, port, v.engine) + "YAML\n"
+	}
+	// An earlier enrollment script wrote the older key "id" for "name".
+	read := "sed 's/^id: /name: /' " + f + " | cmp -s - $t/"
+	return body + `if ! systemctl is-active -q sfcd; then
+  if [ ! -f ` + f + ` ] || ` + read + `engine || ` + read + `plain; then ours=yes; fi
+fi
+if [ -f ` + unit + ` ]; then
+  [ -z "$ours" ] || cp $t/engine ` + f + `
+  systemctl daemon-reload
+  systemctl enable sfed
+  if ! timeout ` + vpsEngineStartWait + ` systemctl start sfed || ! systemctl is-active -q sfed; then
+    why=$( (journalctl -u sfed -n 3 --no-pager -o cat 2>/dev/null || true) | tr '\n' ' ' | cut -c1-300 )
+    why=${why:-systemctl start sfed failed}
+    systemctl stop sfed || true
+    [ -z "$ours" ] || cp $t/plain ` + f + `
+  fi
+elif [ -n "$ours" ]; then
+  cp $t/plain ` + f + `
+fi
+rm -rf $t
+`
+}
+
+// vpsNoEngineLine prefixes why the engine did not start in a step's output.
+const vpsNoEngineLine = "sfc-no-engine="
+
+// vpsEndpointPort is the port of a server's endpoint ("" without one).
+func vpsEndpointPort(endpoint string) string {
+	_, port, err := net.SplitHostPort(endpoint)
+	if err != nil {
+		return ""
+	}
+	return port
 }
 
 const vpsServiceUnit = `[Unit]
@@ -560,25 +650,48 @@ WantedBy=multi-user.target
 // vpsJoinLog is where the server keeps the output of each SSH join.
 const vpsJoinLog = "/var/log/sfc-join.log"
 
-// vpsSSHJoin writes the invitation and node.yaml, records the join with
+// vpsEngineUnit is there once the engine was set up.
+const vpsEngineUnit = "/usr/lib/systemd/system/sfed.service"
+
+// vpsEnable starts sfcd. vpsNodeSetup has started the engine before the
+// join; an engine that did not start must not keep sfcd from starting.
+const vpsEnable = "systemctl daemon-reload; systemctl enable --now sfcd"
+
+// vpsSSHJoin writes the invitation and node.yaml, starts the engine where
+// there is one (engineWhy says why it did not), records the join with
 // 'sfcd join' and always ends with the sfcd service enabled and running,
 // whatever the join command said. A join that did not finish within
 // vpsJoinTimeout is not a failure: the service resumes it with no deadline.
 // Before, a join that timed out after the leader had put the server in the
 // Raft configuration left a learner whose sfcd was never started, and every
 // retry hit the same timeout (vps1 2026-12-10).
-func vpsSSHJoin(ctx context.Context, sh vpsShell, name string, inv *membership.Invitation) error {
+func vpsSSHJoin(ctx context.Context, sh vpsShell, name string, inv *membership.Invitation) (engineWhy string, _ error) {
 	raw, err := inv.Encode()
 	if err != nil {
-		return err
+		return "", err
 	}
 	source, err := identity.ParseKey(inv.Source.Key)
 	if err != nil {
-		return err
+		return "", err
 	}
-	for path, body := range map[string]string{"/etc/sfc/invitation.json": string(raw), "/etc/sfc/node.yaml": vpsNodeYAML(name, inv.Target.Endpoint), "/etc/systemd/system/sfcd.service": vpsServiceUnit} {
-		if _, err := sh.Run(ctx, "set -e; umask 022; cat > "+path, strings.NewReader(body)); err != nil {
-			return fmt.Errorf("write %s: %w", path, err)
+	for path, body := range map[string]string{"/etc/sfc/invitation.json": string(raw), "/etc/systemd/system/sfcd.service": vpsServiceUnit} {
+		write := "cat > " + path
+		if strings.HasSuffix(path, ".service") {
+			// With the engine, the package layout's unit is already there.
+			write = "if [ -f " + vpsEngineUnit + " ]; then cat >/dev/null; else " + write + "; fi"
+		}
+		if _, err := sh.Run(ctx, "set -e; umask 022; "+write, strings.NewReader(body)); err != nil {
+			return "", fmt.Errorf("write %s: %w", path, err)
+		}
+	}
+	setup := "set -e; umask 022\n" + vpsNodeSetup("", "'YAML'", name, inv.Target.Endpoint, vpsEndpointPort(inv.Target.Endpoint)) + `[ -z "$why" ] || echo "` + vpsNoEngineLine + `$why"` + "\n"
+	prepared, err := sh.Run(ctx, setup, nil)
+	if err != nil {
+		return "", fmt.Errorf("write node.yaml and start the engine: %w", err)
+	}
+	for _, line := range strings.Split(string(prepared), "\n") {
+		if why, ok := strings.CutPrefix(strings.TrimSpace(line), vpsNoEngineLine); ok {
+			engineWhy = "the engine did not start on the server: " + why
 		}
 	}
 	// The join's own output stays on the server in vpsJoinLog ('sfcli vps
@@ -587,22 +700,22 @@ func vpsSSHJoin(ctx context.Context, sh vpsShell, name string, inv *membership.I
 	// output (iwtest1 2026-12-05). Its exit code goes to the log and to the
 	// step's output; the service is enabled and started either way.
 	join := "set -e; touch " + vpsJoinLog + "; chmod 600 " + vpsJoinLog + "; echo \"== $(date -u +%Y-%m-%dT%H:%M:%SZ) sfcd join\" >> " + vpsJoinLog + "; rc=0; sfcd --config /etc/sfc/node.yaml join --cluster " + hex.EncodeToString(inv.Cluster[:]) + " --source-public-key " + hex.EncodeToString(source[:]) +
-		" --invitation /etc/sfc/invitation.json --timeout " + vpsJoinTimeout + " >> " + vpsJoinLog + " 2>&1 || rc=$?; echo \"== join exit $rc; sfcd service continues the join\" >> " + vpsJoinLog + "; systemctl daemon-reload; systemctl enable --now sfcd; " + vpsJoinExit + "$rc; tail -n 3 " + vpsJoinLog
+		" --invitation /etc/sfc/invitation.json --timeout " + vpsJoinTimeout + " >> " + vpsJoinLog + " 2>&1 || rc=$?; echo \"== join exit $rc; sfcd service continues the join\" >> " + vpsJoinLog + "; " + vpsEnable + "; " + vpsJoinExit + "$rc; tail -n 3 " + vpsJoinLog
 	logsub.Infof(logsub.Members, "vps: %s: joining over SSH (join id %s; the sfcd service goes on with it after %s)", name, inv.JoinID, vpsJoinTimeout)
 	out, err := sh.Run(ctx, join, nil)
 	if err != nil {
 		// Only enabling or starting the service failed here.
-		return fmt.Errorf("join: start sfcd: %w%s", err, vpsFirewallNote(ctx, sh))
+		return engineWhy, fmt.Errorf("join: start sfcd: %w%s", err, vpsFirewallNote(ctx, sh))
 	}
 	if rc := vpsJoinExitCode(out); rc != "0" {
 		// sfcd runs and keeps joining; the rules help when it never ends.
 		logsub.Infof(logsub.Members, "vps: %s: 'sfcd join' ended with %s; sfcd was started and continues the join with no deadline (delete the server to give up)%s: %s", name, rc, vpsFirewallNote(ctx, sh), vpsStderrTail(out, 3, 512))
-		return nil
+		return engineWhy, nil
 	}
 	// A join that ends well says so too: the lab could not tell whether a
 	// join that left no error ran at all (iwtest1 2026-12-03).
 	logsub.Infof(logsub.Members, "vps: %s: join ran over SSH and sfcd was started: %s", name, vpsStderrTail(out, 3, 512))
-	return nil
+	return engineWhy, nil
 }
 
 // vpsJoinExit prefixes the join command's exit code in the step's output.
@@ -770,7 +883,11 @@ func (r *Runtime) vpsSSHStep(ctx context.Context, v cluster.View, account contro
 		if err := vpsProbeUDP(ctx, sh, server.Endpoint); err != nil {
 			return err
 		}
-		return vpsSSHJoin(ctx, sh, server.Name, server.Invitation)
+		why, err := vpsSSHJoin(ctx, sh, server.Name, server.Invitation)
+		if why != "" {
+			r.noteEngine(server.Name, why)
+		}
+		return err
 	}
 	if err := vpsProbeUDP(ctx, sh, server.Endpoint); err != nil {
 		return err
@@ -784,12 +901,7 @@ func (r *Runtime) vpsSSHStep(ctx context.Context, v cluster.View, account contro
 	if err != nil || own != *server.Build {
 		return fmt.Errorf("this leader does not run the recorded build")
 	}
-	f, err := openOwnBinary()
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-	public, err := vpsSSHInstall(ctx, sh, f, *server.Build)
+	public, err := r.vpsSSHSetUp(ctx, sh, server.Name, *server.Build)
 	if err != nil {
 		return err
 	}

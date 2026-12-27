@@ -82,7 +82,7 @@ func (c Client) planExchange(ctx context.Context, target sfcp.Peer, document []b
 			return nil, reply, err
 		}
 		if reply.Code != "ok" {
-			return nil, reply, &Error{Code: reply.Code, Phase: sfcp.Completed, Cause: appPlanInputCause(reply)}
+			return nil, reply, &Error{Code: reply.Code, Phase: sfcp.Completed, Cause: appPlanInputCause(reply), Refusal: reply.Refusal}
 		}
 		var part control.AppPlanPart
 		if len(reply.Data) == 0 || lenient(reply.Data, &part) != nil || part.Part != index || part.Length < 1 || part.Length > deployment.ArtifactMaxBytes || part.Digest == ([32]byte{}) || len(part.Data) != min(deployment.ArtifactPartBytes, part.Length-len(artifact)) {
@@ -129,7 +129,7 @@ func readUserInput(conn *sfcp.Session, stream sfcp.Stream, id uint64, header [32
 	// Each authenticated consumer supplies its own smaller bound: app 4 MiB,
 	// script source 256 KiB. Do not impose the app limit on
 	// another consumer or enlarge the app's admission because it shares frames.
-	if length < 1 || length > limit || limit < 1 || limit > max(deployment.ArtifactMaxBytes, checker.MaxScriptBytes) || expected == ([32]byte{}) {
+	if length < 1 || length > limit || limit < 1 || limit > max(deployment.ArtifactMaxBytes, checker.MaxScriptBytes, appSourceInputMaxBytes) || expected == ([32]byte{}) {
 		return nil, sfcp.ErrBudget
 	}
 	document := make([]byte, length)

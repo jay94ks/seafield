@@ -8,6 +8,8 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"github.com/jay94ks/seafield/internal/buildinfo"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -149,6 +151,50 @@ func findVolumeView(ctx context.Context, s *session, tenant string, ref volumeRe
 	return control.VolumeView{}, 0, fmt.Errorf("volume %s not found in tenant %s", ref, tenant)
 }
 
+// volumePhaseText is the phase as the list shows it.
+func volumePhaseText(v control.VolumeView) string {
+	switch {
+	case v.KeptBackups == 1:
+		return v.Phase + ", 1 backup kept"
+	case v.KeptBackups > 1:
+		return fmt.Sprintf("%s, %d backups kept", v.Phase, v.KeptBackups)
+	}
+	return v.Phase
+}
+
+// generationFor is the generation a create or register without --generation
+// uses: the next one where the name was held before, else 1. Taking a deleted
+// volume's name again needs every server to have deleted-name-reuse when the
+// volume is node-bound storage made by sfc (always) or has backups.
+func (g *globals) generationFor(c *cli.Context, s *session, tenant string, ref volumeRef, registering bool) (uint64, error) {
+	ctx, cancel := g.Deadline(c)
+	list, _, err := readVolumes(ctx, s, tenant)
+	cancel()
+	if err != nil {
+		return 0, err
+	}
+	i := slices.IndexFunc(list, func(v control.VolumeView) bool { return ref.is(v.Scope) })
+	if i < 0 {
+		return 1, nil
+	}
+	old := list[i]
+	switch old.Phase {
+	case "Deleted", "Cancelled", "Unregistered":
+	default:
+		return 1, nil
+	}
+	if !registering || old.KeptBackups > 0 {
+		has, err := g.clusterFeatures(c, s)
+		if err != nil {
+			return 0, err
+		}
+		if !has.Has(buildinfo.AppDeletedNameReuseV1) {
+			return 0, fmt.Errorf("volume %s was deleted; its name can be taken again once every server has %s", ref, buildinfo.AppDeletedNameReuseV1)
+		}
+	}
+	return old.Scope.Generation + 1, nil
+}
+
 // moduleEpoch reads the current management epoch for a new change.
 func moduleEpoch(ctx context.Context, s *session) (uint64, error) {
 	view, err := s.Client.Whoami(ctx, s.Target, s.Stored.Session)
@@ -232,7 +278,11 @@ func volumeListCommand(g *globals) *cli.Command {
 					if v.UsedBytes != nil {
 						used = cli.Size(*v.UsedBytes).String()
 					}
-					row := []any{volumeName(v.Scope), v.Owner.Node, v.Phase, volumeSizeText(v.CapacityBytes), used, v.Consumers}
+					phase := volumePhaseText(v)
+					if v.Waiting != "" {
+						phase += ": " + v.Waiting
+					}
+					row := []any{volumeName(v.Scope), v.Owner.Node, phase, volumeSizeText(v.CapacityBytes), used, v.Consumers}
 					if all {
 						row = append([]any{v.Scope.Tenant}, row...)
 					}
@@ -273,11 +323,11 @@ func volumeShowCommand(g *globals) *cli.Command {
 func volumeUsageCommand(g *globals) *cli.Command {
 	return &cli.Command{
 		Name:  "usage",
-		Args:  "APP/VOLUME",
+		Args:  "APP/VOLUME|VOLUME",
 		Short: "Measure how much space a volume uses now",
-		Long:  "Asks the node that holds the volume to measure it. The result is a measurement, not a quota.",
+		Long:  "Asks the node that holds the volume to measure it. The result is a measurement, not a quota. A registered volume has no app: use its name alone.",
 		Run: func(c *cli.Context, args []string) error {
-			ref, err := volumeArg(args, 1, "usage needs one volume name", true)
+			ref, err := volumeArg(args, 1, "usage needs one volume name", false)
 			if err != nil {
 				return err
 			}
@@ -368,7 +418,7 @@ func (g *globals) volumeChange(c *cli.Context, s *session, f *changeFlags, summa
 	}
 	last := ""
 	for {
-		s.fresh(c.Ctx) // the wait can outlive the 5-minute CLI session
+		s.fresh(c.Ctx) // the wait can outlive the 30-minute CLI session
 		ctx, cancel := g.Deadline(c)
 		p, err := volumeProgress(ctx, s, action, raw)
 		cancel()
@@ -593,9 +643,6 @@ func (f *volumeCreateFlags) creation(cluster [32]byte, tenant string, ref volume
 		return q, cli.Usagef("--mode must give the owner rwx and nothing to others, such as 0750")
 	}
 	q.Mode = uint32(mode)
-	if f.generation == 0 {
-		return q, cli.Usagef("--generation must be 1 or more")
-	}
 	if f.size > 1<<40 {
 		return q, cli.Usagef("--size is at most 1TiB")
 	}
@@ -617,7 +664,7 @@ tenant's budget; it is not a filesystem quota.`,
 			fs.UintVar(&f.uid, "uid", 0, "owner user ID of the data (not 0)")
 			fs.UintVar(&f.gid, "gid", 0, "owner group ID of the data (not 0)")
 			fs.StringVar(&f.mode, "mode", "0750", "permission `bits` of the data directory")
-			fs.Uint64Var(&f.generation, "generation", 1, "generation `number`; raise it to create again after a delete")
+			fs.Uint64Var(&f.generation, "generation", 0, "generation `number` (default: 1, or the next one for a deleted volume's name)")
 			fs.Var(&f.size, "size", "space to reserve, such as 2GiB")
 		},
 		Run: func(c *cli.Context, args []string) error {
@@ -633,6 +680,11 @@ tenant's budget; it is not a filesystem quota.`,
 				return err
 			}
 			defer s.Close()
+			if f.generation == 0 {
+				if f.generation, err = g.generationFor(c, s, tenant, ref, false); err != nil {
+					return err
+				}
+			}
 			q, err := f.creation(s.Client.Cluster, tenant, ref)
 			if err != nil {
 				return err
@@ -792,7 +844,7 @@ Creating, 'sfcli volume unregister VOLUME' (or 'volume delete') cancels it.`,
 			fs.StringVar(&storage, "storage", "", "storage `root` ID on that node")
 			fs.Uint64Var(&rootGeneration, "root-generation", 0, "generation `number` of that storage root registration (default: its current one)")
 			fs.StringVar(&path, "path", "", "`directory` under the storage root: absolute, or relative to the tenant's directory (default: the volume name)")
-			fs.Uint64Var(&generation, "generation", 1, "volume generation `number`")
+			fs.Uint64Var(&generation, "generation", 0, "volume generation `number` (default: 1, or the next one for a deleted volume's name)")
 			fs.Var(&size, "size", "space to reserve, such as 2GiB")
 		},
 		Run: func(c *cli.Context, args []string) error {
@@ -810,19 +862,33 @@ Creating, 'sfcli volume unregister VOLUME' (or 'volume delete') cancels it.`,
 			if !lifecycle.ValidID(node) || !lifecycle.ValidID(storage) || relative && !nodestorage.ValidRegisterRel(path) || !relative && nodestorage.ValidateRootPath(path) != nil {
 				return cli.Usagef("register needs --node, --storage and a clean --path: absolute, or relative (letters, digits . _ - and / between at most 8 levels, no ..)")
 			}
-			if generation == 0 || size > 1<<40 {
-				return cli.Usagef("--generation must be 1 or more; --size is at most 1TiB")
+			if size > 1<<40 {
+				return cli.Usagef("--size is at most 1TiB")
 			}
 			s, tenant, err := g.volumeSession(c, args, 1, "register needs one volume name")
 			if err != nil {
 				return err
 			}
 			defer s.Close()
-			if rootGeneration == 0 {
+			// Without --size the storage says whether a volume there needs one;
+			// an older server leaves that out and refuses the change itself.
+			if rootGeneration == 0 || size == 0 {
 				ctx, cancel := g.Deadline(c)
-				rootGeneration, err = currentRootGeneration(ctx, s, tenant, node, storage)
+				root, err := tenantRoot(ctx, s, tenant, node, storage)
 				cancel()
-				if err != nil {
+				switch {
+				case err != nil:
+					if rootGeneration == 0 {
+						return err
+					}
+				case size == 0 && root.SizeRequired:
+					return cli.Usagef("storage %s on %s has a capacity, so a volume there needs --size", storage, node)
+				case rootGeneration == 0:
+					rootGeneration = root.Generation
+				}
+			}
+			if generation == 0 {
+				if generation, err = g.generationFor(c, s, tenant, ref, true); err != nil {
 					return err
 				}
 			}
@@ -848,29 +914,30 @@ Creating, 'sfcli volume unregister VOLUME' (or 'volume delete') cancels it.`,
 	}
 }
 
-// currentRootGeneration reads the generation of storage root id on node
-// from the tenant's storage list, for register without --root-generation.
-func currentRootGeneration(ctx context.Context, s *session, tenant, node, id string) (uint64, error) {
+// tenantRoot reads storage root id on node from the tenant's storage list,
+// for register.
+func tenantRoot(ctx context.Context, s *session, tenant, node, id string) (control.TenantStorageRoot, error) {
+	var none control.TenantStorageRoot
 	node, err := s.nodeID(ctx, node)
 	if err != nil {
-		return 0, err
+		return none, err
 	}
 	after := ""
 	for pages := 0; pages < 256; pages++ {
 		reply, err := s.Client.TenantStoragePage(ctx, s.Target, s.Stored.Session, tenant, node, after)
 		if err != nil {
-			return 0, err
+			return none, err
 		}
 		for _, r := range reply.Items {
 			if r.Node == node && r.ID == id && r.Generation != 0 {
-				return r.Generation, nil
+				return r, nil
 			}
 		}
 		if after = reply.Next; after == "" {
-			return 0, fmt.Errorf("no storage %s on %s for tenant %s (see 'sfcli node storage list')", id, node, tenant)
+			return none, fmt.Errorf("no storage %s on %s for tenant %s (see 'sfcli node storage list')", id, node, tenant)
 		}
 	}
-	return 0, errors.New("too many storage pages")
+	return none, errors.New("too many storage pages")
 }
 
 func volumeUnregisterCommand(g *globals) *cli.Command {

@@ -32,9 +32,17 @@ import (
 // of files is a numbered version; a build runs one version.
 
 func buildCommand(g *globals) *cli.Command {
+	var folder buildFolderOptions
 	return &cli.Command{
-		Name:  "build",
-		Short: "Image builds: contexts, drafts, runs, logs, cache and policy",
+		Name:     "build",
+		Args:     "FOLDER -t REPOSITORY[:TAG]",
+		Short:    "Build images: a folder, or contexts with their runs, logs, cache and policy",
+		Long:     buildFolderHelp,
+		Flags:    folder.register,
+		OwnFlags: true,
+		Run: g.withSession(func(c *cli.Context, s *session, args []string) error {
+			return g.buildFolder(c, s, folder, args)
+		}),
 		Sub: []*cli.Command{
 			buildContextCommand(g),
 			buildDraftCommand(g),
@@ -99,7 +107,7 @@ func findJob(ctx context.Context, s *session, tenant, id string) (control.ImageB
 			return j, p.Epoch, nil
 		}
 	}
-	return control.ImageBuildJobView{}, 0, fmt.Errorf("no build %q in tenant %s", id, tenant)
+	return control.ImageBuildJobView{}, 0, fmt.Errorf("no build %q in tenant %s (a build of a local folder keeps no record: its result is printed when it ends, and the sfcd log of the builder node has the reason)", id, tenant)
 }
 
 func unixTime(at uint64) string {
@@ -930,7 +938,7 @@ func buildPolicyCommand(g *globals) *cli.Command {
 		Sub: []*cli.Command{
 			{
 				Name:  "show",
-				Short: "Show the build policy (as build-policy.yaml with -o yaml)",
+				Short: "Show the build policy as build-policy.yaml (-o json: the record)",
 				Run: g.withSession(func(c *cli.Context, s *session, args []string) error {
 					if len(args) != 0 {
 						return cli.Usagef("show takes no arguments")
@@ -948,7 +956,9 @@ func buildPolicyCommand(g *globals) *cli.Command {
 					if cur == nil {
 						return fmt.Errorf("tenant %s has no build policy; set one with 'sfcli build policy set -f build-policy.yaml'", tenant)
 					}
-					if g.output.Format() == cli.YAML {
+					// The text form is the file that sets the policy; the record
+					// itself (-o json) holds ids and public keys as bytes.
+					if g.output.Format() != cli.JSON {
 						return yaml.NewEncoder(c.Out).Encode(policyFileOf(cur.Spec))
 					}
 					return cli.Print(c.Out, g.output.Format(), cur, nil)

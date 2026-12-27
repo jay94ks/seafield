@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/jay94ks/seafield/internal/access"
+	"github.com/jay94ks/seafield/internal/buildinfo"
 	"github.com/jay94ks/seafield/internal/certstore"
 	"github.com/jay94ks/seafield/internal/cluster/state"
 	"github.com/jay94ks/seafield/internal/ingress"
@@ -25,18 +26,23 @@ import (
 // They do not claim an actual TLS listener, Engine pull or native I/O join.
 func registryFixture(t *testing.T) (*nodeStorageFixture, registry.Specification) {
 	t.Helper()
-	f := newNodeStorageFixture(t)
+	return registryFixtureOn(t, "node-a")
+}
+
+func registryFixtureOn(t *testing.T, node string) (*nodeStorageFixture, registry.Specification) {
+	t.Helper()
+	f := newNodeStorageFixtureOn(t, node)
 	for name, session := range f.sessions {
 		session.Scopes[0].Actions = append(session.Scopes[0].Actions, access.ManageRegistry)
 		session.Signature = ed25519.Sign(f.node, access.SessionBytes(session))
 		f.sessions[name] = session
 	}
 	for _, tenant := range []string{"", "tenant"} {
-		f.apply("admin", "set-node-quota", 0, tenancy.NodeLimit{Tenant: tenant, Node: "node-a", Owner: [32]byte(f.node.Public().(ed25519.PublicKey)), Capacity: workload.Resources{CPU: 100, Memory: 1 << 30}, MaxConsumers: 8}, state.Applied)
+		f.apply("admin", "set-node-quota", 0, tenancy.NodeLimit{Tenant: tenant, Node: node, Owner: [32]byte(f.node.Public().(ed25519.PublicKey)), Capacity: workload.Resources{CPU: 100, Memory: 1 << 30}, MaxConsumers: 8}, state.Applied)
 	}
 	scope := volumes.Scope{Cluster: f.p.Cluster, Tenant: "tenant", ID: "data", Generation: 1, Registry: "private"}
-	f.apply("manager", "create-volume", 0, volumeFact(t, scope, "node-a", f.node), state.Applied)
-	spec := registry.Specification{Schema: 1, Tenant: "tenant", ID: "private", Node: "node-a", Address: "0.0.0.0:5443", Authority: "registry.example.test:5443", Volume: scope, Enabled: true, Metadata: registry.MetadataLimits{ManifestBytes: 4096, Records: 64, TotalBytes: 1 << 20}, Blobs: registry.BlobLimits{BlobBytes: 1 << 20, TotalBytes: 8 << 20, Records: 64}, Budget: workload.Resources{CPU: 2, Memory: 16 << 20}, MaxRequests: 4, MaxHeaderBytes: 8192, RequestTimeoutMS: 30000, TokenSeconds: 60}
+	f.apply("manager", "create-volume", 0, volumeFact(t, scope, node, f.node), state.Applied)
+	spec := registry.Specification{Schema: 1, Tenant: "tenant", ID: "private", Node: node, Address: "0.0.0.0:5443", Authority: "registry.example.test:5443", Volume: scope, Enabled: true, Metadata: registry.MetadataLimits{ManifestBytes: 4096, Records: 64, TotalBytes: 1 << 20}, Blobs: registry.BlobLimits{BlobBytes: 1 << 20, TotalBytes: 8 << 20, Records: 64}, Budget: workload.Resources{CPU: 2, Memory: 16 << 20}, MaxRequests: 4, MaxHeaderBytes: 8192, RequestTimeoutMS: 30000, TokenSeconds: 60}
 	return f, spec
 }
 
@@ -78,6 +84,16 @@ func registryClosureFixture(f *nodeStorageFixture, run RegistryRunRef) (*volumes
 	budget := &tenancy.ReservationClosure{Schema: 1, Cluster: f.p.Cluster, Key: run.Budget.Key, Node: run.Spec.Node, Owner: run.Owner, Generation: run.Budget.Generation, DrainRevision: run.Budget.Revision, NativeGone: true}
 	budget.Signature = ed25519.Sign(f.node, tenancy.ReservationClosureBytes(*budget))
 	return gone, budget
+}
+
+// Server ids are 16 hex digits and may start with a digit.
+func TestRegistryOnAServerWhoseIDStartsWithADigit(t *testing.T) {
+	f, spec := registryFixtureOn(t, "96625ba449bf6094")
+	f.features, _ = buildinfo.NewFeatures(buildinfo.AppRegistryServerIDV1)
+	f.apply("manager", "put-registry", 0, RegistryPut{spec}, state.Applied)
+	if entry := registryEntry(t, f, spec); entry.Spec.Node != "96625ba449bf6094" {
+		t.Fatalf("entry: %+v", entry.Spec)
+	}
 }
 
 func TestRegistryReserveDrainClosureAreAtomicAndRetainOriginalVolume(t *testing.T) {
@@ -491,4 +507,32 @@ func TestIngressNodeReadsCertificateOfRegisteredDomainWithoutRoute(t *testing.T)
 	}
 	f.apply("admin", IngressTreeChangeAction, book2.Roots[IngressClusterScope], IngressTreeChange{Scope: IngressClusterScope, Ops: []tree.Op{ingressOp(t, tree.OpPlacementSet, "stg.shop.example", tree.PlacementValue{Kind: tree.PointHost, Placement: []tree.Place{{Node: "elsewhere"}}})}}, state.Applied)
 	readDeep("delegated host placed on another node", "my.stg.shop.example", two, true, false)
+}
+
+// Builds without app-registry-server-id refuse a server id that starts with a
+// digit, so an entry that does not name the feature is refused the same way.
+func TestRegistryOnADigitServerNeedsTheFeature(t *testing.T) {
+	f, spec := registryFixtureOn(t, "96625ba449bf6094")
+	f.apply("manager", "put-registry", 0, RegistryPut{spec}, state.Forbidden)
+}
+
+// The put-registry of a server whose id starts with a digit names the feature
+// once the cluster has it; other registries never do.
+func TestRegistryServerIDCommandFeature(t *testing.T) {
+	cluster, _ := buildinfo.NewFeatures(buildinfo.AppRegistryServerIDV1)
+	for node, want := range map[string]bool{"96625ba449bf6094": true, "node-a": false} {
+		f, spec := registryFixtureOn(t, node)
+		raw, err := ChangeBytes("put-registry", "manager", 0, RegistryPut{spec})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var change Change
+		if err = json.Unmarshal(raw, &change); err != nil {
+			t.Fatal(err)
+		}
+		got, err := f.p.CommandFeatures(UserOperation{Change: change}, f.s, cluster)
+		if err != nil || got.Has(buildinfo.AppRegistryServerIDV1) != want {
+			t.Fatal(node, got.List(), err)
+		}
+	}
 }

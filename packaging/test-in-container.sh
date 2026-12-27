@@ -78,6 +78,23 @@ kept() {
 	[ -f /etc/sfc/node.yaml ] && [ -f /var/lib/sfc/state/marker ] && [ -f /var/lib/sfe/marker ] && [ -d /etc/sfe ] || fail "operator state deleted ($1)"
 }
 
+if [ "$kind" != tar ]; then
+	# A server the cluster set up already has sfcd enabled: the first install
+	# must not say it is not. The container has no systemd, so a stub answers.
+	printf '#!/bin/sh\nexit 0\n' >/usr/local/bin/systemctl && chmod 755 /usr/local/bin/systemctl
+	install_version "$OLD"
+	! grep -q "sfcd is installed but not enabled" /tmp/out || fail "next-steps message with sfcd enabled"
+	rm /usr/local/bin/systemctl
+	case $kind in
+	deb) dpkg --purge sfc-web-image sfcd sfcli >/dev/null 2>&1 || fail "purge" ;;
+	rpm) rpm -e sfc-web-image sfcd sfcli >/dev/null 2>&1 || fail "erase" ;;
+	esac
+	mkdir -p /etc/sfc /var/lib/sfc/state /etc/sfe /var/lib/sfe
+	echo 'version: 1' >/etc/sfc/node.yaml
+	echo keep >/var/lib/sfc/state/marker
+	echo keep >/var/lib/sfe/marker
+fi
+
 if [ "$kind" = tar ]; then
 	check_files
 	kept install

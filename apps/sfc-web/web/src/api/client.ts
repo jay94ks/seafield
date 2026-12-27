@@ -32,6 +32,17 @@ export function markBackground(signal: AbortSignal): void {
 }
 export const isBackground = (signal?: AbortSignal) => !!signal && background.has(signal);
 
+/**
+ * 조회가 시작할 때의 실시간 번호 (응답 머리 X-SFC-Live-At). signal 하나로 여러 번 읽으면 가장 작은 값이고,
+ * 번호가 없는 응답이 하나라도 있으면 0(모름)이다.
+ */
+const liveAt = new WeakMap<AbortSignal, number>();
+export function noteLiveAt(signal: AbortSignal, header: string | null): void {
+  const n = Number(header) || 0;
+  liveAt.set(signal, Math.min(liveAt.get(signal) ?? n, n));
+}
+export const readLiveAt = (signal: AbortSignal) => liveAt.get(signal) ?? 0;
+
 export interface RawResponse {
   status: number;
   json: unknown;
@@ -60,6 +71,7 @@ async function send(method: string, path: string, body?: unknown, signal?: Abort
     if ((e as Error).name === 'AbortError') throw e;
     throw new ApiError(0, { code: 'transport', message: tr('웹 서버에 연결하지 못했습니다.') });
   }
+  if (method === 'GET' && signal) noteLiveAt(signal, res.headers.get('X-SFC-Live-At'));
   const text = await res.text();
   // 텍스트 응답(파일 내용)은 성공일 때 그대로 넘기고, 오류 본문은 보통처럼 JSON으로 읽는다
   if (asText && res.ok) return { status: res.status, json: text };

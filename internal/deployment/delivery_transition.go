@@ -150,7 +150,7 @@ func (d Delivery) BeginTransition(expected uint64, c access.Catalog, ctx Plannin
 			if at < 0 || a.d.Claims[at].Removed || deliveryDesiredMatches(step, Blueprint{candidate.Plan}, ctx) {
 				continue
 			}
-			if IngressRuntimeUpdateWith(a.d.Claims[at], step, ctx.Features[FeatureIngressSharedRuntime]) || TaskAliasRuntimeUpdate(a.d.Claims[at], step) || TaskNetworkRuntimeUpdate(a.d.Claims[at], step) || TaskSecretSocketRuntimeUpdate(a.d.Claims[at], step) || TaskSettingsRuntimeUpdate(a.d.Claims[at], step) {
+			if IngressRuntimeUpdateSet(a.d.Claims[at], step, ctx.Features[FeatureIngressSharedRuntime], ctx.Features[FeatureIngressRouteSet], ctx.Features[FeatureIngressServiceSet] && ctx.Features[FeatureIngressRouteSet]) || TaskAliasRuntimeUpdate(a.d.Claims[at], step) || TaskNetworkRuntimeUpdate(a.d.Claims[at], step) || TaskSecretSocketRuntimeUpdate(a.d.Claims[at], step) || TaskSettingsRuntimeUpdate(a.d.Claims[at], step) {
 				continue
 			}
 			switch step.Kind {
@@ -169,6 +169,9 @@ func (d Delivery) BeginTransition(expected uint64, c access.Catalog, ctx Plannin
 	slices.Sort(keys)
 	keys = slices.Compact(keys)
 	retirement := transitionRetirementID(id)
+	if ctx.Features[FeatureSurgeDown] {
+		a = a.WithSurgeDown()
+	}
 	updated, err := a.Retire(a.Revision(), c, actor, retirement, submitter, epoch, keys, down)
 	if err != nil {
 		return d, err

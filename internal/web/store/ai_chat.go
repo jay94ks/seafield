@@ -69,7 +69,7 @@ type AIToolLine struct {
 // PutAIConversation stores a conversation.
 func (s *Store) PutAIConversation(c *AIConversation) (err error) {
 	defer func() { s.changed(err, Change{Kind: "ai-conversation", User: c.User, ID: c.ID}) }()
-	return s.db.Update(func(tx *bolt.Tx) error {
+	return s.update(func(tx *bolt.Tx) error {
 		return putJSON(tx.Bucket(bucketAIConversations), key(c.User, c.ID), c)
 	})
 }
@@ -89,7 +89,7 @@ func (s *Store) GetAIConversation(user, id string) (*AIConversation, error) {
 // UpdateAIConversation changes one conversation in a transaction.
 func (s *Store) UpdateAIConversation(user, id string, fn func(c *AIConversation) error) (*AIConversation, error) {
 	var out AIConversation
-	err := s.db.Update(func(tx *bolt.Tx) error {
+	err := s.update(func(tx *bolt.Tx) error {
 		b := tx.Bucket(bucketAIConversations)
 		if err := getJSON(b, key(user, id), &out); err != nil {
 			return err
@@ -129,7 +129,7 @@ func (s *Store) ListAIConversations(user string) ([]*AIConversation, error) {
 // them) and their proposals. It returns how many conversations went.
 func (s *Store) DeleteAIConversations(user, id string) (n int, err error) {
 	defer func() { s.changed(err, Change{Kind: "ai-conversation", User: user, ID: id, Deleted: id != ""}) }()
-	err = s.db.Update(func(tx *bolt.Tx) error {
+	err = s.update(func(tx *bolt.Tx) error {
 		convs, props := tx.Bucket(bucketAIConversations), tx.Bucket(bucketAIProposals)
 		var dropC, dropP [][]byte
 		c := convs.Cursor()
@@ -225,7 +225,7 @@ const (
 
 // PutAIProposal stores a proposal.
 func (s *Store) PutAIProposal(p *AIProposal) error {
-	err := s.db.Update(func(tx *bolt.Tx) error {
+	err := s.update(func(tx *bolt.Tx) error {
 		return putJSON(tx.Bucket(bucketAIProposals), key(p.User, p.ID), p)
 	})
 	s.changed(err, Change{Kind: "approval", User: p.User, ID: "ai-change/" + p.ID})
@@ -247,7 +247,7 @@ func (s *Store) GetAIProposal(user, id string) (*AIProposal, error) {
 // UpdateAIProposal changes one proposal in a transaction.
 func (s *Store) UpdateAIProposal(user, id string, fn func(p *AIProposal) error) (*AIProposal, error) {
 	var out AIProposal
-	err := s.db.Update(func(tx *bolt.Tx) error {
+	err := s.update(func(tx *bolt.Tx) error {
 		b := tx.Bucket(bucketAIProposals)
 		if err := getJSON(b, key(user, id), &out); err != nil {
 			return err

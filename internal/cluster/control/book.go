@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/jay94ks/seafield/internal/access"
+	"github.com/jay94ks/seafield/internal/buildinfo"
 	"github.com/jay94ks/seafield/internal/cluster/state"
 	"github.com/jay94ks/seafield/internal/eventlog"
 )
@@ -210,4 +211,24 @@ func BookActions() []string {
 func BookAction(action string) bool {
 	_, ok := actionBook(action)
 	return ok
+}
+
+// tenantGoneKey reports whether key is one the books' TenantGone writes hold.
+func tenantGoneKey(writes map[string][]byte, key string) bool {
+	return slices.ContainsFunc(tenantGoneBooks, func(b *Book) bool { return checkpointPatchKey(writes, b.Key, key) })
+}
+
+// finishClearedWrites are the books' own writes of a finish-tenant-retirement
+// entry that names AppTenantFinishBooksV1: what its patch may hold beside the
+// catalog's keys. None without the feature.
+func (p Policy) finishClearedWrites(s state.State, cmd state.Command, c access.Catalog, op UserOperation) (map[string][]byte, state.Code) {
+	var q TenantRetirementSelection
+	if op.Change.Action != "finish-tenant-retirement" || !cmd.Uses(buildinfo.From(buildinfo.AppTenantFinishBooksV1)) || canonical(op.Change.Payload, &q) != nil {
+		return nil, state.Applied
+	}
+	finished, err := c.FinishTenantRetirement(op.Change.Principal, q.Tenant, q.Operation, op.Change.Expected, nil)
+	if err != nil {
+		return nil, state.Invalid
+	}
+	return tenantGoneWrites(p, s, finished, tenantGoneBooks)
 }

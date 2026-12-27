@@ -68,6 +68,9 @@ func (p Policy) ExplainNativePermit(s state.State, caller [32]byte, r NativeRequ
 	} else {
 		note("no execution")
 	}
+	if goal.Goal.Kind != "volume" {
+		note("admit consumers: %v", admitIngressConsumers(*projection, goal))
+	}
 	if goal.Ingress != nil {
 		for _, service := range goal.Ingress.Services {
 			serving := 0
@@ -78,7 +81,6 @@ func (p Policy) ExplainNativePermit(s state.State, caller [32]byte, r NativeRequ
 			}
 			note("service %s backends=%d serving=%d", service.ID, len(service.Backends), serving)
 		}
-		note("admit consumers: %v", admitIngressConsumers(*projection, goal))
 	}
 	return strings.Join(out, "; ")
 }

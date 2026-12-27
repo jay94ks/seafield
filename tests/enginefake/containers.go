@@ -113,9 +113,28 @@ func (e *Engine) containerCreate(w http.ResponseWriter, r *http.Request, _ []str
 	}
 	name := r.URL.Query().Get("name")
 	e.mu.Lock()
+	hold := e.holdCreate
+	e.mu.Unlock()
+	made := false
+	if hold != nil {
+		if hold(req.Config.Env, false) {
+			writeError(w, http.StatusInternalServerError, "enginefake: the create was dropped")
+			return
+		}
+		defer func() { // runs once e.mu is free, with the answer still unsent
+			if made {
+				hold(req.Config.Env, true)
+			}
+		}()
+	}
+	e.mu.Lock()
 	defer e.mu.Unlock()
 	if name != "" && e.lookupContainer(name) != nil && e.lookupContainer(name).Name == "/"+name {
 		writeError(w, http.StatusConflict, fmt.Sprintf("Conflict. The container name %q is already in use", "/"+name))
+		return
+	}
+	if e.refuseCreate != nil && e.refuseCreate(req.Config.Env) {
+		writeError(w, http.StatusInternalServerError, "enginefake: this container cannot be created")
 		return
 	}
 	img := e.lookupImage(req.Config.Image)
@@ -177,6 +196,7 @@ func (e *Engine) containerCreate(w http.ResponseWriter, r *http.Request, _ []str
 		}
 	}
 	e.containers[id] = c
+	made = true
 	e.emit("container", "create", id, c.attributes())
 	writeJSON(w, http.StatusCreated, map[string]any{"Id": id, "Warnings": []string{}})
 }
@@ -319,6 +339,11 @@ func (e *Engine) containerStart(w http.ResponseWriter, _ *http.Request, a []stri
 	e.withContainer(w, a[0], func(c *ctr) {
 		if c.State.Running {
 			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+		if e.refuseStarts > 0 {
+			e.refuseStarts--
+			writeError(w, http.StatusInternalServerError, "start refused by the test")
 			return
 		}
 		if err := e.run(c); err != nil {
@@ -849,4 +874,12 @@ func (e *Engine) containerTop(w http.ResponseWriter, _ *http.Request, a []string
 		cmd := strings.Join(append(append([]string{}, c.Config.Entrypoint...), c.Config.Cmd...), " ")
 		writeJSON(w, http.StatusOK, map[string]any{"Titles": []string{"UID", "PID", "PPID", "C", "STIME", "TTY", "TIME", "CMD"}, "Processes": [][]string{{c.Config.User, strconv.Itoa(c.State.Pid), "1", "0", "00:00", "?", "00:00:00", cmd}}})
 	})
+}
+
+// RefuseStarts makes the next n container starts fail with an answer that
+// the engine did not start the container.
+func (e *Engine) RefuseStarts(n int) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.refuseStarts = n
 }

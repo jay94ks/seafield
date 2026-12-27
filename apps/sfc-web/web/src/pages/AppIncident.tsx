@@ -16,6 +16,7 @@ import { usePoll } from '../lib/usePoll';
 import { LEVEL_TONE, decisionText, shortWhen } from './Incidents';
 import { usePhone } from '../lib/viewport';
 import { Drawer } from '../components/Drawer';
+import { VersionChange } from '../components/VersionChange';
 import { appIncidentLive, incidentsLive } from '../lib/liveTopics';
 import { tr } from '../i18n';
 import { paths } from '../lib/paths';
@@ -35,6 +36,7 @@ export function AppIncidentTab({ a }: { a: AppView }) {
     <>
       <HelpBox terms={tr('임시 조치 (mitigation) · 규칙 하한 (rule floor) · 데이터 이전 (migration, 새 버전이 데이터 형식을 바꾸는 배포)')}>
         <b>{tr('이 탭은')}</b> {' '}{tr('이 앱에 장애가 났을 때 자동으로 할 일을 정합니다. 클러스터 정책이 허용한 범위 안에서만 켤 수 있고, 영향이 낮은 조치만 자동으로 실행합니다. 나머지는 승인 요청을 보냅니다. 클러스터 전체 정책과 모든 사건은')}{' '}<Link to="/incidents/policy">{tr('장애 대응')}</Link> {' '}{tr('메뉴에서 봅니다.')}</HelpBox>
+      <VersionChange tenant={a.tenant} app={a.app} version={a.revision} lead={tr('직전 정상 버전과 비교')} />
       <Load q={q} rows={6} what={tr('장애 대응 설정을 불러오지 못했습니다')}>
         {(c) => <Body key={c.revision} a={a} c={c} canWrite={canWrite} onSaved={q.refresh} base={base} />}
       </Load>
@@ -418,6 +420,7 @@ function MAppIncident({ a, c }: { a: AppView; c: AppIncidentConf }) {
           <b>{tr('이 앱의 장애 자동 대응')}</b>
           <span className="ro">{tr('보기만')}</span>
         </div>
+        <VersionChange tenant={a.tenant} app={a.app} version={a.revision} lead={tr('직전 정상 버전과 비교')} />
         <div className="mseg ro-seg" role="radiogroup" aria-label={tr('이 앱의 장애 자동 대응')} aria-readonly>
           {(['off', 'suggest', 'auto-low'] as Level[]).map((l) => (
             <span key={l} role="radio" aria-checked={c.level === l} className={c.level === l ? 'on' : ''}>

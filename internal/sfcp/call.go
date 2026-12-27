@@ -60,6 +60,9 @@ func (s *Session) Call(ctx context.Context, request Frame, o CallOptions) (reply
 	if !s.Supports(request.Purpose, request.Kind) {
 		return Frame{}, ErrUnsupported
 	}
+	if gateErr := s.transitSendGate(request.Purpose, request); gateErr != nil {
+		return Frame{}, &CallError{Stage: "admit", Sent: false, Err: gateErr}
+	}
 	if debugOn() {
 		started := time.Now()
 		defer func() { debugCall(s.peer.Key, request, time.Since(started), err) }()
@@ -74,7 +77,8 @@ func (s *Session) Call(ctx context.Context, request Frame, o CallOptions) (reply
 			if o.Management {
 				st, err = s.OpenManagement(ctx)
 			} else {
-				st, err = s.Open(ctx)
+				// Call judged the request frame itself (PathControl is exempt).
+				st, err = s.openUnjudged(ctx)
 			}
 			return st, 0, err
 		},

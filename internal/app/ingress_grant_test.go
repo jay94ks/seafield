@@ -4,6 +4,7 @@ package app
 
 import (
 	"context"
+	sfcpforward "github.com/jay94ks/seafield/internal/sfcp/forward"
 	"net/netip"
 	"slices"
 	"testing"
@@ -34,10 +35,10 @@ func grantTree(t *testing.T, places []tree.Place) tree.Tree {
 	t.Helper()
 	d := tree.Address{Host: "shop.example.com"}
 	pid := tree.PointID(tree.PointHost, d)
-	tr := tree.Tree{Points: map[string]tree.Point{pid: {ID: pid, Kind: tree.PointHost, Address: d, Domain: true, Placement: places}}, Slots: map[string]tree.Slot{}}
+	tr := tree.Tree{Points: map[string]tree.Point{pid: {ID: pid, Kind: tree.PointHost, Address: d, Domain: true, Owner: tree.Owner{Kind: tree.OwnerTenant, Tenant: "hsim"}, Placement: places}}, Slots: map[string]tree.Slot{}}
 	a := tree.Address{Host: "shop.example.com", Path: "/"}
 	id := tree.SlotID(a, false, "")
-	tr.Slots[id] = tree.Slot{ID: id, Address: a, Kind: tree.SlotBalance, Entries: []tree.Entry{
+	tr.Slots[id] = tree.Slot{ID: id, Address: a, Owner: tree.Owner{Kind: tree.OwnerTenant, Tenant: "hsim"}, Kind: tree.SlotBalance, Entries: []tree.Entry{
 		{ID: "web", Target: tree.Target{Kind: tree.TargetApp, Tenant: "hsim", Name: "web"}},
 		{ID: "off", Off: true, Target: tree.Target{Kind: tree.TargetApp, Tenant: "hsim", Name: "off"}},
 	}}
@@ -61,8 +62,8 @@ func grantProjection(self, other [32]byte, suspended bool) control.ResourceProje
 func TestBackendGrantAllowsOnlyAPlacedNodeAndALiveOwnedBackend(t *testing.T) {
 	self, other := [32]byte{1}, [32]byte{2}
 	placed := grantPlacement(grantTree(t, []tree.Place{{Node: "vps-1"}}))
-	if len(placed) != 1 || !placed["hsim\x00web"]["vps-1"] || len(placed["hsim\x00off"]) != 0 {
-		t.Fatalf("placement: %v", placed)
+	if len(placed.placed) != 1 || !placed.placed[entryKey("hsim", "web", "")]["vps-1"] || len(placed.placed[entryKey("hsim", "off", "")]) != 0 {
+		t.Fatalf("placement: %v", placed.placed)
 	}
 	table := buildGrantTable(placed, keys, grantProjection(self, other, false), self, grantNow)
 	q := grantRequest{Schema: 1, Key: "ingress/hsim/web", Service: "web", Task: "web-1", Generation: 7}
@@ -124,8 +125,14 @@ func TestBackendGrantRefusesADrainedGeneration(t *testing.T) {
 	spec.Services = []ingress.Service{{ID: "web", Backends: []ingress.BackendSpec{{Task: "web-1", Generation: 7, Draining: true, Address: netip.MustParseAddr("10.1.0.5"), Port: 8080}}}}
 	g.Ingress = &spec
 	drained.Goals["ingress/hsim/web"] = g
-	if _, ok := buildGrantTable(placed, keys, drained, self, grantNow).allows("vps-1", vpsKey, q, grantNow); ok {
-		t.Fatal("a draining generation was granted")
+	if to, ok := buildGrantTable(placed, keys, drained, self, grantNow).allows("vps-1", vpsKey, q, grantNow); !ok || to != netip.MustParseAddrPort("10.1.0.5:8080") {
+		t.Fatal("a draining generation a gateway may not have heard of was refused", to, ok)
+	}
+	// beside its successor it still runs until the change is over
+	spec.Services = []ingress.Service{{ID: "web", Backends: []ingress.BackendSpec{
+		{Task: "web-1", Generation: 8, Address: netip.MustParseAddr("10.1.0.6"), Port: 8080}, spec.Services[0].Backends[0]}}}
+	if to, ok := buildGrantTable(placed, keys, drained, self, grantNow).allows("vps-1", vpsKey, q, grantNow); !ok || to != netip.MustParseAddrPort("10.1.0.5:8080") {
+		t.Fatal("an original beside its successor was refused", to, ok)
 	}
 	// the generation left the order: the next pass has no row for it
 	gone := grantProjection(self, other, false)
@@ -147,7 +154,7 @@ func TestBackendGrantRefusesADrainedGeneration(t *testing.T) {
 // must be named.
 func TestBackendGrantNeedsANamedNode(t *testing.T) {
 	for name, places := range map[string][]tree.Place{"none": nil, "any node": {{Gateway: "external"}}} {
-		if got := grantPlacement(grantTree(t, places)); len(got) != 0 {
+		if got := grantPlacement(grantTree(t, places)).placed; len(got) != 0 {
 			t.Fatalf("%s: %v", name, got)
 		}
 	}
@@ -175,11 +182,11 @@ func TestBackendGrantAndReportShareOneBackendSet(t *testing.T) {
 	for _, o := range ownedBackends(p, self) {
 		k := id{o.Key, o.Service, o.Backend.Task, o.Backend.Generation}
 		reported[k] = true
-		if !o.Backend.Suspended && !o.Backend.Draining {
+		if !o.Backend.Suspended {
 			live[k] = true
 		}
 	}
-	if len(reported) != 3 || len(live) != 1 {
+	if len(reported) != 3 || len(live) != 2 {
 		t.Fatalf("owned set: reported %v live %v", reported, live)
 	}
 	placed := grantPlacement(grantTree(t, []tree.Place{{Node: "vps-1"}}))
@@ -194,27 +201,21 @@ func TestBackendGrantAndReportShareOneBackendSet(t *testing.T) {
 	}
 }
 
-// The table is refreshed by its own module step: it exists apart from the
-// managed pass (so no step's error in that pass can skip it) and runs at
-// least every 10 s, well inside the 30 s the table is trusted for.
-func TestGrantTableHasItsOwnRefreshStep(t *testing.T) {
+// The table is refreshed by a loop of its own, apart from the module steps
+// (so no slow or failing step holds it back), at least every 10 s, well inside
+// the 30 s the table is trusted for.
+func TestGrantTableHasItsOwnLoop(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	r := &Runtime{ctx: ctx, waits: wait.NewHub()}
-	found, managedAt, grantAt := false, -1, -1
-	for i, s := range r.moduleStepLoop().Steps {
-		switch s.Name {
-		case "ingress-grants":
-			found, grantAt = true, i
-			if s.Drift == 0 || s.Drift > grantTableMaxAge/3 {
-				t.Fatalf("drift %s", s.Drift)
-			}
-		case "managed":
-			managedAt = i
+	for _, s := range r.moduleStepLoop().Steps {
+		if s.Name == "ingress-grants" || s.Name == "route-gates" {
+			t.Fatalf("%s is a module step", s.Name)
 		}
 	}
-	if !found || grantAt > managedAt {
-		t.Fatalf("grant step at %d, managed at %d", grantAt, managedAt)
+	steps := r.grantLoop().Steps
+	if len(steps) != 1 || steps[0].Name != "ingress-grants" || steps[0].Drift == 0 || steps[0].Drift > grantTableMaxAge/3 {
+		t.Fatalf("grant loop: %+v", steps)
 	}
 }
 
@@ -243,28 +244,179 @@ func TestBackendGrantServesAGatewayOwnedViaGrantGoal(t *testing.T) {
 	}
 }
 
-// The gateway that owns a ViaGrant goal is named by the committed goal, not by
-// a tree Placement: it is allowed with no Placement at all, only under its own
-// key, and only for the backends that goal lists.
-func TestBackendGrantViaGrantGoalNeedsNoPlacementButTheOwnerKey(t *testing.T) {
+// The node that runs the listener reaches the backends its own goal lists
+// under its committed key, with no Placement and with no tree slot at all (a
+// gateway-only line), also while the entry or slot is only switched off; it
+// does not when the slot lost its place.
+func TestBackendGrantTheListenerNodeReachesItsOwnGoalUnderItsCommittedKey(t *testing.T) {
 	self, gateway := [32]byte{1}, [32]byte(vpsKey)
 	p := grantProjection(self, [32]byte{2}, false)
 	g := p.Goals["ingress/hsim/web"]
 	g.Goal.Owner = gateway
-	g.Ingress.ViaGrant = true
 	p.Goals["ingress/hsim/web"] = g
-	table := buildGrantTable(nil, keys, p, self, grantNow) // no Placement
+	owner := func(o [32]byte) (string, bool) { return "vps-1", o == gateway }
+	reach := grantReach{ownerNode: owner}
 	q := grantRequest{Schema: 1, Key: "ingress/hsim/web", Service: "web", Task: "web-1", Generation: 7}
+	table := buildGrantTable(reach, keys, p, self, grantNow)
 	if to, ok := table.allows("vps-1", vpsKey, q, grantNow); !ok || to.String() != "10.1.0.5:8080" {
-		t.Fatalf("the goal's gateway was refused: %v %v", to, ok)
+		t.Fatalf("the listener node with no tree slot was refused: %v %v", to, ok)
 	}
 	if _, ok := table.allows("vps-1", sfcp.Identity{7}, q, grantNow); ok {
 		t.Fatal("another key was allowed")
 	}
-	// the same backend of a goal that is not ViaGrant still needs a Placement
-	g.Ingress.ViaGrant = false
+	// the entry is only switched off (no Placement entry, not shut): still reached
+	if _, ok := buildGrantTable(grantPlacementWithOwner(grantOffTree(t), owner), keys, p, self, grantNow).allows("vps-1", vpsKey, q, grantNow); !ok {
+		t.Fatal("a switched-off entry stopped the listener node's health check")
+	}
+	// the slot lost its place: refused
+	shut := grantReach{ownerNode: owner, lost: map[string]bool{entryKey("hsim", "web", "web"): true}}
+	if _, ok := buildGrantTable(shut, keys, p, self, grantNow).allows("vps-1", vpsKey, q, grantNow); ok {
+		t.Fatal("a listener node reached the backends of an entry whose slot lost its place")
+	}
+	// one lost address of two does not stop the other; a lost whole-app entry
+	// does not stop a service that has a kept entry of its own
+	oneOfTwo := grantReach{ownerNode: owner, lost: map[string]bool{entryKey("hsim", "web", "web"): true}, kept: map[string]bool{entryKey("hsim", "web", "web"): true}}
+	if _, ok := buildGrantTable(oneOfTwo, keys, p, self, grantNow).allows("vps-1", vpsKey, q, grantNow); !ok {
+		t.Fatal("one lost address stopped the other one")
+	}
+	wholeApp := grantReach{ownerNode: owner, lost: map[string]bool{entryKey("hsim", "web", ""): true}, kept: map[string]bool{entryKey("hsim", "web", "web"): true}}
+	if _, ok := buildGrantTable(wholeApp, keys, p, self, grantNow).allows("vps-1", vpsKey, q, grantNow); !ok {
+		t.Fatal("a lost whole-app entry stopped a service that kept its own")
+	}
+	wholeAppOnly := grantReach{ownerNode: owner, lost: map[string]bool{entryKey("hsim", "web", ""): true}}
+	if _, ok := buildGrantTable(wholeAppOnly, keys, p, self, grantNow).allows("vps-1", vpsKey, q, grantNow); ok {
+		t.Fatal("a lost whole-app entry with nothing kept was allowed")
+	}
+	// the goal's owner key belongs to no member any more
+	gone := grantReach{ownerNode: func([32]byte) (string, bool) { return "", false }}
+	if _, ok := buildGrantTable(gone, keys, p, self, grantNow).allows("vps-1", vpsKey, q, grantNow); ok {
+		t.Fatal("an owner key that names no member was allowed")
+	}
+	// a node that is not a current member (no committed key) is refused
+	if _, ok := buildGrantTable(reach, func(string) (sfcp.Identity, bool) { return sfcp.Identity{}, false }, p, self, grantNow).allows("vps-1", vpsKey, q, grantNow); ok {
+		t.Fatal("a node with no committed key was allowed")
+	}
+}
+
+func grantPlacementWithOwner(r grantReach, owner func([32]byte) (string, bool)) grantReach {
+	r.ownerNode = owner
+	return r
+}
+
+// grantOffTree is grantPlacement of a tree whose only entry is switched off.
+func grantOffTree(t *testing.T) grantReach {
+	tr := grantTree(t, []tree.Place{{Node: "vps-1"}})
+	for id, slot := range tr.Slots {
+		for i := range slot.Entries {
+			slot.Entries[i].Off = true
+		}
+		tr.Slots[id] = slot
+	}
+	return grantPlacement(tr)
+}
+
+// A peer's contact wakes the grant step: the member features the table depends
+// on are learned from it.
+func TestPeerContactWakesGrantStep(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	r := &Runtime{ctx: ctx, waits: wait.NewHub()}
+	var on []wait.Source
+	for _, s := range r.grantLoop().Steps {
+		if s.Name == "ingress-grants" {
+			on = s.On
+		}
+	}
+	sub := r.waits.Watch("ingress-grants", on...)
+	defer sub.Close()
+	r.waits.Notify(wait.Contact, "peer")
+	if why := sub.Reasons(); len(why) != 1 {
+		t.Fatalf("contact did not wake the grant step: %v", why)
+	}
+}
+
+// A missing or late table ends no open connection; a table that answers does.
+func TestBackendGrantRecheckWaitsForAFreshTable(t *testing.T) {
+	self, other := [32]byte{1}, [32]byte{2}
+	placed := grantPlacement(grantTree(t, []tree.Place{{Node: "vps-1"}}))
+	table := buildGrantTable(placed, keys, grantProjection(self, other, false), self, grantNow)
+	q := grantRequest{Schema: 1, Key: "ingress/hsim/web", Service: "web", Task: "web-1", Generation: 7}
+	var none *grantTable
+	late := grantNow.Add(grantTableMaxAge + time.Second)
+	if got := none.recheck("vps-1", vpsKey, q, grantNow); got != sfcpforward.Undecided {
+		t.Fatal("no table:", got)
+	}
+	if got := table.recheck("vps-1", vpsKey, q, late); got != sfcpforward.Undecided {
+		t.Fatal("late table:", got)
+	}
+	if got := table.recheck("vps-1", vpsKey, q, grantNow); got != "" {
+		t.Fatal("allowed connection:", got)
+	}
+	if got := table.recheck("jay3", vpsKey, q, grantNow); got != grantDenied {
+		t.Fatal("node not placed:", got)
+	}
+}
+
+// The judge is per entry target and per committed key: a node placed for one
+// service does not reach another service's backends; the end of a Placement
+// is refused with the next table; after an identity rotation the old key is
+// refused and the new one allowed.
+func TestBackendGrantJudgesPerEntryAndCommittedKey(t *testing.T) {
+	self := [32]byte{1}
+	p := grantProjection(self, [32]byte{2}, false)
+	q := grantRequest{Schema: 1, Key: "ingress/hsim/web", Service: "web", Task: "web-1", Generation: 7}
+	reach := func(service, node string) grantReach {
+		return grantReach{
+			placed: map[string]map[string]bool{entryKey("hsim", "web", service): {node: true}},
+		}
+	}
+	if _, ok := buildGrantTable(reach("web", "vps-1"), keys, p, self, grantNow).allows("vps-1", vpsKey, q, grantNow); !ok {
+		t.Fatal("the node placed for this service was refused")
+	}
+	if _, ok := buildGrantTable(reach("db", "vps-1"), keys, p, self, grantNow).allows("vps-1", vpsKey, q, grantNow); ok {
+		t.Fatal("a node placed for another service reached this service")
+	}
+	// the Placement ended: refused with the next table
+	if _, ok := buildGrantTable(grantReach{}, keys, p, self, grantNow).allows("vps-1", vpsKey, q, grantNow); ok {
+		t.Fatal("a node whose Placement ended was allowed")
+	}
+	// rotation: the committed key changes, the old session key is refused
+	rotated := func(string) (sfcp.Identity, bool) { return sfcp.Identity{10}, true }
+	table := buildGrantTable(reach("web", "vps-1"), rotated, p, self, grantNow)
+	if _, ok := table.allows("vps-1", vpsKey, q, grantNow); ok {
+		t.Fatal("the old key was allowed after a rotation")
+	}
+	if _, ok := table.allows("vps-1", sfcp.Identity{10}, q, grantNow); !ok {
+		t.Fatal("the new key was refused after a rotation")
+	}
+}
+
+// A service with two addresses where only one lost its place keeps serving
+// through the other: the listener node is cut off only when no entry of the
+// service kept its place.
+func TestGrantReachOneLostAddressOfTwoKeepsTheOther(t *testing.T) {
+	tr := grantTree(t, []tree.Place{{Node: "vps-1"}})
+	d := tree.Address{Host: "lost.example.com"}
+	pid := tree.PointID(tree.PointHost, d)
+	tr.Points[pid] = tree.Point{ID: pid, Kind: tree.PointHost, Address: d, Domain: true, Owner: tree.Owner{Kind: tree.OwnerCluster}}
+	a := tree.Address{Host: "lost.example.com", Path: "/"}
+	id := tree.SlotID(a, false, "")
+	tr.Slots[id] = tree.Slot{ID: id, Address: a, Owner: tree.Owner{Kind: tree.OwnerTenant, Tenant: "hsim"}, Kind: tree.SlotBalance, Entries: []tree.Entry{
+		{ID: "web", Target: tree.Target{Kind: tree.TargetApp, Tenant: "hsim", Name: "web"}},
+	}}
+	reach := grantPlacement(tr)
+	key := entryKey("hsim", "web", "")
+	if !reach.lost[key] || !reach.kept[key] || reach.shutFor([]string{key}) {
+		t.Fatalf("lost %v kept %v", reach.lost, reach.kept)
+	}
+	self := [32]byte{1}
+	p := grantProjection(self, [32]byte{2}, false)
+	g := p.Goals["ingress/hsim/web"]
+	g.Goal.Owner = [32]byte(vpsKey)
 	p.Goals["ingress/hsim/web"] = g
-	if _, ok := buildGrantTable(nil, keys, p, self, grantNow).allows("vps-1", vpsKey, q, grantNow); ok {
-		t.Fatal("a goal that is not ViaGrant was allowed with no Placement")
+	reach.ownerNode = func(o [32]byte) (string, bool) { return "vps-1", o == [32]byte(vpsKey) }
+	q := grantRequest{Schema: 1, Key: "ingress/hsim/web", Service: "web", Task: "web-1", Generation: 7}
+	if _, ok := buildGrantTable(reach, keys, p, self, grantNow).allows("vps-1", vpsKey, q, grantNow); !ok {
+		t.Fatal("the lost address stopped the one that kept its place")
 	}
 }

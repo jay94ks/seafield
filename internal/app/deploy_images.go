@@ -5,9 +5,13 @@ package app
 import (
 	"context"
 	"errors"
+	"slices"
+	"sync"
+	"time"
+
+	"github.com/jay94ks/seafield/internal/access"
 	"github.com/jay94ks/seafield/internal/buildinfo"
 	"github.com/jay94ks/seafield/internal/logsub"
-	"time"
 
 	"github.com/jay94ks/seafield/internal/cluster"
 	"github.com/jay94ks/seafield/internal/cluster/control"
@@ -20,20 +24,120 @@ import (
 
 const deployImageTimeout = 30 * time.Second
 
-// resolveDeployImages starts the resolution of app's tags unless one is
-// already running on this server.
-func (r *Runtime) resolveDeployImages(app control.AppView, e deployment.Execution) {
-	tags := e.TagImages()
+// deployImageGiveUp is how long this leader keeps trying a tag it cannot ask
+// about before it records the tag as not resolved, so that no deploy waits
+// for its tags without end.
+const deployImageGiveUp = 10 * time.Minute
+
+// deployImageStall is, per deploy waiting for its tags, when they first could
+// not be asked and when this server last tried.
+type deployImageStall struct {
+	mu    sync.Mutex
+	waits map[string]deployImageWait
+}
+
+type deployImageWait struct{ failing, tried time.Time }
+
+// next forgets the deploys that no longer wait and picks the one whose last try
+// is oldest: there is one image job, and a registry that never answers keeps it
+// for the whole of a try.
+func (s *deployImageStall) next(waiting []string) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for op := range s.waits {
+		if !slices.Contains(waiting, op) {
+			delete(s.waits, op)
+		}
+	}
+	pick := ""
+	for _, op := range waiting {
+		if pick == "" || s.waits[op].tried.Before(s.waits[pick].tried) {
+			pick = op
+		}
+	}
+	return pick
+}
+
+func (s *deployImageStall) set(op string, change func(*deployImageWait)) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.waits == nil {
+		s.waits = map[string]deployImageWait{}
+	}
+	w := s.waits[op]
+	change(&w)
+	s.waits[op] = w
+}
+
+// giveUp reports whether op has waited deployImageGiveUp, noting its first
+// failure.
+func (s *deployImageStall) giveUp(op string, now time.Time, err error) (give bool) {
+	s.set(op, func(w *deployImageWait) {
+		if w.failing.IsZero() {
+			w.failing = now
+			logsub.Warnf(logsub.Registry, "deploy %s: image tags cannot be resolved, trying for %s: %v", op, deployImageGiveUp, err)
+		}
+		give = now.Sub(w.failing) >= deployImageGiveUp
+	})
+	return give
+}
+
+// resolved notes that op's tags could be asked again.
+func (s *deployImageStall) resolved(op string) (stalled bool) {
+	s.set(op, func(w *deployImageWait) {
+		stalled = !w.failing.IsZero()
+		w.failing = time.Time{}
+	})
+	return stalled
+}
+
+// waitingDeploy is a deploy whose tags this leader still has to record.
+type waitingDeploy struct {
+	app control.AppView
+	e   deployment.Execution
+}
+
+// resolveDeployImages starts the resolution of one waiting deploy's tags
+// unless one is already running on this server.
+func (r *Runtime) resolveDeployImages(waiting []waitingDeploy) {
+	ops := make([]string, len(waiting))
+	for i, w := range waiting {
+		ops[i] = w.app.Operation.ID
+	}
+	pick := r.deployImageStall.next(ops)
+	i := slices.Index(ops, pick)
+	if i < 0 {
+		return
+	}
+	app, tags := waiting[i].app, waiting[i].e.TagImages()
 	r.startJob(&r.deployImageJob, app.Operation.ID, func(op string) {
+		r.deployImageStall.set(op, func(w *deployImageWait) { w.tried = time.Now() })
 		ctx, cancel := context.WithTimeout(r.ctx, deployImageTimeout*time.Duration(len(tags)))
 		defer cancel()
 		images, err := r.deployImageResolutions(ctx, app, op, tags)
 		if err != nil {
-			logsub.Warnf(logsub.Registry, "deploy %s/%s: image tags not resolved yet: %v", app.Tenant, app.App, err)
-			return
+			if r.ctx.Err() != nil || !r.deployImageStall.giveUp(op, time.Now(), err) {
+				return
+			}
+			code := "UNREACHABLE"
+			if errors.Is(err, access.ErrDenied) {
+				code = "DENIED"
+			}
+			logsub.Warnf(logsub.Registry, "deploy %s/%s: image tags recorded as %s after %s: %v", app.Tenant, app.App, code, deployImageGiveUp, err)
+			images = nil
+			for _, ref := range tags {
+				images = append(images, deployment.ImageResolution{Ref: ref, Code: code})
+			}
+		} else if r.deployImageStall.resolved(op) {
+			logsub.Infof(logsub.Registry, "deploy %s/%s: image tags resolved", app.Tenant, app.App)
 		}
+		// A registry that never answers uses up the whole of ctx, and what
+		// was found must still be recorded.
+		ctx, cancel = context.WithTimeout(r.ctx, deployImageTimeout)
+		defer cancel()
 		v, err := r.Engine().Read(ctx, false)
 		if err != nil {
+			logsub.Warnf(logsub.Registry, "deploy %s/%s: image tag resolutions not recorded: %v", app.Tenant, app.App, err)
 			return
 		}
 		latest, ok := r.appView(v, app.Tenant, app.App)
@@ -43,6 +147,13 @@ func (r *Runtime) resolveDeployImages(app control.AppView, e deployment.Executio
 		report := r.newAppProgress(v, latest, "resolve-images", "", nil)
 		report.Images = images
 		report.IngressShared = r.Engine().ClusterFeatures().Has(buildinfo.AppIngressSharedRuntimeV1)
+		report.RouteSet = r.Engine().ClusterFeatures().Has(buildinfo.AppIngressRouteSetV1)
+		report.ServiceSet = report.RouteSet && r.Engine().ClusterFeatures().Has(buildinfo.AppIngressServiceSetV1)
+		report.LineClose = r.Engine().ClusterFeatures().Has(buildinfo.AppIngressLineCloseV1)
+		report.PauseWait = r.Engine().ClusterFeatures().Has(buildinfo.AppPauseWaitV1)
+		report.HoldPlan = r.Engine().ClusterFeatures().Has(buildinfo.AppTagHoldPlanV1)
+		report.HeldReplan = r.Engine().ClusterFeatures().Has(buildinfo.AppHeldReplanV1)
+		report.FailedBase = r.Engine().ClusterFeatures().Has(buildinfo.AppFailedBaseV1)
 		report.BindingNeeds = r.Engine().ClusterFeatures().Has(buildinfo.AppBindingNeedsV1)
 		if err = r.sendAppProgress(ctx, report); err != nil {
 			logsub.Warnf(logsub.Registry, "deploy %s/%s: image tag resolutions not recorded: %v", app.Tenant, app.App, err)

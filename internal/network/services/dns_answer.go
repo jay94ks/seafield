@@ -83,16 +83,11 @@ func (m DNSManager) AnswerShort(c access.Catalog, n tenancy.Networks, a Authorit
 	if len(unavailable) > 1 {
 		return DNSResult{}, ErrProtocol
 	}
-	hidden := map[DNSAddressReference]bool{}
+	var hidden map[DNSAddressReference]bool
 	if len(unavailable) == 1 {
-		if len(unavailable[0]) > maxRecords {
-			return DNSResult{}, ErrProtocol
-		}
-		for _, ref := range unavailable[0] {
-			if ref.Endpoint == "" || ref.Generation == 0 || hidden[ref] {
-				return DNSResult{}, ErrProtocol
-			}
-			hidden[ref] = true
+		var err error
+		if hidden, err = hiddenDNSAddresses(unavailable[0]); err != nil {
+			return DNSResult{}, err
 		}
 	}
 	v, ok := m.query(h)
@@ -150,27 +145,9 @@ func (m DNSManager) AnswerShort(c access.Catalog, n tenancy.Networks, a Authorit
 			response.Answer = append(response.Answer, &dns.NS{Hdr: header(zone, dns.TypeNS, p.Config.TTL), Ns: "ns." + serverZone})
 		}
 	}
-	answers, found, failed, e := m.zoneAnswer(a, p, zone, q.Name, q.Qtype, hidden)
+	answers, found, failed, last, inZone, e := m.chaseZone(a, p, zone, q.Name, q.Qtype, hidden)
 	if e != nil {
 		return DNSResult{}, e
-	}
-	// Follow hand CNAMEs that stay in this zone, so a client gets the target's
-	// records in the same answer. A target outside the zone is the client's
-	// own next question.
-	last, inZone := q.Name, true
-	for i := 0; i < maxCNAMEChain && !failed && q.Qtype != dns.TypeCNAME && zone == p.Config.Zone; i++ {
-		target := cnameTarget(answers, last)
-		if target == "" {
-			break
-		}
-		if inZone = dns.IsSubDomain(zone, target); !inZone || target == last || cnameTarget(answers, target) != "" || hasOwner(answers, target) {
-			break
-		}
-		more, _, fail, e := m.zoneAnswer(a, p, zone, target, q.Qtype, hidden)
-		if e != nil {
-			return DNSResult{}, e
-		}
-		answers, failed, last = append(answers, more...), fail, target
 	}
 	if failed {
 		response.Answer = nil
@@ -186,6 +163,75 @@ func (m DNSManager) AnswerShort(c access.Catalog, n tenancy.Networks, a Authorit
 		response.Ns = []dns.RR{soa(p, zone, true)}
 	}
 	return dnsResponse(p, response), nil
+}
+
+// chaseZone is zoneAnswer following the hand CNAMEs that stay in this zone, so
+// a client gets the target's records in the same answer. A target outside the
+// zone is the client's own next question (inZone false). last is the name the
+// chain ended at.
+func (m DNSManager) chaseZone(a Authority, p dnsProjection, zone, qname string, qtype uint16, hidden map[DNSAddressReference]bool) (answers []dns.RR, found, failed bool, last string, inZone bool, err error) {
+	last, inZone = qname, true
+	answers, found, failed, err = m.zoneAnswer(a, p, zone, qname, qtype, hidden)
+	for i := 0; err == nil && i < maxCNAMEChain && !failed && qtype != dns.TypeCNAME && zone == p.Config.Zone; i++ {
+		target := cnameTarget(answers, last)
+		if target == "" {
+			break
+		}
+		if inZone = dns.IsSubDomain(zone, target); !inZone || target == last || cnameTarget(answers, target) != "" || hasOwner(answers, target) {
+			break
+		}
+		var more []dns.RR
+		more, _, failed, err = m.zoneAnswer(a, p, zone, target, qtype, hidden)
+		answers, last = append(answers, more...), target
+	}
+	return answers, found, failed, last, inZone, err
+}
+
+func hiddenDNSAddresses(unavailable []DNSAddressReference) (map[DNSAddressReference]bool, error) {
+	if len(unavailable) > maxRecords {
+		return nil, ErrProtocol
+	}
+	hidden := map[DNSAddressReference]bool{}
+	for _, ref := range unavailable {
+		if ref.Endpoint == "" || ref.Generation == 0 || hidden[ref] {
+			return nil, ErrProtocol
+		}
+		hidden[ref] = true
+	}
+	return hidden, nil
+}
+
+// Holds reports whether the applied view of the network answers label, a name
+// of the cluster zone such as "service.app", with an address. It reads the view
+// the way a query would and changes nothing. ErrDNSNotServing means the view
+// cannot answer now, which is not the same as the name not being there.
+func (m DNSManager) Holds(c access.Catalog, n tenancy.Networks, a Authority, tenant, id, label string, unavailable []DNSAddressReference) (bool, error) {
+	v, ok := m.views[m.current[dnsKey(tenant, id)]]
+	if !ok || v.Retired || !v.Projection.Config.Enabled || !m.referenceActive(a, v.Projection) || !freshDNSProjection(c, n, a, v.Projection) {
+		return false, ErrDNSNotServing
+	}
+	hidden, err := hiddenDNSAddresses(unavailable)
+	if err != nil {
+		return false, err
+	}
+	p := v.Projection
+	name, err := canonicalName(label, p.Config.Zone)
+	if err != nil {
+		return false, err
+	}
+	for _, kind := range []uint16{dns.TypeA, dns.TypeAAAA} {
+		answers, _, failed, _, _, err := m.chaseZone(a, p, p.Config.Zone, name, kind, hidden)
+		if err != nil {
+			return false, err
+		}
+		if failed {
+			return false, ErrDNSNotServing
+		}
+		if hasType(answers, kind) {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // shortAnswer answers q from the cluster when q, read as relative to the
@@ -240,6 +286,27 @@ func (m DNSManager) shortAnswer(a Authority, p dnsProjection, asker string, resp
 	return response, false, nil
 }
 
+// servedOriginals is p's records and, for every hidden one, the record of the
+// older generation of the same endpoint that is still held: a replaced Task
+// keeps running beside its successor, and its address is answered until the
+// successor is available. The view and its hash stay as committed. An address
+// whose retirement has started is not added.
+func (m DNSManager) servedOriginals(a Authority, p dnsProjection, hidden map[DNSAddressReference]bool) []dnsRecord {
+	records := p.Records
+	for _, r := range p.Records {
+		if !hidden[DNSAddressReference{Endpoint: r.Allocation.Endpoint, Generation: r.Allocation.Generation}] {
+			continue
+		}
+		older, held := a.book.Older(r.Allocation.Endpoint, r.Allocation.Generation)
+		if !held || older.Pool != r.Allocation.Pool || older.Owner != r.Allocation.Owner || m.addressBlocked(a, older) || hidden[DNSAddressReference{Endpoint: older.Endpoint, Generation: older.Generation}] {
+			continue
+		}
+		r.Address, r.Allocation = older.Address, older
+		records = append(records[:len(records):len(records)], r)
+	}
+	return records
+}
+
 func cnameTarget(answers []dns.RR, owner string) string {
 	for _, rr := range answers {
 		if c, ok := rr.(*dns.CNAME); ok && c.Hdr.Name == owner {
@@ -280,7 +347,11 @@ func (m DNSManager) zoneAnswer(a Authority, p dnsProjection, zone, qname string,
 			}
 		}
 	}
-	for _, r := range p.Records {
+	records := p.Records
+	if len(hidden) > 0 {
+		records = m.servedOriginals(a, p, hidden)
+	}
+	for _, r := range records {
 		name := r.Name
 		if zone == p.ReverseZone {
 			if !p.Local.Prefix.Contains(r.Address) {

@@ -28,7 +28,7 @@ func TestNodeSfcdLogsNeedGrant(t *testing.T) {
 	g.Levels.Set([]logsub.Sub{logsub.Diag})
 	c := New(t, ctx, 2)
 	client, session := c.AdminSession()
-	q := control.NodeSfcdLogsQuery{Node: "node-1", Level: "debug", Subs: []string{"diag"}}
+	q := control.NodeSfcdLogsQuery{Node: c.Nodes[1].ID, Level: "debug", Subs: []string{"diag"}}
 	if _, err := client.NodeSfcdLogs(ctx, c.Peer(0), session, q); err == nil || !strings.Contains(err.Error(), "NO_GRANT") {
 		t.Fatalf("read without a grant: %v", err)
 	}
@@ -36,7 +36,7 @@ func TestNodeSfcdLogsNeedGrant(t *testing.T) {
 	if kept, _ := userauth.RecentRefusals().After(0); len(kept) == 0 || kept[len(kept)-1].Refusal == nil || kept[len(kept)-1].Refusal.Code != "NO_GRANT" || kept[len(kept)-1].Actor != "u-admin" {
 		t.Fatalf("refusal ring = %+v", kept)
 	}
-	c.Change(0, "diag-grant", control.DiagnosticsReadAction, 0, control.DiagnosticsReadDelta{Grant: []control.DiagnosticsReadGrant{{User: "u-admin", Nodes: []string{"node-1"}}}})
+	c.Change(0, "diag-grant", control.DiagnosticsReadAction, 0, control.DiagnosticsReadDelta{Grant: []control.DiagnosticsReadGrant{{User: "u-admin", Nodes: []string{c.Nodes[1].ID}}}})
 	logsub.For(logsub.Diag).Debug("sfcd-logs canary", "n", 1)
 	page, err := client.NodeSfcdLogs(ctx, c.Peer(0), session, q)
 	if err != nil || !page.Valid(q) {
@@ -55,7 +55,7 @@ func TestNodeSfcdLogsNeedGrant(t *testing.T) {
 		t.Fatalf("next = %+v, %v", next, err)
 	}
 	// node-0 is not granted.
-	q = control.NodeSfcdLogsQuery{Node: "node-0"}
+	q = control.NodeSfcdLogsQuery{Node: c.Nodes[0].ID}
 	if _, err := client.NodeSfcdLogs(ctx, c.Peer(1), session, q); err == nil {
 		t.Fatal("read of an ungranted server")
 	}
@@ -93,12 +93,12 @@ func TestNodeSfcdLogsFullPageTravels(t *testing.T) {
 	g.Levels.Set([]logsub.Sub{logsub.Diag})
 	c := New(t, ctx, 2)
 	client, session := c.AdminSession()
-	c.Change(0, "diag-grant", control.DiagnosticsReadAction, 0, control.DiagnosticsReadDelta{Grant: []control.DiagnosticsReadGrant{{User: "u-admin", Nodes: []string{"node-1"}}}})
+	c.Change(0, "diag-grant", control.DiagnosticsReadAction, 0, control.DiagnosticsReadDelta{Grant: []control.DiagnosticsReadGrant{{User: "u-admin", Nodes: []string{c.Nodes[1].ID}}}})
 	quoted := strings.Repeat(`"\`, 2000)
 	for i := 0; i < 200; i++ { // about 1.6 MiB in the ring, 4 KiB+ a line
 		g.Ring.Write([]byte(`{"level":"INFO","sub":"diag","msg":"` + strings.ReplaceAll(strings.ReplaceAll(quoted, `\`, `\\`), `"`, `\"`) + `"}`))
 	}
-	q := control.NodeSfcdLogsQuery{Node: "node-1", Subs: []string{"diag"}}
+	q := control.NodeSfcdLogsQuery{Node: c.Nodes[1].ID, Subs: []string{"diag"}}
 	pages := 0
 	for {
 		page, err := client.NodeSfcdLogs(ctx, c.Peer(0), session, q)

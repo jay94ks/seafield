@@ -40,7 +40,8 @@ export interface LiveStatus {
 interface Listener {
   match: (r: LiveRef) => boolean;
   onRefs: (refs: LiveRef[]) => void;
-  onResync: () => void;
+  /** since가 있으면 실시간 시작점이다: 그 번호 이후에 시작한 조회는 다시 읽지 않아도 된다 */
+  onResync: (since?: number) => void;
 }
 
 const DOWN_AFTER = 5; // 이만큼 잇따라 실패하면 빨강 + 다시 잇기
@@ -65,10 +66,12 @@ const RESYNC_STEP_MS = 150;
 interface Pending {
   refs: LiveRef[];
   resync: boolean;
+  /** resync가 시작점 때문일 때 그 번호. 없으면 무조건 다시 읽는다 */
+  since?: number;
   timer?: ReturnType<typeof setTimeout>;
 }
 const listeners = new Map<Listener, Pending>();
-let resyncQueue: Listener[] = [];
+let resyncQueue: { l: Listener; since?: number }[] = [];
 let resyncTimer: ReturnType<typeof setTimeout> | undefined;
 
 // 한 번에 RESYNC_BATCH개를 부르고 RESYNC_STEP_MS를 쉰다. 쉬는 동안 온 것은 다음 차례로 간다.
@@ -76,28 +79,35 @@ function runResyncs() {
   resyncTimer = undefined;
   const now = resyncQueue.splice(0, RESYNC_BATCH);
   if (!now.length) return;
-  for (const l of now) if (listeners.has(l)) l.onResync();
+  for (const { l, since } of now) if (listeners.has(l)) l.onResync(since);
   resyncTimer = setTimeout(runResyncs, RESYNC_STEP_MS);
 }
 
 function flush(l: Listener) {
   const p = listeners.get(l);
   if (!p) return;
-  const { refs, resync } = p;
+  const { refs, resync, since } = p;
   listeners.set(l, { refs: [], resync: false });
   if (resync) {
-    if (!resyncQueue.includes(l)) resyncQueue.push(l);
+    const queued = resyncQueue.find((q) => q.l === l);
+    if (!queued) resyncQueue.push({ l, since });
+    else if (since === undefined) queued.since = undefined;
     if (resyncTimer === undefined) resyncTimer = setTimeout(runResyncs, 0);
-  } else if (refs.length) l.onRefs(refs);
+  }
+  // 시작점 뒤의 참조는 남긴다: 다시 읽지 않는 조회는 이것으로 고친다
+  if (refs.length) l.onRefs(refs);
 }
 
-function gather(l: Listener, refs: LiveRef[] | 'resync') {
+function gather(l: Listener, refs: LiveRef[] | 'resync', since?: number) {
   const p = listeners.get(l);
   if (!p) return;
   if (refs === 'resync') {
+    if (since === undefined) {
+      p.since = undefined;
+      p.refs = [];
+    } else if (!p.resync) p.since = since;
     p.resync = true;
-    p.refs = [];
-  } else if (!p.resync) {
+  } else if (!p.resync || p.since !== undefined) {
     // 같은 참조는 하나로 (뒤의 deleted가 이긴다)
     for (const r of refs) {
       const at = p.refs.findIndex((x) => x.kind === r.kind && x.tenant === r.tenant && x.name === r.name && x.source === r.source && x.app === r.app);
@@ -144,8 +154,8 @@ function deliver(all: LiveRef[]) {
   }
 }
 
-function resyncAll() {
-  for (const l of listeners.keys()) gather(l, 'resync');
+function resyncAll(since?: number) {
+  for (const l of listeners.keys()) gather(l, 'resync', since);
 }
 
 function scheduleRetry() {
@@ -204,8 +214,9 @@ function open() {
       setStatus({ lastChange: new Date() });
       deliver(f.refs);
     } else if (first) {
-      // 시작점: 화면이 소켓보다 먼저 읽었으면 그 사이 바뀐 것을 놓쳤을 수 있으니 한 번 다시 읽는다
-      resyncAll();
+      // 시작점: 화면이 소켓보다 먼저 읽었으면 그 사이 바뀐 것을 놓쳤을 수 있다.
+      // 이 번호보다 먼저 시작했거나 번호를 모르는 조회만 다시 읽는다
+      resyncAll(f.index);
     }
   };
   ws.onclose = () => {

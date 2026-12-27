@@ -10,6 +10,7 @@ import (
 	"github.com/jay94ks/seafield/internal/access"
 	"github.com/jay94ks/seafield/internal/buildinfo"
 	"github.com/jay94ks/seafield/internal/cluster/state"
+	"github.com/jay94ks/seafield/internal/observability"
 	"github.com/jay94ks/seafield/internal/workload/volumes"
 )
 
@@ -55,6 +56,7 @@ type volumeCheckpoint struct {
 	Moves        []VolumeMove        `json:",omitempty"`
 	Archives     []VolumeArchive     `json:",omitempty"`
 	ArchiveKeys  *VolumeArchiveKeys  `json:",omitempty"`
+	Retired      []volumeRow         `json:",omitempty"`
 }
 type Volumes struct {
 	files        map[string]VolumeFileJob
@@ -67,6 +69,7 @@ type Volumes struct {
 	moves        map[string]VolumeMove
 	archives     map[string]VolumeArchive
 	archiveKeys  VolumeArchiveKeys
+	retired      map[string]registeredVolume
 }
 
 func volumeKey(s volumes.Scope) string { return s.Key() }
@@ -79,7 +82,7 @@ func (p Policy) Volumes(s state.State) (Volumes, error) {
 	if err != nil {
 		return Volumes{}, err
 	}
-	v := Volumes{files: map[string]VolumeFileJob{}, entries: map[string]registeredVolume{}, backupLimits: map[string]VolumeBackupLimit{}, backups: map[string]VolumeBackup{}, restores: map[string]VolumeRestore{}, creations: map[string]VolumeCreation{}, moves: map[string]VolumeMove{}, archives: map[string]VolumeArchive{}}
+	v := Volumes{files: map[string]VolumeFileJob{}, entries: map[string]registeredVolume{}, backupLimits: map[string]VolumeBackupLimit{}, backups: map[string]VolumeBackup{}, restores: map[string]VolumeRestore{}, creations: map[string]VolumeCreation{}, moves: map[string]VolumeMove{}, archives: map[string]VolumeArchive{}, retired: map[string]registeredVolume{}}
 	if raw == nil {
 		return v, v.validateOriginalStorage(s)
 	}
@@ -151,6 +154,9 @@ func (p Policy) Volumes(s state.State) (Volumes, error) {
 		}
 		last = key
 		v.backupLimits[key] = row
+	}
+	if p.loadRetired(v, disk.Retired) != nil {
+		return v, ErrCatalog
 	}
 	last = ""
 	for _, row := range disk.Backups {
@@ -254,6 +260,13 @@ func (p Policy) volumeCheckpoint(s state.State, v Volumes) (map[string][]byte, s
 			return nil, state.Invalid
 		}
 		disk.Entries = append(disk.Entries, volumeRow{Native: e.Native, State: raw, Grants: e.Grants, DeleteIntent: e.DeleteIntent, RetainedDeletes: e.RetainedDeletes, CapacityBytes: e.CapacityBytes})
+	}
+	for _, e := range v.retiredRows() {
+		raw, err := e.State.Encode()
+		if err != nil {
+			return nil, state.Invalid
+		}
+		disk.Retired = append(disk.Retired, volumeRow{Native: e.Native, State: raw, DeleteIntent: e.DeleteIntent, RetainedDeletes: e.RetainedDeletes, CapacityBytes: e.CapacityBytes})
 	}
 	disk.BackupLimits = v.BackupLimits()
 	disk.Backups = v.Backups()
@@ -434,7 +447,7 @@ func (p Policy) reduceVolumes(s state.State, cmd state.Command) (map[string][]by
 		return nil, state.Invalid
 	}
 	if op.Change.Action == "begin-volume-create" || op.Change.Action == "register-fixed-volume" || op.Change.Action == "cancel-volume-create" {
-		return p.reduceVolumeCreate(s, c, v, op, cmd.Uses(buildinfo.From(buildinfo.StorageVolumeRegisterPathsV1)))
+		return p.reduceVolumeCreate(s, c, v, op, cmd.Uses(buildinfo.From(buildinfo.StorageVolumeRegisterPathsV1)), cmd.Uses(buildinfo.From(buildinfo.AppDeletedNameReuseV1)), cmd.Uses(buildinfo.From(buildinfo.StateRefusalCodesV1)))
 	}
 	change := op.Change
 	if isVolumeFileAction(change.Action) {
@@ -444,7 +457,7 @@ func (p Policy) reduceVolumes(s state.State, cmd state.Command) (map[string][]by
 		return p.reduceVolumeMove(s, c, v, op)
 	}
 	if change.Action == "set-volume-capacity" {
-		return p.reduceVolumeCapacity(s, v, op)
+		return p.reduceVolumeCapacity(s, v, op, cmd.Uses(buildinfo.From(buildinfo.StateRefusalCodesV1)))
 	}
 	if change.Action == "delete-volume" || change.Action == "unregister-fixed-volume" {
 		return p.reduceVolumeDelete(s, c, v, op)
@@ -627,12 +640,43 @@ type VolumeView struct {
 	// Discarded).
 	ArchiveID    string `json:",omitempty"`
 	ArchivePhase string `json:",omitempty"`
+	// Mode and ShareRevision are the Volume's remote access setting, set by
+	// the volume list: Mode is empty while it has none, and ShareRevision is
+	// then 0, which is what set-volume-remote expects. A nil ShareRevision
+	// means the answer does not carry the setting.
+	Mode          string  `json:",omitempty"`
+	ShareRevision *uint64 `json:",omitempty"`
 	// UsedBytes: allocated bytes of the owner's last bounded scan
 	// (observability.VolumeUsage, not Raft state); nil = unknown (no fresh
 	// scan, too large to scan, or the owner is not reporting).
 	// UsageObservedAt is that scan's Unix millisecond time.
 	UsedBytes       *uint64 `json:",omitempty"`
 	UsageObservedAt uint64  `json:",omitempty"`
+	// Waiting says why a Volume being created does not go on, from the
+	// owner's report.
+	Waiting string `json:",omitempty"`
+	// KeptBackups counts the ready backups of a deleted Volume.
+	KeptBackups int `json:",omitempty"`
+}
+
+// AttachVolumeWaits fills Waiting from the owners' fresh reports.
+func AttachVolumeWaits(items []VolumeView, reports []observability.Report, now uint64) {
+	for i := range items {
+		v := &items[i]
+		if v.Phase != "Reserved" && v.Phase != "Creating" {
+			continue
+		}
+		for _, r := range reports {
+			if r.Host == nil || r.Node != v.Owner.Node || !access.FreshMillis(r.At, now, observability.MaxAge) {
+				continue
+			}
+			for _, w := range r.Host.VolumeWaits {
+				if w.Code == observability.VolumeNoFolder && w.Tenant == v.Scope.Tenant && w.Volume == v.Scope.ID {
+					v.Waiting = "the folder is not there on server " + r.Node
+				}
+			}
+		}
+	}
 }
 
 func (v Volumes) Page(c access.Catalog, actor, tenant, after string) ([]VolumeView, string, error) {
@@ -643,6 +687,28 @@ func (v Volumes) Page(c access.Catalog, actor, tenant, after string) ([]VolumeVi
 	} else if c.Authorize(actor, tenant, access.Read, "") != nil {
 		return nil, "", access.ErrDenied
 	}
+	views := v.listed()
+	keys := make([]string, 0, len(views))
+	for key := range views {
+		keys = append(keys, key)
+	}
+	slices.Sort(keys)
+	var page []VolumeView
+	for _, key := range keys {
+		view := views[key]
+		if tenant != "" && view.Scope.Tenant != tenant || key <= after {
+			continue
+		}
+		if len(page) == 8 {
+			return page, page[len(page)-1].Key, nil
+		}
+		page = append(page, view)
+	}
+	return page, "", nil
+}
+
+// listed is every row the volume list shows, by key.
+func (v Volumes) listed() map[string]VolumeView {
 	views := map[string]VolumeView{}
 	for key, e := range v.entries {
 		owner, revision := e.State.Owner()
@@ -652,7 +718,15 @@ func (v Volumes) Page(c access.Catalog, actor, tenant, after string) ([]VolumeVi
 		} else if e.State.Deleted() {
 			phase = "Deleted"
 		}
-		view := VolumeView{Key: key, Scope: e.State.Scope(), Owner: owner, Revision: e.State.Revision(), OwnerRevision: revision, Consumers: len(e.State.Consumers()), CapacityBytes: e.CapacityBytes, NativeBinding: VolumeNativeDigest(e.Native), Retain: e.State.RetainsData(), Phase: phase}
+		kept := 0
+		if phase == "Deleted" {
+			for _, j := range v.backups {
+				if j.Phase == "Ready" && j.Binding.Scope == e.State.Scope() {
+					kept++
+				}
+			}
+		}
+		view := VolumeView{Key: key, Scope: e.State.Scope(), Owner: owner, Revision: e.State.Revision(), OwnerRevision: revision, Consumers: len(e.State.Consumers()), CapacityBytes: e.CapacityBytes, NativeBinding: VolumeNativeDigest(e.Native), Retain: e.State.RetainsData(), Phase: phase, KeptBackups: kept}
 		if e.Native.Fixed != nil {
 			view.Kind, view.Storage, view.RootGeneration = "node-fixed", e.Native.Fixed.Root.Root.ID, e.Native.Fixed.Root.Root.Generation
 			if e.Native.Spec.Kind == volumes.ClusterImagesKind {
@@ -706,23 +780,7 @@ func (v Volumes) Page(c access.Catalog, actor, tenant, after string) ([]VolumeVi
 			views[key] = view
 		}
 	}
-	keys := make([]string, 0, len(views))
-	for key := range views {
-		keys = append(keys, key)
-	}
-	slices.Sort(keys)
-	var page []VolumeView
-	for _, key := range keys {
-		view := views[key]
-		if tenant != "" && view.Scope.Tenant != tenant || key <= after {
-			continue
-		}
-		if len(page) == 8 {
-			return page, page[len(page)-1].Key, nil
-		}
-		page = append(page, view)
-	}
-	return page, "", nil
+	return views
 }
 
 // volumesBook is the VolumesKey book (books.go).

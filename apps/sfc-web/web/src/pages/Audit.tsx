@@ -74,7 +74,7 @@ export function AuditPage() {
                 { key: 'who', header: tr('누가'), width: '110px', value: (r) => r.username, render: (r) => r.username || r.user },
                 { key: 'area', header: tr('어디'), width: '120px', value: (r) => r.area, render: (r) => <Badge>{AUDIT_AREA[r.area] ?? r.area}</Badge> },
                 { key: 'action', header: tr('무엇을'), value: (r) => `${r.action} ${r.target ?? ''}`, render: (r) => <span title={r.action}>{auditAction(r.area, r.action)}{r.target && <> <code>{r.target}</code></>}</span> },
-                { key: 'tenant', header: tr('테넌트'), width: '110px', value: (r) => r.tenant ?? '', render: (r) => r.tenant || <span className="muted">{tr('시스템')}</span> },
+                { key: 'tenant', header: tr('테넌트'), width: '110px', value: (r) => r.tenant ?? '', render: (r) => r.tenant ? <>{r.tenant}{r.earlierTenant && <> <Badge>{tr('이전 테넌트')}</Badge></>}</> : <span className="muted">{tr('시스템')}</span> },
                 {
                   key: 'change',
                   header: tr('바뀐 내용'),

@@ -63,7 +63,7 @@ type MCPTool struct {
 	Kind         string         `json:"kind"`             // read, change, notify
 	Coordinator  bool           `json:"coordinator"`
 	Incident     string         `json:"incident"`          // off, diagnose, notify, propose-approve, propose-auto
-	Tenants      []string       `json:"tenants,omitempty"` // nil = all
+	Tenants      []string       `json:"tenants,omitempty"` // AllTenants = all
 	AllTenants   bool           `json:"allTenants"`
 	New          bool           `json:"new"`
 	Auto         *MCPAuto       `json:"auto,omitempty"`
@@ -123,7 +123,7 @@ func (s *Store) GetMCPServer(name string) (*MCPServer, error) {
 // CreateMCPServer stores a new server; ErrConflict when the name is taken.
 func (s *Store) CreateMCPServer(m *MCPServer) (err error) {
 	defer func() { s.changed(err, Change{Kind: "mcp-server", ID: m.Name}) }()
-	return s.db.Update(func(tx *bolt.Tx) error {
+	return s.update(func(tx *bolt.Tx) error {
 		b := tx.Bucket(bucketMCPServers)
 		if b.Get([]byte(m.Name)) != nil {
 			return ErrConflict
@@ -136,7 +136,7 @@ func (s *Store) CreateMCPServer(m *MCPServer) (err error) {
 // UpdateMCPServer changes one server; expected 0 skips the revision check.
 func (s *Store) UpdateMCPServer(name string, expected uint64, fn func(m *MCPServer) error) (*MCPServer, error) {
 	var m MCPServer
-	err := s.db.Update(func(tx *bolt.Tx) error {
+	err := s.update(func(tx *bolt.Tx) error {
 		b := tx.Bucket(bucketMCPServers)
 		if err := getJSON(b, []byte(name), &m); err != nil {
 			return err
@@ -177,7 +177,7 @@ func (s *Store) ListMCPServers() ([]*MCPServer, error) {
 // guidelines' mcpServers (older versions stay as they were).
 func (s *Store) DeleteMCPServer(name string) (err error) {
 	defer func() { s.changed(err, Change{Kind: "mcp-server", ID: name, Deleted: true}) }()
-	return s.db.Update(func(tx *bolt.Tx) error {
+	return s.update(func(tx *bolt.Tx) error {
 		b := tx.Bucket(bucketMCPServers)
 		if b.Get([]byte(name)) == nil {
 			return ErrNotFound

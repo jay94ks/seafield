@@ -53,7 +53,7 @@ func shellDial(t *testing.T, f *fixture, node, opID string, refused ...bool) (*w
 func TestRealServerNodeShell(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
-	f, c := newRealFixture(t, ctx, 2, clusterfixture.NodeShell(t, "node-0"))
+	f, c := newRealFixture(t, ctx, 2, clusterfixture.NodeShell(t, srv0))
 	op := realOpID()
 	realShopOn(t, c)
 	alice, _ := realMembers(t, c)
@@ -73,17 +73,17 @@ func TestRealServerNodeShell(t *testing.T) {
 		t.Fatalf("bad idle: %d %v", code, out)
 	}
 	put("", map[string]any{"enabled": true})
-	if code, out := f.do("PUT", "/api/v1/node-shell/nodes/node-0", map[string]any{"opId": op(), "shell": "maybe"}); code != 422 {
+	if code, out := f.do("PUT", "/api/v1/node-shell/nodes/"+srv0, map[string]any{"opId": op(), "shell": "maybe"}); code != 422 {
 		t.Fatalf("bad shell: %d %v", code, out)
 	}
-	put("/nodes/node-0", map[string]any{"shell": "on"})
-	put("/grants/u-alice", map[string]any{"nodes": []string{"node-0"}})
+	put("/nodes/"+srv0, map[string]any{"shell": "on"})
+	put("/grants/u-alice", map[string]any{"nodes": []string{srv0}})
 	var pol map[string]any
-	c.Wait("node-0 shell ready", func() bool {
+	c.Wait(srv0+" shell ready", func() bool {
 		_, pol = f.do("GET", "/api/v1/node-shell", nil)
-		return strings.Contains(fmt.Sprint(pol["nodes"]), "node:node-0 ready:true")
+		return strings.Contains(fmt.Sprint(pol["nodes"]), "node:"+srv0+" ready:true")
 	})
-	if pol["enabled"] != true || !strings.Contains(fmt.Sprint(pol["grants"]), "nodes:[node-0]") {
+	if pol["enabled"] != true || !strings.Contains(fmt.Sprint(pol["grants"]), "nodes:["+srv0+"]") {
 		t.Fatalf("policy: %v", pol)
 	}
 
@@ -95,14 +95,14 @@ func TestRealServerNodeShell(t *testing.T) {
 	}
 	// sfcd refuses before the socket opens: alice has no grant on node-1
 	var ra string
-	c.Wait("node-1 refused", func() bool {
+	c.Wait(srv1+" refused", func() bool {
 		ra = op()
-		_, code, out := shellDial(t, f, "node-1", ra, true)
+		_, code, out := shellDial(t, f, srv1, ra, true)
 		if code == 409 && errCode(out) == "conflict" {
 			return false // the root moved under it, as above
 		}
 		if code != 403 || errCode(out) != "forbidden" {
-			t.Fatalf("node-1: %d %v", code, out)
+			t.Fatalf(srv1+": %d %v", code, out)
 		}
 		return true
 	})
@@ -116,7 +116,7 @@ func TestRealServerNodeShell(t *testing.T) {
 		o = op()
 		var code int
 		var out map[string]any
-		if conn, code, out = shellDial(t, f, "node-0", o); conn == nil {
+		if conn, code, out = shellDial(t, f, srv0, o); conn == nil {
 			t.Fatalf("open: %d %v", code, out)
 		}
 		conn.SetReadDeadline(time.Now().Add(20 * time.Second))
@@ -160,7 +160,7 @@ func TestRealServerNodeShell(t *testing.T) {
 		return b.String()
 	}
 	sess, _ := first["session"].(map[string]any)
-	if first["type"] != "session" || sess["node"] != "node-0" || sess["account"] != sfc.NodeShellAccount || sess["sudo"] != false {
+	if first["type"] != "session" || sess["node"] != srv0 || sess["account"] != sfc.NodeShellAccount || sess["sudo"] != false {
 		t.Fatalf("session: %v", first)
 	}
 	screen("$ ")
@@ -178,7 +178,7 @@ func TestRealServerNodeShell(t *testing.T) {
 		}
 		return items[0].(map[string]any)["state"] == "opened"
 	})
-	if _, code, out := shellDial(t, f, "node-0", o, true); code != 409 || errCode(out) != "shell-used" {
+	if _, code, out := shellDial(t, f, srv0, o, true); code != 409 || errCode(out) != "shell-used" {
 		t.Fatalf("reused opId: %d %v", code, out)
 	}
 	_ = websocket.JSON.Send(conn, map[string]any{"type": "stdin", "data": []byte("exit 3\r")})
@@ -191,7 +191,7 @@ func TestRealServerNodeShell(t *testing.T) {
 		}
 	}
 	c.Wait("session closed", func() bool {
-		_, cl := f.do("GET", "/api/v1/node-shell/sessions?state=closed&node=node-0", nil)
+		_, cl := f.do("GET", "/api/v1/node-shell/sessions?state=closed&node="+srv0, nil)
 		return cl["total"] == float64(1)
 	})
 	if code, act := f.do("GET", "/api/v1/node-shell/sessions?active=1", nil); code != 200 || act["total"] != float64(0) {
@@ -211,7 +211,7 @@ func TestRealServerNodeShell(t *testing.T) {
 	c.Wait("second open", func() bool {
 		var code int
 		var out map[string]any
-		if conn2, code, out = shellDial(t, f, "node-0", op()); conn2 == nil {
+		if conn2, code, out = shellDial(t, f, srv0, op()); conn2 == nil {
 			t.Fatalf("second open: %d %v", code, out)
 		}
 		conn2.SetReadDeadline(time.Now().Add(20 * time.Second))

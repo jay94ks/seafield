@@ -31,6 +31,9 @@ type ingressView struct {
 	Mappings []control.IngressMapping
 	Nodes    []control.IngressNodeSummary // in first-seen order, bindings joined
 	nodeAt   map[string]int
+	// listed: read with ingress-list, so a row read with metrics holds them
+	// unless MetricsNext is set.
+	listed bool
 }
 
 func (v *ingressView) node(name string) *control.IngressNodeSummary {
@@ -43,10 +46,29 @@ func (v *ingressView) node(name string) *control.IngressNodeSummary {
 // ingressRead reads every mapping matching q (Node/Tenant/App/Key; Part and
 // paging are set here) with its inner pages joined.
 func ingressRead(ctx context.Context, c sfc.Conn, q control.IngressQuery) (*ingressView, error) {
+	return ingressReadWith(ctx, c, q, false)
+}
+
+// ingressReadWith reads many mappings a call where the cluster has
+// ingress-list, and one a call where it does not. metrics asks ingress-list
+// for the rows' recent metrics too.
+func ingressReadWith(ctx context.Context, c sfc.Conn, q control.IngressQuery, metrics bool) (*ingressView, error) {
 	q.Part, q.Offset, q.After = "", 0, ""
-	out := &ingressView{nodeAt: map[string]int{}}
+	out := &ingressView{nodeAt: map[string]int{}, listed: q.Key == ""}
 	for range ingressMaxPages {
-		p, err := c.QueryIngresses(ctx, q)
+		var p control.IngressPage
+		var err error
+		if out.listed {
+			var l control.IngressList
+			l, err = c.QueryIngressList(ctx, control.IngressListQuery{Node: q.Node, Tenant: q.Tenant, App: q.App, Metrics: metrics, After: q.After})
+			p = l.IngressPage
+			if errors.Is(err, sfc.ErrNoIngressList) {
+				out.listed = false
+			}
+		}
+		if !out.listed {
+			p, err = c.QueryIngresses(ctx, q)
+		}
 		if err != nil {
 			return nil, err
 		}

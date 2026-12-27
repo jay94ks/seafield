@@ -34,10 +34,10 @@ func FUSE(base string, call func(home [32]byte) volumeshare.Call, sent func(erro
 	waiting := map[string]inherited{}
 	return func(ctx context.Context, spec Spec) (Attached, error) {
 		if !filepath.IsAbs(base) || filepath.Clean(base) != base {
-			return Attached{}, errors.New("remote volume: mount base is not a clean absolute path")
+			return Attached{}, stageError{stageLocal, errors.New("remote volume: mount base is not a clean absolute path")}
 		}
 		if err := os.MkdirAll(base, 0o700); err != nil {
-			return Attached{}, err
+			return Attached{}, stageError{stageLocal, err}
 		}
 		name := spec.Name()
 		dir := filepath.Join(base, name)
@@ -48,7 +48,7 @@ func FUSE(base string, call func(home [32]byte) volumeshare.Call, sent func(erro
 		if !ok {
 			var err error
 			if w, err = inheritedMount(name); err != nil {
-				return Attached{}, err
+				return Attached{}, stageError{stageLocal, err}
 			}
 		}
 		dev, nodes, resumed := w.dev, w.nodes, w.dev != nil
@@ -57,7 +57,7 @@ func FUSE(base string, call func(home [32]byte) volumeshare.Call, sent func(erro
 			// server behind it any more.
 			_ = unix.Unmount(dir, unix.MNT_DETACH)
 			if err := os.Mkdir(dir, 0o700); err != nil && !errors.Is(err, os.ErrExist) {
-				return Attached{}, err
+				return Attached{}, stageError{stageLocal, err}
 			}
 		}
 		run, stop := context.WithCancel(context.Background())
@@ -69,7 +69,7 @@ func FUSE(base string, call func(home [32]byte) volumeshare.Call, sent func(erro
 				waiting[name] = w
 				mu.Unlock()
 			}
-			return Attached{}, err
+			return Attached{}, stageError{stageHome, err}
 		}
 		pinged := make(chan struct{})
 		go func() { defer close(pinged); client.Run(run) }()
@@ -82,14 +82,14 @@ func FUSE(base string, call func(home [32]byte) volumeshare.Call, sent func(erro
 			if err != nil {
 				stop()
 				<-pinged
-				return Attached{}, err
+				return Attached{}, stageError{stageLocal, err}
 			}
 			if nodes, err = openNodeLog(name, fuse.Session{}); err != nil {
 				stop()
 				<-pinged
 				_ = unix.Unmount(dir, 0)
 				_ = dev.Close()
-				return Attached{}, err
+				return Attached{}, stageError{stageLocal, err}
 			}
 			serve.OnInit = nodes.setSession
 			if fdstore.FDStoreAvailable() {

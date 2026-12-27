@@ -34,11 +34,13 @@ type Incident struct {
 	// Network is the tenant network of a tunnel signal.
 	Network string `json:"network,omitempty"`
 	// Key groups signals of the same target into one open incident.
-	Key        string           `json:"key"`
-	Signal     string           `json:"signal"` // event kind that opened it
-	Target     string           `json:"target"`
-	Title      string           `json:"title"`
-	Rule       string           `json:"rule"` // the rule that fired, in words
+	Key    string `json:"key"`
+	Signal string `json:"signal"` // event kind that opened it
+	Target string `json:"target"`
+	Title  string `json:"title"`
+	Rule   string `json:"rule"` // the rule that fired, in words
+	// Present: opened by looking at the present state, not from events.
+	Present    bool             `json:"present,omitempty"`
 	Signals    int              `json:"signals"`
 	LastSignal time.Time        `json:"lastSignal"`
 	Candidates []IncidentAction `json:"candidates,omitempty"`
@@ -164,7 +166,7 @@ func (s *Store) PutIncident(in *Incident) (err error) {
 		s.changed(err, Change{Kind: "incident", Tenant: in.Tenant, ID: in.ID})
 		s.approvalChanged(err, in)
 	}()
-	return s.db.Update(func(tx *bolt.Tx) error {
+	return s.update(func(tx *bolt.Tx) error {
 		return putJSON(tx.Bucket(bucketIncidents), []byte(in.ID), in)
 	})
 }
@@ -185,7 +187,7 @@ func (s *Store) GetIncident(id string) (*Incident, error) {
 // revision.
 func (s *Store) UpdateIncident(id string, fn func(in *Incident) error) (*Incident, error) {
 	var out Incident
-	err := s.db.Update(func(tx *bolt.Tx) error {
+	err := s.update(func(tx *bolt.Tx) error {
 		b := tx.Bucket(bucketIncidents)
 		if err := getJSON(b, []byte(id), &out); err != nil {
 			return err
@@ -238,7 +240,7 @@ func (s *Store) ListIncidents() ([]*Incident, error) {
 // DeleteIncident deletes one incident.
 func (s *Store) DeleteIncident(id string) error {
 	var tenant string
-	err := s.db.Update(func(tx *bolt.Tx) error {
+	err := s.update(func(tx *bolt.Tx) error {
 		b := tx.Bucket(bucketIncidents)
 		raw := b.Get([]byte(id))
 		if raw == nil {
@@ -322,7 +324,7 @@ func (s *Store) GetIncidentPolicy() (*IncidentPolicy, error) {
 // gets nil when it was never set and returns the row to store.
 func (s *Store) UpdateIncidentPolicy(fn func(p *IncidentPolicy) (*IncidentPolicy, error)) (out *IncidentPolicy, err error) {
 	defer func() { s.changed(err, Change{Kind: "web-record", ID: "incident-policy"}) }()
-	err = s.db.Update(func(tx *bolt.Tx) error {
+	err = s.update(func(tx *bolt.Tx) error {
 		b := tx.Bucket(bucketIncidentPolicy)
 		var cur *IncidentPolicy
 		var v IncidentPolicy
@@ -363,7 +365,7 @@ func (s *Store) GetAppIncidentPolicy(tenant, app string) (*AppIncidentPolicy, er
 // gets nil when it was never set.
 func (s *Store) UpdateAppIncidentPolicy(tenant, app string, fn func(p *AppIncidentPolicy) (*AppIncidentPolicy, error)) (out *AppIncidentPolicy, err error) {
 	defer func() { s.changed(err, Change{Kind: "web-record", Tenant: tenant, ID: "app-incident/" + app}) }()
-	err = s.db.Update(func(tx *bolt.Tx) error {
+	err = s.update(func(tx *bolt.Tx) error {
 		b := tx.Bucket(bucketIncidentPolicy)
 		var cur *AppIncidentPolicy
 		var v AppIncidentPolicy
@@ -433,6 +435,10 @@ type IncidentSignal struct {
 	Network string    `json:"network,omitempty"`
 	Target  string    `json:"target"`
 	Detail  string    `json:"detail,omitempty"`
+	// Present: found by looking at the present state; Away is the minutes
+	// the reading had stopped before (0 when short or unknown).
+	Present bool `json:"present,omitempty"`
+	Away    int  `json:"away,omitempty"`
 }
 
 // GetIncidentWatcher returns the watcher state (zero when never run).
@@ -451,7 +457,7 @@ func (s *Store) GetIncidentWatcher() (*IncidentWatcher, error) {
 // PutIncidentWatcher stores the watcher state.
 func (s *Store) PutIncidentWatcher(w *IncidentWatcher) (err error) {
 	defer func() { s.changed(err, Change{Kind: "web-record", ID: "incident-policy"}) }()
-	return s.db.Update(func(tx *bolt.Tx) error {
+	return s.update(func(tx *bolt.Tx) error {
 		return putJSON(tx.Bucket(bucketIncidentPolicy), keyWatcher, w)
 	})
 }

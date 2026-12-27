@@ -29,7 +29,7 @@ const (
 	defaultNotifyDays = 7 // after a notification is read
 	defaultHookDays   = 30
 	defaultMCPDays    = 90
-	maxRestore        = 512 << 20
+	MaxRestore        = 512 << 20
 	// RestoreFile is the staged restore in the data folder. The daemon
 	// swaps it in on its next start (see store.ApplyRestore).
 	RestoreFile = "web.db.restore"
@@ -87,6 +87,18 @@ func (s *Server) loadSettings() {
 func (s *Server) sessionLimits() (time.Duration, time.Duration) {
 	v := s.settings()
 	return time.Duration(v.SessionMaxHours) * time.Hour, time.Duration(v.SessionIdleMinutes) * time.Minute
+}
+
+// pruneReaders prunes what a server that is not the writer keeps writing.
+func (s *Server) pruneReaders() {
+	before := s.now().Add(-days(s.settings().OpRetentionDays))
+	if _, err := s.opt.Store.PruneOps(before); err != nil {
+		s.log.Error("prune ops", "err", err)
+	}
+	_ = s.opt.Store.PruneSessions(before)
+	if _, err := s.opt.Store.PruneAudit(s.now().Add(-days(s.settings().AuditRetentionDays))); err != nil {
+		s.log.Error("prune audit", "err", err)
+	}
 }
 
 // prune runs hourly: settled ops, ended session rows, audit entries and
@@ -198,8 +210,15 @@ func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request, ws *w
 	if !s.requireAdmin(w, r, ws) {
 		return
 	}
-	v := s.settings()
 	_, restoreErr := os.Stat(filepath.Join(s.opt.DataDir, RestoreFile))
+	pending := s.opt.DataDir != "" && restoreErr == nil
+	// The app shell asks this on every screen: the web's own file only,
+	// without the sfcd version probe.
+	if r.URL.Query().Get("only") == "restore" {
+		writeJSON(w, http.StatusOK, map[string]any{"info": map[string]any{"restorePending": pending}})
+		return
+	}
+	v := s.settings()
 	connected, ver := s.backendVersion(r.Context())
 	writeJSON(w, http.StatusOK, map[string]any{
 		"settings": v,
@@ -213,7 +232,7 @@ func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request, ws *w
 			"socket":         s.opt.Socket,
 			"connected":      connected,
 			"sfcdVersion":    ver,
-			"restorePending": s.opt.DataDir != "" && restoreErr == nil,
+			"restorePending": pending,
 		},
 		"seal": s.sealSummary(),
 	})
@@ -364,7 +383,7 @@ func (s *Server) handleRestore(w http.ResponseWriter, r *http.Request, ws *webSe
 		writeError(w, http.StatusNotImplemented, "unsupported", "no data folder")
 		return
 	}
-	n, err := s.stageRestore(http.MaxBytesReader(w, r.Body, maxRestore))
+	n, err := s.stageRestore(http.MaxBytesReader(w, r.Body, MaxRestore))
 	if err != nil {
 		var he *httpErr
 		if errors.As(err, &he) {
@@ -441,7 +460,15 @@ func (s *Server) handleAudit(w http.ResponseWriter, r *http.Request, ws *webSess
 		if want != "" && e.Tenant != want {
 			return false
 		}
-		return who.User.SystemAdmin || (e.Tenant != "" && mine[e.Tenant])
+		if who.User.SystemAdmin {
+			return true
+		}
+		if e.Tenant == "" || !mine[e.Tenant] {
+			return false
+		}
+		// An earlier tenant of the name is for system administrators.
+		since, err := s.opt.Store.TenantSince(e.Tenant)
+		return err == nil && e.At.Unix() >= since
 	})
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal", err.Error())
@@ -449,6 +476,14 @@ func (s *Server) handleAudit(w http.ResponseWriter, r *http.Request, ws *webSess
 	}
 	if items == nil {
 		items = []*store.AuditEntry{}
+	}
+	for _, e := range items {
+		since, err := s.opt.Store.TenantSince(e.Tenant)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "internal", err.Error())
+			return
+		}
+		e.Earlier = e.At.Unix() < since
 	}
 	var next string
 	if len(items) == limit {

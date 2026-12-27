@@ -13,6 +13,7 @@ import (
 
 func TestIncidentMCPDiagnose(t *testing.T) {
 	f, fake, clock := incidentFixture(t)
+	eventsOnly(f)
 	v := newScriptVendor(t)
 	f.srv.opt.AI = v.endpoints()
 	m := newMCPFake(t, f)

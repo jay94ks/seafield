@@ -85,6 +85,9 @@ func (a Apps) Operation(c access.Catalog, actor, tenant string, q AppOperationRe
 	}
 	if found {
 		out.Found, out.Operation = true, &summary
+		if summary.Reason != "" {
+			out.Failures = []string{"the deploy ended while it waited for its image tags (" + summary.Reason + "); the containers before it are still running"}
+		}
 		active, exists := i.Active()
 		out.Current = exists && active.ID == q.ID
 		if e, ok := i.Execution(); out.Current && ok {

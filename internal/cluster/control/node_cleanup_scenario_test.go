@@ -14,6 +14,7 @@ import (
 	"github.com/jay94ks/seafield/internal/cluster/state"
 	"github.com/jay94ks/seafield/internal/config"
 	"github.com/jay94ks/seafield/internal/deployment"
+	"github.com/jay94ks/seafield/internal/network"
 	"github.com/jay94ks/seafield/internal/registry"
 	"github.com/jay94ks/seafield/internal/workload"
 	"github.com/jay94ks/seafield/internal/workload/volumes"
@@ -101,6 +102,20 @@ func (x *appScenario) closeAbandoned(target deployment.RetirementTarget) {
 	a, _, _ := x.view()
 	if allocations, _ := a.NetworkRetirementAllocations("tenant", x.app, key); len(allocations) != 0 {
 		x.report("retire-addresses", key, &AppRetirementProgress{Phase: "abandon"}, nil)
+		// With a DNS still open the report only fenced: it closes, and the
+		// next one releases.
+		held := func() []network.Allocation {
+			a, _, _ := x.view()
+			rows, _ := a.NetworkRetirementAllocations("tenant", x.app, key)
+			return rows
+		}
+		if len(held()) != 0 {
+			closeDNSConsumersOf(x.t, x.f, x, held)
+			x.report("retire-addresses", key, &AppRetirementProgress{Phase: "abandon"}, nil)
+			if len(held()) != 0 {
+				x.t.Fatal("still held", held())
+			}
+		}
 	}
 }
 

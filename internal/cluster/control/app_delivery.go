@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"github.com/jay94ks/seafield/internal/buildinfo"
 	"math"
 	"slices"
 
@@ -37,7 +38,9 @@ type AppDeliveryProgress struct {
 	Part                              *AppUploadPart            `json:",omitempty"`
 	Error                             string                    `json:",omitempty"`
 	Choice                            *AppDeliveryChoice        `json:",omitempty"`
-	Signature                         []byte
+	// CarriedPlan is set by a node of a cluster with app-cd-carried-plan.
+	CarriedPlan bool `json:",omitempty"`
+	Signature   []byte
 }
 
 func (AppDeliveryProgress) reportType() string { return "app-delivery" }
@@ -59,6 +62,9 @@ func (r AppDeliveryProgress) Command() (state.Command, error) {
 		return state.Command{}, err
 	}
 	cmd := state.Command{Kind: state.ModuleReport, Actor: "node/" + hex.EncodeToString(r.Reporter[:]), Epoch: r.Epoch, Key: AppsKey, Expected: r.RootRevision, Target: target, Value: string(b)}
+	if r.CarriedPlan {
+		cmd.Features, _ = buildinfo.NewFeatures(buildinfo.AppCDCarriedPlanV1)
+	}
 	cmd.RequestID = state.ReportRequestID(cmd)
 	_, err = state.EncodeCommand(cmd)
 	return cmd, err
@@ -213,6 +219,7 @@ func (p Policy) appDeliveryAccessFromApps(s state.State, a Apps, entry appEntry)
 	if begin, err := appOriginBegin(entry.Origin, scope); err == nil {
 		ctx.DefaultNode = begin.DefaultNode
 	}
+	carryRouteRequests(&ctx, entry)
 	return c, ctx, nil
 }
 
@@ -255,6 +262,7 @@ func (p Policy) reduceAppDelivery(s state.State, cmd state.Command) (map[string]
 		if err != nil {
 			return nil, state.Forbidden
 		}
+		carryForNewFile(&ctx, entry, r.CarriedPlan)
 	}
 	inputIndex := func() int {
 		if entry.DeliveryInput == nil {
@@ -266,7 +274,7 @@ func (p Policy) reduceAppDelivery(s state.State, cmd state.Command) (map[string]
 	}
 	switch r.Action {
 	case "auto-sync", "replan", "continue":
-		work, workErr := p.AppDeliverySyncWork(s, r.Reporter, AppDeliveryWorkRequest{Tenant: r.Tenant, App: r.App, At: r.At, TargetCAS: r.Target != nil})
+		work, workErr := p.AppDeliverySyncWork(s, r.Reporter, AppDeliveryWorkRequest{Tenant: r.Tenant, App: r.App, At: r.At, TargetCAS: r.Target != nil, CarriedPlan: r.CarriedPlan})
 		if workErr != nil || work.Action != r.Action || r.Action == "auto-sync" && (work.Choice == nil || r.Choice == nil || *work.Choice != *r.Choice) {
 			return state.Refuse("the delivery's sync work now is not this action")
 		}
@@ -280,7 +288,7 @@ func (p Policy) reduceAppDelivery(s state.State, cmd state.Command) (map[string]
 			}
 		}
 		if r.Action == "continue" {
-			entry, err = p.continueCDSync(s, entry, r.At)
+			entry, err = p.continueCDSync(s, entry, r.At, r.CarriedPlan)
 		}
 		if err != nil {
 			return appRefusal("the delivery cannot sync", err)

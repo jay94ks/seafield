@@ -74,6 +74,11 @@ type Act = 'sync' | 'recover' | 'replan' | 'pause' | 'resume' | 'abandon';
  * CD 대상: 앱, 또는 영구 단독 컨테이너(sfcd 안에서는 프로그레시브 앱, web-api 35 #1160).
  * 단독은 경로만 다르고 동작이 같다. 정책·override·local·묶음 승인·웹훅은 앱에만 있다.
  */
+// 'requests-limit'은 Git은 읽었고 그 커밋의 배포를 받지 않은 것이다.
+const sourceErrorTitle = (code: string) => (code === 'requests-limit' ? tr('새 커밋 거절') : tr('Git 읽기 실패'));
+const sourceErrorText = (code: string) =>
+  code === 'requests-limit' ? tr('새 커밋의 주소 줄에 적은 requests가 인그레스 한도를 넘어 받지 않았습니다. 그 파일을 검사하면 줄과 한도가 나옵니다.') : `${tr('Git을 읽지 못했습니다:')} ${code}`;
+
 export interface CdSubject {
   tenant: string;
   /** 앱 이름, 또는 standalone이면 단독 컨테이너 이름 */
@@ -119,7 +124,7 @@ export function CdTab({ a, current, embedded = false }: { a: AppView; current?: 
             <div className="row" style={{ justifyContent: 'space-between' }}>
               <span className="row">
                 <Badge tone={sync[1]}>{sync[0]}</Badge>
-                {cd.sourceError && <Badge tone="er">{tr('Git 읽기 실패')}</Badge>}
+                {cd.sourceError && <Badge tone="er">{sourceErrorTitle(cd.sourceError)}</Badge>}
                 <span className="small muted">rev {cd.revision}</span>
               </span>
               <span className="row" style={{ gap: 8 }}>
@@ -144,7 +149,7 @@ export function CdTab({ a, current, embedded = false }: { a: AppView; current?: 
                     [tr('상태'), `${cd.operation ?? '—'} · ${cd.health ?? '—'}${cd.changeCount ? tr(' · 바뀐 칸 {changeCount}', { changeCount: cd.changeCount }) : ''}`],
                   ]}
                 />
-                {cd.sourceError && <div className="note er small">{tr('Git을 읽지 못했습니다:')}{' '}{cd.sourceError}</div>}
+                {cd.sourceError && <div className="note er small">{sourceErrorText(cd.sourceError)}</div>}
                 {cd.blocked && (
                   <div className="note wa small row" style={{ justifyContent: 'space-between' }}>
                     <span>
@@ -210,7 +215,7 @@ export function StandaloneCdCard({ tenant, name, onDone }: { tenant: string; nam
               <div className="row wrap" style={{ justifyContent: 'space-between', gap: 8 }}>
                 <span className="row">
                   <Badge tone={sync[1]}>{sync[0]}</Badge>
-                  {cd.sourceError && <Badge tone="er">{tr('Git 읽기 실패')}</Badge>}
+                  {cd.sourceError && <Badge tone="er">{sourceErrorTitle(cd.sourceError)}</Badge>}
                   <span className="small muted">rev {cd.revision}</span>
                 </span>
                 <span className="row wrap" style={{ gap: 8 }}>
@@ -231,7 +236,7 @@ export function StandaloneCdCard({ tenant, name, onDone }: { tenant: string; nam
                   [tr('상태'), `${cd.operation ?? '—'} · ${cd.health ?? '—'}${cd.changeCount ? tr(' · 바뀐 칸 {changeCount}', { changeCount: cd.changeCount }) : ''}`],
                 ]}
               />
-              {cd.sourceError && <div className="note er small">{tr('Git을 읽지 못했습니다:')}{' '}{cd.sourceError}</div>}
+              {cd.sourceError && <div className="note er small">{sourceErrorText(cd.sourceError)}</div>}
               {cd.blocked && (
                 <div className="note wa small">
                   <b>{tr('차단 사유')}</b> {' '}{tr('후보')}{' '}<code>{short(cd.candidate)}</code>: {BLOCKED[cd.blocked] ?? cd.blocked}
@@ -319,7 +324,7 @@ function MCdCandidate({ a, cd, canDeploy, onDone }: { a: AppView; cd: Cd; canDep
         </dl>
         <CdGateNote a={a} cd={cd} />
       </div>
-      {cd.sourceError && <div className="bn err">{tr('Git을 읽지 못했습니다:')}{' '}{cd.sourceError}</div>}
+      {cd.sourceError && <div className="bn err">{sourceErrorText(cd.sourceError)}</div>}
       {changes.length > 0 && (
         <>
           <div className="m-sec">
@@ -422,7 +427,7 @@ function MCdTab({ a, cd, canDeploy, onDone }: { a: AppView; cd: Cd; canDeploy: b
           <dd className="mono">{cd.candidate ? `${short(cd.candidate)}${rows[0]?.commit === cd.candidate ? ` · ${ago(new Date(rows[0].plannedAt * 1000).toISOString())}` : ''}` : tr('없음')}</dd>
         </dl>
       </div>
-      {cd.sourceError && <div className="bn err">{tr('Git을 읽지 못했습니다:')}{' '}{cd.sourceError}</div>}
+      {cd.sourceError && <div className="bn err">{sourceErrorText(cd.sourceError)}</div>}
       {cd.blocked === 'group-approval' ? (
         <div className="bn warn">
           {tr('후보')}{' '}<span className="mono">{short(cd.candidate)}</span>{tr('은 비밀값 묶음 승인이 필요합니다.')}{' '}

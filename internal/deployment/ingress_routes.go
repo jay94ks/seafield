@@ -129,9 +129,12 @@ func validateIngressDeclaration(c Compose, i IngressDeclaration) error {
 	if len(i.Routes) > 0 && i.Host != "" {
 		return inputError("AMBIGUOUS_INGRESS_ROUTES", "x-sfc.ingress")
 	}
+	if err := validateIngressErrors(c, i); err != nil {
+		return err
+	}
 	routes := []ingress.Route{}
 	for _, r := range IngressRoutes(i) {
-		if r.Network != "" && !identifier(r.Network) || r.Port == 0 || !strings.HasPrefix(r.HealthPath, "/") || r.Balance != nil && r.Balance.Validate() != nil || r.Gateway != "" && r.Gateway != "external" && r.Gateway != "local" && r.Gateway != "both" {
+		if r.Network != "" && !identifier(r.Network) || r.Port == 0 || !strings.HasPrefix(r.HealthPath, "/") || r.Balance != nil && r.Balance.Validate() != nil || r.Gateway != "" && r.Gateway != "external" && r.Gateway != "local" && r.Gateway != "both" && r.Gateway != GatewayNone {
 			return inputError("INVALID_INGRESS_ROUTE", r.ID)
 		}
 		if _, ok := c.Services[r.Service]; !ok {

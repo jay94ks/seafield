@@ -257,7 +257,7 @@ func (r *Runtime) retireAppInputs(ctx context.Context, request control.AppBindin
 	request.At = time.Now().Unix()
 	source, err := r.controlPolicy.AppInputClosure(v.State, r.commandIdentity().Public, request, stopped)
 	if err != nil || source.Inputs.Key == "" || source.Inputs.Revision == math.MaxUint64 {
-		return deployment.Closure{}, deployment.ErrInputs
+		return deployment.Closure{}, fmt.Errorf("closure admission (%v) or source inputs %q revision %d: %w", err, source.Inputs.Key, source.Inputs.Revision, deployment.ErrInputs)
 	}
 	store, err := r.appProjectionStore()
 	if err != nil {
@@ -274,7 +274,7 @@ func (r *Runtime) retireAppInputs(ctx context.Context, request control.AppBindin
 		}
 	}
 	if gone, err := store.Gone(ref); err != nil || !gone {
-		return deployment.Closure{}, errors.Join(deployment.ErrInputs, err)
+		return deployment.Closure{}, fmt.Errorf("input files still there after drain: %w", errors.Join(deployment.ErrInputs, err))
 	}
 	return store.SecretClosure(ref, r.Identity.Private)
 }

@@ -49,14 +49,26 @@ func (e Execution) ValidateRefusal() string {
 	// DecodeBlueprint has fully validated these canonical bytes, including
 	// frozen lifecycle/source metadata. Hash once for this validation call;
 	// each observation/witness must still match it and verify its own signature.
+	if !e.validBegun() {
+		return why("BEGUN")
+	}
 	planDigest := sha256.Sum256(plan)
+	if e.d.Begun != ([32]byte{}) {
+		planDigest = e.d.Begun
+	}
 	for i, s := range d.Stages {
 		stage = s.Key
 		if s.Key != d.Plan.Steps[i].Key {
 			return why("STAGE_KEY")
 		}
+		if s.Lost != nil && (s.Lost.Revision == 0 || d.Plan.Steps[i].Kind != "ingress" || s.Journal.Pending != nil || s.Kept != nil) {
+			return why("LOST")
+		}
+		if s.Abandoned != nil && !validAbandoned(d.Plan.Cluster, s) {
+			return why("ABANDONED")
+		}
 		if s.Command == nil {
-			if s.Result != nil || s.Replay != nil || s.Observation != nil && (!s.Held() || !e.validObservationForPlan(i, *s.Observation, planDigest)) || s.Noop || !bytes.Equal(goal(s.Journal), goal(reconcile.State{})) {
+			if s.Result != nil || s.Replay != nil || s.Observation != nil && (s.source() == nil || !e.validObservationForPlan(i, *s.Observation, planDigest)) || s.Noop || !bytes.Equal(goal(s.Journal), goal(reconcile.State{})) {
 				return why("UNSENT_STAGE")
 			}
 			continue
@@ -88,7 +100,7 @@ func (e Execution) ValidateRefusal() string {
 				}
 			} else {
 				if s.Result == nil {
-					if !d.Stopping || j.Applied.Present {
+					if !d.Stopping && s.Lost == nil || j.Applied.Present {
 						return why("UNSENT_RESULT")
 					}
 				} else if s.Result.Code == state.Applied {
@@ -120,7 +132,7 @@ func (e Execution) ValidateRefusal() string {
 	if d.Closed {
 		for i, s := range d.Stages {
 			stage = s.Key
-			if s.Journal.Pending != nil || s.Result != nil && s.Result.Code == state.Applied && d.Plan.Steps[i].Node != "" && (s.Observation == nil || !s.Observation.Released) {
+			if s.Journal.Pending != nil || s.Lost == nil && s.Result != nil && s.Result.Code == state.Applied && d.Plan.Steps[i].Node != "" && (s.Observation == nil || !s.Observation.Released) {
 				return why("CLOSED_STAGE")
 			}
 		}
@@ -137,10 +149,12 @@ func (e Execution) ValidateRefusal() string {
 		witnessIndex := 0
 		for i, s := range d.Stages {
 			stage = s.Key
-			if s.Result == nil || s.Result.Code != state.Applied {
+			if s.Lost == nil && (s.Result == nil || s.Result.Code != state.Applied) {
 				return why("COMPLETED_RESULT")
 			}
-			if d.Plan.Steps[i].Completion == Committed {
+			// A listener lost before the deploy ended left no witness; one
+			// lost afterwards keeps the witness it had.
+			if d.Plan.Steps[i].Completion == Committed || s.Lost != nil {
 				continue
 			}
 			if witnessIndex >= len(d.CompletionWitness) {
@@ -207,7 +221,7 @@ func DecodeExecution(raw []byte) (Execution, error) {
 	if json.Unmarshal(raw, &d) != nil {
 		return Execution{}, ErrInputs
 	}
-	e := Execution{d}
+	e := Execution{d: d}
 	if err := e.validate(); err != nil {
 		return Execution{}, err
 	}

@@ -15,6 +15,26 @@ type TaskInstance struct {
 	Ordinal       uint32
 }
 
+// TaskFromKey reads a Task's key: workload/task/TENANT/APP/SERVICE, or
+// .../SERVICE/NODE/rN for a replica. A single Task has ordinal zero and no
+// node. It reads the key only and proves nothing about who owns it.
+func TaskFromKey(key string) (tenant, app string, instance TaskInstance, err error) {
+	parts := strings.Split(key, "/")
+	if len(parts) != 5 && len(parts) != 7 {
+		return "", "", TaskInstance{}, ErrInputs
+	}
+	tenant, app = parts[2], parts[3]
+	if len(parts) == 7 {
+		instance, err = ReplicaInstanceForKey(tenant, app, key)
+	} else {
+		instance.Service, err = ResourceIDFromKey("task", tenant, app, key)
+	}
+	if err != nil {
+		return "", "", TaskInstance{}, ErrInputs
+	}
+	return tenant, app, instance, nil
+}
+
 // ReplicaInstanceForKey decodes an explicit instance's scoped identity only.
 // It is not a declaration, ownership proof, generation or native receipt.
 func ReplicaInstanceForKey(tenant, app, key string) (TaskInstance, error) {

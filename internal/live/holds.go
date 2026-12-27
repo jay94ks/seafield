@@ -20,10 +20,12 @@ package live
 import (
 	"context"
 	"encoding/binary"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 )
 
@@ -68,6 +70,52 @@ type Table struct {
 	holds    map[string]Hold
 	promised uint64 // the highest term this voter promised to follow
 	persist  func(uint64) error
+	// keptPath is the file the entries under keptPrefix survive a restart in.
+	keptPath, keptPrefix string
+}
+
+// Keep makes the entries whose resource starts with prefix survive a restart:
+// it loads them from the file at path, and from then on a changed one is
+// written and synced before it is answered as stored. All other entries live
+// in memory only.
+func (t *Table) Keep(path, prefix string) error {
+	var kept []Hold
+	raw, err := os.ReadFile(path)
+	if err == nil {
+		err = json.Unmarshal(raw, &kept)
+	} else if errors.Is(err, os.ErrNotExist) {
+		err = nil
+	}
+	if err != nil {
+		return err
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for _, h := range kept {
+		if t.holds == nil {
+			t.holds = map[string]Hold{}
+		}
+		if old, ok := t.holds[h.Resource]; !ok || newer(h, old) {
+			t.holds[h.Resource] = h
+		}
+	}
+	t.keptPath, t.keptPrefix = path, prefix
+	return nil
+}
+
+// writeKeptLocked writes the kept entries. t.mu is held.
+func (t *Table) writeKeptLocked() error {
+	var kept []Hold
+	for _, h := range t.holds {
+		if strings.HasPrefix(h.Resource, t.keptPrefix) {
+			kept = append(kept, h)
+		}
+	}
+	raw, err := json.Marshal(kept)
+	if err != nil {
+		return err
+	}
+	return writeSynced(t.keptPath, raw)
 }
 
 // PersistPromises keeps the promised term in the file at path: it loads the
@@ -89,14 +137,19 @@ func (t *Table) PersistPromises(path string, floor uint64) error {
 }
 
 func writePromise(path string, term uint64) error {
+	var raw [8]byte
+	binary.BigEndian.PutUint64(raw[:], term)
+	return writeSynced(path, raw[:])
+}
+
+// writeSynced replaces the file at path through a synced temporary one.
+func writeSynced(path string, raw []byte) error {
 	tmp := path + ".tmp"
 	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
 	if err != nil {
 		return err
 	}
-	var raw [8]byte
-	binary.BigEndian.PutUint64(raw[:], term)
-	_, err = f.Write(raw[:])
+	_, err = f.Write(raw)
 	if err == nil {
 		err = f.Sync()
 	}
@@ -171,10 +224,19 @@ func (t *Table) Store(h Hold) bool {
 	if t.holds == nil {
 		t.holds = map[string]Hold{}
 	}
-	if old, ok := t.holds[h.Resource]; ok && !newer(h, old) {
+	old, had := t.holds[h.Resource]
+	if had && !newer(h, old) {
 		return old == h // a newer entry means this sender is behind: not an ack
 	}
 	t.holds[h.Resource] = h
+	if t.keptPath != "" && strings.HasPrefix(h.Resource, t.keptPrefix) && t.writeKeptLocked() != nil {
+		if had {
+			t.holds[h.Resource] = old
+		} else {
+			delete(t.holds, h.Resource)
+		}
+		return false
+	}
 	t.pruneLocked()
 	return true
 }
@@ -264,9 +326,12 @@ type Leader struct {
 	Table  *Table
 	Voters Voters
 	Term   uint64
-	// Lost reports that holder's node is lost by the liveness verdict
-	// (30 seconds without contact), so its holds may be freed.
-	Lost func(holder [32]byte) bool
+	// Lost reports that a held entry may be taken away from its holder. It
+	// gets the whole Hold, because when that is so depends on the resource.
+	Lost func(Hold) bool
+	// Same reports that two keys are one holder (a server that changed its
+	// key); nil means only equal keys are.
+	Same func(held, asking [32]byte) bool
 
 	mu    sync.Mutex
 	ready bool
@@ -339,12 +404,35 @@ func (l *Leader) Grant(ctx context.Context, resource string, holder [32]byte, re
 		if old.Holder == holder && old.Revision >= revision {
 			return old, nil
 		}
-		if old.Holder != holder && (l.Lost == nil || !l.Lost(old.Holder)) {
+		if old.Holder != holder && (l.Lost == nil || !l.Lost(old)) {
 			return Hold{}, ErrHeld
 		}
 	}
 	l.seq++
 	h := Hold{Resource: resource, Holder: holder, Term: l.Term, Seq: l.seq, Revision: revision}
+	if err := l.commit(ctx, h, old, had); err != nil {
+		return Hold{}, err
+	}
+	return h, nil
+}
+
+// Take is Grant for a holder that started again: it always gets an entry newer
+// than any it had, so what the old process did can be told apart.
+func (l *Leader) Take(ctx context.Context, resource string, holder [32]byte) (Hold, error) {
+	if resource == "" || holder == ([32]byte{}) {
+		return Hold{}, ErrHeld
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if !l.ready {
+		return Hold{}, ErrNotReady
+	}
+	old, had := l.Table.Get(resource)
+	if had && !old.Free() && old.Holder != holder && (l.Same == nil || !l.Same(old.Holder, holder)) && (l.Lost == nil || !l.Lost(old)) {
+		return old, ErrHeld
+	}
+	l.seq++
+	h := Hold{Resource: resource, Holder: holder, Term: l.Term, Seq: l.seq}
 	if err := l.commit(ctx, h, old, had); err != nil {
 		return Hold{}, err
 	}
@@ -363,7 +451,26 @@ func (l *Leader) Release(ctx context.Context, resource string, holder [32]byte) 
 	if !had || old.Free() {
 		return nil
 	}
-	if old.Holder != holder && (l.Lost == nil || !l.Lost(old.Holder)) {
+	if old.Holder != holder && (l.Lost == nil || !l.Lost(old)) {
+		return ErrNotHolder
+	}
+	l.seq++
+	return l.commit(ctx, Hold{Resource: resource, Term: l.Term, Seq: l.seq}, old, had)
+}
+
+// ReleaseNumber is Release of the entry (term, seq) only: a release that
+// comes late does not free what was granted since.
+func (l *Leader) ReleaseNumber(ctx context.Context, resource string, holder [32]byte, term, seq uint64) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if !l.ready {
+		return ErrNotReady
+	}
+	old, had := l.Table.Get(resource)
+	if !had || old.Free() || old.Term != term || old.Seq != seq {
+		return nil
+	}
+	if old.Holder != holder && (l.Same == nil || !l.Same(old.Holder, holder)) {
 		return ErrNotHolder
 	}
 	l.seq++
@@ -377,7 +484,7 @@ func (l *Leader) FreeLost(ctx context.Context) int {
 	}
 	n := 0
 	for _, h := range l.Table.Snapshot() {
-		if !h.Free() && l.Lost(h.Holder) && l.Release(ctx, h.Resource, h.Holder) == nil {
+		if !h.Free() && l.Lost(h) && l.Release(ctx, h.Resource, h.Holder) == nil {
 			n++
 		}
 	}

@@ -4,12 +4,14 @@ package userauth
 
 import (
 	"context"
+	"fmt"
 	"github.com/jay94ks/seafield/internal/userauth/api"
 	"time"
 
 	"github.com/jay94ks/seafield/internal/access"
 	"github.com/jay94ks/seafield/internal/cluster"
 	"github.com/jay94ks/seafield/internal/cluster/control"
+	"github.com/jay94ks/seafield/internal/logsub"
 	"github.com/jay94ks/seafield/internal/sfcp"
 )
 
@@ -24,8 +26,8 @@ func (c Client) NodeLogs(ctx context.Context, peer sfcp.Peer, session access.Ses
 	if err != nil {
 		return control.NodeLogsPage{}, err
 	}
-	if !page.Valid(q) {
-		return control.NodeLogsPage{}, sfcp.ErrAdmission
+	if err := page.Check(q); err != nil {
+		return control.NodeLogsPage{}, fmt.Errorf("%s: node %s sent a page this client cannot use: %w", api.NodeLogsMethod.Name, q.Node, err)
 	}
 	return page, nil
 }
@@ -42,7 +44,11 @@ var _ = define(api.NodeLogsMethod, true, func(ctx context.Context, s Service, vi
 		return control.NodeLogsPage{}, "unavailable"
 	}
 	page, err := s.NodeLogs(ctx, control.NodeLogsRead{Read: read, Query: q})
-	if err != nil || !page.Valid(q) {
+	if err == nil {
+		err = page.Check(q)
+	}
+	if err != nil {
+		logsub.WarnEvery(logsub.Diag, "node-logs/"+q.Node, time.Minute, "node-logs of %s unavailable: %v", q.Node, err)
 		return control.NodeLogsPage{}, "unavailable"
 	}
 	return page, "ok"

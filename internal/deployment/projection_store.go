@@ -344,11 +344,18 @@ func (m *ProjectionStore) Ready(ctx context.Context, ref workload.InputRef) (boo
 		return false, nil
 	}
 	b, err := m.scope(r.State.Applied.Spec)
-	if err != nil || projectionReference(b) != ref {
-		return false, ErrProjectionStore
+	if err != nil {
+		return false, fmt.Errorf("applied scope: %w", err)
+	}
+	// The record still holds an older generation: ref is not published yet,
+	// and Publish parks or replaces that generation.
+	if held := projectionReference(b); held.Key == ref.Key && held.Generation < ref.Generation {
+		return false, nil
+	} else if held != ref {
+		return false, fmt.Errorf("applied generation %d binding %x, expected generation %d binding %x: %w", held.Generation, held.Binding[:4], ref.Generation, ref.Binding[:4], ErrProjectionStore)
 	}
 	if r.State.Pending != nil || !r.State.Desired.Present || r.State.Desired.Resource != r.State.Applied {
-		return false, ErrProjectionStore
+		return false, fmt.Errorf("record not settled (pending=%t desired=%d applied=%d): %w", r.State.Pending != nil, r.State.Desired.Resource.Generation, r.State.Applied.Generation, ErrProjectionStore)
 	}
 	if err = m.gate(ctx, b); err != nil {
 		return false, err
@@ -360,6 +367,57 @@ func (m *ProjectionStore) Ready(ctx context.Context, ref workload.InputRef) (boo
 		return false, err
 	}
 	return true, nil
+}
+
+// Lost lists the bindings whose applied values went with an earlier boot
+// while a container still holds them.
+func (m *ProjectionStore) Lost() []Binding {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.closed {
+		return nil
+	}
+	var out []Binding
+	for _, key := range m.journal.Keys() {
+		r, err := m.journal.Read(key)
+		if err != nil || !r.State.Applied.Present || len(r.Consumers) == 0 {
+			continue
+		}
+		if b, err := m.scope(r.State.Applied.Spec); err == nil && m.lost(b) {
+			out = append(out, b)
+		}
+	}
+	return out
+}
+
+// TaskOf is the Task key a kept binding was made for.
+func TaskOf(b Binding) string { return projectionTask(b) }
+
+// Restore writes b's lost value files again from stage. The caller holds
+// the permit for reading them: the publication gate, which admits only a
+// generation that may still be activated, is not asked.
+func (m *ProjectionStore) Restore(b Binding, stage Stage) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	b = b.projectionView()
+	ref := projectionReference(b)
+	if m.closed || stage.Binding() != b.Digest() {
+		return ErrProjectionStore
+	}
+	r, err := m.journal.Read(m.recordKey(ref))
+	if err != nil || !r.State.Applied.Present || r.State.Applied.Generation != ref.Generation {
+		return ErrProjectionStore
+	}
+	if kept, err := m.scope(r.State.Applied.Spec); err != nil || projectionReference(kept) != ref || !m.lost(kept) {
+		return ErrProjectionStore
+	}
+	files := stage.Files()
+	defer func() {
+		for _, f := range files {
+			clear(f.Data)
+		}
+	}()
+	return m.prepare(b, files)
 }
 
 // lost reports whether b's applied value directory went with the tmpfs of
@@ -391,7 +449,7 @@ func (m *ProjectionStore) lease(ref workload.InputRef, b Binding, pin reconcile.
 		if len(manifest.Sources) != 0 {
 			reference = manifest.Sources[i] + "/" + p.Key
 		}
-		l.Files = append(l.Files, workload.InputFile{Source: filepath.Join(m.valuesPath, projectionName(ref.Key, ref.Generation), fmt.Sprintf("file-%04d", i)), Target: p.Target, UID: p.UID, GID: p.GID, Mode: p.Mode, Kind: p.Kind, Reference: reference})
+		l.Files = append(l.Files, m.leaseFile(ref, i, p, reference))
 	}
 	return l, nil
 }
@@ -452,7 +510,27 @@ func (m *ProjectionStore) RetiringInputs(_ context.Context, ref workload.InputRe
 	if !ok || pin.Generation != generation {
 		return workload.InputLease{}, ErrProjectionStore
 	}
+	// Stopping a container takes no value: when the files went with an
+	// earlier boot, the durable record alone says whose they were.
+	if m.lost(b) {
+		return m.lostLease(ref, b, pin), nil
+	}
 	return m.lease(ref, b, pin, false)
+}
+
+// lostLease names the files of b without reading any: where they were
+// mounted and which environment names they set.
+func (m *ProjectionStore) lostLease(ref workload.InputRef, b Binding, pin reconcile.Lease) workload.InputLease {
+	l := workload.InputLease{Ref: ref, Pin: pin}
+	for i, p := range b.d.Needs.Files {
+		l.Files = append(l.Files, m.leaseFile(ref, i, p, p.Key))
+		l.Files[i].Lost = true
+	}
+	return l
+}
+
+func (m *ProjectionStore) leaseFile(ref workload.InputRef, i int, p Projection, reference string) workload.InputFile {
+	return workload.InputFile{Source: filepath.Join(m.valuesPath, projectionName(ref.Key, ref.Generation), fmt.Sprintf("file-%04d", i)), Target: p.Target, UID: p.UID, GID: p.GID, Mode: p.Mode, Kind: p.Kind, Reference: reference}
 }
 func (m *ProjectionStore) ReturnInputs(ref workload.InputRef, consumer, key string, generation uint64) error {
 	m.mu.Lock()
@@ -568,6 +646,38 @@ func (m *ProjectionStore) forget(ref workload.InputRef, inventory Bindings) erro
 	return nil
 }
 
+// Retained is the reference of the inputs this server holds a scope for at
+// key and generation, and false when it holds neither a scope nor files.
+func (m *ProjectionStore) Retained(key string, generation uint64) (workload.InputRef, bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.closed {
+		return workload.InputRef{}, false, ErrProjectionStore
+	}
+	name := projectionName(key, generation)
+	if _, err := m.root.Lstat("scope-" + name + ".json"); os.IsNotExist(err) {
+		if _, err = m.values.Lstat(name); !os.IsNotExist(err) {
+			return workload.InputRef{}, false, ErrProjectionStore
+		}
+		return workload.InputRef{}, false, nil
+	} else if err != nil {
+		return workload.InputRef{}, false, ErrProjectionStore
+	}
+	raw, err := projectionRead(m.root, "scope-"+name+".json", nil, 1<<20)
+	if err != nil {
+		return workload.InputRef{}, false, err
+	}
+	b, err := m.scope(string(raw))
+	if err != nil {
+		return workload.InputRef{}, false, err
+	}
+	ref := projectionReference(b)
+	if ref.Key != key || ref.Generation != generation {
+		return workload.InputRef{}, false, ErrProjectionStore
+	}
+	return ref, true, nil
+}
+
 // ForgetRetired consumes the validated original input removal claim. This
 // makes a post-commit metadata cleanup restartable without treating a missing
 // scope file as native Gone or issuing another closure proof from absence.
@@ -582,7 +692,7 @@ func (m *ProjectionStore) ForgetRetired(ref workload.InputRef, bindings Bindings
 		return ErrProjectionStore
 	}
 	c := app.d.Claims[i]
-	if !c.Removed || c.Step.Kind != "inputs" || c.Step.Owner != m.node || c.Native != "projection/"+hex.EncodeToString(ref.Binding[:]) || c.Removal == nil {
+	if !c.Removed || c.Step.Kind != "inputs" || c.Step.Owner != m.node || c.Native != "" && c.Native != "projection/"+hex.EncodeToString(ref.Binding[:]) || c.Removal == nil {
 		return ErrProjectionStore
 	}
 	var goal GoalCommand

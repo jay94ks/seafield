@@ -28,6 +28,8 @@ var (
 	ErrNotDue    = errors.New("checker is not due")
 	ErrRetiring  = errors.New("checker binding is retiring")
 	ErrReference = errors.New("lifecycle source reference unavailable")
+	// ErrPolicyHistoryFull is a tenant policy history with no version to drop.
+	ErrPolicyHistoryFull = errors.New("lifecycle policy history is full")
 )
 
 const (
@@ -57,8 +59,11 @@ func text(s string, limit int) bool {
 	return s != "" && len(s) <= limit && utf8.ValidString(s) && !strings.ContainsAny(s, "\x00\r\n")
 }
 
+// After the third start that ended nobody asks any more.
+const maxExitAttempt = 2
+
 func validPhase(p contract.Phase) bool {
-	return p == contract.Startup || p == contract.Readiness || p == contract.Liveness || p == contract.Shutdown
+	return p == contract.Startup || p == contract.Readiness || p == contract.Liveness || p == contract.Shutdown || p == contract.Exit
 }
 
 func validStatus(s contract.Status) bool {
@@ -74,6 +79,12 @@ func ValidateRequest(r contract.Request) error {
 
 func validateRequestFields(r contract.Request) error {
 	if r.Schema != contract.Schema || !digest(r.Cluster) || !name(r.Tenant) || !name(r.App) || !name(r.Checker) || !digest(r.SourceDigest) || !validPhase(r.Phase) || len(r.Targets) == 0 || len(r.Targets) > MaxTargets || len(r.Parameters) > 64 {
+		return ErrContract
+	}
+	if (r.Phase == contract.Exit) != (r.Exit != nil) {
+		return ErrContract
+	}
+	if x := r.Exit; x != nil && (x.UptimeMilli < 0 || x.Attempt < 0 || x.Attempt > maxExitAttempt || x.FirstExitAtMilli <= 0) {
 		return ErrContract
 	}
 	previous := ""

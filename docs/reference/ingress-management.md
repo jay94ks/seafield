@@ -23,11 +23,33 @@ Nodes는 현재 선택 범위에 보이는 모든 매핑의 instance/listener/bu
 
 `Nodes[].Gateways[].Listeners`는 실제 공유 수신 주소의 ID·Address·Gateway·HTTP3·Ready·Error와 현재 읽을 수 있는 `Hosts[{Host,Prefix,Tenant,App}]`를 제공한다. listener/host binding을 gateway별 한 순서로 최대4개씩 반환하므로 같은 listener ID가 호스트별로 반복될 수 있다. `BindingsTotal,Offset,Next`를 제공하며 같은 조회의 `Ingress.Offset`에 Next를 넣어 이어 읽는다. 시스템 관리자는 호스트가 없는 설정 listener도 한 binding으로 보며 일반 사용자는 읽을 수 있는 host가 붙은 수신 주소만 본다. source 거부·unmatched 전역 계수는 tenant 조회에 공개하지 않는다.
 
+### 목록 한 번에 읽기 (`ingress-list`)
+
+typed method `Method:"ingress-list", Params:{Node,Tenant,App,Metrics,After}`는 매핑을 한 응답에 최대32개 담는다. 응답은 IngressPage의 필드와 `Silent[]{Node,Reason}`이다. 모든 member에 기능 `member-ingress-list-v1`이 있을 때만 받으며, `sfcli ingress list`와 웹은 `server-version`의 `ClusterFeatures`로 확인하고 없으면 `ingresses`로 한 개씩 읽는다. 이 method를 모르는 server는 `invalid`로 거절한다.
+
+- 선택과 권한은 `ingresses`와 같다. 요청을 받은 server가 호출자가 볼 수 있는 행을 먼저 고르고, 담당 노드(owner)마다 member Management `ingress-observe-list`를 한 번씩, 동시에 최대16개 호출한다. owner도 원 사용자 Session으로 행을 다시 검사한다.
+- 한 응답의 목표 값(Spec·Generation·Revision·Blocks·노드 quota와 수)은 한 Raft index의 것이고 owner는 관측 값만 더한다. owner 응답 뒤 최신 읽기 한 번으로 선택이 같은지 확인한다. 다음 페이지는 index가 다를 수 있으며 `Next`로 이어 읽는다.
+- session이 없는 owner는 기다리지 않고(`disconnected`), 연결된 owner가 1초 안에 답하지 않으면 `no-answer`다. 그 노드는 `Silent`에, 행은 `Error:"NODE_UNREACHABLE"`과 `Unreachable`(같은 두 값)로 남고 노드의 Connections·Requests는 `-1`이다.
+- QUIC 호출자가 요청을 취소하면 owner 호출도 취소하고 owner는 관측을 멈춘다.
+- 응답 JSON은112KiB 이하다. 넘으면 행 수를 줄이고 `Next`는 응답에 든 마지막 key다. 매핑 하나가 넘으면 안쪽 목록을4개보다 적게 담고 그 매핑의 `Next`를 `ingresses`의 `Key`·`Offset`으로 이어 읽는다.
+- 담당 노드의 응답은96KiB 이하다. 요청받은 key 순서대로 들어가는 앞부분만 담고(최소 한 행, 넘으면 위와 같이 줄인다) 멈춘 곳을 `Next`로 알린다. 읽는 노드는 빠진 첫 행 앞에서 페이지를 끝낸다. 크기 때문에 행이 연결 안 됨이나 관측 안 됨으로 보이지 않는다.
+- `Metrics:true`는 `Runtime.Metrics`의 차원별 첫4개를 담는다(오류 목록 제외). 더 있으면 매핑의 `MetricsNext`가 0이 아니며 `ingresses` Part `metrics`로 전체를 읽는다.
+- Raft에 아무것도 쓰지 않는다. 거절과 관측하지 못한 노드는 사유를 로그에 남긴다.
+
 ## 최근 요청 지표
 
 Runtime.Metrics는 메모리에 최근60초를 유지한다. instance/route/backend/gateway/분배 조건별 요청 수·초당 rate·2xx/3xx/4xx/5xx·차단 수·수신/전송 bytes·proxy 실패 코드 수와 p50/p95/p99 지연을 제공한다. 지연 백분위는2의 거듭제곱 millisecond histogram의 상한 추정이다. `Metric.OpenConnections`는 실제 upstream Dial 성공부터 Close까지의 현재 연결 수이며 `ConnectionKind:upstream-live`로 표시한다. route/backend의 client 측 HTTP/2 공유 연결 수를 요청 수로 위장하지 않는다. client 총 활성 연결·동시 요청은 매핑 Runtime에 있다. restart 이전의 메모리 지표를 Raft에서 재구성하지 않는다.
 
 4xx/5xx·차단·proxy 실패의 최근 오류 최대200건을 보관한다. errors는 한 페이지16건, 지표 차원은4건씩 offset으로 이어 읽는다. 오류에는 method/host/query를 제거한 path·선택 backend·실패 코드·상태·지연과 가린 source만 있다. IPv4는 /24, IPv6는 /48이고 header/body/전체 client IP를 보관하지 않는다.
+
+## 내려간 백엔드 확인
+
+ingress는 요청이나 점검에서 내려갔다고 본 백엔드를 다음 재확인까지 503으로 답한다(재확인 시간은 슬롯의 `--recheck`, 기본 3분). 이 상태는 노드의 메모리에만 있고 Raft에 쓰지 않는다.
+
+- `sfcli ingress health list [--node NODE]`는 각 노드가 내려간 것으로 들고 있는 백엔드와 다음 재확인 시각을 보인다. 시스템 관리자는 모든 tenant의 것을, tenant 사용자는 자기 tenant의 것을 본다.
+- `sfcli ingress health check [--node NODE]`는 그 백엔드들의 재확인 대기를 취소하고 다음 점검 주기에 바로 확인하게 한다. 원인이 사라진 뒤(서버가 다시 떴거나 경로가 돌아온 뒤) 쓴다. tenant 사용자는 그 tenant의 route를 관리할 권한이 필요하다.
+
+웹 상단 막대의 같은 버튼과 같은 요청과 같은 권한 검사다.
 
 ## Raft 차단
 
@@ -116,3 +138,5 @@ Balance는 기존 분배 규격(round-robin/least-request/hash/random, key·weig
 drain은 신규 연결/요청과 대상 backend의 신규 선택을 막는다. 진행 요청은 deadline까지 유지하고 기한이 되면 실제 flow를 취소한다. 기본30초, 최대3600초이며 undrain은 DrainSeconds를0 또는 생략한다. 앱 전체와 node별 선언이 겹치면 마지막 관리 의도가 우선한다. 마지막 mapping을 drain해도 앱이나 native를 삭제하지 않으며 `LastMapping`, `DrainRevision`, `DrainStartedAt`, `DrainDeadline`으로 구분한다. undrain은 같은 native를 다시 사용한다. Runtime의 `ControlRevision`은 실제 설치한 관리 overlay revision이다.
 
 History 행은 `{At,Actor,Action,Request,Tenant,App,Node,Route,Gateway,Detail,Previous}`다. 시각은 원 사용자 서명의 Unix초이며 변경 전후의 공개 설정만 제공한다. Session·승인/노드 서명 원문·비밀값은 반환하지 않는다. gateway·balance·drain/undrain·block/unblock/extend의 수락 이력을 최신순8개, 페이지 본문 약80KiB로 제한한다. checkpoint의 이력 한도는4096건이며 포화 시 새 변경을 거부한다. query의 tenant/app/node와 현재 권한으로 걸러내고 `Next`를 `After`로 이어 읽는다. cursor는 같은 사용자/권한 기준과 필터에서만 유효하다. 이력 수락은 원 요청 성공이며 실제 노드 적용 성공을 의미하지 않는다.
+
+**노드 예산 공유:** 노드의 연결 한도(`MaxIngressConnections`)와 ingress 버퍼 예산(`IngressBufferBytes`)은 노드가 맡은 역할이 나눠 쓴다(`internal/rolebudget`: 켜진 역할끼리 같은 비율, 켜고 끄면 live 재계산, 넘쳐도 남의 몫을 빼앗지 않음). 지금 이 노드에서 ingress 역할은 열린 HTTP gateway 연결마다 연결 1을 쓴다(연결이 닿은 ingress마다 한 번, 같은 연결이 여러 요청을 보내도 한 번이며 버퍼는 인스턴스의 예약 `BufferBytes`가 이미 센다). 역할이 하나이면 몫이 전체라서 합계(노드의 유효 quota, 없으면 새 노드 기본값 16384)를 넘는 연결만 거절되고, 이유가 바뀔 때만 로그 한 줄을 남긴다. 몫의 절반을 넘으면 그것도 한 줄이다. 몫이 줄어도 열린 연결(SSE 포함)은 닫지 않고 새 연결만 막는다. 앱 시동의 `role-budget` 단계가 예산을 한 번 만들고 총량이 quota를 따라가며 노드가 인스턴스를 가진 동안 ingress 역할이 켜진다. Raft 쓰기는 없다.

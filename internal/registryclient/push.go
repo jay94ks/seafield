@@ -117,7 +117,7 @@ func (a *Access) PutBlob(ctx context.Context, repository, digest string, size in
 	if _, e := io.Copy(io.Discard, io.LimitReader(body, size)); err == nil && e != nil {
 		err = e
 	}
-	return Sanitize(err)
+	return sanitizeUpload(err)
 }
 
 type rawManifest struct {
@@ -150,7 +150,7 @@ func (a *Access) PutManifest(ctx context.Context, repository, ref, mediaType str
 		return "", &Error{Code: "INVALID_IMAGE"}
 	}
 	if err = remote.Put(target, rawManifest{raw: raw, mt: types.MediaType(mediaType)}, a.pushOptions(ctx)...); err != nil {
-		return "", Sanitize(err)
+		return "", sanitizeUpload(err)
 	}
 	return digest, nil
 }

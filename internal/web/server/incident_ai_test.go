@@ -41,6 +41,7 @@ func setAIRoles(t *testing.T, f *fixture, exclude []string) {
 
 func TestIncidentAIJudgement(t *testing.T) {
 	f, fake, clock := incidentFixture(t)
+	eventsOnly(f)
 	v := newScriptVendor(t)
 	f.srv.opt.AI = v.endpoints()
 	ctx := context.Background()

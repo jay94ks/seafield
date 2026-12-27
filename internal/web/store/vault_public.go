@@ -34,7 +34,7 @@ func vaultPublicKey(realm, object string) []byte { return []byte(realm + "\x00" 
 // write: the write names the Secret's keys anew, so keys it did not
 // generate have none. Empty keys removes the record.
 func (s *Store) SetVaultPublicKeys(realm, object string, keys map[string]VaultPublicKey) error {
-	return s.db.Update(func(tx *bolt.Tx) error {
+	return s.update(func(tx *bolt.Tx) error {
 		b := tx.Bucket(bucketVaultPublic)
 		if len(keys) == 0 {
 			return b.Delete(vaultPublicKey(realm, object))

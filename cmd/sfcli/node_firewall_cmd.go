@@ -121,7 +121,20 @@ func nodeFirewallShowCommand(g *globals) *cli.Command {
 				return fmt.Errorf("%s: %s", r.Code, r.Error)
 			}
 			v := r.View
-			return cli.Print(c.Out, g.output.Format(), v, func() cli.Rows {
+			// A server of an older build refuses the action: nothing to show.
+			var gateway control.NodeFirewallResult
+			if got, err := firewallCall(c, g, s, control.NodeFirewallOp{Node: node, Action: "gateway"}); err == nil {
+				gateway = got
+			}
+			shownData := any(v)
+			if v != nil && len(gateway.Gateway) > 0 {
+				shownData = struct {
+					*control.NodeFirewallView
+					Gateway     []control.NodeGatewayUse
+					GatewayFull bool `json:",omitempty"`
+				}{v, gateway.Gateway, gateway.GatewayFull}
+			}
+			return cli.Print(c.Out, g.output.Format(), shownData, func() cli.Rows {
 				rows := cli.Rows{Header: []string{"kind", "id", "rule", "note"}}
 				if v != nil {
 					for _, b := range v.ForwardBlocks {
@@ -130,6 +143,7 @@ func nodeFirewallShowCommand(g *globals) *cli.Command {
 				}
 				if v == nil || !v.Managed {
 					rows.Add("-", "-", "not controlled", "node.yaml firewall.managed is off on "+shown)
+					gatewayUseRows(&rows, gateway)
 					return rows
 				}
 				policy := firewallPolicyText(v.Policy)
@@ -188,9 +202,22 @@ func nodeFirewallShowCommand(g *globals) *cli.Command {
 				if v.OperatorTruncated {
 					rows.Add("node", "-", "…", "more input rules not shown")
 				}
+				gatewayUseRows(&rows, gateway)
 				return rows
 			})
 		}),
+	}
+}
+
+func gatewayUseRows(rows *cli.Rows, r control.NodeFirewallResult) {
+	if r.Code != "" {
+		rows.Add("warning", "-", "containers' connections to the gateway cannot be read", r.Code+": "+r.Error)
+	}
+	for _, u := range r.Gateway {
+		rows.Add("gateway", "-", fmt.Sprintf("%s -> %s/%d", u.Container, u.Protocol, u.Port), "a container connected to its own gateway, not blocked")
+	}
+	if r.GatewayFull {
+		rows.Add("gateway", "-", "…", "the set is full, more may have connected")
 	}
 }
 

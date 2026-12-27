@@ -2,6 +2,7 @@
 
 `POST /t/{t}/apps/deploy` `{opId, yaml, digest?, deployment?, node?, prune?}` → `{op}`
 
+- `prune: true`는 파일에서 빠진 서비스를 지운다(볼륨과 데이터는 남는다). x-sfc.cd를 켠 앱은 요청이 아니라 파일의 `sync.prune`을 따른다.
 - `digest`는 yaml의 SHA-256 hex다. 미리보기 뒤 yaml이 바뀌었으면 409 `digest-mismatch`.
 - `deployment`를 비우고 app.yaml에도 `x-sfc.deployment`가 없으면 sfcd 계획이 고른 것(그 앱의 지금 deployment, 없으면 앱 이름)을 쓴다. CLI와 같다.
 - 데몬이 계획으로 앱 이름을 확인한 뒤 `begin-app-upload` → `put-app-part`(조각마다) → `begin-app`을 차례로 보낸다. 단계마다 별도 원 operation(id `<opId>.<n>`, `parent`=opId)으로 **저장한 뒤 보낸다**. 업로드 ID는 `web-<opId>`.

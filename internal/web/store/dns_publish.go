@@ -55,14 +55,14 @@ func (s *Store) GetDNSPublish(domain string) (*DNSPublish, error) {
 
 // PutDNSPublish replaces a domain's publication.
 func (s *Store) PutDNSPublish(p *DNSPublish) error {
-	err := s.db.Update(func(tx *bolt.Tx) error { return putJSON(tx.Bucket(bucketDNSPublish), []byte(p.Domain), p) })
+	err := s.update(func(tx *bolt.Tx) error { return putJSON(tx.Bucket(bucketDNSPublish), []byte(p.Domain), p) })
 	s.changed(err, Change{Kind: "dns-records", Tenant: p.Tenant, ID: p.Domain})
 	return err
 }
 
 // DeleteDNSPublish forgets a domain's publication.
 func (s *Store) DeleteDNSPublish(domain string) error {
-	err := s.db.Update(func(tx *bolt.Tx) error { return tx.Bucket(bucketDNSPublish).Delete([]byte(domain)) })
+	err := s.update(func(tx *bolt.Tx) error { return tx.Bucket(bucketDNSPublish).Delete([]byte(domain)) })
 	s.changed(err, Change{Kind: "dns-records", ID: domain, Deleted: true})
 	return err
 }

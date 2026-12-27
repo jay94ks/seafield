@@ -72,7 +72,7 @@ func (c *dnsPolicyCache) unavailable(ctx context.Context, view dnsPolicyView, na
 	c.mu.Lock()
 	if e, ok := c.unavail[name]; ok && e.at == now && e.view.sameOrNewer(view) {
 		c.mu.Unlock()
-		return slices.Clone(e.refs), nil
+		return e.refs, nil
 	}
 	c.mu.Unlock()
 	release, err := c.slot(ctx)
@@ -84,7 +84,7 @@ func (c *dnsPolicyCache) unavailable(ctx context.Context, view dnsPolicyView, na
 	if e, ok := c.unavail[name]; ok && e.at == now && e.view.sameOrNewer(view) {
 		c.mu.Unlock()
 		release()
-		return slices.Clone(e.refs), nil
+		return e.refs, nil
 	}
 	c.mu.Unlock()
 	refs, err := compute()
@@ -109,6 +109,13 @@ const maxDNSUnavailableEntries = 1024
 // the view a caller read, from the same engine, cluster and owner.
 func (have dnsPolicyView) sameOrNewer(want dnsPolicyView) bool {
 	return have.engine == want.engine && have.cluster == want.cluster && have.owner == want.owner && have.local == want.local && have.term >= want.term && have.raftIndex >= want.raftIndex && have.index >= want.index && have.epoch >= want.epoch
+}
+
+// sameState reports whether both views read the same committed state. The
+// Raft position also moves without it (no-op and barrier entries), and a
+// policy is a function of the state alone.
+func (have dnsPolicyView) sameState(want dnsPolicyView) bool {
+	return have.engine == want.engine && have.cluster == want.cluster && have.owner == want.owner && have.local == want.local && have.index == want.index && have.epoch == want.epoch
 }
 
 func (c *dnsPolicyCache) slot(ctx context.Context) (func(), error) {
@@ -138,17 +145,20 @@ func (c *dnsPolicyCache) current(ctx context.Context, view dnsPolicyView, name d
 	// A caller may have read an older view before waiting on this mutex.
 	// Resolve its exact snapshot without evicting a newer committed cache.
 	cacheable := c.view.engine != view.engine || c.view.cluster != view.cluster || c.view.owner != view.owner || view.raftIndex >= c.view.raftIndex
-	if cacheable && c.view != view {
-		c.view, c.entries = view, nil
+	if cacheable {
+		if !c.view.sameState(view) {
+			c.entries = nil
+		}
+		c.view = view
 	}
 	// A committed answer from a view at least as new answers this query too,
 	// the same rule as for a resolution in flight: queries that read their
 	// view before waiting here would otherwise each interpret the catalog
 	// again, one after another, once a newer answer is cached.
-	if cacheable || c.view.sameOrNewer(view) {
+	if cacheable || c.view.sameState(view) || c.view.sameOrNewer(view) {
 		if p, ok := c.entries[name]; ok {
 			c.mu.Unlock()
-			return ownDNSPolicy(p), nil
+			return p, nil
 		}
 	}
 	key := dnsPolicyWorkKey{view, name}
@@ -158,7 +168,7 @@ func (c *dnsPolicyCache) current(ctx context.Context, view dnsPolicyView, name d
 		// this query too; the views move with every Raft entry, so exact
 		// matching alone would make each query interpret the catalog again.
 		for k, w := range c.working {
-			if k.name == name && k.view.sameOrNewer(view) {
+			if k.name == name && (k.view.sameState(view) || k.view.sameOrNewer(view)) {
 				work = w
 				break
 			}
@@ -201,7 +211,7 @@ func (c *dnsPolicyCache) current(ctx context.Context, view dnsPolicyView, name d
 		if work.err != nil {
 			return services.DNSOwnerPolicy{}, work.err
 		}
-		return ownDNSPolicy(work.policy), nil
+		return work.policy, nil
 	}
 	if len(c.working) < maxDNSPolicyCacheEntries {
 		work = &dnsPolicyWork{done: make(chan struct{})}
@@ -239,7 +249,7 @@ func (c *dnsPolicyCache) current(ctx context.Context, view dnsPolicyView, name d
 	// Selection may have advanced while resolving; never republish an older
 	// snapshot. A canceled owner does not publish a cache entry, but matching
 	// waiters still consume their own snapshot and context, not its cancellation.
-	if err == nil && contextErr == nil && cacheable && c.view == view && len(c.entries) < maxDNSPolicyCacheEntries {
+	if err == nil && contextErr == nil && cacheable && c.view.sameState(view) && len(c.entries) < maxDNSPolicyCacheEntries {
 		if c.entries == nil {
 			c.entries = make(map[dnsPolicyName]services.DNSOwnerPolicy)
 		}
@@ -252,9 +262,13 @@ func (c *dnsPolicyCache) current(ctx context.Context, view dnsPolicyView, name d
 	if contextErr != nil {
 		return services.DNSOwnerPolicy{}, contextErr
 	}
-	return ownDNSPolicy(p), nil
+	return p, nil
 }
 
+// ownDNSPolicy makes the copy the cache keeps: one clone when a policy is
+// resolved, never one per query. Every query of the same view then reads the
+// same slices, so the owner treats a policy as read-only (its builders copy
+// what they sort or extend; TestDNSConfigIsReadOnlyForTheOwner holds them to it).
 func ownDNSPolicy(p services.DNSOwnerPolicy) services.DNSOwnerPolicy {
 	p.Unavailable = slices.Clone(p.Unavailable)
 	// Catalog, Networks and Authority expose immutable transitions. The

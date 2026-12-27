@@ -88,7 +88,7 @@ func (c *fakeConn) applyRealZipUpload(op UserOperation, actor string, next uint6
 		if decodePayload(ch.Payload, &q) != nil || !identifierRE.MatchString(q.Upload) {
 			return errors.New("payload")
 		}
-		if ch.Expected != 0 || b.real.uploads[key] != nil {
+		if ch.Expected != 0 || b.real.chunked[key] != nil {
 			return errCAS // an upload ID is never reused
 		}
 		x := b.find(q.Tenant, q.Context)
@@ -98,7 +98,7 @@ func (c *fakeConn) applyRealZipUpload(op UserOperation, actor string, next uint6
 		}
 		spec := w.contextSpec(x)
 		open := 0
-		for _, u := range b.real.uploads {
+		for _, u := range b.real.chunked {
 			if u.u.Scope.Tenant == q.Tenant && !u.u.Closed {
 				open++
 			}
@@ -116,11 +116,11 @@ func (c *fakeConn) applyRealZipUpload(op UserOperation, actor string, next uint6
 		if err != nil {
 			return errors.New("payload: scope")
 		}
-		b.real.uploads[key] = &realUpload{u: u, staged: map[uint32][]byte{}}
+		b.real.chunked[key] = &realUpload{u: u, staged: map[uint32][]byte{}}
 		b.rev[q.Tenant] = next
 		return nil
 	}
-	r := b.real.uploads[key]
+	r := b.real.chunked[key]
 	if r == nil || r.u.Scope.Creator != actor || r.u.Revision != ch.Expected || r.u.Closed {
 		return errCAS
 	}
@@ -235,7 +235,7 @@ func (c *fakeConn) zipTransfer(ctx context.Context, scope imagebuild.UploadScope
 		return control.ImageBuildIOResult{}, fail(m, CodeDenied, "")
 	}
 	w.build.real.ready()
-	r := w.build.real.uploads[scope.Tenant+"/"+scope.Upload]
+	r := w.build.real.chunked[scope.Tenant+"/"+scope.Upload]
 	if r == nil {
 		return control.ImageBuildIOResult{}, fail(m, CodeMissing, "upload")
 	}
@@ -309,8 +309,8 @@ func (r *realUpload) whole() []byte {
 func (w *world) uploadRows(tenant, user, upload string) []control.ImageBuildUploadView {
 	w.build.real.ready()
 	var rows []control.ImageBuildUploadView
-	for _, k := range sortedKeys(w.build.real.uploads) {
-		r := w.build.real.uploads[k]
+	for _, k := range sortedKeys(w.build.real.chunked) {
+		r := w.build.real.chunked[k]
 		if s := r.u.Scope; s.Tenant == tenant && s.Creator == user && (upload == "" || s.Upload == upload) {
 			rows = append(rows, control.ImageBuildUploadView{Scope: s, Revision: r.u.Revision, Received: r.u.Received, Closed: r.u.Closed, Version: r.u.Version})
 		}
@@ -327,7 +327,7 @@ func missingCursor(tenant, upload string, rev uint64, offset uint32) string {
 // uploadMissing: up to 256 part indexes not yet recorded, from after.
 func (w *world) uploadMissing(tenant, user, upload, after string, now uint64) (control.ImageBuildPage, Code) {
 	w.build.real.ready()
-	r := w.build.real.uploads[tenant+"/"+upload]
+	r := w.build.real.chunked[tenant+"/"+upload]
 	if r == nil || r.u.Scope.Creator != user {
 		return control.ImageBuildPage{}, CodeDenied
 	}

@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	quic "github.com/quic-go/quic-go"
 	"maps"
 	"net"
 	"net/netip"
@@ -473,7 +474,37 @@ func retainedPlan(plan network.PacketPlan, owners, wires map[string][32]byte) ne
 	return out
 }
 
-func (t *tunnelInstance) Reconcile(v cluster.View, g tunnelView) (result error) {
+// passDials holds the peers that did not answer in one pass, so that the pass
+// waits for an absent peer once and not once for each network.
+type passDials map[sfcp.Identity]error
+
+func (d passDials) dial(peer sfcp.Identity, open func() (*sfcp.Session, error)) (*sfcp.Session, error) {
+	if err, ok := d[peer]; ok {
+		return nil, err
+	}
+	s, err := open()
+	if err != nil {
+		d[peer] = err
+	}
+	return s, err
+}
+
+// called takes the result of a call on an open session. A call that ran out of
+// time or lost the connection is the peer's; a refusal is that network's alone.
+func (d passDials) called(ctx context.Context, peer sfcp.Identity, err error) {
+	var idle *quic.IdleTimeoutError
+	var closed *quic.ApplicationError
+	if err != nil && (errors.Is(ctx.Err(), context.DeadlineExceeded) || errors.As(err, &idle) || errors.As(err, &closed)) {
+		d[peer] = err
+	}
+}
+
+func (t *tunnelInstance) Reconcile(v cluster.View, g tunnelView) error {
+	return t.reconcileWith(v, g, passDials{})
+}
+
+// reconcileWith is Reconcile as one network of a pass that shares dials.
+func (t *tunnelInstance) reconcileWith(v cluster.View, g tunnelView, dials passDials) (result error) {
 	// Paths this pass opened: their servers' down backends are checked
 	// once the plane carries them (after the lock below is released).
 	var opened []string
@@ -798,7 +829,7 @@ func (t *tunnelInstance) Reconcile(v cluster.View, g tunnelView) (result error) 
 					waiting = errors.Join(waiting, failed(e))
 					continue
 				}
-				s, e := r.Mesh.Dial(ctx, peer)
+				s, e := dials.dial(sfcp.Identity(peerWire), func() (*sfcp.Session, error) { return r.Mesh.Dial(ctx, peer) })
 				if e == nil {
 					current, err := s.NativeRouteCurrent()
 					if err != nil || !current {
@@ -813,6 +844,7 @@ func (t *tunnelInstance) Reconcile(v cluster.View, g tunnelView) (result error) 
 				}
 				if e == nil {
 					pair, e = s.ObservePath(ctx, scope, mtu)
+					dials.called(ctx, sfcp.Identity(peerWire), e)
 				}
 				cancel()
 				if e != nil {
@@ -866,7 +898,7 @@ func (t *tunnelInstance) Reconcile(v cluster.View, g tunnelView) (result error) 
 			encoded = append(encoded, bits...)
 		}
 	}
-	source := sha256.Sum256(encoded)
+	source := packetPlanSource(encoded, plan.Policy)
 	if t.plane != nil && t.source == source && t.plane.Err() == nil {
 		return result
 	}
@@ -905,6 +937,17 @@ func (t *tunnelInstance) Reconcile(v cluster.View, g tunnelView) (result error) 
 	t.wires, t.limits, t.plan = wireOwners, [2]int{n.QueuePackets, n.QueueBytes}, plan
 	t.serving.Store(plane)
 	return result
+}
+
+// packetPlanSource is what a kept plane is compared with: the config and path
+// bytes and the packet policy. The policy must be in it: a container added or
+// replaced in a network this one sees only through an open bridge changes the
+// policy and none of the rows (view.Rows holds only the other side's tunnel
+// rows), so a plane kept for an unchanged source would refuse its address
+// until something else changed.
+func packetPlanSource(encoded []byte, policy network.PacketPolicy) [32]byte {
+	digest := policy.Digest()
+	return sha256.Sum256(append(slices.Clone(encoded), digest[:]...))
 }
 
 type TunnelObservation struct {

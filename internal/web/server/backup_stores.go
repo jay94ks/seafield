@@ -8,6 +8,7 @@ import (
 	"slices"
 
 	"github.com/jay94ks/seafield/internal/cluster/control"
+	"github.com/jay94ks/seafield/internal/cluster/nodeid"
 	"github.com/jay94ks/seafield/internal/web/sfc"
 )
 
@@ -158,7 +159,7 @@ func (s *Server) handleBackupStoreChange(w http.ResponseWriter, r *http.Request,
 			if a.Kind == "s3" {
 				return "", nil, 0, "", invalidCode("kind-unavailable", "s3 backup stores come in 0.1.1")
 			}
-			if a.Kind != control.BackupStoreNodePath || !storageIDRE.MatchString(a.Node) || !storageIDRE.MatchString(a.Name) || a.Name == control.DefaultBackupStore {
+			if a.Kind != control.BackupStoreNodePath || !nodeRef(a.Node) || !storageIDRE.MatchString(a.Name) || a.Name == control.DefaultBackupStore {
 				return "", nil, 0, "", invalid("add: kind node-path, node and a name other than default")
 			}
 			if !control.ValidBackupStorePath(a.Path) {
@@ -171,14 +172,14 @@ func (s *Server) handleBackupStoreChange(w http.ResponseWriter, r *http.Request,
 			return sfc.ActionAddBackupStore, q, req.Revision, "backup-store/" + a.Node + "/" + a.Name, nil
 		case req.Set != nil:
 			x := req.Set
-			if !storageIDRE.MatchString(x.Node) || !storageIDRE.MatchString(x.Name) || x.AllTenants == nil && len(x.AddTenants) == 0 && len(x.RemoveTenants) == 0 && x.Keep == nil || x.Keep != nil && *x.Keep > control.MaxBackupStoreKeep {
+			if !nodeRef(x.Node) || !storageIDRE.MatchString(x.Name) || x.AllTenants == nil && len(x.AddTenants) == 0 && len(x.RemoveTenants) == 0 && x.Keep == nil || x.Keep != nil && *x.Keep > control.MaxBackupStoreKeep {
 				return "", nil, 0, "", invalid("set: node, name and at least one of allTenants, addTenants, removeTenants, keep (at most 256)")
 			}
 			q := control.BackupStoreSet{Node: x.Node, Name: x.Name, AllTenants: x.AllTenants, AddTenants: sortedUnique(x.AddTenants), RemoveTenants: sortedUnique(x.RemoveTenants), Keep: x.Keep}
 			return sfc.ActionSetBackupStore, q, req.Revision, "backup-store/" + x.Node + "/" + x.Name, nil
 		default:
 			x := req.Remove
-			if !storageIDRE.MatchString(x.Node) || !storageIDRE.MatchString(x.Name) || x.Name == control.DefaultBackupStore {
+			if !nodeRef(x.Node) || !storageIDRE.MatchString(x.Name) || x.Name == control.DefaultBackupStore {
 				return "", nil, 0, "", invalid("remove: node and a name other than default")
 			}
 			return sfc.ActionRemoveBackupStore, control.BackupStoreSelection{Node: x.Node, Name: x.Name}, req.Revision, "backup-store/" + x.Node + "/" + x.Name, nil
@@ -195,3 +196,6 @@ func backupStoresBase(ctx context.Context, c sfc.Conn, _ basePayload) (opBase, e
 	}
 	return opBase{Expected: v.Revision, Found: true, Current: newBackupStoresView(v)}, nil
 }
+
+// nodeRef reports whether s can name a server: its id or its name.
+func nodeRef(s string) bool { return nodeid.Text(s) || storageIDRE.MatchString(s) }

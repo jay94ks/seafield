@@ -8,6 +8,7 @@ import (
 	"io"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jay94ks/seafield/internal/web/dns"
 	"github.com/jay94ks/seafield/internal/web/seal"
@@ -89,9 +90,11 @@ func TestDNSProvidersAndDomains(t *testing.T) {
 	if code, _ := f.do("POST", "/api/v1/dns/domains", map[string]any{"domain": "example.com", "provider": id}); code != 409 {
 		t.Fatal("domain added twice")
 	}
-	// the key was borrowed once and kept in memory for the later calls
-	if n := fake.ProviderKeysLent(); n != 1 {
-		t.Fatalf("keys lent: %d", n)
+	// a person's request borrows for that person (devel/design/
+	// provider-accounts.md §4.1): every loan went to the admin, none to the
+	// automation account, and none is kept for a later request
+	if n := fake.ProviderKeysLent(); n == 0 || fake.ProviderKeysLentFor("u-admin") != n {
+		t.Fatalf("keys lent: %d, to admin %d", n, fake.ProviderKeysLentFor("u-admin"))
 	}
 	// a new token moves the accounts' revision: the old key is dropped
 	if code, out := f.do("POST", "/api/v1/system/providers/"+id+"/rotate-key", map[string]any{"opId": newOpID(), "token": "fake-expired"}); code != 502 {
@@ -100,7 +103,8 @@ func TestDNSProvidersAndDomains(t *testing.T) {
 	if code, out := f.do("POST", "/api/v1/system/providers/"+id+"/rotate-key", map[string]any{"opId": newOpID(), "token": "fake-token-second-1111"}); opState(t, code, out) != "applied" {
 		t.Fatalf("rotate: %d %v", code, out)
 	}
-	if code, _ := f.do("GET", "/api/v1/dns/domains/example.com/records", nil); code != 200 || fake.ProviderKeysLent() != 2 {
+	lent := fake.ProviderKeysLent()
+	if code, _ := f.do("GET", "/api/v1/dns/domains/example.com/records", nil); code != 200 || fake.ProviderKeysLent() != lent+1 {
 		t.Fatalf("after rotate: %d lent=%d", code, fake.ProviderKeysLent())
 	}
 	// and the token is nowhere in the web's data
@@ -203,6 +207,23 @@ func TestDNSPlanApplyInRange(t *testing.T) {
 	if len(out["items"].([]any)) != 1 {
 		t.Fatalf("history: %v", out)
 	}
+
+	// The name is used again: the change is the earlier tenant's.
+	if _, err := f.store.SyncTenantSince(map[string]int64{"shop": time.Now().Unix() + 3600}); err != nil {
+		t.Fatal(err)
+	}
+	_, out = f.do("GET", "/api/v1/dns/domains/example.com/history", nil)
+	if items, _ := out["items"].([]any); len(items) != 0 {
+		t.Fatalf("an earlier tenant's history shown: %v", out)
+	}
+	if code, out := f.do("POST", "/api/v1/dns/domains/example.com/history/"+opA+"/revert", nil); code != 403 {
+		t.Fatalf("an earlier tenant's values handed out: %d %v", code, out)
+	}
+	fakeLogin(t, f, "admin")
+	_, out = f.do("GET", "/api/v1/dns/domains/example.com/history", nil)
+	if items, _ := out["items"].([]any); len(items) != 1 || items[0].(map[string]any)["earlierTenant"] != true {
+		t.Fatalf("administrator history: %v", out)
+	}
 }
 
 func TestDNSAdminOutsideAndValidation(t *testing.T) {
@@ -264,8 +285,8 @@ func TestDNSViewerCannotChange(t *testing.T) {
 	if code, out := keyLogin(f, "bob", priv); code != 200 {
 		t.Fatalf("bob login: %d %v", code, out)
 	}
-	if code, _ := f.do("GET", "/api/v1/dns/domains/example.com/records", nil); code != 200 {
-		t.Fatalf("viewer read: %d", code)
+	if code, out := f.do("GET", "/api/v1/dns/domains/example.com/records", nil); code != 200 {
+		t.Fatalf("viewer read: %d %v", code, out)
 	}
 	shopA := map[string]any{"name": "shop", "type": "A", "records": []map[string]any{{"content": "203.0.113.10"}}}
 	if code, _ := f.do("POST", "/api/v1/dns/domains/example.com/plan", map[string]any{"upsert": []any{shopA}}); code != 403 {

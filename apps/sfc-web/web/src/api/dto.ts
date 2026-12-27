@@ -721,7 +721,18 @@ export interface DHealthReason {
   failure?: string;
 }
 
+export interface DStartTry {
+  task: string;
+  node: string;
+  tries: number;
+  next?: number;
+  waitingSince?: number;
+  waits?: string[];
+  why?: string;
+  stopped?: boolean;
+}
 export interface DAppView {
+  startTries?: DStartTry[];
   tenant: string;
   app: string;
   deployment: string;
@@ -806,6 +817,8 @@ export interface DAppPlan {
   waitingHosts?: string[] | null;
   /** diff:true: 배포가 더하거나 바꾸거나 지우는 인그레스 트리 slot(sfcd AppDiff.IngressSlots). 바뀌지 않은 slot은 없다 */
   ingressSlots?: DIngressSlotChange[] | null;
+  /** diff:true: 파일의 x-sfc.cd가 sync.prune으로 정한다 */
+  followsGit?: boolean;
   /** diff:true: sfcd의 교체 계획. blockedCode가 있으면 이 배포는 거절된다(다른 노드까지 같이 멈춰야 해서 순차 교체가 안 됨) */
   replacement?: { required: boolean; all?: boolean; blockedCode?: string; blocker?: string; waves?: { node: string; tasks?: string[] | null }[] | null } | null;
 }
@@ -855,6 +868,8 @@ export interface DUpload {
 }
 
 export interface DVolume {
+  mode?: string;
+  shareRevision?: number;
   key: string;
   tenant: string;
   name: string;
@@ -1198,6 +1213,7 @@ export interface DOp {
   resultCode?: number;
   /** resultCode 51(NotMet)일 때 sfcd가 남긴 이유 영어 문장(200바이트 이하). 그대로 보여 준다(04-operation.md) */
   resultReason?: string;
+  resultReasonCode?: string;
   index?: number;
   revision?: number;
   submittedAt: string;
@@ -1335,6 +1351,8 @@ export interface DAudit {
   target?: string;
   before?: unknown;
   after?: unknown;
+  /** 같은 이름의 이전 테넌트 기록(시스템 관리자에게만 옵니다) */
+  earlierTenant?: boolean;
 }
 
 // ── 단독 컨테이너 (REQ-29, UI-3E·3F) ──
@@ -2339,4 +2357,6 @@ export interface DHistoryOp {
   /** 그 작업이 만든 앱 revision */
   version?: number;
   result?: { code?: string };
+  /** 같은 이름의 이전 테넌트 기록(시스템 관리자에게만 옵니다) */
+  earlierTenant?: boolean;
 }

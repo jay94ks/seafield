@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"encoding/hex"
 	"encoding/json"
+	contract "github.com/jay94ks/seafield/lifecycle/v1"
 	"slices"
 )
 
@@ -22,8 +23,10 @@ type TaskProgram struct {
 	Policy          TenantPolicy
 	Checks          []ResolvedCheck
 	AppChecks       []ResolvedCheck `json:",omitempty"`
-	Scripts         map[string]ScriptSelection
-	Sources         map[string]SourceFact
+	// Exit is the service's check for a container that ended.
+	Exit    *ResolvedCheck `json:",omitempty"`
+	Scripts map[string]ScriptSelection
+	Sources map[string]SourceFact
 }
 
 func (f FrozenProgram) Task(service string) (TaskProgram, error) {
@@ -42,7 +45,10 @@ func (f FrozenProgram) Task(service string) (TaskProgram, error) {
 	if service == out.Coordinator {
 		out.AppChecks = f.Program.Checks
 	}
-	all := append(slices.Clone(out.Checks), out.AppChecks...)
+	if exit, ok := f.Program.Exit[service]; ok {
+		out.Exit = &exit
+	}
+	all := out.allChecks()
 	for _, c := range all {
 		if c.Script == "" {
 			continue
@@ -64,8 +70,17 @@ func (t TaskProgram) Clone() TaskProgram {
 	return out
 }
 
+// allChecks is every check whose script the Task's server needs.
+func (t TaskProgram) allChecks() []ResolvedCheck {
+	out := append(slices.Clone(t.Checks), t.AppChecks...)
+	if t.Exit != nil {
+		out = append(out, *t.Exit)
+	}
+	return out
+}
+
 func (t TaskProgram) Selection() (*Selection, error) {
-	checks := append(slices.Clone(t.Checks), t.AppChecks...)
+	checks := t.allChecks()
 	return selectProgramSources(checks, t.Scripts, t.Sources, t.Policy.Revision)
 }
 
@@ -86,8 +101,16 @@ func (t TaskProgram) Validate(cluster [32]byte) error {
 	if err := validateResolvedChecks("", t.AppChecks, services, t.Scripts, t.Policy.Execution.TimeoutMS); err != nil {
 		return err
 	}
+	if t.Exit != nil {
+		if t.Exit.Phase != contract.Exit {
+			return ErrContract
+		}
+		if err := validateResolvedChecks(t.Service, []ResolvedCheck{*t.Exit}, services, t.Scripts, t.Policy.Execution.TimeoutMS); err != nil {
+			return err
+		}
+	}
 	used := map[string]bool{}
-	for _, c := range append(slices.Clone(t.Checks), t.AppChecks...) {
+	for _, c := range t.allChecks() {
 		if c.Script != "" {
 			used[c.Script] = true
 		}

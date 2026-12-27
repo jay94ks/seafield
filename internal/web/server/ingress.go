@@ -58,13 +58,20 @@ type ingressData struct {
 }
 
 func readIngress(ctx context.Context, c sfc.Conn, q control.IngressQuery, withMetrics bool) (*ingressData, error) {
-	iv, err := ingressRead(ctx, c, q)
+	iv, err := ingressReadWith(ctx, c, q, withMetrics)
 	if err != nil {
 		return nil, err
 	}
 	d := &ingressData{iv: iv, metrics: map[string]*ingress.Metrics{}}
 	if withMetrics {
 		for _, m := range iv.Mappings {
+			if iv.listed && m.MetricsNext == 0 {
+				d.metrics[m.Key] = &ingress.Metrics{}
+				if m.Runtime != nil {
+					d.metrics[m.Key] = &m.Runtime.Metrics
+				}
+				continue
+			}
 			if mt, err := ingressMetrics(ctx, c, m.Key, m.Tenant, "metrics"); err == nil {
 				d.metrics[m.Key] = mt
 			}

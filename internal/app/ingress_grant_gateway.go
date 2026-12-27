@@ -43,8 +43,18 @@ func (t *grantTable) gateways(tenant, app string) [][32]byte {
 		return nil
 	}
 	var out [][32]byte
-	for _, key := range t.placed[tenant+"\x00"+app] {
-		out = append(out, key)
+	prefix := tenant + "\x00" + app + "\x00"
+	seen := map[[32]byte]bool{}
+	for entry, nodes := range t.placed {
+		if !strings.HasPrefix(entry, prefix) {
+			continue
+		}
+		for _, key := range nodes {
+			if !seen[key] {
+				seen[key] = true
+				out = append(out, key)
+			}
+		}
 	}
 	slices.SortFunc(out, func(a, b [32]byte) int { return strings.Compare(string(a[:]), string(b[:])) })
 	return out
@@ -199,18 +209,21 @@ func (d ingressDependencies) DialGrant(ctx context.Context, b ingress.BackendSpe
 	if err != nil {
 		return nil, &ingress.GrantError{Code: "unreachable", Err: err}
 	}
-	stream, reply, err := session.OpenIngressConnect(ctx, body)
+	stream, reply, err := session.OpenIngressConnect(sfcp.WithIngressSent(ctx, func() { ingress.GrantSent(ctx) }), body)
 	if err != nil {
 		return nil, &ingress.GrantError{Code: "unreachable", Err: err}
 	}
 	var answer grantReply
-	if json.Unmarshal(reply, &answer) != nil {
-		stream.CancelRead(1)
-		stream.CancelWrite(1)
+	if json.Unmarshal(reply, &answer) != nil || (answer.Code == "" && stream == nil) {
+		if stream != nil {
+			_ = stream.Close()
+		}
 		return nil, &ingress.GrantError{Code: "unreachable", Err: errors.New("bad reply")}
 	}
 	if answer.Code != "" {
-		_ = stream.Close()
+		if stream != nil {
+			_ = stream.Close()
+		}
 		return nil, &ingress.GrantError{Code: answer.Code}
 	}
 	return &grantConn{Stream: stream, local: grantAddr("local"), remote: grantAddr(b.Grant.Owner[:8])}, nil
@@ -226,6 +239,20 @@ type grantAddr string
 
 func (a grantAddr) Network() string { return "sfcp-grant" }
 func (a grantAddr) String() string  { return string(a) }
+
+// SetRealtime and SetOrdinary tell the forwarding path what the connection
+// carries now.
+func (c *grantConn) SetRealtime() {
+	if s, ok := c.Stream.(interface{ SetRealtime() }); ok {
+		s.SetRealtime()
+	}
+}
+
+func (c *grantConn) SetOrdinary() {
+	if s, ok := c.Stream.(interface{ SetOrdinary() }); ok {
+		s.SetOrdinary()
+	}
+}
 
 func (c *grantConn) LocalAddr() net.Addr  { return c.local }
 func (c *grantConn) RemoteAddr() net.Addr { return c.remote }

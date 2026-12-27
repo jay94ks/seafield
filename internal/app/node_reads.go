@@ -67,6 +67,7 @@ func init() {
 	defineNodeRead((*Runtime).nodeReadVpsStatus, false, "vps-status")
 	defineNodeRead((*Runtime).nodeReadOwnedVPSStatus, false, "owned-vps-status")
 	defineNodeRead((*Runtime).nodeReadVPSLogs, false, "vps-logs")
+	defineNodeRead((*Runtime).nodeReadVPSEngineNote, false, "vps-engine-note")
 	defineNodeRead((*Runtime).nodeReadVPSLogin, false, "vps-login")
 	defineNodeRead((*Runtime).nodeReadVPSRetryJoin, false, "vps-retry-join")
 	defineNodeRead((*Runtime).nodeReadOwnedVPSInstances, false, "owned-vps-instances")
@@ -89,6 +90,9 @@ func init() {
 	defineNodeRead((*Runtime).nodeReadCompactWork, false, "compact-work")
 	defineNodeRead((*Runtime).nodeReadTaskRestartPermit, false, "task-restart-permit")
 	defineNodeRead((*Runtime).nodeReadIngressObserve, false, "ingress-observe")
+	defineNodeRead((*Runtime).nodeReadBackendRequests, false, methodBackendRequests)
+	defineNodeRead((*Runtime).nodeReadIngressObserveList, false, "ingress-observe-list")
+	defineNodeRead((*Runtime).nodeReadIngressHealthObserve, false, "ingress-health-observe")
 	defineNodeRead((*Runtime).nodeReadLoginRecordsObserve, false, "login-records-observe")
 	defineNodeRead((*Runtime).nodeReadDNSUpstreamObserve, false, "dns-upstream-observe")
 	defineNodeRead((*Runtime).nodeReadContainerReadPermit, false, "container-read-permit", "container-observe")
@@ -102,7 +106,9 @@ func (r *Runtime) nodeReadVpsStatus(ctx context.Context, method, key string, inp
 	if !r.Engine().IsLeader() {
 		return nil, sfcp.ErrAdmission
 	}
-	return json.Marshal(r.vpsWatchStatus())
+	out := r.vpsWatchStatus()
+	out.EngineNotes = r.engineNotes()
+	return json.Marshal(out)
 }
 
 func (r *Runtime) nodeReadOwnedVPSStatus(ctx context.Context, method, key string, input []byte, v cluster.View) (json.RawMessage, error) {
@@ -110,7 +116,9 @@ func (r *Runtime) nodeReadOwnedVPSStatus(ctx context.Context, method, key string
 	if !r.Engine().IsLeader() {
 		return nil, sfcp.ErrAdmission
 	}
-	return json.Marshal(r.vps.watcher.owned.status(r.installation.record.Root.Self.ID))
+	out := r.vps.watcher.owned.status(r.installation.record.Root.Self.ID)
+	out.EngineNotes = r.engineNotes()
+	return json.Marshal(out)
 }
 
 func (r *Runtime) nodeReadNodeShellOwnerView(ctx context.Context, method, key string, input []byte, v cluster.View) (json.RawMessage, error) {
@@ -277,6 +285,14 @@ func (r *Runtime) nodeReadTaskRestartPermit(ctx context.Context, method, key str
 
 func (r *Runtime) nodeReadIngressObserve(ctx context.Context, method, key string, input []byte, v cluster.View) (json.RawMessage, error) {
 	return r.ingressReadModule(ctx, key, input)
+}
+
+func (r *Runtime) nodeReadIngressObserveList(ctx context.Context, method, key string, input []byte, v cluster.View) (json.RawMessage, error) {
+	return r.ingressListReadModule(ctx, key, input)
+}
+
+func (r *Runtime) nodeReadIngressHealthObserve(ctx context.Context, method, key string, input []byte, v cluster.View) (json.RawMessage, error) {
+	return r.ingressHealthReadModule(ctx, key, input)
 }
 
 func (r *Runtime) nodeReadLoginRecordsObserve(ctx context.Context, method, key string, input []byte, v cluster.View) (json.RawMessage, error) {

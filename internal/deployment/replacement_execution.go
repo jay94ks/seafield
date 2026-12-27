@@ -7,7 +7,9 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"maps"
 	"slices"
+	"strings"
 
 	"github.com/jay94ks/seafield/internal/access"
 	"github.com/jay94ks/seafield/internal/cluster/state"
@@ -17,9 +19,42 @@ import (
 // claim, never an Applied result for the new target or a second executor.
 type replacementExecution struct {
 	Previous *executionRecord `json:",omitempty"` // immutable recipe/authority input, never scheduled as another rollout
+	// Promoted are the taken over rollouts whose new generation an original
+	// of this one is: its recipe and authority come from there, not from
+	// Previous.
+	Promoted []*executionRecord `json:",omitempty"`
 	Plan     ReplacementPlan
 	Wave     int
 	Phase    string // replacement_phase.go
+	// ClaimSource: Previous failed before it applied some of the steps this
+	// rollout replaces. Those keep running what an earlier deploy applied,
+	// and their claim (StageRecord.Previous) is the record of it.
+	ClaimSource bool `json:",omitempty"`
+	// SurgeNeeds: a surge wave also runs the steps this rollout adds that
+	// its Tasks depend on (app-surge-needs).
+	SurgeNeeds bool `json:",omitempty"`
+	// SurgeNewListener: a surge wave does not wait for a listener this
+	// rollout adds and has not sent; it is sent once the originals stopped.
+	SurgeNewListener bool `json:",omitempty"`
+	// HeldListenerDrain: a listener this rollout replaces in a later wave
+	// releases the originals it has drained.
+	HeldListenerDrain bool `json:",omitempty"`
+	// SurgeIngress: a changed listener keeps its committed source
+	// (StageRecord.Kept) until its step is prepared.
+	SurgeIngress bool `json:",omitempty"`
+	// ImageFirst: a wave that stops containers first waits in "fetching"
+	// until its servers have the new images (app-image-first).
+	ImageFirst bool `json:",omitempty"`
+}
+
+// claimed reports whether an original's claim stands for it alone: the
+// failed deploy before this one never applied its step.
+func (r *replacementExecution) claimed(old Execution, key string) bool {
+	if !r.ClaimSource || !old.settledFailure() {
+		return false
+	}
+	at := old.index(key)
+	return at < 0 || old.d.Stages[at].Result == nil || old.d.Stages[at].Result.Code != state.Applied
 }
 
 type ReplacementProgress struct {
@@ -33,6 +68,33 @@ func (e Execution) Replacement() (ReplacementProgress, bool) {
 		return ReplacementProgress{}, false
 	}
 	return ReplacementProgress{Wave: r.Wave + 1, Waves: len(r.Plan.Waves), Node: r.Plan.Waves[r.Wave].Node, Phase: r.Phase}, true
+}
+
+// CloseWaiting names what a deploy that closes removed ingresses still
+// waits for before it may stop them: the ingresses it creates or changes
+// that are not healthy.
+// Empty outside that wait.
+func (e Execution) CloseWaiting(now uint64) []string {
+	r := e.d.Replacement
+	if !r.closeWave() || !r.is(phaseSurging) {
+		return nil
+	}
+	var out []string
+	for i, step := range e.d.Plan.Steps {
+		// An unchanged ingress (Noop) is not this deploy's to wait for: one
+		// that is unhealthy on its own must not keep a removed path open.
+		if step.Kind != "ingress" || e.d.Stages[i].Noop || e.satisfies(i, Healthy, now) {
+			continue
+		}
+		why := "it has not reported healthy"
+		if o := e.d.Stages[i].Observation; o != nil && o.Failure != "" {
+			why = failureText(o.Failure)
+		} else if e.d.Stages[i].Result == nil {
+			why = "it is not applied yet"
+		}
+		out = append(out, step.Key+" on "+step.Node+": "+why)
+	}
+	return out
 }
 
 func (e Execution) replacementRetirementID() string {
@@ -58,31 +120,54 @@ func (e Execution) ReplacementAllows(key string) bool {
 	return i >= 0 && e.replacementAllows(i)
 }
 
+// baseFollows reports whether a stage's base is what its command renews: the
+// original itself, or the newer generation a taken over rollout left.
+func baseFollows(base ObjectRef, original Claim, left *AbandonedGeneration) bool {
+	want := original.Result
+	if left != nil {
+		if left.Result.Generation == original.Result.Generation {
+			return false
+		}
+		// An older abandoned generation: the original is the newer one,
+		// which the object holds.
+		if left.Result.Generation > want.Generation {
+			want = left.Result
+		}
+	}
+	return base.Revision == want.Revision && base.Generation == want.Generation
+}
+
 func (e Execution) validReplacement() bool {
 	r := e.d.Replacement
 	if r != nil && (!r.Plan.Valid(e.d.Plan.Tenant, e.d.Plan.App) || r.Plan.BlockedCode != "" || !r.validPhase()) {
 		return false
 	}
 	if r != nil && r.Previous != nil {
-		old := Execution{*r.Previous}
+		old := Execution{d: *r.Previous}
 		previous, target := old.Scope(), e.Scope()
-		if old.d.Replacement != nil && old.d.Replacement.Previous != nil || old.d.CompletedAt == 0 && !old.settledFailure() || old.d.Paused || old.d.Stopping || old.d.Closed || old.d.Operation == e.d.Operation || previous.Cluster != target.Cluster || previous.Tenant != target.Tenant || previous.App != target.App || previous.Deployment != target.Deployment || old.validate() != nil {
+		if old.d.Replacement != nil && old.d.Replacement.Previous != nil || old.d.CompletedAt == 0 && !old.replaceable() || old.d.Paused || old.d.Stopping || old.d.Closed || old.d.Operation == e.d.Operation || previous.Cluster != target.Cluster || previous.Tenant != target.Tenant || previous.App != target.App || previous.Deployment != target.Deployment || old.validate() != nil {
 			return false
 		}
-	} else if r != nil && !r.is(phaseComplete) {
+	} else if r != nil && !r.is(phaseComplete) && !e.closePending() {
 		return false
 	}
 	validator := Inventory{d: inventoryRecord{Schema: 1, Cluster: e.d.Plan.Cluster, Tenant: e.d.Plan.Tenant, App: e.d.Plan.App, Deployment: e.d.Plan.Deployment}}
 	for index, stage := range e.d.Stages {
 		previous := stage.Previous
+		if kept := stage.Kept; kept != nil {
+			step := e.d.Plan.Steps[index]
+			if r == nil || !r.SurgeIngress || previous != nil || stage.Command != nil || step.Kind != "ingress" || !step.BasePresent || !validator.validClaim(*kept) || kept.Removed || kept.Retained || kept.Step.Key != stage.Key || !baseFollows(step.Base, *kept, nil) {
+				return false
+			}
+		}
 		if previous == nil {
 			continue
 		}
 		step := e.d.Plan.Steps[index]
-		if r == nil || !validator.validClaim(*previous) || previous.Step.Retain || previous.Retained || previous.Step.Key != stage.Key || !step.BasePresent || step.Base.Revision != previous.Result.Revision || step.Base.Generation != previous.Result.Generation {
+		if r == nil || !validator.validClaim(*previous) || previous.Step.Retain || previous.Retained || previous.Step.Key != stage.Key || !step.BasePresent || !baseFollows(step.Base, *previous, stage.Abandoned) {
 			return false
 		}
-		if !previous.Removed {
+		if !previous.Removed && !(r.Previous != nil && r.claimed(Execution{d: *r.Previous}, stage.Key)) {
 			old, ok := e.originalExecution(stage.Key)
 			if !ok {
 				return false
@@ -103,7 +188,7 @@ func (e Execution) validReplacement() bool {
 			}
 		}
 		surging := found == r.Wave && r.Plan.Waves[found].Surge && r.originalsLive()
-		if found < 0 || found < r.Wave && !previous.Removed || found > r.Wave && previous.Removed || !previous.Removed && stage.Command != nil && !surging || stage.Result != nil && stage.Result.Code == state.Applied && stage.Result.Generation <= previous.Result.Generation || previous.Removed && (previous.Removal == nil || previous.Removal.ID != e.replacementRetirementIDAt(found) || !previous.Removal.Superseded && (previous.Removal.Delete.Command.Actor != e.d.Submitter || previous.Removal.Delete.Command.Epoch != e.d.Epoch) || previous.Removal.Superseded && !r.Plan.Waves[found].Surge) {
+		if found < 0 || found < r.Wave && !previous.Removed || found > r.Wave && previous.Removed || !previous.Removed && stage.Command != nil && !surging || stage.Result != nil && stage.Result.Code == state.Applied && stage.Result.Generation <= previous.Result.Generation || previous.Removed && (previous.Removal == nil || previous.Removal.ID != e.replacementRetirementIDAt(found) && !(e.d.Stopping && previous.Removal.Superseded) || !previous.Removal.Superseded && (previous.Removal.Delete.Command.Actor != e.d.Submitter || previous.Removal.Delete.Command.Epoch != e.d.Epoch) || previous.Removal.Superseded && !r.Plan.Waves[found].Surge) {
 			return false
 		}
 	}
@@ -129,8 +214,22 @@ func (e Execution) originalExecution(key string) (Execution, bool) {
 	if i < 0 || e.d.Stages[i].Previous == nil || e.d.Stages[i].Previous.Removed || e.d.Replacement == nil || e.d.Replacement.Previous == nil {
 		return Execution{}, false
 	}
-	old := Execution{*e.d.Replacement.Previous}
+	old := e.originalSource(i)
 	return old, old.index(key) >= 0
+}
+
+// originalSource is the execution that applied stage i's original.
+func (e Execution) originalSource(i int) Execution {
+	stage := e.d.Stages[i]
+	// A promoted original stays one through later takeovers, whatever they
+	// leave behind it, so the command is what names its source.
+	for _, record := range e.d.Replacement.Promoted {
+		old := Execution{d: *record}
+		if at := old.index(stage.Key); at >= 0 && old.d.Stages[at].Command != nil && *old.d.Stages[at].Command == stage.Previous.Command {
+			return old
+		}
+	}
+	return Execution{d: *e.d.Replacement.Previous}
 }
 
 func (e Execution) heldExecution(key string) (Execution, bool) {
@@ -138,7 +237,7 @@ func (e Execution) heldExecution(key string) (Execution, bool) {
 	if i < 0 || !e.d.Stages[i].Held() || e.d.Replacement == nil || e.d.Replacement.Previous == nil {
 		return Execution{}, false
 	}
-	old := Execution{*e.d.Replacement.Previous}
+	old := e.originalSource(i)
 	return old, old.index(key) >= 0
 }
 
@@ -203,6 +302,36 @@ func (s StageRecord) Held() bool {
 	return s.Previous != nil && !s.Previous.Removed && s.Command == nil
 }
 
+// source is the committed native an unsent stage still stands for: a held
+// original, or a kept listener.
+func (s StageRecord) source() *Claim {
+	switch {
+	case s.Held():
+		return s.Previous
+	case s.Command == nil:
+		return s.Kept
+	}
+	return nil
+}
+
+// ListenerSource is HeldSource for a kept listener: it owns a view of the
+// committed listener and authorizes no Prepare or Start of the new one.
+func (s StageRecord) ListenerSource() (StageRecord, bool) {
+	if s.Command != nil || s.Kept == nil {
+		return StageRecord{}, false
+	}
+	raw, _ := json.Marshal(s.Kept)
+	var kept Claim
+	_ = json.Unmarshal(raw, &kept)
+	return StageRecord{Key: s.Key, Command: &kept.Command, Result: &kept.Result, Observation: s.Observation}, true
+}
+
+// HeldListenerDrain says that a listener this rollout replaces in a later
+// wave reports, and releases drained originals, as the committed one.
+func (e Execution) HeldListenerDrain() bool {
+	return e.d.Replacement != nil && e.d.Replacement.HeldListenerDrain
+}
+
 // HeldSource owns a view of the actual old native identity. It does not fill
 // the pending target's Command/Result or authorize a target Prepare/Start.
 func (s StageRecord) HeldSource() (StageRecord, bool) {
@@ -216,8 +345,8 @@ func (s StageRecord) HeldSource() (StageRecord, bool) {
 }
 
 func (e Execution) observationStep(i int) Step {
-	if e.d.Stages[i].Held() {
-		return e.d.Stages[i].Previous.Step
+	if original := e.d.Stages[i].source(); original != nil {
+		return original.Step
 	}
 	return e.d.Plan.Steps[i]
 }
@@ -249,13 +378,22 @@ func (e Execution) replacementAllows(i int) bool {
 	}
 	step := e.d.Plan.Steps[i]
 	if r.is(phaseSurging) && e.surgeTask(i) {
+		// Behind a promoted original an older generation may still be running:
+		// the new one is not sent until that is gone, so the three never run
+		// together.
+		if _, ok := e.older(i); ok {
+			return false
+		}
 		// The new generation starts next to the original.
 		return true
 	}
 	if e.d.Stages[i].Held() {
 		return false
 	}
-	if r.originalsLive() {
+	if e.surgeNeed(i) {
+		return true
+	}
+	if r.originalsLive() && !(r.closeWave() && r.is(phaseSurging)) {
 		// Publish the unchanged listener's drain acknowledgement before any
 		// Task stop. Its unchanged producers also need their original results.
 		// Prepare separately requires the exact existing noop value; selected
@@ -265,11 +403,17 @@ func (e Execution) replacementAllows(i int) bool {
 	// A listener binds all replicas and can be prepared only after every
 	// original Task has closed. Its single original request ID is not reused
 	// for one new listener generation per wave.
-	if step.Kind == "ingress" && len(step.Identity) == 0 && r.Wave+1 != len(r.Plan.Waves) {
+	if step.Kind == "ingress" && len(step.Identity) == 0 && r.Wave < r.Plan.lastStopWave() {
 		return false
 	}
+	// On a split node a target waits for its own wave only (the Targets check
+	// below), and a new step that is no Task runs from the node's first wave: a
+	// Task of that wave may need it.
+	split := r.Plan.split()
+	replaced := e.d.Stages[i].Previous != nil && !(split && r.Plan.targets(step.Key))
+	added := !step.BasePresent && (step.Kind == "task" || !split || e.replacementFutureNode(i))
 	for wave, plan := range r.Plan.Waves {
-		if step.Node != "" && step.Node == plan.Node && wave > r.Wave && (e.d.Stages[i].Previous != nil || !step.BasePresent) {
+		if step.Node != "" && step.Node == plan.Node && wave > r.Wave && (replaced || added) {
 			return false
 		}
 		for _, ref := range plan.Targets {
@@ -283,14 +427,48 @@ func (e Execution) replacementAllows(i int) bool {
 
 func (e Execution) replacementFutureNode(i int) bool {
 	r := e.d.Replacement
+	if r != nil && r.Plan.split() {
+		// A target runs in its own wave; anything else of a node runs from the
+		// node's first wave on.
+		step := e.d.Plan.Steps[i]
+		first := -1
+		for wave, plan := range r.Plan.Waves {
+			if plan.Close {
+				continue
+			}
+			if slices.ContainsFunc(plan.Targets, func(ref ObjectRef) bool { return ref.Key == step.Key }) {
+				return wave > r.Wave
+			}
+			if first < 0 && plan.Node == step.Node {
+				first = wave
+			}
+		}
+		return first > r.Wave
+	}
 	if r != nil {
 		for wave, plan := range r.Plan.Waves {
-			if wave > r.Wave && plan.Node == e.d.Plan.Steps[i].Node {
+			if wave > r.Wave && !plan.Close && plan.Node == e.d.Plan.Steps[i].Node {
 				return true
 			}
 		}
 	}
 	return false
+}
+
+// keepListeners records the committed listener of every ingress step that
+// this rollout changes and does not replace in a wave.
+func (a Inventory) keepListeners(e *Execution) {
+	for i, step := range e.d.Plan.Steps {
+		at := a.claim(step.Key)
+		if step.Kind != "ingress" || !step.BasePresent || at < 0 || e.d.Stages[i].Previous != nil {
+			continue
+		}
+		kept := a.d.Claims[at]
+		if kept.Removed || kept.Retained || kept.Lost != nil || kept.Step.Node != step.Node || kept.Step.Owner != step.Owner || !baseFollows(step.Base, kept, nil) || bytes.Equal(goal(kept.Step.Goal), goal(step.Goal)) && slices.Equal(kept.Step.Identity, step.Identity) {
+			continue
+		}
+		e.d.Stages[i].Kept = &kept
+	}
 }
 
 func (a Inventory) beginReplacement(c access.Catalog, ctx PlanningContext, b Blueprint, id, submitter string, epoch uint64, plan ReplacementPlan) (Inventory, error) {
@@ -301,23 +479,61 @@ func (a Inventory) beginReplacement(c access.Catalog, ctx PlanningContext, b Blu
 	if err != nil {
 		return a, err
 	}
+	e.d.ServiceSets = a.serviceSetKeys(b)
 	old, active := a.Execution()
 	// A settled Failed deploy is replaced like a finished one: what its
 	// applied steps run is in the claims, and its never-started Tasks have no
 	// native to hold.
-	if !active || (old.d.CompletedAt == 0 || old.Status() != "Succeeded") && !old.settledFailure() {
+	takingOver := active && a.taken != nil
+	if !takingOver && (!active || (old.d.CompletedAt == 0 || old.Status() != "Succeeded") && !old.replaceable()) {
 		return a, inputError("ORIGINAL_OPERATION_PENDING", "replacement")
 	}
 	old, err = old.cloneAt(old.d.Revision)
 	if err != nil {
 		return a, err
 	}
-	if old.d.Replacement != nil {
+	previousExecution := &old.d
+	if takingOver {
+		// The serving original stays the one the taken over rollout kept.
+		previousExecution = old.d.Replacement.Previous
+		for _, key := range slices.Sorted(maps.Keys(a.taken)) {
+			if !plan.Waves[0].Surge || !slices.ContainsFunc(plan.Waves[0].Targets, func(ref ObjectRef) bool { return ref.Key == key }) {
+				return a, refuseTakeover("TAKEOVER_KEY_NOT_REPLACED", key, "the new plan does not replace this container in its first step: keep the service in the file, or take the app down")
+			}
+		}
+	} else if old.d.Replacement != nil {
 		// A completed rollout has no held source. Retain its validated plan
 		// and receipts, without accumulating previous rollouts recursively.
 		old.d.Replacement.Previous = nil
 	}
-	e.d.Replacement = &replacementExecution{Plan: plan, Previous: &old.d}
+	e.d.Replacement = &replacementExecution{Plan: plan, Previous: previousExecution}
+	if takingOver {
+		promoted, err := a.promotedSources(old, plan)
+		if err != nil {
+			return a, err
+		}
+		e.d.Replacement.Promoted = promoted
+	}
+	e.d.Replacement.ImageFirst = ctx.Features[FeatureImageFirst] && slices.ContainsFunc(plan.Waves, func(w ReplacementWave) bool { return !w.Surge && !w.Close && len(w.Tasks) != 0 })
+	e.d.Replacement.SurgeNeeds = ctx.Features[FeatureSurgeNeeds] && slices.ContainsFunc(plan.Waves, func(w ReplacementWave) bool { return w.Surge })
+	e.d.Replacement.SurgeNewListener = ctx.Features[FeatureSurgeNewListener] && slices.ContainsFunc(plan.Waves, func(w ReplacementWave) bool { return w.Surge })
+	e.d.Replacement.HeldListenerDrain = ctx.Features[FeatureHeldListenerDrain] && slices.ContainsFunc(plan.Waves, func(w ReplacementWave) bool {
+		return !w.Close && slices.ContainsFunc(w.Targets, func(t ObjectRef) bool { return strings.HasPrefix(t.Key, "ingress/") })
+	})
+	// The rollout's originals are those of previousExecution: after a
+	// takeover, the ones the taken over rollout was replacing.
+	if base := (Execution{d: *previousExecution}); ctx.Features[FeatureFailedBase] && base.settledFailure() {
+		// Marked only when a replaced step needs it: every other rollout
+		// keeps the record it had.
+		source := &replacementExecution{ClaimSource: true}
+		for _, wave := range plan.Waves {
+			for _, ref := range wave.Targets {
+				if e.index(ref.Key) >= 0 && source.claimed(base, ref.Key) {
+					e.d.Replacement.ClaimSource = true
+				}
+			}
+		}
+	}
 	for _, wave := range plan.Waves {
 		for _, ref := range wave.Targets {
 			at := a.claim(ref.Key)
@@ -330,19 +546,37 @@ func (a Inventory) beginReplacement(c access.Catalog, ctx PlanningContext, b Blu
 					return a, inputError("ROLLING_RETAINED_PRODUCER", ref.Key)
 				}
 				e.d.Stages[index].Previous = &previous
+				if left, ok := a.taken[ref.Key]; ok {
+					e.d.Stages[index].Abandoned = &left
+				}
 			}
 		}
+	}
+	// The mark is the rollout's own rule, which a plan made again keeps.
+	e.d.Replacement.SurgeIngress = ctx.Features[FeatureSurgeIngress] && slices.ContainsFunc(plan.Waves, func(w ReplacementWave) bool { return w.Surge })
+	if e.d.Replacement.SurgeIngress {
+		a.keepListeners(&e)
 	}
 	n, err := a.clone()
 	if err != nil {
 		return a, err
 	}
 	if old, active := n.Execution(); active {
-		n.d.History = append(n.d.History, summarize(old, replacedStatus(old)))
+		summary := summarize(old, replacedStatus(old))
+		if takingOver {
+			summary.Status, summary.Failed = "Closed", true
+		}
+		n.d.History = append(n.d.History, summary)
 	}
 	n.d.Active = &e.d
-	if plan.Waves[0].Surge {
+	if plan.Waves[0].Surge || plan.appliesFirst(0) {
 		if err = e.d.Replacement.enter(phaseSurging); err != nil {
+			return a, err
+		}
+		return n, nil
+	}
+	if e.fetches() {
+		if err = e.d.Replacement.enter(phaseFetching); err != nil {
 			return a, err
 		}
 		return n, nil
@@ -379,7 +613,7 @@ func (a Inventory) startReplacementRetirement(c access.Catalog) (Inventory, erro
 	return a.retire(a.Revision(), c, e.d.Plan.Actor, e.replacementRetirementID(), e.d.Submitter, e.d.Epoch, keys, false, true)
 }
 
-func (a Inventory) finishReplacementRetirement(e Execution) (Execution, error) {
+func (a Inventory) finishReplacementRetirement(e Execution, claimed bool) (Execution, error) {
 	r := a.d.Retirement
 	if r == nil || !r.KeepExecution || !e.d.Replacement.is(phaseRetiring) || r.ID != e.replacementRetirementID() {
 		return e, ErrInputs
@@ -396,10 +630,20 @@ func (a Inventory) finishReplacementRetirement(e Execution) (Execution, error) {
 			stage := &n.d.Stages[index]
 			at := a.claim(stage.Key)
 			surged := n.surgeTask(index) && stage.Command != nil
-			if stage.Command != nil && !surged || stage.Previous == nil || !bytes.Equal(goal(stage.Previous), goal(target.Original)) || at < 0 || !a.d.Claims[at].Removed {
+			if stage.Command != nil && !surged || stage.Previous == nil || !bytes.Equal(goal(stage.Previous), goal(target.Original)) || at < 0 {
 				return e, ErrInputs
 			}
 			closed := a.d.Claims[at]
+			if claimed && surged && target.Superseded && !closed.Removed && stage.Result != nil && closed.Command == *stage.Command && closed.Result == *stage.Result {
+				// The claim is the new generation's; the target keeps the
+				// original and its owner's closure.
+				closed = target.Original
+				closed.Removed = true
+				closed.Removal = &RemovalProof{ID: r.ID, Revision: r.Revision, Gone: bytes.Clone(target.Gone), Superseded: true, Abandoned: target.Abandoned}
+			}
+			if !closed.Removed {
+				return e, ErrInputs
+			}
 			stage.Previous = &closed
 			if !surged {
 				// A held stage's observation was the original's; a surged
@@ -416,6 +660,11 @@ func (a Inventory) finishReplacementRetirement(e Execution) (Execution, error) {
 
 func (a Inventory) ReplacementReady(now uint64) bool {
 	e, ok := a.Execution()
+	if ok && e.d.Replacement.is(phaseFetching) {
+		// The leader proposes the step once the servers report the images;
+		// nothing here depends on them.
+		return a.d.Retirement == nil && !e.d.Paused && !e.d.Stopping && e.d.CompletedAt == 0 && !a.pendingSubmission() && now != 0
+	}
 	if ok && e.d.Replacement.is(phaseSurging) {
 		if a.d.Retirement != nil || e.d.Paused || e.d.Stopping || e.d.CompletedAt != 0 || a.pendingSubmission() || now == 0 {
 			return false
@@ -424,6 +673,9 @@ func (a Inventory) ReplacementReady(now uint64) bool {
 			if stage.Result != nil && stage.Result.Code != state.Applied {
 				return false
 			}
+		}
+		if e.d.Replacement.closeWave() {
+			return len(e.CloseWaiting(now)) == 0
 		}
 		return a.surgeReady(e, now)
 	}
@@ -437,11 +689,17 @@ func (a Inventory) ReplacementReady(now uint64) bool {
 	}
 	wave := e.d.Replacement.Plan.Waves[e.d.Replacement.Wave]
 	keys := slices.Clone(wave.Tasks)
+	// A Task another wave replaces is that wave's to wait for.
+	elsewhere := func(key string) bool {
+		return slices.ContainsFunc(e.d.Replacement.Plan.Waves, func(w ReplacementWave) bool { return slices.Contains(w.Tasks, key) })
+	}
 	for _, step := range e.d.Plan.Steps {
 		if wave.Node == "" {
 			break // a whole replacement: the wave holds the closure itself
 		}
-		if step.Kind != "task" || step.Node != wave.Node || slices.Contains(keys, step.Key) {
+		// A new Task of a split node waits for the node's last wave.
+		later := !step.BasePresent && slices.ContainsFunc(e.d.Replacement.Plan.Waves[e.d.Replacement.Wave+1:], func(w ReplacementWave) bool { return !w.Close && w.Node == step.Node })
+		if step.Kind != "task" || step.Node != wave.Node || slices.Contains(keys, step.Key) || elsewhere(step.Key) || later {
 			continue
 		}
 		var service ComposeService
@@ -458,7 +716,7 @@ func (a Inventory) ReplacementReady(now uint64) bool {
 			if previous := stage.Previous; previous != nil && (!previous.Removed || stage.Command == nil || stage.Result == nil || stage.Result.Generation <= previous.Result.Generation) {
 				return false
 			}
-			if !e.satisfies(index, Healthy, now) {
+			if !a.waveTaskReady(e, index, now) {
 				return false
 			}
 		} else if at := a.claim(key); at < 0 || !a.d.Claims[at].Removed {
@@ -466,7 +724,12 @@ func (a Inventory) ReplacementReady(now uint64) bool {
 		}
 	}
 	for index, step := range e.d.Plan.Steps {
-		if step.Kind != "ingress" || len(step.Identity) == 0 {
+		if step.Kind != "ingress" || len(step.Identity) == 0 || e.d.Stages[index].Lost != nil {
+			continue
+		}
+		// A listener this rollout adds on a server whose wave is still to
+		// come is not sent yet; the wave it can be sent in waits for it.
+		if e.unsentListener(index) && !e.replacementAllows(index) {
 			continue
 		}
 		stage := e.d.Stages[index]
@@ -487,26 +750,95 @@ func (a Inventory) ReplacementReady(now uint64) bool {
 	return true
 }
 
+// ListenerRoutes are the Tasks a listener stage may name in its report: those
+// of its step and, while the committed listener stands in for it, those the
+// committed one routes to that the plan still has.
+func (e Execution) ListenerRoutes(key string) []string {
+	i := e.index(key)
+	if i < 0 {
+		return nil
+	}
+	return e.listenerRoutes(i)
+}
+
+// servedTasks are the Tasks the listener stage i sends requests to now: the
+// committed listener's while it stands in, else those of its own step. A
+// surge wave waits for the listener only about these.
+func (e Execution) servedTasks(i int) []string {
+	if s := e.d.Stages[i]; s.Command == nil && s.Kept != nil {
+		return s.Kept.Step.Identity
+	}
+	return e.d.Plan.Steps[i].Identity
+}
+
+func (e Execution) listenerRoutes(i int) []string {
+	routes := e.d.Plan.Steps[i].Identity
+	if s := e.d.Stages[i]; s.Command == nil && s.Kept != nil {
+		for _, task := range s.Kept.Step.Identity {
+			if e.index(task) >= 0 && !slices.Contains(routes, task) {
+				routes = append(slices.Clone(routes), task)
+			}
+		}
+	}
+	for _, ref := range e.left[e.d.Plan.Steps[i].Key] {
+		if !slices.Contains(routes, ref.Key) {
+			routes = append(slices.Clone(routes), ref.Key)
+		}
+	}
+	return routes
+}
+
+// LeftRoutes are the Tasks the listener step key has left the plan without,
+// each as the original a running retirement still stops. The listener may
+// name such a ref in IngressDrained and nowhere else.
+func (e Execution) LeftRoutes(key string) []ObjectRef { return slices.Clone(e.left[key]) }
+
+// DeclaresService reports whether the plan's file has the service.
+func (b Blueprint) DeclaresService(name string) bool {
+	_, ok := b.d.Input.Services[name]
+	return ok
+}
+
+// withLeftRoutes adds to e what only the Inventory knows: the Tasks a
+// listener's committed claim routes to that e's plan no longer has and the
+// running retirement stops. The reducer and the listener's node both read it
+// from the Execution the Inventory hands out.
+func (a Inventory) withLeftRoutes(e Execution) Execution {
+	if a.d.Retirement == nil || !a.d.Retirement.KeepExecution {
+		return e
+	}
+	for _, step := range e.d.Plan.Steps {
+		if step.Kind != "ingress" {
+			continue
+		}
+		at := a.claim(step.Key)
+		if at < 0 {
+			continue
+		}
+		for _, task := range a.d.Claims[at].Step.Identity {
+			j := a.target(task)
+			if j < 0 || e.index(task) >= 0 {
+				continue
+			}
+			if e.left == nil {
+				e.left = map[string][]ObjectRef{}
+			}
+			original := a.d.Retirement.Targets[j].Original.Result
+			e.left[step.Key] = append(e.left[step.Key], ObjectRef{Key: task, Generation: original.Generation, Revision: original.Revision})
+		}
+	}
+	return e
+}
+
 func (e Execution) validIngressBackends(index int, o Observation) bool {
 	step := e.d.Plan.Steps[index]
+	step.Identity = e.listenerRoutes(index)
 	if len(o.IngressDrained) != 0 {
 		if step.Kind != "ingress" || len(step.Identity) == 0 || len(o.IngressDrained) > 1024 || !o.Applied {
 			return false
 		}
 		for at, ref := range o.IngressDrained {
-			if at > 0 && o.IngressDrained[at-1].Key >= ref.Key || !slices.Contains(step.Identity, ref.Key) || slices.Contains(o.IngressBackends, ref) {
-				return false
-			}
-			task := e.index(ref.Key)
-			if task < 0 {
-				return false
-			}
-			stage := e.d.Stages[task]
-			result := stage.Result
-			if stage.Previous != nil && ref.Generation == stage.Previous.Result.Generation {
-				result = &stage.Previous.Result
-			}
-			if result == nil || result.Code != state.Applied || ref.Generation != result.Generation || ref.Revision != result.Revision {
+			if at > 0 && o.IngressDrained[at-1].Key >= ref.Key || !slices.Contains(step.Identity, ref.Key) || slices.Contains(o.IngressBackends, ref) || !e.ingressDrainedCurrent(index, ref) {
 				return false
 			}
 		}
@@ -523,6 +855,29 @@ func (e Execution) validIngressBackends(index int, o Observation) bool {
 		}
 	}
 	return true
+}
+
+// ingressDrainedCurrent reports whether the listener stage i may name ref as
+// a backend it no longer sends to.
+func (e Execution) ingressDrainedCurrent(i int, ref ObjectRef) bool {
+	if slices.Contains(e.left[e.d.Plan.Steps[i].Key], ref) {
+		return true
+	}
+	task := e.index(ref.Key)
+	if task < 0 {
+		return false
+	}
+	stage := e.d.Stages[task]
+	result := stage.Result
+	if stage.Previous != nil && ref.Generation == stage.Previous.Result.Generation {
+		result = &stage.Previous.Result
+	}
+	// The abandoned record stays once closed, so a report made just
+	// before its Gone is still valid.
+	if stage.promoted() && ref.Generation == stage.Abandoned.Result.Generation {
+		result = &stage.Abandoned.Result
+	}
+	return result != nil && result.Code == state.Applied && ref.Generation == result.Generation && ref.Revision == result.Revision
 }
 
 // IngressBackendCurrent reports whether a listener may name ref as a
@@ -548,6 +903,9 @@ func (e Execution) IngressBackendCurrent(ref ObjectRef) bool {
 	if e.surgeTask(task) && ref.Generation == previous.Result.Generation && ref.Revision == previous.Result.Revision {
 		return true // the original still serves next to its new generation
 	}
+	if left, ok := e.older(task); ok && ref.Generation == left.Result.Generation && ref.Revision == left.Result.Revision {
+		return true // draining behind a promoted original
+	}
 	return stage.Result != nil && stage.Result.Code == state.Applied && ref.Generation == stage.Result.Generation && ref.Revision == stage.Result.Revision
 }
 
@@ -563,6 +921,9 @@ func (e Execution) IngressBackendCommand(ref ObjectRef) (state.Command, bool) {
 		return state.Command{}, false
 	}
 	stage := e.d.Stages[e.index(ref.Key)]
+	if left, ok := e.older(e.index(ref.Key)); ok && left.Result.Generation == ref.Generation {
+		return left.Command, true
+	}
 	if p := stage.Previous; p != nil && !p.Removed && p.Result.Generation == ref.Generation && p.Result.Revision == ref.Revision {
 		return p.Command, true
 	}
@@ -611,8 +972,9 @@ func (a Inventory) AdvanceReplacement(expected uint64, c access.Catalog, now uin
 	if err != nil {
 		return a, err
 	}
-	if updated.d.Replacement.is(phaseSurging) {
-		// Every new Task serves: stop the originals of this wave.
+	if updated.d.Replacement.is(phaseSurging) || updated.d.Replacement.is(phaseFetching) {
+		// Every new Task serves, or every server has its images: stop the
+		// originals of this wave.
 		if err = updated.d.Replacement.enter(phaseRetiring); err != nil {
 			return a, err
 		}
@@ -628,8 +990,15 @@ func (a Inventory) AdvanceReplacement(expected uint64, c access.Catalog, now uin
 		return n, nil
 	}
 	updated.d.Replacement.Wave++
-	if updated.d.Replacement.Plan.Waves[updated.d.Replacement.Wave].Surge {
+	if wave := updated.d.Replacement.Plan.Waves[updated.d.Replacement.Wave]; wave.Surge || wave.Close {
 		if err = updated.d.Replacement.enter(phaseSurging); err != nil {
+			return a, err
+		}
+		n.d.Active = &updated.d
+		return n, nil
+	}
+	if updated.fetches() {
+		if err = updated.d.Replacement.enter(phaseFetching); err != nil {
 			return a, err
 		}
 		n.d.Active = &updated.d

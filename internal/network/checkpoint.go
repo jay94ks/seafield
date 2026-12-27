@@ -17,6 +17,8 @@ type Journal struct {
 	Pools       []Pool
 	Allocations []Allocation
 	Floors      []Generation
+	// Left names the allocations a takeover set aside (Book.SetAside).
+	Left []Generation `json:",omitempty"`
 }
 
 func (b Book) Checkpoint() Journal {
@@ -31,6 +33,10 @@ func (b Book) Checkpoint() Journal {
 	for id, g := range b.floors {
 		j.Floors = append(j.Floors, Generation{id, g})
 	}
+	for id, a := range b.left {
+		j.Left = append(j.Left, Generation{id, a.Generation})
+	}
+	sort.Slice(j.Left, func(i, k int) bool { return j.Left[i].Endpoint < j.Left[k].Endpoint })
 	sort.Slice(j.Pools, func(i, k int) bool { return j.Pools[i].ID < j.Pools[k].ID })
 	// An endpoint's older generation first, so Restore rebuilds it the
 	// same way it was reserved.
@@ -71,8 +77,17 @@ func restore(j Journal) (Book, string, error) {
 			return Book{}, fmt.Sprintf("pool %s: %v", p.ID, err), err
 		}
 	}
+	left := map[Generation]bool{}
+	for _, l := range j.Left {
+		left[l] = true
+	}
+	var aside []Allocation
 	held := map[string]uint64{}
 	for _, a := range j.Allocations {
+		if left[Generation{a.Endpoint, a.Generation}] {
+			aside = append(aside, a)
+			continue
+		}
 		if last, ok := held[a.Endpoint]; ok && last >= a.Generation {
 			return Book{}, fmt.Sprintf("endpoint %s generation %d after %d", a.Endpoint, a.Generation, last), ErrPolicy
 		}
@@ -87,6 +102,20 @@ func restore(j Journal) (Book, string, error) {
 			return Book{}, fmt.Sprintf("endpoint %s address %s in pool %s does not reserve again: %v", a.Endpoint, a.Address, a.Pool, err), ErrPolicy
 		}
 	}
+	if len(aside) != len(j.Left) {
+		return Book{}, "a set aside allocation is missing", ErrPolicy
+	}
+	for _, a := range aside {
+		p, ok := b.pools[a.Pool]
+		_, twice := b.left[a.Endpoint]
+		_, used := b.AllocationAt(a.Address)
+		_, held := b.AllocationOf(a.Endpoint, a.Generation)
+		if !ok || twice || used || held || p.Owner != a.Owner || !usable(p, a.Address) || b.Count() >= b.capacity {
+			return Book{}, fmt.Sprintf("set aside endpoint %s generation %d does not hold %s again", a.Endpoint, a.Generation, a.Address), ErrPolicy
+		}
+		b.left[a.Endpoint] = a
+		b.floors[a.Endpoint] = max(b.floors[a.Endpoint], a.Generation)
+	}
 	seen = map[string]bool{}
 	for _, f := range j.Floors {
 		if f.Endpoint == "" || f.Value == 0 || seen[f.Endpoint] || b.floors[f.Endpoint] != 0 && b.floors[f.Endpoint] != f.Value {
@@ -95,9 +124,11 @@ func restore(j Journal) (Book, string, error) {
 		seen[f.Endpoint] = true
 		b.floors[f.Endpoint] = f.Value
 	}
-	for id := range b.allocations {
-		if !seen[id] {
-			return Book{}, "endpoint " + id + " has no floor", ErrPolicy
+	for _, held := range []map[string]Allocation{b.allocations, b.left} {
+		for id := range held {
+			if !seen[id] {
+				return Book{}, "endpoint " + id + " has no floor", ErrPolicy
+			}
 		}
 	}
 	for _, p := range j.Pools {

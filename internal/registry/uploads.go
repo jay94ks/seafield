@@ -8,10 +8,16 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
+	"log"
+	"maps"
 	"os"
+	"slices"
+	"time"
 
 	oci "github.com/google/go-containerregistry/pkg/registry"
+	"github.com/jay94ks/seafield/internal/registryclient"
 )
 
 func (b *Blobs) Begin(ctx context.Context, repo string) (oci.Upload, error) {
@@ -23,8 +29,13 @@ func (b *Blobs) Begin(ctx context.Context, repo string) (oci.Upload, error) {
 	if _, err := repoID(repo); err != nil {
 		return oci.Upload{}, err
 	}
+	if 4*(len(b.uploads)+len(b.blobs)) >= 3*b.limits.Records {
+		if err := b.pruneRecords(); err != nil {
+			return oci.Upload{}, err
+		}
+	}
 	if len(b.uploads)+len(b.blobs) >= b.limits.Records {
-		return oci.Upload{}, ErrStorage
+		return oci.Upload{}, b.recordsFull()
 	}
 	var nonce [16]byte
 	if _, err := rand.Read(nonce[:]); err != nil {
@@ -224,7 +235,7 @@ func (b *Blobs) Commit(ctx context.Context, repo, id, digest string) (oci.Upload
 	}
 	key, _ := blobKey(repo, digest)
 	if _, ok := b.blobs[key]; !ok && len(b.uploads)+len(b.blobs) >= b.limits.Records {
-		return uploadView(u), ErrStorage
+		return uploadView(u), b.recordsFull()
 	}
 	f, err := b.open("uploads/"+id, os.O_RDONLY)
 	if err != nil {
@@ -387,17 +398,53 @@ func (b *Blobs) Cancel(ctx context.Context, repo, id string) error {
 	if u.Phase != "active" && u.Phase != "creating" {
 		return oci.ErrUploadOffset
 	}
+	return b.cancelLocked(u)
+}
+
+// cancelLocked drops an unfinished upload that no request is writing. The
+// caller holds b.mu.
+func (b *Blobs) cancelLocked(u uploadRecord) error {
 	u.Phase = "canceling"
-	if err = b.writeUpload(u); err != nil {
+	if err := b.writeUpload(u); err != nil {
 		return err
 	}
-	if err = b.cancelUpload(u); err != nil {
+	if err := b.cancelUpload(u); err != nil {
 		b.failed = true
 		return err
 	}
-	if err = b.countBytes(); err != nil {
+	if err := b.countBytes(); err != nil {
 		b.failed = true
 		return err
+	}
+	return nil
+}
+
+// uploadAbandonedAfter is how long an unfinished upload may make no progress
+// before collection drops it.
+const uploadAbandonedAfter = 24 * time.Hour
+
+// cancelAbandonedUploads drops every unfinished upload that no request is
+// writing and whose file has not changed for uploadAbandonedAfter. The file's
+// modification time is its last progress and survives a restart; a time ahead
+// of now is not old, and an upload without its file is left as it is. The
+// caller holds b.mu.
+func (b *Blobs) cancelAbandonedUploads(ctx context.Context, now time.Time) error {
+	for _, id := range slices.Sorted(maps.Keys(b.uploads)) {
+		u := b.uploads[id]
+		if u.Phase != "active" && u.Phase != "creating" || b.busy[id] {
+			continue
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		st, err := b.root.Lstat("uploads/" + id)
+		if err != nil || now.Sub(st.ModTime()) < uploadAbandonedAfter {
+			continue
+		}
+		if err = b.cancelLocked(u); err != nil {
+			return err
+		}
+		log.Printf("registry abandoned upload dropped: repository=%s held=%d last_progress=%s", u.Repo, u.Offset, st.ModTime().UTC().Format(time.RFC3339))
 	}
 	return nil
 }
@@ -414,6 +461,51 @@ func (b *Blobs) cancelUpload(u uploadRecord) error {
 	if b.syncDir("uploads") != nil {
 		return ErrStorage
 	}
-	u.Phase = "canceled"
-	return b.writeUpload(u)
+	// The file is gone, so nothing is left to say about this upload.
+	return b.forgetUploads(u.ID)
+}
+
+func (b *Blobs) forgetUploads(ids ...string) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	changes := make(map[string][]byte, len(ids))
+	for _, id := range ids {
+		changes[uploadPrefix+id] = nil
+	}
+	if err := b.db.Write(changes); err != nil {
+		b.failed = true
+		return ErrStorage
+	}
+	for _, id := range ids {
+		delete(b.uploads, id)
+	}
+	return nil
+}
+
+// pruneRecords drops the upload records nothing reads any more: canceled
+// ones an earlier build kept, and completed ones that are not the origin of
+// their blob's record (the same blob uploaded again), which only answer a
+// repeated PUT. A blob's origin record stays as long as the blob does. The
+// caller holds b.mu.
+func (b *Blobs) pruneRecords() error {
+	var ids []string
+	for id, u := range b.uploads {
+		switch u.Phase {
+		case "canceled":
+			ids = append(ids, id)
+		case "complete":
+			key, err := blobKey(u.Repo, u.Digest)
+			if v, ok := b.blobs[key]; err == nil && ok && v.Origin != id {
+				ids = append(ids, id)
+			}
+		}
+	}
+	return b.forgetUploads(ids...)
+}
+
+// recordsFull is the refusal at the record limit; the registry protocol
+// shows its text to the pushing client.
+func (b *Blobs) recordsFull() error {
+	return fmt.Errorf("%w: the registry holds %d "+registryclient.RecordsFullMessage+", its limit is %d (two per blob, so about %d blobs); delete the tags that are not needed, then run the registry cleaning (sfcli registry gc NAME)", ErrStorage, len(b.uploads)+len(b.blobs), b.limits.Records, b.limits.Records/2)
 }

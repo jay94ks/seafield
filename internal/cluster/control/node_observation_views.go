@@ -101,6 +101,15 @@ type NodeSummaryPage struct {
 	Next             string
 	RootRevision     uint64
 	CanAcceptChanges bool
+	// Ledger is the use of the request ledger's actor table, for a system
+	// administrator on the first page.
+	Ledger *LedgerUse `json:",omitempty"`
+}
+
+// LedgerUse: every login that signs a change stays an actor until the ledger
+// epoch rotates; at Limit no new login's change is admitted.
+type LedgerUse struct {
+	Principals, Limit int
 }
 
 type NodeTenantPage struct {
@@ -384,11 +393,20 @@ func (p Policy) NodeSummary(s state.State, session access.Session, at int64, ten
 		}
 		if known && host.Host != nil {
 			row.ObservedAt, row.Stale = host.At, !observability.Fresh(host.At, now)
-			healthy := !row.Stale && host.Host.ModuleReady
+			appsOnly := !host.Host.ModuleReady && onlyAppsFailed(host.Host.Unready)
+			healthy := !row.Stale && (host.Host.ModuleReady || appsOnly)
 			row.Ready = healthy && work
 			if row.State == "unknown" && !row.Stale {
 				if healthy {
 					row.State = "ready"
+					if u := host.Host.Unready; appsOnly && a.admin {
+						row.Reason = ReasonAppStepFailed
+						if slices.ContainsFunc(u.Causes, storageRootCause) {
+							row.Reason = observability.CodeStorageRootUnavailable
+						}
+						row.FailedSteps, row.FailingSince = append([]string(nil), u.Steps...), u.Since
+						row.FailureCauses = append([]observability.Cause(nil), u.Causes...)
+					}
 				} else {
 					row.State = "unready"
 					row.Reason = "UNKNOWN"
@@ -504,6 +522,9 @@ func (p Policy) NodeSummary(s state.State, session access.Session, at int64, ten
 	page := NodeSummaryPage{Nodes: rows[start:end], RootRevision: s.Object(MembersKey).Revision, CanAcceptChanges: canAccept}
 	if end < len(rows) {
 		page.Next = nextTaskCursor(basis, uint32(end))
+	}
+	if a.admin && after == "" {
+		page.Ledger = &LedgerUse{Principals: s.PrincipalCount(), Limit: state.PrincipalLimit()}
 	}
 	return page, nil
 }
@@ -807,4 +828,35 @@ func (p Policy) CheckBuildNode(s state.State, node string, reports []observabili
 		return ErrBuildDisabled
 	}
 	return nil
+}
+
+// ReasonAppStepFailed is a ready row's Reason (cluster admins only) when the
+// server works but steps of some apps fail on it.
+const ReasonAppStepFailed = "APP_STEP_FAILED"
+
+// storageRootCause is a storage root whose disk is not there: only its
+// volumes wait, the server works.
+func storageRootCause(c observability.Cause) bool {
+	return c.Code == observability.CodeStorageRootUnavailable && c.Task != ""
+}
+
+// onlyAppsFailed reports whether every failure the server reports belongs to
+// an app or a storage root. A full cause list may have left one out, so it does not count.
+func onlyAppsFailed(u *observability.Unready) bool {
+	if u == nil || u.Reason != "MODULE_PASS_FAILED" || len(u.Causes) == 0 || len(u.Causes) >= observability.MaxCauses {
+		return false
+	}
+	covered := map[string]bool{}
+	for _, c := range u.Causes {
+		if c.App == "" && !storageRootCause(c) {
+			return false
+		}
+		covered[c.Step] = true
+	}
+	for _, step := range u.Steps {
+		if !covered[step] {
+			return false
+		}
+	}
+	return true
 }

@@ -32,7 +32,7 @@ services:
     depends_on: {db: {condition: service_healthy}}
     networks: {app: {ipv4_address: 10.240.10.10}}
     x-sfc:
-      node: node-a
+      node: ` + srvA + `
       secrets: {from: [defaults, group/common, overrides]}
       ready: {http: /readyz, port: 8080}
   db:
@@ -45,19 +45,19 @@ services:
     healthcheck: {test: [CMD, probe], interval: 5s, timeout: 3s, retries: 12, start_period: 60s}
     networks: {app: {ipv4_address: 10.240.20.10}}
     x-sfc:
-      node: node-b
+      node: ` + srvB + `
       secrets: {from: [defaults, group/common, group/db-admin]}
 networks:
   app:
     x-sfc:
       mtu: 1280
       pools:
-        node-a: {cidr: 10.240.10.0/24, gateway: 10.240.10.1}
-        node-b: {cidr: 10.240.20.0/24, gateway: 10.240.20.1}
-      tunnel_addresses: {node-a: 10.240.30.1/32, node-b: 10.240.30.2/32}
+        ` + srvA + `: {cidr: 10.240.10.0/24, gateway: 10.240.10.1}
+        ` + srvB + `: {cidr: 10.240.20.0/24, gateway: 10.240.20.1}
+      tunnel_addresses: {` + srvA + `: 10.240.30.1/32, ` + srvB + `: 10.240.30.2/32}
 volumes:
   mysql-data:
-    x-sfc: {node: node-b}
+    x-sfc: {node: ` + srvB + `}
 secrets:
   db-password:
     x-sfc: {key: DB_PASSWORD}
@@ -77,12 +77,12 @@ func contextFor(t *testing.T, f *fixture) PlanningContext {
 	if e != nil {
 		t.Fatal(e)
 	}
-	networks = networks.WithServers(map[string]netip.Addr{"node-a": netip.MustParseAddr("10.254.240.1"), "node-b": netip.MustParseAddr("10.254.240.2")})
+	networks = networks.WithServers(map[string]netip.Addr{srvA: netip.MustParseAddr("10.254.240.1"), srvB: netip.MustParseAddr("10.254.240.2")})
 	return PlanningContext{Cluster: f.cluster, Actor: "alice", Tenant: "tenant", Project: "php-mysql", Deployment: "deploy", Nodes: map[string]PlanningNode{
-		"node-a": {Key: public(f.na), Generation: 3, Revision: 10, Underlay: "192.0.2.11", Voter: true, Capacity: workload.Resources{CPU: 4e9, Memory: 4 << 30}, DefaultCPU: 500000000, DefaultMemory: 128 << 20},
-		"node-b": {Key: public(f.nb), Generation: 7, Revision: 18, Underlay: "192.0.2.12", Voter: true, Capacity: workload.Resources{CPU: 4e9, Memory: 4 << 30}, DefaultCPU: 500000000, DefaultMemory: 128 << 20},
+		srvA: {Key: public(f.na), Generation: 3, Revision: 10, Underlay: "192.0.2.11", Voter: true, Capacity: workload.Resources{CPU: 4e9, Memory: 4 << 30}, DefaultCPU: 500000000, DefaultMemory: 128 << 20},
+		srvB: {Key: public(f.nb), Generation: 7, Revision: 18, Underlay: "192.0.2.12", Voter: true, Capacity: workload.Resources{CPU: 4e9, Memory: 4 << 30}, DefaultCPU: 500000000, DefaultMemory: 128 << 20},
 	}, Networks: networks, Volumes: f.v, Features: map[string]bool{"core": true, "volumes": true, "inputs": true},
-		Gateways: map[string]ingress.GatewayConfiguration{"node-b": {External: ingress.Gateway{Enabled: true, Listeners: []ingress.Listener{{ID: "external-http"}, {ID: "external-https", TLS: true}}}}}}
+		Gateways: map[string]ingress.GatewayConfiguration{srvB: {External: ingress.Gateway{Enabled: true, Listeners: []ingress.Listener{{ID: "external-http"}, {ID: "external-https", TLS: true}}}}}}
 }
 
 // frozenCompose is historical schema1 input, never a new app submission.
@@ -92,7 +92,7 @@ func frozenCompose(t *testing.T) Compose {
 	if e != nil {
 		t.Fatal(e)
 	}
-	s := strings.NewReplacer("<STABLE_DEPLOYMENT_ID>", "deploy", "<WEB_IMAGE_DIGEST>", strings.Repeat("b", 64), "<DB_IMAGE_DIGEST>", strings.Repeat("c", 64), "<REGISTRY_IMAGE_DIGEST>", strings.Repeat("d", 64), "tenant-demo", "tenant").Replace(string(raw))
+	s := strings.NewReplacer("<STABLE_DEPLOYMENT_ID>", "deploy", "<WEB_IMAGE_DIGEST>", strings.Repeat("b", 64), "<DB_IMAGE_DIGEST>", strings.Repeat("c", 64), "<REGISTRY_IMAGE_DIGEST>", strings.Repeat("d", 64), "tenant-demo", "tenant", "node-"+"a", srvA, "node-"+"b", srvB).Replace(string(raw))
 	c, e := ParseCompose([]byte(s))
 	if e != nil {
 		t.Fatal(e)
@@ -305,7 +305,7 @@ func TestBlueprintRejectsScopeCapabilityTrustAndNodeAdmissionChanges(t *testing.
 	f := makeFixture(t)
 	c := smallCompose(t)
 	for _, change := range []func(*PlanningContext){
-		func(c *PlanningContext) { c.Tenant = "other" }, func(c *PlanningContext) { c.Project = "other" }, func(c *PlanningContext) { c.Features["inputs"] = false }, func(c *PlanningContext) { c.Features["volumes"] = false }, func(c *PlanningContext) { delete(c.Nodes, "node-b") }, func(c *PlanningContext) { n := c.Nodes["node-a"]; n.Draining = true; c.Nodes["node-a"] = n }, func(c *PlanningContext) { n := c.Nodes["node-b"]; n.Capacity.CPU = 1; c.Nodes["node-b"] = n },
+		func(c *PlanningContext) { c.Tenant = "other" }, func(c *PlanningContext) { c.Project = "other" }, func(c *PlanningContext) { c.Features["inputs"] = false }, func(c *PlanningContext) { c.Features["volumes"] = false }, func(c *PlanningContext) { delete(c.Nodes, srvB) }, func(c *PlanningContext) { n := c.Nodes[srvA]; n.Draining = true; c.Nodes[srvA] = n }, func(c *PlanningContext) { n := c.Nodes[srvB]; n.Capacity.CPU = 1; c.Nodes[srvB] = n },
 	} {
 		ctx := contextFor(t, f)
 		change(&ctx)
@@ -322,7 +322,7 @@ func TestBlueprintRejectsScopeCapabilityTrustAndNodeAdmissionChanges(t *testing.
 	deny(t, e)
 	c = smallCompose(t)
 	tenant, _ := f.c.Tenant("tenant")
-	policy, e := f.c.SetNodes("admin", "tenant", tenant.Revision, []string{"node-a"})
+	policy, e := f.c.SetNodes("admin", "tenant", tenant.Revision, []string{srvA})
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -333,9 +333,9 @@ func TestBlueprintRejectsScopeCapabilityTrustAndNodeAdmissionChanges(t *testing.
 	ctx.Features["network-services"] = true
 	ctx.Features["registry"] = true
 	ctx.Features["git-cd"] = true
-	n := ctx.Nodes["node-a"]
+	n := ctx.Nodes[srvA]
 	n.Voter = false
-	ctx.Nodes["node-a"] = n
+	ctx.Nodes[srvA] = n
 	_, e = Compile(c, f.c, ctx)
 	deny(t, e)
 }
@@ -346,7 +346,7 @@ func TestBlueprintRejectsCIDRAddressAndWriterConflicts(t *testing.T) {
 	for _, change := range []func(*Compose){
 		func(c *Compose) {
 			web := c.Services["web"]
-			web.Sfc.Node = "node-b"
+			web.Sfc.Node = srvB
 			web.Networks["app"] = Attachment{IPv4: "10.240.20.10"}
 			c.Services["web"] = web
 		},
@@ -357,12 +357,12 @@ func TestBlueprintRejectsCIDRAddressAndWriterConflicts(t *testing.T) {
 		},
 		func(c *Compose) {
 			web := c.Services["web"]
-			web.Sfc.Node = "node-b"
+			web.Sfc.Node = srvB
 			web.Networks["app"] = Attachment{IPv4: "10.240.20.11"}
 			web.Volumes = Mounts{{Type: "volume", Source: "mysql-data", Target: "/data"}}
 			c.Services["web"] = web
 		},
-		func(c *Compose) { v := c.Volumes["mysql-data"]; v.Sfc.Node = "node-a"; c.Volumes["mysql-data"] = v },
+		func(c *Compose) { v := c.Volumes["mysql-data"]; v.Sfc.Node = srvA; c.Volumes["mysql-data"] = v },
 		func(c *Compose) { v := c.Volumes["mysql-data"]; v.Sfc.Quota = "hard"; c.Volumes["mysql-data"] = v },
 	} {
 		raw, _ := json.Marshal(base)
@@ -374,7 +374,7 @@ func TestBlueprintRejectsCIDRAddressAndWriterConflicts(t *testing.T) {
 	}
 	ctx := contextFor(t, f)
 	var e error
-	ctx.Networks, e = ctx.Networks.Create(f.c, "admin", ctx.Networks.Revision(), tenancy.Network{Tenant: "other", ID: "occupied", Node: "node-a", Owner: public(f.na), Pools: []tenancy.Subnet{{ID: "pool", Prefix: mustPrefix("10.240.10.0/25"), Gateway: mustAddr("10.240.10.1"), MTU: 1280}}})
+	ctx.Networks, e = ctx.Networks.Create(f.c, "admin", ctx.Networks.Revision(), tenancy.Network{Tenant: "other", ID: "occupied", Node: srvA, Owner: public(f.na), Pools: []tenancy.Subnet{{ID: "pool", Prefix: mustPrefix("10.240.10.0/25"), Gateway: mustAddr("10.240.10.1"), MTU: 1280}}})
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -437,9 +437,9 @@ func TestBlueprintStoredArtifactNeedsCurrentRevalidation(t *testing.T) {
 		t.Fatal(e)
 	}
 	deny(t, read.ValidateCurrent(f.c, ctx))
-	n := ctx.Nodes["node-b"]
+	n := ctx.Nodes[srvB]
 	n.Revision++
-	ctx.Nodes["node-b"] = n
+	ctx.Nodes[srvB] = n
 	deny(t, b.ValidateCurrent(f.c, ctx))
 }
 
@@ -481,16 +481,16 @@ func TestBlueprintPlansARejoinedNodeNameWithTheNewKey(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx := contextFor(t, f)
-	n := ctx.Nodes["node-a"]
+	n := ctx.Nodes[srvA]
 	n.Key, n.Generation, n.Revision = public(next), 40, 41
-	ctx.Nodes["node-a"] = n
+	ctx.Nodes[srvA] = n
 	after, e := Compile(c, f.c, ctx)
 	if e != nil {
 		t.Fatal(e)
 	}
 	seen := 0
 	for key, step := range stepMap(after) {
-		if step.Node != "node-a" {
+		if step.Node != srvA {
 			continue
 		}
 		seen++
@@ -512,9 +512,9 @@ func TestBlueprintKeepsAVolumeOfARemovedServerStranded(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx := contextFor(t, f)
-	n := ctx.Nodes["node-b"]
+	n := ctx.Nodes[srvB]
 	n.Key, n.Generation, n.Revision = public(key), 40, 41
-	ctx.Nodes["node-b"] = n
+	ctx.Nodes[srvB] = n
 	if _, e := Compile(smallCompose(t), f.c, ctx); e == nil || !strings.Contains(e.Error(), "VOLUME_MOVE_REQUIRED") {
 		t.Fatal("the old server's volume was taken over silently", e)
 	}

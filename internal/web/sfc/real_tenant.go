@@ -5,6 +5,7 @@ package sfc
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"github.com/jay94ks/seafield/internal/userauth/api"
 	"io"
 
@@ -301,6 +302,21 @@ func (c *realConn) DraftFreezeResult(ctx context.Context, plan imagebuild.DraftF
 	return c.draft(ctx, func(u userauth.Client, s access.Session) (imagebuild.DraftResponse, error) {
 		return u.DraftFreezeResult(ctx, c.peer, s, plan)
 	})
+}
+
+func (c *realConn) SendZIPRange(ctx context.Context, q userauth.FolderBuildBegin, r userauth.ZIPRange) (userauth.ZIPRangeSent, error) {
+	var refused *userauth.FolderBuildError
+	sent, err := realCall(ctx, c, "folder-build", func(u userauth.Client, s access.Session) (userauth.ZIPRangeSent, error) {
+		sent, err := u.SendZIPRange(ctx, c.peer, s, q, r)
+		if errors.As(err, &refused) {
+			return sent, nil
+		}
+		return sent, err
+	})
+	if refused != nil {
+		return sent, refused
+	}
+	return sent, err
 }
 
 func (c *realConn) PutBuildZIPPart(ctx context.Context, scope imagebuild.UploadScope, expected uint64, index uint32, data []byte, record ...bool) (control.ImageBuildIOResult, error) {

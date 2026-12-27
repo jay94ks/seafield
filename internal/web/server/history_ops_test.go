@@ -109,3 +109,13 @@ func TestStandaloneHistory(t *testing.T) {
 		t.Fatalf("unreadable tenant: %d %v", code, out)
 	}
 }
+
+// A known app of the fake waits for a renewed request ledger.
+func TestAppHistoryStatusNamesWhyRecordsStay(t *testing.T) {
+	f, _ := newFakeFixture(t)
+	fakeLogin(t, f, "alice")
+	code, out := f.do("GET", "/api/v1/t/shop/apps/php-shop/history-status", nil)
+	if code != 200 || out["supported"] != true || out["blocked"] != "ledger-not-renewed" || out["revision"] == nil {
+		t.Fatal(code, out)
+	}
+}

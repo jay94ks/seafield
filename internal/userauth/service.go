@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/jay94ks/seafield/internal/nodedirs"
+	"github.com/jay94ks/seafield/internal/nodeengine"
 	"github.com/jay94ks/seafield/internal/userauth/api"
 	"io"
 	"path/filepath"
@@ -140,6 +141,8 @@ func strict(raw []byte, target any) error {
 }
 
 type Service struct {
+	// ImageSeen dates the image fetches app show reports on.
+	ImageSeen *ImageSeen
 	// Changes, when set, serves change watches (purpose ChangeWatch).
 	Changes *ChangeFeed
 	// Events, when set, carries the event topics a change watch may add.
@@ -178,7 +181,9 @@ type Service struct {
 	// caller (sealexport.Seal) clears each value.
 	SealSource      func(context.Context) sealexport.Source
 	IngressObserver func(context.Context, control.IngressRead) (control.IngressPage, error)
-	ServiceCaller   func(context.Context, control.ServiceCallRead) (servicecall.Result, error)
+	// IngressLister answers ingress-list; its selection is checked again here.
+	IngressLister func(context.Context, control.IngressListRead) (control.IngressList, error)
+	ServiceCaller func(context.Context, control.ServiceCallRead) (servicecall.Result, error)
 	// LifecycleTrial runs a trial of a lifecycle script on this node.
 	LifecycleTrial     func(context.Context, control.LifecycleTrialRead, []byte) (checker.TrialResult, error)
 	ServiceCallLimiter *servicecall.Limiter
@@ -198,24 +203,42 @@ type Service struct {
 	NodeKeyStatus func(context.Context, string, [32]byte) (control.NodeKeyStatus, error)
 	// NodeDirs asks node (its current owner key) for one page of the
 	// sub-directory names of a directory of it.
-	NodeDirs            func(context.Context, string, [32]byte, nodedirs.Request) (nodedirs.Reply, error)
-	NodeDiskChanger     func(context.Context, control.NodeDiskRead) (control.NodeDiskResult, error)
-	LogsClearer         func(context.Context, access.Session, control.LogsClear) ([]control.LogsClearNode, error)
-	StoredLogsReader    func(context.Context, access.Session, control.StoredLogsQuery) ([]control.StoredLogsNode, error)
-	NodeFirewall        func(context.Context, control.NodeFirewallRead) (control.NodeFirewallResult, error)
-	IngressSlotHold     func(context.Context, access.Session, control.IngressSlotHold) (control.IngressSlotHoldResult, error)
-	IngressSlotHoldPeer func(ctx context.Context, node string) (peer sfcp.Peer, local bool, err error)
-	IngressHealth       func(context.Context, access.Session, control.IngressHealth) (control.IngressHealthResult, error)
-	NodeForceProbe      func(context.Context, cluster.View, control.NodeForcePlan) (lifecycle.RemovalProbe, error)
-	ImageBuildDraft     func(context.Context, control.ImageBuildDraftCall) (imagebuild.DraftResponse, error)
-	ImageBuildGit       func(context.Context, control.ImageBuildGitCall) (imagebuild.GitSaveResponse, error)
-	ImageBuildSource    func(context.Context, control.ImageBuildSourceRead) (control.ImageBuildSourceResult, error)
-	ImageBuildContent   func(context.Context, control.ImageBuildContentRead) (control.ImageBuildContentPage, error)
-	ImageBuildCache     func(context.Context, control.ImageBuildCacheRead) (control.ImageBuildCachePage, error)
-	ImageBuildCaches    func(context.Context, access.Session, string, control.ImageBuildQuery, string) (control.ImageBuildPage, error)
-	ImageBuildLogs      func(context.Context, control.ImageBuildLogRead) (control.ImageBuildLogPage, error)
-	ImageBuildTransfer  func(context.Context, cluster.View, control.ImageBuildIOCall) (control.ImageBuildIOResult, error)
-	ImageContent        func(context.Context, control.ImageContentRead) (ImageContentSource, error)
+	NodeDirs func(context.Context, string, [32]byte, nodedirs.Request) (nodedirs.Reply, error)
+	// NodeEngine asks node (its current owner key) about its container engine.
+	NodeEngine func(context.Context, string, [32]byte, nodeengine.Request) (nodeengine.Reply, error)
+	// NodeEngineChange applies a checked change to this server's engine, and
+	// NodeEngineChangeReady says every server takes one.
+	NodeEngineChange      func(context.Context, access.Session, nodeengine.Change) nodeengine.ChangeResult
+	NodeEngineChangeReady func() bool
+	NodeDiskChanger       func(context.Context, control.NodeDiskRead) (control.NodeDiskResult, error)
+	LogsClearer           func(context.Context, access.Session, control.LogsClear) ([]control.LogsClearNode, error)
+	StoredLogsReader      func(context.Context, access.Session, control.StoredLogsQuery) ([]control.StoredLogsNode, error)
+	NodeFirewall          func(context.Context, control.NodeFirewallRead) (control.NodeFirewallResult, error)
+	IngressSlotHold       func(context.Context, access.Session, control.IngressSlotHold) (control.IngressSlotHoldResult, error)
+	IngressSlotHoldPeer   func(ctx context.Context, node string) (peer sfcp.Peer, local bool, err error)
+	IngressHealth         func(context.Context, access.Session, control.IngressHealth) (control.IngressHealthResult, error)
+	// IngressHealthLister answers ingress-health-list.
+	IngressHealthLister func(context.Context, access.Session, control.IngressHealthListQuery) (control.IngressHealthList, error)
+	// WebHandoverTaken marks this server's hand-over row the web took; false
+	// when the request names another server.
+	WebHandoverTaken func(api.WebHandover) bool
+	// WebWriter is what this server's hold table says of the web's writer.
+	WebWriter          func() *api.WebWriter
+	NodeForceProbe     func(context.Context, cluster.View, control.NodeForcePlan) (lifecycle.RemovalProbe, error)
+	ImageBuildDraft    func(context.Context, control.ImageBuildDraftCall) (imagebuild.DraftResponse, error)
+	ImageBuildGit      func(context.Context, control.ImageBuildGitCall) (imagebuild.GitSaveResponse, error)
+	ImageBuildSource   func(context.Context, control.ImageBuildSourceRead) (control.ImageBuildSourceResult, error)
+	ImageBuildContent  func(context.Context, control.ImageBuildContentRead) (control.ImageBuildContentPage, error)
+	ImageBuildCache    func(context.Context, control.ImageBuildCacheRead) (control.ImageBuildCachePage, error)
+	ImageBuildCaches   func(context.Context, access.Session, string, control.ImageBuildQuery, string) (control.ImageBuildPage, error)
+	ImageBuildLogs     func(context.Context, control.ImageBuildLogRead) (control.ImageBuildLogPage, error)
+	ImageBuildTransfer func(context.Context, cluster.View, control.ImageBuildIOCall) (control.ImageBuildIOResult, error)
+	ImageContent       func(context.Context, control.ImageContentRead) (ImageContentSource, error)
+	// FolderBuilds takes the folders of `sfcli build <folder>`; every server
+	// relays them to the builder node.
+	FolderBuilds FolderTargetOpener
+	// folderJudge replaces the policy judgement in transport tests.
+	folderJudge func(context.Context, access.Session, FolderBuildBegin) (control.FolderBuildPlace, string)
 	// RegistryPush builds the pusher of one image push; set on servers that run workloads.
 	RegistryPush          RegistryPushOpener
 	ImageBuildBaseContent func(context.Context, control.ImageBuildBaseContentRead) (ImageContentSource, error)
@@ -232,6 +255,14 @@ type Service struct {
 	DNSUpstreamStatus   func(context.Context, cluster.View, api.DNSUpstreamStatusQuery) (api.DNSUpstreamStatusReply, error)
 	DNSUpstreamFailures func(context.Context, cluster.View, upstreamlog.Query) (upstreamlog.Page, error)
 	NodeObservations    NodeObservations
+	// StoredObservations are the reports this server already has. It asks no
+	// server and does not wait; it keeps the next ones coming.
+	StoredObservations StoredObservations
+	// NodePauseStatus asks a node how far its pause is.
+	NodePauseStatus func(context.Context, cluster.View, string) (control.PauseStatus, error)
+	// ListenerWaits lists an unfinished deploy's listeners that are applied
+	// and not healthy, with the last failed backend check.
+	ListenerWaits func(context.Context, cluster.View, string, string) []string
 	// WantObservations keeps every server's node observations arriving
 	// while a watch on report events is open (node-observation-topics.md
 	// 2: web and AI readers). Nil when the node has no Topic channel.
@@ -266,9 +297,11 @@ type Service struct {
 	VaultWriter           func(context.Context, access.Session, SecretRequest) (secrets.WriteObservation, error)
 	VaultApprover         func(context.Context, access.Session, SecretRequest, string) (secrets.Approval, error)
 	VolumeObserver        func(context.Context, volumes.NativeReady) (volumes.Usage, error)
-	VolumeSourceObserver  func(context.Context, volumes.NativeReady) (control.VolumeBackupSource, error)
-	VolumeMoveObserver    func(context.Context, volumes.NativeReady) (control.VolumeMoveRecipe, error)
-	NodeStorageObserver   func(context.Context, nodestorage.Root) (nodestorage.Space, error)
+	// VolumeMountObserver asks the servers of the remote consumers of scope.
+	VolumeMountObserver  func(context.Context, volumes.Scope, []volumes.Consumer) []api.VolumeMount
+	VolumeSourceObserver func(context.Context, volumes.NativeReady) (control.VolumeBackupSource, error)
+	VolumeMoveObserver   func(context.Context, volumes.NativeReady) (control.VolumeMoveRecipe, error)
+	NodeStorageObserver  func(context.Context, nodestorage.Root) (nodestorage.Space, error)
 }
 
 func (s Service) Serve() error {
@@ -293,6 +326,9 @@ func (s Service) Serve() error {
 		if err := s.Mesh.OnManagement(sfcp.ImageContent, s.handleImageContent); err != nil {
 			return err
 		}
+	}
+	if err := s.Mesh.OnManagement(sfcp.FolderBuild, s.handleFolderBuild); err != nil {
+		return err
 	}
 	if s.RegistryPush != nil {
 		if err := s.Mesh.OnManagement(sfcp.RegistryPush, s.handleRegistryPush); err != nil {
@@ -453,6 +489,21 @@ func (s Service) handle(ctx context.Context, conn *sfcp.Session, stream sfcp.Str
 			return s.respond(stream, frame, digest, relayed)
 		}
 	}
+	if request.Method == api.WebHandoverTakenMethod.Name {
+		if !fromWeb(conn.FromClusterApp(), envelope) {
+			return s.refuse(stream, frame, digest, request.Method, Reply{Schema: 1, Code: "denied"}, "web-handover-taken is the web's call: it did not come in on the web's socket")
+		}
+		if frame.Kind == 1 && envelope.Session != nil {
+			if relayed, ok := s.relayWebHandover(ctx, request, envelope, binding); ok {
+				return s.respond(stream, frame, digest, relayed)
+			}
+		}
+	}
+	if request.Method == api.NodeEngineChangeMethod.Name && frame.Kind == 1 && envelope.Session != nil {
+		if relayed, ok := s.relayNodeEngineChange(ctx, request, envelope, binding); ok {
+			return s.respond(stream, frame, digest, relayed)
+		}
+	}
 	if request.Method == api.IngressHealthMethod.Name && frame.Kind == 1 && envelope.Session != nil {
 		if relayed, ok := s.relayIngressHealth(ctx, request, envelope, binding); ok {
 			return s.respond(stream, frame, digest, relayed)
@@ -505,7 +556,14 @@ func (s Service) handle(ctx context.Context, conn *sfcp.Session, stream sfcp.Str
 				reply = s.cdProbeReply(ctx, view, *envelope.Session, request)
 			}
 		} else {
-			reply = s.typedQuery(ctx, view, catalog, binding, request, envelope)
+			call := ctx
+			if request.Method == api.IngressListMethod.Name || request.Method == api.IngressHealthListMethod.Name {
+				// The owner calls end when this caller stops waiting.
+				var cancel context.CancelFunc
+				call, cancel = sfcp.UntilCallerGone(ctx, stream)
+				defer cancel()
+			}
+			reply = s.typedQuery(call, view, catalog, binding, request, envelope)
 		}
 	}
 	return s.respond(stream, frame, digest, reply)
@@ -703,6 +761,10 @@ func (s Service) operation(ctx context.Context, view cluster.View, c access.Cata
 			return api.OperationReply{}, "conflict"
 		}
 	}
+	if r := lastLoginRefusal(c, op); r != nil {
+		refuseBecause(ctx, *r)
+		return api.OperationReply{}, "invalid"
+	}
 	// X10: the command already carries the features the operation's change
 	// uses (control.EntryCommand); CommandFeatures adds the ones that depend
 	// on the state and members now. The leader refuses it while a member
@@ -717,6 +779,14 @@ func (s Service) operation(ctx context.Context, view cluster.View, c access.Cata
 		if errors.Is(err, control.ErrRoutableFeature) {
 			refuseBecause(ctx, api.Refusal{Code: api.RefuseFeatureUnavailable, Reason: shortReason(err.Error())})
 		}
+		return api.OperationReply{}, "invalid"
+	}
+	if reason := s.Policy.FixedNameNeedsNewerBuild(view.State, op, command.Features); reason != "" {
+		refuseBecause(ctx, api.Refusal{Code: api.RefuseFeatureUnavailable, Reason: reason})
+		return api.OperationReply{}, "invalid"
+	}
+	if control.RegistryNeedsServerID(op) && !command.Uses(buildinfo.From(buildinfo.AppRegistryServerIDV1)) {
+		refuseBecause(ctx, api.Refusal{Code: api.RefuseFeatureUnavailable, Reason: "a registry on a server whose id starts with a digit needs every server on the newer build (app-registry-server-id)"})
 		return api.OperationReply{}, "invalid"
 	}
 	committed, err := s.Engine.Submit(ctx, command)
@@ -750,6 +820,16 @@ func (s Service) operation(ctx context.Context, view cluster.View, c access.Cata
 			if result, ok := s.Policy.LookupOperationResult(after.State, op, command); ok {
 				return found(result)
 			}
+		}
+	}
+	// A refused change says why in the log: the committed text is fixed, the
+	// explanation has the values. Repeats of one reason log once; an applied
+	// change forgets it.
+	if a := op.Change.Action; a == control.GrantTransitPermitAction || a == control.RevokeTransitPermitAction {
+		if committed.Result.Code == state.Applied {
+			logsub.ClearChanged(logsub.Raft, "transit-permit/refused")
+		} else if after, readErr := s.Engine.Read(ctx, false); readErr == nil {
+			logsub.Changed(logsub.Raft, "transit-permit/refused", "%s refused (code %d): %s", a, committed.Result.Code, s.Policy.ExplainTransitPermit(after.State, command))
 		}
 	}
 	out, code := found(committed.Result)

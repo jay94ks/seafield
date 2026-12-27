@@ -80,6 +80,9 @@ const (
 	// address, the address to allow), and InputCode the fixed class
 	// (PROVIDER_IP_DENIED, PROVIDER_AUTH, PROVIDER_UNREACHABLE, ...).
 	RefuseProviderRefused = "PROVIDER_REFUSED"
+	// RefuseLastLogin: the change would leave the account with no way to
+	// log in.
+	RefuseLastLogin = "LAST_LOGIN"
 )
 
 // Refusal says why a request was refused or is waiting, in a Reply that is

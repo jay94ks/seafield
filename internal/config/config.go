@@ -259,6 +259,9 @@ type ClusterApps struct {
 // ClusterAppWeb is cluster_apps.web.
 type ClusterAppWeb struct {
 	Enabled bool `yaml:"enabled"`
+	// Run is how the web runs here: WebRunContainer (also when empty) or
+	// WebRunDaemon, the sfwd package's host daemon.
+	Run string `yaml:"run,omitempty" json:",omitempty"`
 	// SealKeyFile holds sfc-web's seal key; without it sfc-web runs with
 	// AI, DNS, certificate automation and notifications off.
 	SealKeyFile string `yaml:"seal,omitempty" json:",omitempty"`
@@ -272,6 +275,14 @@ type ClusterAppWeb struct {
 	// Removing it closes the port.
 	Port uint16 `yaml:"port,omitempty" json:",omitempty"`
 }
+
+const (
+	WebRunContainer = "container"
+	WebRunDaemon    = "daemon"
+)
+
+// Daemon is true when the web runs as the sfwd host daemon.
+func (w *ClusterAppWeb) Daemon() bool { return w != nil && w.Enabled && w.Run == WebRunDaemon }
 
 // Enabled lists the enabled cluster apps by cluster app image name.
 func (b ClusterApps) Enabled() []string {
@@ -569,6 +580,9 @@ func LoadNode(path string) (Node, error) {
 	if w := c.ClusterApps.Web; w != nil {
 		if w.SealKeyFile != "" {
 			w.SealKeyFile = pathFrom(path, w.SealKeyFile)
+		}
+		if w.Run != "" && w.Run != WebRunContainer && w.Run != WebRunDaemon {
+			return c, fmt.Errorf("cluster_apps.web.run must be %s or %s, got %q", WebRunContainer, WebRunDaemon, w.Run)
 		}
 		if w.UID == 0 {
 			w.UID = clusterapp.DefaultUID

@@ -25,7 +25,7 @@ func (t *Transport) authenticateStream(stream io.ReadWriter, key Identity, peer 
 	}
 	gate.own = t.own
 	hello := func(ch [32]byte) Frame {
-		return Frame{Purpose: Handshake, Kind: 1, Request: 1, Fields: []Field{{Tag: 1, Required: true, Value: t.self.Public[:]}, {Tag: 2, Required: true, Value: t.cluster[:]}, {Tag: 3, Required: true, Value: ch[:]}, versionField(t.version), featuresField(t.own)}}
+		return Frame{Purpose: Handshake, Kind: 1, Request: 1, Fields: []Field{{Tag: 1, Required: true, Value: t.self.Public[:]}, {Tag: 2, Required: true, Value: t.cluster[:]}, {Tag: 3, Required: true, Value: ch[:]}, versionField(t.version), featuresField(t.own.Without(t.late)), lateFeaturesField(t.own.And(t.late))}}
 	}
 	proof := func(ch []byte) Frame {
 		var v [32]byte
@@ -131,18 +131,33 @@ func (t *Transport) authenticateStream(stream io.ReadWriter, key Identity, peer 
 // 128 is the build version (version.go).
 const tagFeatures = 129
 
+// tagLateFeatures carries the announced features of buildinfo.Late in the same
+// encoding. A build that does not know the tag skips it and sees the peer
+// without them.
+const tagLateFeatures = 130
+
 func featuresField(f buildinfo.Features) Field {
 	return Field{Tag: tagFeatures, Value: f.Encode()}
 }
 
+func lateFeaturesField(f buildinfo.Features) Field {
+	return Field{Tag: tagLateFeatures, Value: f.Encode()}
+}
+
 // helloFeatures reads the announced feature set; a missing or malformed
-// extension is the baseline, never an error, so the field can only ever add.
+// extension is the baseline, never an error, so the fields can only ever add.
 func helloFeatures(f Frame) buildinfo.Features {
+	var first, late buildinfo.Features
 	for _, field := range f.Fields {
-		if field.Tag == tagFeatures {
-			s, _ := buildinfo.DecodeFeatures(field.Value)
-			return s
+		switch field.Tag {
+		case tagFeatures:
+			first, _ = buildinfo.DecodeFeatures(field.Value)
+		case tagLateFeatures:
+			late, _ = buildinfo.DecodeFeatures(field.Value)
 		}
 	}
-	return buildinfo.Features{}
+	if all, ok := first.Or(late); ok {
+		return all
+	}
+	return first
 }

@@ -91,7 +91,7 @@ func (p Policy) VolumeFileStatus(s state.State, session access.Session, at int64
 		return VolumeFileView{}, err
 	}
 	j, ok := v.files[q.ID]
-	if !ok || j.Request.Scope.Tenant != tenant {
+	if !ok || j.Request.Scope.Tenant != tenant || j.Origin.At < p.earlierTenantSince(c, session, at, tenant) {
 		return VolumeFileView{}, access.ErrDenied
 	}
 	r := j.Request

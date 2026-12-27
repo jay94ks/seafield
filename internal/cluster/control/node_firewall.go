@@ -33,6 +33,10 @@ func (o NodeFirewallOp) Valid() bool {
 	switch o.Action {
 	case "show":
 		return o == NodeFirewallOp{Node: o.Node, Action: o.Action}
+	case "gateway":
+		// The connections containers opened to their own gateway
+		// (NodeFirewallResult.Gateway); it needs no managed firewall.
+		return o == NodeFirewallOp{Node: o.Node, Action: o.Action}
 	case "log":
 		return o == NodeFirewallOp{Node: o.Node, Action: o.Action, After: o.After}
 	case "change":
@@ -119,6 +123,9 @@ type NodeFirewallChange struct {
 // NodeFirewallLogKeep is how many changes one server keeps.
 const NodeFirewallLogKeep = 500
 
+// maxNodeGatewayUses bounds one answer (both address families).
+const maxNodeGatewayUses = 512
+
 // NodeFirewallResult answers a NodeFirewallOp. Code is empty on success or
 // one of NodeFirewallCodes; a refused change still carries View, so a
 // revision conflict shows the current revision.
@@ -132,6 +139,18 @@ type NodeFirewallResult struct {
 	Change *NodeFirewallChange  `json:",omitempty"`
 	Log    []NodeFirewallChange `json:",omitempty"`
 	More   bool                 `json:",omitempty"`
+	// Gateway answers action "gateway" only, so a client that does not ask
+	// for it never sees the field.
+	Gateway     []NodeGatewayUse `json:",omitempty"`
+	GatewayFull bool             `json:",omitempty"`
+}
+
+// NodeGatewayUse is one kind of new connection a container made to its own
+// gateway on another port than 53, recorded and not blocked.
+type NodeGatewayUse struct {
+	Container string
+	Protocol  string
+	Port      uint16
 }
 
 // NodeFirewallCodes are the fixed refusal and failure reasons.
@@ -151,5 +170,5 @@ func (r NodeFirewallResult) Valid() bool {
 	for _, c := range NodeFirewallCodes {
 		codeOK = codeOK || r.Code == c
 	}
-	return r.Schema == 1 && lifecycle.ValidID(r.Node) && (r.Action == "show" || r.Action == "change" || r.Action == "log") && codeOK && len(r.Error) <= 512 && len(r.Log) <= 100 && (r.View == nil || r.View.Node == r.Node && len(r.View.ForwardBlocks) <= firewall.MaxBlocks)
+	return r.Schema == 1 && lifecycle.ValidID(r.Node) && (r.Action == "show" || r.Action == "change" || r.Action == "log" || r.Action == "gateway") && len(r.Gateway) <= maxNodeGatewayUses && codeOK && len(r.Error) <= 512 && len(r.Log) <= 100 && (r.View == nil || r.View.Node == r.Node && len(r.View.ForwardBlocks) <= firewall.MaxBlocks)
 }

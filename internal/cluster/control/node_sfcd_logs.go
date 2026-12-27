@@ -4,6 +4,8 @@ package control
 
 import (
 	"encoding/json"
+	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"time"
@@ -161,16 +163,31 @@ func fitEncoded(p *NodeSfcdLogsPage) {
 	}
 }
 
-func (p NodeSfcdLogsPage) Valid(q NodeSfcdLogsQuery) bool {
-	if p.Schema != 1 || p.Node != q.Node || p.Lines == nil {
-		return false
+func (p NodeSfcdLogsPage) Valid(q NodeSfcdLogsQuery) bool { return p.Check(q) == nil }
+
+// Check says what makes p unusable as the answer to q, without quoting
+// any log text.
+func (p NodeSfcdLogsPage) Check(q NodeSfcdLogsQuery) error {
+	switch {
+	case p.Schema != 1:
+		return fmt.Errorf("page format %d is not 1", p.Schema)
+	case p.Node != q.Node:
+		return fmt.Errorf("the page is of node %q, not %q", p.Node, q.Node)
+	case p.Lines == nil:
+		return errors.New("the page has no line list")
 	}
 	size, last := 0, q.After
-	for _, line := range p.Lines {
+	for i, line := range p.Lines {
 		if line.Seq <= last {
-			return false
+			return fmt.Errorf("line %d has number %d after %d", i, line.Seq, last)
 		}
 		last, size = line.Seq, size+len(line.Line)
 	}
-	return size <= NodeSfcdLogsMaxBytes && p.Next >= last
+	if size > NodeSfcdLogsMaxBytes {
+		return fmt.Errorf("%d bytes of log text, over the %d of one page", size, NodeSfcdLogsMaxBytes)
+	}
+	if p.Next < last {
+		return fmt.Errorf("next cursor %d is before the last line %d", p.Next, last)
+	}
+	return nil
 }

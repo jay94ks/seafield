@@ -16,10 +16,14 @@
 | `node list` | 테넌트가 쓸 수 있는 노드와 상태, 빌드 가능 여부(`build` 칸: `yes`, 또는 `no (ENGINE_BUILD_OFF/WORKLOAD_OFF/UNKNOWN)`). 테넌트가 정해지지 않았으면 `--all`과 같다 |
 | `node list --all` | 모든 노드의 가입 상태, 투표 여부, 생명주기, 배치 상태(open/cordoned), 진행 중 작업 |
 | `node show NODE` | 한 노드의 전체 기록(가입 정보, 생명주기, 마지막 관측). `-o json`이면 모든 값. 노드가 켠 cluster app(sfc-web 등)은 `Summary.Admin.Host.ClusterApps`에 이름·고정 이미지 digest·상태·시스템 망 주소·제어 정책으로 보인다. `starting`에 머물면 `Reason`이 막힌 이유를 말한다: `not-work-server`, `no-server-address`, `no-server-quota`, `server-quota-owner`, `server-network-limit`, `no-free-system-pool`(시스템 망에 들어가지 못함). 같은 이유가 sfcd 로그에 `system network: node … cannot join the system network: …`로 한 번 남는다 |
+| `node ledger` | 요청 원장이 지금 붙들고 있는 로그인 수와 한도(4096)를 보인다. 시스템 관리자에게만 보인다(다른 계정이나 이 sfcli보다 오래된 서버는 보이지 않는다고 답한다). 로그인은 변경에 서명하면 원장 epoch가 회전할 때까지 원장에 남고, 한도에 닿으면 새 로그인의 변경이 모두 거절된다 |
 | `node disks [NODE] [--all]` | 디스크 크기·여유·용도 |
 | `node tenants NODE` | 테넌트별 CPU·메모리 사용량과 할당 |
 | `node diagnostics NODE [--out FILE \| --dir DIR] [--cpu-profile 20s]` | 비밀이 없는 진단 묶음(tar.gz)을 새 파일로 저장. `--dir DIR`이면 새 디렉터리를 만들어 묶음과 함께 그 노드가 답하는 inspect topic을 모두(각 첫 쪽) `DIR/<topic>.json`으로, 받은 시각·빌드·읽지 못한 topic과 이유를 `DIR/index.json`으로 저장한다(모두 0600). 조사의 첫 수집(W2)에 쓴다. 그 노드의 진단 읽기 권한(`sfcli diagnostics grant`)이 있는 계정만 쓴다. 시스템 관리자도 권한을 받아야 한다. heap 프로파일(`profile-heap.pb.gz`, 마지막 GC 기준 사용 중·할당 표본. 묶음에 들어가든 빠지든 같은 요청에서 노드의 `<data>/profiles/heap-<시각>-diag.pb.gz`(0600, 자동 메모리 프로파일과 같은 디렉터리·같은 보관 6개)에도 써 두고 그 경로를 `status.json`의 `HeapProfilePath`에 적는다. SSH로 가져간다)과 goroutine 프로파일(`profile-goroutine.pb.gz`)이 늘 들어가고(묶음에 빠져도 `status.json`의 `Goroutines`와 `GoroutineTop`(같은 스택에 선 goroutine 무리의 수와 맨 위 함수, 큰 것 20개)로 누수를 볼 수 있다), `status.json`의 `ObservationReads`(사용자 메서드별로 그 핸들러가 노드 관찰을 읽은 횟수, 프로세스 시작 뒤 누적. 어느 질의가 계속 읽는지 본다), `--cpu-profile`을 주면 그 노드의 sfcd CPU 프로파일(`profile-cpu.pb.gz`, 20초까지, 요청 하나가 SFCP 30초 기한 안에 끝나야 해서)도 넣는다(묶음에 빠져도 노드의 `<data>/profiles/cpu-<시각>-diag.pb.gz`(0600, 가장 최근 3개, heap·goroutine 파일과 따로 센다)에 써 두고 그 경로를 `status.json`의 `CPUProfilePath`에 적는다). 더 길게 재려면 `--cpu-profile 20s`를 여러 번 받고 `go tool pprof a.pb.gz b.pb.gz c.pb.gz`로 합쳐 연다. 명령이 찍는 결과의 `Digest`는 16진 문자열이고 묶음 바이트는 찍지 않는다(파일에 저장됨). 둘 다 Go pprof 형식이라 `go tool pprof`로 연다. 한도(압축 64KiB)를 넘으면 goroutine 프로파일, 그다음 heap 프로파일 순으로 빠진다. 무엇이 빠졌는지는 `Omitted`에 나온다: `events-gap`(노드 사건 기록 자체에 빠진 사건이 있음, 예: 엔진 사건을 받기 전), `events-older`(최근 100개만 담음), `events-unavailable`(사건 기록을 읽지 못함), `profile-goroutine`·`profile-heap`·`profile-cpu`(한도를 넘어 뺌). 하나라도 있으면 `Truncated`가 켜진다 |
 | `node inspect NODE TOPIC [--after N] [--name APP] [--container C] [--table T] [--grep TEXT] [--src A] [--dst A] [--proto P] [--mark M] [--zone Z]` | 그 노드가 지금 보는 것 한 가지(`status`, `refusals`, `events`, `journal`, `net`, `nft`, `conntrack`, `waits`, `container`, `problems`)를 읽는다. `container --name APP`은 그 노드의 클러스터 앱 컨테이너 설정과 상태를 읽는다(예: `sfcli node inspect jay2 container --name web`). 테넌트 앱 컨테이너는 `sfcli app inspect`로 본다. `net`, `nft`, `conntrack`은 그 노드 node.yaml에 `diagnostics.enabled: true`가 있어야 한다. `net --container C`는 그 컨테이너의 망 namespace를, `nft --table T --grep TEXT`는 고른 규칙만, `conntrack --src --dst --proto --mark --zone`은 고른 연결만 읽는다. 진단 읽기 권한이 있는 계정만 쓴다. `-o json`은 결과를 받은 그대로 보인다. 자세한 것은 [진단](../reference/diagnostics.md#노드-하나-들여다보기) |
+| `node engine NODE [--disk]` | 그 노드의 컨테이너 엔진: 버전, node.yaml 설정과 적용된 값(다르면 다시 시작 필요), 이벤트 열, 이미지·볼륨·네트워크 수, 컨테이너별 OOM과 압박. `--disk`는 엔진이 쓰는 디스크(이미지·컨테이너·볼륨·빌드 캐시)도 묻는다. 시스템 관리자만 |
+| `node engine-set NODE [--build on\|off] [--quiet D] [--wait D] [--size N]` | 그 노드 node.yaml의 `engine` 항목 네 개 중 준 것만 바꾼다. 다른 줄과 주석은 그대로다. 읽은 뒤 파일이 바뀌었으면 거절한다. 적용은 엔진을 다시 시작해야 한다. 시스템 관리자만 |
+| `node engine-restart NODE` | 그 노드의 컨테이너 엔진을 다시 시작한다. 먼저 진행 중인 빌드와 exec 수를 보여 주고 확인을 받는다. 컨테이너는 계속 돈다(live-restore). 한 번에 하나만. 시스템 관리자만 |
 | `node logs NODE NAME` | 그 노드의 클러스터 앱(예: `web`) 로그. `--container C`는 그 노드가 보관한 아무 컨테이너 로그. [`sfcli logs --node`](logs.md)의 별칭(시스템 관리자) |
 | `node images NODE` | 노드에 캐시된 컨테이너 이미지와 쓰는 곳 |
 
@@ -64,6 +68,23 @@ sfcli node remove node-c        # 비어 있으면 클러스터에서 뺀다
 - `cordon`의 사유는 선택이며 한 줄, 256자 이하다. `node list --all`의 배치 칸(`cordoned: 사유`)과 `node show`의 `Scheduling.Reason`에 보인다.
 - `uncordon`은 배치를 다시 허용한다.
 - isolate·restore·remove는 시작한 관리자의 권한으로 계속 진행된다. 그 권한이 사라져(계정 비활성, 역할 회수) 멈췄으면 `node renew NODE`로 지금 관리자가 같은 작업을 이어 간다. 새 작업을 만들지 않는다.
+
+## 재부팅 전에 비우기
+
+```
+sfcli node pause node-c          # 앱과 단독 컨테이너를 순서대로 멈춘다(볼륨이 있는 것은 마지막)
+sfcli node resume node-c         # 멈춘 것을 다시 시작한다
+```
+
+아무것도 다른 노드로 옮기지 않는다. 멈춘 컨테이너는 노드가 다시 켜지면, `node resume`을 하면, 또는 재부팅 없이 마지막 정지 뒤 30분이 지나면 다시 시작한다. `--hold`를 주면 30분 규칙을 쓰지 않는다. 비우는 동안 그 노드에는 새 컨테이너를 놓지 않는다. 비우기 전에 이미 끝났거나 사람이 멈춘 컨테이너는 다시 시작하지 않는다. `cordon`은 그대로 남는다.
+
+컨테이너는 게이트웨이와 DNS 이름에서 먼저 빠지고, 처리 중인 요청이 끝나기를 기다린 뒤 멈춘다. 멈추는 순서는 볼륨이나 고정 주소가 없는 것 먼저이고, 그 안에서는 `depends_on` 하는 쪽이 먼저다.
+
+비우는 동안 그 노드에서 무언가를 시작하거나 멈춰야 하는 배포는 거절되지 않고 기다린다(`node paused until …`). 다른 노드의 컨테이너는 그대로 서비스하고, 비우기가 끝나면 이어진다.
+
+`node pause`는 진행을 보여 주며 최대 10분 기다린다. 다 멈추면 재부팅해도 된다고 알려 주고, 10분이 지나면 남은 것과 이유를 보여 준 뒤 종료 코드 0으로 끝난다.
+
+`node drain`은 재부팅에 쓰지 않는다. 볼륨을 다른 노드로 옮길 수 있다.
 
 ## 주소 바꾸기
 
@@ -150,7 +171,7 @@ node.yaml `firewall.managed: true`인 노드로 들어오는 연결 규칙을 �
 
 | 명령 | 하는 일 |
 |---|---|
-| `node firewall show NODE` | 정책(지금 적용 중인 값), 잠금 규칙, 클러스터 필수 규칙, 노드 규칙(필수 규칙에 일부 가려지면 표시), 클러스터 일반 규칙, 노드에 원래 있던 들어오는 연결 규칙(nft 표현식, 읽기만). 다른 방화벽이 컨테이너·TUN 전달 경로를 막을 수 있으면 맨 위에 `warning` 줄과 고치는 법(제어하지 않는 노드에도) |
+| `node firewall show NODE` | 정책(지금 적용 중인 값), 잠금 규칙, 클러스터 필수 규칙, 노드 규칙(필수 규칙에 일부 가려지면 표시), 클러스터 일반 규칙, 노드에 원래 있던 들어오는 연결 규칙(nft 표현식, 읽기만). 다른 방화벽이 컨테이너·TUN 전달 경로를 막을 수 있으면 맨 위에 `warning` 줄과 고치는 법(제어하지 않는 노드에도). 앱 컨테이너가 자기 gateway의 53이 아닌 포트로 연 연결은 `gateway` 줄로 보임(기록만 하고 막지 않음, IPv4·IPv6 각각 256가지까지, 제어하지 않는 노드에도) |
 | `node firewall allow\|deny NODE tcp/PORT\|udp/PORT\|icmp\|any [--from PREFIX]... [--comment TEXT]` | 규칙 하나 추가. 포트 범위는 `tcp/30000-30100`. deny가 allow보다 먼저 |
 | `node firewall update NODE RULE [--action] [--match] [--from]... [--from-anywhere] [--comment]` | 준 칸만 바꾼다 |
 | `node firewall remove NODE RULE...` | 규칙 빼기 |

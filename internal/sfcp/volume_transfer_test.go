@@ -108,18 +108,31 @@ func TestVolumeTransferWireOriginalOffsetResumeAndRevocation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The server takes one transfer at a time and gives the permit back after
+	// the handler returned, which is after WithFile reported ended: the next
+	// pull waits for that.
+	finished := func() error {
+		var result error
+		select {
+		case result = <-ended:
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
+		for len(server.limits[VolumeTransfer]) != 0 {
+			if ctx.Err() != nil {
+				t.Fatal("the transfer permit was not given back", ctx.Err())
+			}
+			time.Sleep(time.Millisecond)
+		}
+		return result
+	}
 	r := VolumeTransferRequest{Schema: 1, Metadata: []byte("original-move"), Artifact: digest, Bytes: uint64(len(data)), Prefix: sha256.Sum256(nil), ExpiresAt: time.Now().Unix() + 8}
 	sink := &volumeWireSink{failAt: 2, expected: digest}
 	if err = session.PullVolume(ctx, r, sink); err == nil || len(sink.data) != VolumeChunkSize || sink.finished {
 		t.Fatal("failed receiver sync was acknowledged", err, len(sink.data))
 	}
-	select {
-	case err = <-ended:
-		if err == nil {
-			t.Fatal("source accepted incomplete ACK")
-		}
-	case <-ctx.Done():
-		t.Fatal(ctx.Err())
+	if err = finished(); err == nil {
+		t.Fatal("source accepted incomplete ACK")
 	}
 	r.Offset = uint64(len(sink.data))
 	r.Prefix = sha256.Sum256(sink.data)
@@ -127,13 +140,8 @@ func TestVolumeTransferWireOriginalOffsetResumeAndRevocation(t *testing.T) {
 	if err = session.PullVolume(ctx, r, sink); err != nil || !sink.finished || !bytes.Equal(sink.data, data) {
 		t.Fatal("original offset resume", err)
 	}
-	select {
-	case err = <-ended:
-		if err != nil {
-			t.Fatal(err)
-		}
-	case <-ctx.Done():
-		t.Fatal(ctx.Err())
+	if err = finished(); err != nil {
+		t.Fatal(err)
 	}
 	// A wrong positive checkpoint cannot skip unseen source bytes.
 	r.Offset = VolumeChunkSize
@@ -142,13 +150,8 @@ func TestVolumeTransferWireOriginalOffsetResumeAndRevocation(t *testing.T) {
 	if err = session.PullVolume(ctx, r, bad); err == nil || bad.calls != 0 {
 		t.Fatal("wrong checkpoint prefix accepted", err)
 	}
-	select {
-	case err = <-ended:
-		if err == nil {
-			t.Fatal("source accepted wrong prefix")
-		}
-	case <-ctx.Done():
-		t.Fatal(ctx.Err())
+	if err = finished(); err == nil {
+		t.Fatal("source accepted wrong prefix")
 	}
 	authorized.Store(false)
 	r.Offset = 0
@@ -156,13 +159,8 @@ func TestVolumeTransferWireOriginalOffsetResumeAndRevocation(t *testing.T) {
 	if err = session.PullVolume(ctx, r, bad); err == nil || bad.calls != 0 {
 		t.Fatal("revoked source read accepted", err)
 	}
-	select {
-	case err = <-ended:
-		if err == nil {
-			t.Fatal("revoked source completed")
-		}
-	case <-ctx.Done():
-		t.Fatal(ctx.Err())
+	if err = finished(); err == nil {
+		t.Fatal("revoked source completed")
 	}
 }
 

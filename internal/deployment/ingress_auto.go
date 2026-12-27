@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/jay94ks/seafield/internal/cluster/state"
+	"github.com/jay94ks/seafield/internal/ingress"
 	"github.com/jay94ks/seafield/internal/ingress/tree"
 )
 
@@ -22,6 +23,10 @@ type IngressAutoSlot struct {
 	// Rotation is weighted when the lines of the address give weights
 	// (weights mode).
 	Rotation *tree.Rotation `json:",omitempty"`
+	// Gateways is the gateway kind of each entry by ID: "external", "local",
+	// or "both" when its lines name both or none. The tree does not carry
+	// it; the ingress nodes read it from the app record.
+	Gateways map[string]string `json:"-"`
 }
 
 // IngressAutoSlots are the addresses of the app's settled ingress step: the
@@ -33,9 +38,54 @@ type IngressAutoSlot struct {
 // entry weights and a weighted rotation; without it they are ignored, as
 // the builds before v3 do.
 func (a Inventory) IngressAutoSlots(standalone string, weights bool) ([]IngressAutoSlot, error) {
+	decls, err := a.settledIngress()
+	if err != nil {
+		return nil, err
+	}
+	return ingressAutoSlotsOf(a.d.Tenant, a.d.App, standalone, decls, weights)
+}
+
+// IngressRouteLimits are the `limits` of the app's settled ingress lines,
+// keyed by the tree slot each line's address has.
+func (a Inventory) IngressRouteLimits() (map[string]ingress.RouteLimits, error) {
+	decls, err := a.settledIngress()
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]ingress.RouteLimits{}
+	for _, d := range decls {
+		for _, r := range d.Routes {
+			if r.Limits == nil {
+				continue
+			}
+			address, err := ingressAutoAddress(r)
+			if err != nil {
+				return nil, err
+			}
+			out[tree.SlotID(address, false, "")] = *r.Limits
+		}
+	}
+	return out, nil
+}
+
+// IngressLineGateways are the gateway kinds of the app's settled ingress
+// lines, by tree slot and entry (IngressAutoSlot.Gateways).
+func (a Inventory) IngressLineGateways(standalone string) (map[string]map[string]string, error) {
+	slots, err := a.IngressAutoSlots(standalone, false)
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]map[string]string{}
+	for _, s := range slots {
+		out[tree.SlotID(s.Address, false, "")] = s.Gateways
+	}
+	return out, nil
+}
+
+func (a Inventory) settledIngress() ([]IngressDeclaration, error) {
 	var decls []IngressDeclaration
 	for _, c := range a.d.Claims {
-		if c.Step.Kind != "ingress" || !IngressStepKey(c.Step.Key, a.d.Tenant, a.d.App, c.Step.Node) || c.Removed || c.Retained || c.Removal != nil || c.Result.Code != state.Applied {
+		if c.Step.Kind != "ingress" || !IngressStepKey(c.Step.Key, a.d.Tenant, a.d.App, c.Step.Node) || c.Removed || c.Retained || c.Removal != nil || c.Result.Code != state.Applied || a.ClosingLine(c.Step.Key) {
 			continue
 		}
 		var d IngressDeclaration
@@ -44,7 +94,7 @@ func (a Inventory) IngressAutoSlots(standalone string, weights bool) ([]IngressA
 		}
 		decls = append(decls, d)
 	}
-	return ingressAutoSlotsOf(a.d.Tenant, a.d.App, standalone, decls, weights)
+	return decls, nil
 }
 
 // ingressAutoSlotsOf joins the slots of an app's listener steps (one per
@@ -130,10 +180,13 @@ func IngressSeafieldRefusal(slots []IngressAutoSlot) error {
 func ingressAutoSlots(tenant, app, standalone string, d IngressDeclaration, weights bool) ([]IngressAutoSlot, error) {
 	routes := d.Routes
 	if len(routes) == 0 {
-		routes = []IngressRouteDeclaration{{Host: d.Host, Service: d.Backend.Service, Network: d.Backend.Network, Port: d.Backend.Port, HealthPath: d.Backend.HealthPath, Balance: d.Balance}}
+		routes = []IngressRouteDeclaration{{Host: d.Host, Service: d.Backend.Service, Network: d.Backend.Network, Port: d.Backend.Port, HealthPath: d.Backend.HealthPath, Balance: d.Balance, Gateway: d.Gateway}}
 	}
 	var out []IngressAutoSlot
 	for _, r := range routes {
+		if r.Gateway == GatewayNone {
+			continue
+		}
 		addr, err := ingressAutoAddress(r)
 		if err != nil {
 			return nil, err
@@ -158,9 +211,14 @@ func ingressAutoSlots(tenant, app, standalone string, d IngressDeclaration, weig
 		}
 		i := slices.IndexFunc(out, func(s IngressAutoSlot) bool { return s.Address.String() == addr.String() })
 		if i < 0 {
-			out = append(out, IngressAutoSlot{Address: addr})
+			out = append(out, IngressAutoSlot{Address: addr, Gateways: map[string]string{}})
 			i = len(out) - 1
 		}
+		gateway := r.Gateway
+		if last, ok := out[i].Gateways[entry.ID]; gateway == "" || ok && last != gateway {
+			gateway = "both"
+		}
+		out[i].Gateways[entry.ID] = gateway
 		if slices.ContainsFunc(out[i].Entries, func(e tree.Entry) bool { return e.ID == entry.ID }) {
 			continue
 		}

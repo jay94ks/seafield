@@ -150,8 +150,12 @@ type RegistryWorkEntry struct {
 	Revision, Generation uint64
 	DataOwner            [32]byte
 	Deleted              bool
-	Active               *RegistryRunRef     `json:",omitempty"`
-	Closed               *RegistryClosureRef `json:",omitempty"`
+	// Life is 0 for a registry's first row under its name, and otherwise
+	// the revision of the deleted row it was created over. Each life has a
+	// data directory of its own.
+	Life   uint64              `json:",omitempty"`
+	Active *RegistryRunRef     `json:",omitempty"`
+	Closed *RegistryClosureRef `json:",omitempty"`
 	// StartProblem is the active run's reported start problem.
 	StartProblem *RegistryStartProblem `json:",omitempty"`
 }
@@ -167,7 +171,7 @@ func (run RegistryRun) Reference() RegistryRunRef {
 	return RegistryRunRef{Generation: run.Generation, SpecRevision: run.SpecRevision, Spec: run.Spec, Owner: run.Owner, Principal: run.Principal, DefinitionDigest: state.Digest(definition), OriginDigest: state.Digest(origin), Consumer: run.Consumer, Budget: run.Budget, Draining: run.Draining, Ready: ready}
 }
 func registryWorkEntry(entry RegistryEntry) RegistryWorkEntry {
-	view := RegistryWorkEntry{Spec: entry.Spec, Revision: entry.Revision, Generation: entry.Generation, DataOwner: entry.DataOwner, Deleted: entry.Deleted}
+	view := RegistryWorkEntry{Spec: entry.Spec, Revision: entry.Revision, Generation: entry.Generation, DataOwner: entry.DataOwner, Deleted: entry.Deleted, Life: entry.Initial.Change.Expected}
 	if entry.Active != nil {
 		run := entry.Active.Reference()
 		view.Active = &run

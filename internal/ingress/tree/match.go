@@ -39,6 +39,19 @@ func routableNode(n *Node) bool {
 // Named children win, then patterns in Order, then the wildcard; path
 // keys match at `/` boundaries only.
 func (v *View) Match(host string, port uint16, path string) Match {
+	m := v.match(host, port, path)
+	if m.Slot != "" {
+		if ok, _ := v.Permitted(m.Slot); !ok {
+			// Answers like an unknown path: never a shorter prefix or a
+			// wildcard of another owner. The port stays as for any unknown
+			// path: the host itself is still known.
+			return Match{Chain: m.Chain, Port: m.Port}
+		}
+	}
+	return m
+}
+
+func (v *View) match(host string, port uint16, path string) Match {
 	host = strings.TrimSuffix(strings.ToLower(host), ".")
 	var m Match
 	domain := ""
@@ -114,6 +127,9 @@ func (v *View) Match(host string, port uint16, path string) Match {
 	}
 	n = v.Nodes[pn.Path]
 	seg := segments(path)
+	// above is the path steps passed, for the fallback to a `*` above a
+	// middle step no child of which matched.
+	var above []pathStep
 	for {
 		m.Chain = append(m.Chain, n.ID)
 		if routableNode(n) {
@@ -122,16 +138,48 @@ func (v *View) Match(host string, port uint16, path string) Match {
 		}
 		next, used := v.pathChild(n, seg)
 		if next == "" {
-			return m
+			return v.upperWildcard(m, n, above)
 		}
 		if _, isSlot := v.tree.Slots[next]; isSlot {
 			m.Slot = next
 			m.Rest = joinPath(seg[used:])
 			return m
 		}
+		above = append(above, pathStep{node: n, chain: len(m.Chain), seg: seg})
 		n = v.Nodes[next]
 		seg = seg[used:]
 	}
+}
+
+// pathStep is one path node the walk passed: the length of the chain up to
+// and including it, and the segments left at it.
+type pathStep struct {
+	node  *Node
+	chain int
+	seg   []string
+}
+
+// upperWildcard answers a request that ended at the path node n with no child
+// matching. An automatic middle step (no Point: nobody pinned or delegated
+// it) sends the request to the nearest `*` above it, as if the request had
+// matched that `*` directly: the chain ends at the node holding it and the
+// rest is the path below that node. A step with a Point still answers 404, and
+// the search stops at a Point: it considers that Point's own `*` and goes no
+// higher. Patterns above are not tried again, only `*`.
+func (v *View) upperWildcard(m Match, n *Node, above []pathStep) Match {
+	if n.Point != nil {
+		return m
+	}
+	for at := len(above) - 1; at >= 0; at-- {
+		a := above[at]
+		if _, isSlot := v.tree.Slots[a.node.Wildcard]; isSlot {
+			return Match{Slot: a.node.Wildcard, Chain: slices.Clone(m.Chain[:a.chain]), Rest: joinPath(a.seg), Port: m.Port}
+		}
+		if a.node.Point != nil {
+			break
+		}
+	}
+	return m
 }
 
 // hostChild picks the child for the remaining labels (from the top).

@@ -63,14 +63,14 @@ func restartReportCore(t *testing.T, f *backupCoreFixture, row TaskRestartRecord
 
 func TestUserTaskRestartPinsNativeAndPreservesOriginalAcrossHealthReports(t *testing.T) {
 	f, old, selection := restartCoreFixture(t)
-	plan, err := f.p.PlanTaskRestart(f.s, f.session, 10, "tenant", selection)
+	plan, err := f.p.PlanTaskRestart(f.s, f.session, 10, "tenant", selection, true)
 	if err != nil || !plan.Valid() {
 		t.Fatal("restart plan", err)
 	}
 	old.Sequence++
 	old.Signature = ed25519.Sign(f.node, deployment.ObservationBytes(old))
 	managedDNSTaskCoreProgress(t, f, "source-app", "observe", old.Key, &old)
-	newer, err := f.p.PlanTaskRestart(f.s, f.session, 10, "tenant", selection)
+	newer, err := f.p.PlanTaskRestart(f.s, f.session, 10, "tenant", selection, true)
 	if err != nil || newer.Target != plan.Target || newer.InventoryRevision <= plan.InventoryRevision {
 		t.Fatal("health changed exact intent", err)
 	}
@@ -115,7 +115,7 @@ func TestUserTaskRestartPinsNativeAndPreservesOriginalAcrossHealthReports(t *tes
 		t.Fatal("current accepted grant", err)
 	}
 	var busy *TaskControlRefusal
-	if _, err = f.p.PlanTaskRestart(f.s, f.session, 10, "tenant", selection); !errors.As(err, &busy) || busy.Check != TaskControlBusy || busy.Operation != "restart-web" || !errors.Is(err, access.ErrConflict) {
+	if _, err = f.p.PlanTaskRestart(f.s, f.session, 10, "tenant", selection, true); !errors.As(err, &busy) || busy.Check != TaskControlBusy || busy.Operation != "restart-web" || !errors.Is(err, access.ErrConflict) {
 		t.Fatal("concurrent restart admitted or not named", err)
 	}
 	applyRestartCore(t, f, original, state.Applied) // retained result, no new target
@@ -188,15 +188,15 @@ func restartRequestCore(row TaskRestartRecord) TaskRestartPermitRequest {
 func TestUserTaskRestartPlanRejectsStaleFactAndUnregisteredNativeChange(t *testing.T) {
 	f, o, selection := restartCoreFixture(t)
 	var stale *TaskControlRefusal
-	if _, err := f.p.PlanTaskRestart(expireAll(t, f.p, f.s, f.node, 41), f.session, 41, "tenant", selection); !errors.As(err, &stale) || stale.Check != TaskControlNotObserved || !errors.Is(err, containerops.ErrTarget) {
+	if _, err := f.p.PlanTaskRestart(expireAll(t, f.p, f.s, f.node, 41), f.session, 41, "tenant", selection, true); !errors.As(err, &stale) || stale.Check != TaskControlNotObserved || !errors.Is(err, containerops.ErrTarget) {
 		t.Fatal("stale fact accepted or not named", err)
 	}
 	selection.Instance = "foreign-native"
-	if _, err := f.p.PlanTaskRestart(f.s, f.session, 10, "tenant", selection); err == nil {
+	if _, err := f.p.PlanTaskRestart(f.s, f.session, 10, "tenant", selection, true); err == nil {
 		t.Fatal("caller native accepted")
 	}
 	selection.Instance = ""
-	plan, err := f.p.PlanTaskRestart(f.s, f.session, 10, "tenant", selection)
+	plan, err := f.p.PlanTaskRestart(f.s, f.session, 10, "tenant", selection, true)
 	if err != nil {
 		t.Fatal(err)
 	}

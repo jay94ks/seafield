@@ -297,3 +297,50 @@ func TestNetworkDNSNamesReadsHandRecords(t *testing.T) {
 		t.Fatalf("records = %+v", got.Records)
 	}
 }
+
+func TestManagedDNSServingKeepsThePublishedViewUntilTheNextOne(t *testing.T) {
+	f := managedDNSTaskCoreFixture(t)
+	task := managedDNSTaskCoreBegin(t, f, "first", "10.80.1.10", "shared")
+	managedDNSTaskCoreSubmit(t, f, "first", deployment.ResourceKey("network-ref", "tenant", "first", "lan/node-a"), true, state.Applied)
+	applyDNSCoreReport(t, f, managedDNSCoreReport(t, f, f.node), state.Applied)
+	managedDNSTaskCoreSubmit(t, f, "first", task, false, state.Applied)
+	applyDNSCoreReport(t, f, managedDNSCoreReport(t, f, f.node), state.Applied)
+	owner := [32]byte(f.node.Public().(ed25519.PublicKey))
+	apps, err := f.p.ReadApps(f.s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, rows, _ := apps.NetworkDNS(owner)
+	if len(rows) != 1 {
+		t.Fatal("rows", len(rows))
+	}
+	id := rows[0].Config.ID
+	read := func(serving bool) error {
+		material := f.p.AppDNSMaterial
+		if serving {
+			material = f.p.AppDNSServingMaterial
+		}
+		_, _, err := material(f.s, owner, "tenant", id)
+		return err
+	}
+	if err := read(false); err != nil {
+		t.Fatal(err)
+	}
+	second := managedDNSTaskCoreBegin(t, f, "second", "10.80.1.11", "other")
+	managedDNSTaskCoreSubmit(t, f, "second", deployment.ResourceKey("network-ref", "tenant", "second", "lan/node-a"), true, state.Applied)
+	managedDNSTaskCoreSubmit(t, f, "second", second, false, state.Applied)
+	if err := read(false); err == nil {
+		t.Fatal("the view is not behind")
+	}
+	if err := read(true); err != nil {
+		t.Fatal("a view that is only behind does not answer", err)
+	}
+	sources, _ := f.p.ManagedDNS(f.s)
+	key := services.ManagedDNSKey("tenant", "services")
+	definition := sources[key].Definition
+	definition.Policy.TTL++
+	managedDNSChange(t, f, "serving-dns-ttl", "configure-network-dns", f.s.Object(key).Revision, definition, state.Applied)
+	if err := read(true); err == nil {
+		t.Fatal("a replaced network policy answers from the old view")
+	}
+}

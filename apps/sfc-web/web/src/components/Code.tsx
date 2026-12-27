@@ -3,7 +3,7 @@
 import { useMemo, useRef } from 'react';
 import YAML from 'yaml';
 import type { DiffLine } from '../api/types';
-import { compactDiff } from '../lib/diff';
+import { compactDiff, sideRows } from '../lib/diff';
 import { Badge } from './ui';
 import { tr } from '../i18n';
 
@@ -48,6 +48,26 @@ export function yamlCheck(text: string): { ok: true } | { ok: false; line?: numb
   } catch (e) {
     return { ok: false, message: (e as Error).message };
   }
+}
+
+/** 두 원문을 나란히: 왼쪽이 앞, 오른쪽이 뒤. 바뀐 덩어리는 줄을 맞춰 놓는다 */
+export function SideDiffView({ lines }: { lines: DiffLine[] }) {
+  return (
+    <div className="diff-side">
+      {(['-', '+'] as const).map((side) => (
+        <pre key={side} className="code diff" tabIndex={0} aria-label={side === '-' ? tr('앞 원문') : tr('뒤 원문')}>
+          {sideRows(lines).map((row, i) => {
+            const t = side === '-' ? row[0] : row[1];
+            return (
+              <span key={i} className={row[2] && t !== undefined ? (side === '-' ? 'del' : 'add') : 'same'}>
+                {t === undefined ? ' ' : t || ' '}
+              </span>
+            );
+          })}
+        </pre>
+      ))}
+    </div>
+  );
 }
 
 /** app.yaml·partial cluster.yaml 편집. 문법만 즉시 확인하고, 계약 검사는 노드 plan이 한다. */

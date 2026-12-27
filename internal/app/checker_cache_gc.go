@@ -45,7 +45,7 @@ func (r *Runtime) checkerCacheRetention(ctx context.Context) (checker.CacheReten
 	if err != nil {
 		return checker.CacheRetention{}, err
 	}
-	rows, err := r.reports.ScanBounded(checkerObservationPrefix, maxCheckerObservationSlots, maxCheckerObservationTotal)
+	rows, err := r.checkerRows("")
 	if err != nil {
 		return checker.CacheRetention{}, err
 	}

@@ -131,7 +131,7 @@ func (s *Store) GetWebhook(name string) (*Webhook, error) {
 // CreateWebhook stores a new webhook; ErrConflict when the name is taken.
 func (s *Store) CreateWebhook(w *Webhook) (err error) {
 	defer func() { s.changed(err, Change{Kind: "webhook", Tenant: w.Tenant, ID: w.Name}) }()
-	return s.db.Update(func(tx *bolt.Tx) error {
+	return s.update(func(tx *bolt.Tx) error {
 		b := tx.Bucket(bucketWebhooks)
 		if b.Get([]byte(w.Name)) != nil {
 			return ErrConflict
@@ -144,7 +144,7 @@ func (s *Store) CreateWebhook(w *Webhook) (err error) {
 // UpdateWebhook changes one webhook; expected 0 skips the revision check.
 func (s *Store) UpdateWebhook(name string, expected uint64, fn func(w *Webhook) error) (*Webhook, error) {
 	var w Webhook
-	err := s.db.Update(func(tx *bolt.Tx) error {
+	err := s.update(func(tx *bolt.Tx) error {
 		b := tx.Bucket(bucketWebhooks)
 		if err := getJSON(b, []byte(name), &w); err != nil {
 			return err
@@ -185,7 +185,7 @@ func (s *Store) ListWebhooks() ([]*Webhook, error) {
 func (s *Store) DeleteWebhook(name string) (err error) {
 	var tenant string
 	defer func() { s.changed(err, Change{Kind: "webhook", Tenant: tenant, ID: name, Deleted: true}) }()
-	return s.db.Update(func(tx *bolt.Tx) error {
+	return s.update(func(tx *bolt.Tx) error {
 		b := tx.Bucket(bucketWebhooks)
 		if b.Get([]byte(name)) == nil {
 			return ErrNotFound
@@ -216,7 +216,7 @@ func (s *Store) DeleteWebhook(name string) (err error) {
 func (s *Store) PutWebhookLink(l *WebhookLink, expected uint64) (err error) {
 	var tenant string
 	defer func() { s.changed(err, Change{Kind: "webhook-link", Tenant: tenant, ID: l.ID}) }()
-	return s.db.Update(func(tx *bolt.Tx) error {
+	return s.update(func(tx *bolt.Tx) error {
 		tenant = webhookTenant(tx, l.Webhook)
 		b := tx.Bucket(bucketWebhookLinks)
 		var cur WebhookLink
@@ -265,7 +265,7 @@ func (s *Store) ListWebhookLinks() ([]*WebhookLink, error) {
 func (s *Store) DeleteWebhookLink(id string) (err error) {
 	var tenant string
 	defer func() { s.changed(err, Change{Kind: "webhook-link", Tenant: tenant, ID: id, Deleted: true}) }()
-	return s.db.Update(func(tx *bolt.Tx) error {
+	return s.update(func(tx *bolt.Tx) error {
 		b := tx.Bucket(bucketWebhookLinks)
 		raw := b.Get([]byte(id))
 		if raw == nil {
@@ -298,7 +298,7 @@ func deliveryKey(d *WebhookDelivery) []byte {
 func (s *Store) PutWebhookDelivery(d *WebhookDelivery) (err error) {
 	var tenant string
 	defer func() { s.changed(err, Change{Kind: "webhook-delivery", Tenant: tenant, ID: d.Webhook}) }()
-	return s.db.Update(func(tx *bolt.Tx) error {
+	return s.update(func(tx *bolt.Tx) error {
 		tenant = webhookTenant(tx, d.Webhook)
 		b := tx.Bucket(bucketWebhookDeliveries)
 		if d.Seq == 0 {
@@ -387,7 +387,7 @@ type CDCheckAction struct {
 // It is also kept per candidate (CDCheckHistoryKeep per app) for the
 // history rows.
 func (s *Store) PutCDCheck(c *CDCheck) error {
-	err := s.db.Update(func(tx *bolt.Tx) error {
+	err := s.update(func(tx *bolt.Tx) error {
 		if err := putJSON(tx.Bucket(bucketWebhookCDChecks), key(c.Kind, c.Tenant, c.App), c); err != nil {
 			return err
 		}

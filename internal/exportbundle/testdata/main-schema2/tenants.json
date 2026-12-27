@@ -1,0 +1,10 @@
+[
+ {
+  "kind": "tenants",
+  "oldId": "tenants-1",
+  "oldRevision": 1,
+  "data": {
+   "fixture": true
+  }
+ }
+]

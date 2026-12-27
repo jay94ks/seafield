@@ -14,6 +14,8 @@ import (
 	"github.com/jay94ks/seafield/internal/observability"
 	"github.com/jay94ks/seafield/internal/registryclient"
 	"github.com/jay94ks/seafield/internal/sfcp"
+	"github.com/jay94ks/seafield/internal/workload"
+	"github.com/jay94ks/seafield/internal/workload/volumes"
 )
 
 // appFailure is one app's failed workload step inside a reconciliation
@@ -29,19 +31,49 @@ func (e *appFailure) Error() string {
 }
 func (e *appFailure) Unwrap() error { return e.err }
 
+// nodeFailure marks a pass as failed for the server itself, not for one app:
+// the report keeps a cause without an app for it.
+type nodeFailure struct{ code string }
+
+func (e *nodeFailure) Error() string { return e.code }
+
+// rootFailure marks the storage step failed because the disk of one storage
+// root is not there: only the volumes on that root wait.
+type rootFailure struct {
+	root string
+	err  error
+}
+
+func (e *rootFailure) Error() string { return e.err.Error() }
+func (e *rootFailure) Unwrap() error { return e.err }
+
+// The codes of nodeFailure.
+const (
+	codeAllAppsFailed     = "ALL_APPS_FAILED"
+	codeEngineUnavailable = "ENGINE_UNAVAILABLE"
+)
+
 // causeCode is the short symbolic code of err when one of its causes
 // carries one; "" when none does.
 func causeCode(err error) string {
 	var reg *registryclient.Error
 	var policy *netpolicy.Error
 	var peer *sfcp.PeerUnreachableError
+	var wait *workload.ContainerWaitError
 	switch {
+	case errors.As(err, &wait):
+		return wait.Code
+	case errors.Is(err, volumes.ErrActivation):
+		return observability.CodeVolumeUnavailable
 	case errors.As(err, &reg) && reg.Code != "":
 		return reg.Code
 	case errors.As(err, &policy):
 		return policy.Code
 	case errors.As(err, &peer):
 		return "PEER_UNREACHABLE"
+	case err != nil && strings.Contains(err.Error(), "no space left on device"):
+		// The engine answers only the text of its error.
+		return observability.CodeDiskFull
 	}
 	return ""
 }
@@ -66,13 +98,31 @@ func failureCauses(err error) []observability.Cause {
 		case *appFailure:
 			add(observability.Cause{Step: step, Code: causeCode(e.err), Tenant: e.tenant, App: e.app, Task: e.task})
 			return true
+		case *rootFailure:
+			add(observability.Cause{Step: step, Code: observability.CodeStorageRootUnavailable, Task: e.root})
+			return true
+		case *nodeFailure:
+			add(observability.Cause{Step: step, Code: e.code})
+			return true
 		case *sfcp.PeerUnreachableError:
 			add(observability.Cause{Step: step, Code: "PEER_UNREACHABLE", Node: e.Peer})
 			return true
 		case interface{ Unwrap() []error }:
 			found := false
+			var rest []error
 			for _, x := range e.Unwrap() {
-				found = inStep(step, x) || found
+				if inStep(step, x) {
+					found = true
+				} else if x != nil {
+					rest = append(rest, x)
+				}
+			}
+			// A branch with no finer cause beside ones that have one is a
+			// failure of its own: it must not read as theirs.
+			if found {
+				for _, x := range rest {
+					add(observability.Cause{Step: step, Code: causeCode(x)})
+				}
 			}
 			return found
 		case interface{ Unwrap() error }:

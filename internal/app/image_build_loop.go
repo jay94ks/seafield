@@ -73,13 +73,26 @@ func (r *Runtime) imageBuildLoop() {
 	watchNext := map[string]time.Time{}
 	automaticNext := map[[32]byte]time.Time{}
 	var automaticActive [32]byte
-	var automaticGC time.Time
+	var automaticGC, networkSweep time.Time
 	finished := make(chan imageBuildFinished)
+	workers.Add(1)
+	go func() {
+		defer workers.Done()
+		r.folderCleanupLoop()
+	}()
 	records, scanErr := r.imageBuild.native.Records()
 	if scanErr != nil {
 		r.setImageBuildError(scanErr)
 	}
+	workers.Add(1)
+	go func(records []imagebuild.NativeRecord) {
+		defer workers.Done()
+		r.closeFolderLeftovers(records)
+	}(records)
 	for _, record := range records {
+		if record.Spec.Folder != nil {
+			continue
+		}
 		known[record.Spec.Digest()] = imageBuildOriginal{record.Spec, record.Completion != nil}
 	}
 	records = nil
@@ -141,6 +154,12 @@ func (r *Runtime) imageBuildLoop() {
 			jobError = fmt.Errorf("%w (%d other build errors)", jobError, len(failures)-1)
 		}
 		r.setImageBuildError(errors.Join(scanErr, err, jobError))
+		if r.network != nil && r.reports != nil && time.Now().After(networkSweep) {
+			if cause := (&buildNetworks{r: r}).sweep(r.ctx, r.imageBuild.native); cause != nil {
+				logsub.WarnEvery(logsub.Build, "build-network-sweep", time.Minute, "a build network is left behind: %v", cause)
+			}
+			networkSweep = time.Now().Add(30 * time.Second)
+		}
 		if err == nil {
 			if view.State.Index() > 0 && time.Now().After(automaticGC) {
 				keep := map[[32]byte]bool{}

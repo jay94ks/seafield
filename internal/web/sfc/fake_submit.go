@@ -333,6 +333,8 @@ func (c *fakeConn) apply(op UserOperation, actor string, next uint64) (bool, err
 		return true, c.applyOwnedVPS(op, actor)
 	case ActionBeginBuildZipUpload, ActionPutBuildZipPart, ActionUploadBuildZip, ActionAbortBuildZipUpload:
 		return true, c.applyRealZipUpload(op, actor, next)
+	case ActionPublishBuildZip:
+		return true, c.applyZipPublish(op, actor, next)
 	case ActionDrainNode, ActionDemoteNode, ActionRotateNodeIdentity, ActionForceRemoveNode:
 		if ok, err := c.applyNodeOpsReal(op, actor, next); ok {
 			return true, err
@@ -466,6 +468,10 @@ func (c *fakeConn) apply(op UserOperation, actor string, next uint64) (bool, err
 			// a new account: its whole first record
 			if v.AutomationOnly && slices.ContainsFunc(v.Credentials, func(cr Credential) bool { return cr.Enabled && cr.Method != MethodPrivateKey }) {
 				return true, errors.New("key-only account")
+			}
+			// as sfcd: an account without a login method is no administrator
+			if len(v.Credentials) == 0 && v.SystemAdmin {
+				return true, errors.New("a system administrator needs a login method")
 			}
 			v.Revision = next
 			w.users[v.ID] = &fakeUser{rec: cloneUser(v)}

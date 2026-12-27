@@ -132,6 +132,8 @@ type ServiceExtension struct {
 	// over its socket, under a separate approval (secret_socket.go).
 	Socket    SecretSources     `yaml:"-" json:",omitempty"`
 	Lifecycle *ServiceLifecycle `yaml:"lifecycle,omitempty" json:",omitempty"`
+	// WaitFor is what a start sfcd makes on its own waits for (wait_for.go).
+	WaitFor []WaitFor `yaml:"wait_for,omitempty" json:",omitempty"`
 	// Logs is this service's stored-log policy (x-sfc.logs); it overrides
 	// the app's and node.yaml's.
 	Logs *LogsDeclaration `yaml:"logs,omitempty" json:",omitempty"`
@@ -320,6 +322,7 @@ type IngressRouteDeclaration struct {
 	Weight     uint32               `yaml:"weight,omitempty" json:",omitempty"`
 	Balance    *ingress.Balance     `yaml:"balance,omitempty"`
 	Limits     *ingress.RouteLimits `yaml:"limits,omitempty" json:",omitempty"`
+	Errors     []IngressErrorRule   `yaml:"errors,omitempty" json:",omitempty"`
 }
 
 // IngressRuntime is explicit per-application demand; node/tenant limits are

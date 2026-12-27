@@ -3,6 +3,7 @@
 // 비밀번호 묶음 승인 (UI-72, 데몬 #64·#66·#67, 캔버스 Vault '묶음 승인' 카드 · VaultIx '승인 · 승인 회수').
 // 비밀번호는 입력 칸에만 있다가 보낼 때 꺼내고 바로 비운다. 어디에도 저장하지 않는다.
 // 승인 노드로 한 번 지나가는 일은 웹 서버가 한다(SecretInput approve). 권한·비밀번호 판단은 sfcd 몫이다.
+import { ErrorBand } from '../components/states';
 import { useEffect, useState, type ReactNode } from 'react';
 import { ApiError, api, enc } from '../api/client';
 import { apps as fetchApps, buildApprovePath, cdApprovals, externalBindApprovePath, cdApprovalsPath, deployApprovePath, grantedApprovals, pendingApprovals, toOp } from '../api/endpoints';
@@ -167,12 +168,14 @@ export function ApprovalCard({ tenant, items, canDeploy, onApproved, app }: { te
     refresh();
   };
 
-  if (app !== undefined && waits.length === 0 && cdRows.length === 0) return null;
+  const readError = pend.error ?? cd.error;
+  if (app !== undefined && waits.length === 0 && cdRows.length === 0 && !readError) return null;
   return (
     <section className="card">
       <h2>{app !== undefined ? tr('승인 기다림 · 이 앱') : tr('묶음 승인')}</h2>
+      {!!readError && <ErrorBand error={readError} what={tr('읽지 못했습니다')} onRetry={refresh} />}
       {waits.length === 0 && cdRows.length === 0 ? (
-        <span className="small muted">{pend.loading || cd.loading ? tr('불러오는 중…') : tr('기다리는 묶음 승인이 없습니다. 비밀번호로 보호된 묶음을 쓰는 앱 배포·빌드·외부 저장소 연결은 여기서 승인합니다.')}</span>
+        <span className="small muted">{readError ? '' : pend.loading || cd.loading ? tr('불러오는 중…') : tr('기다리는 묶음 승인이 없습니다. 비밀번호로 보호된 묶음을 쓰는 앱 배포·빌드·외부 저장소 연결은 여기서 승인합니다.')}</span>
       ) : (
         <>
           {waits.map((a) => (

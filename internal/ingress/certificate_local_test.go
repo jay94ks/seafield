@@ -11,15 +11,38 @@ import (
 	"time"
 )
 
+// waitCertificateLoads returns once no background certificate load runs.
+func waitCertificateLoads(m *Manager) {
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		m.certMu.Lock()
+		running := len(m.certRechecks)
+		m.certMu.Unlock()
+		if running == 0 {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
 func localCertManager(t *testing.T) (*Manager, context.Context, CertificateSource) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	t.Cleanup(cancel)
 	m, err := Open(ctx, filepath.Join(t.TempDir(), "ingress.db"), boundaryDependencies{})
 	if err != nil {
+		cancel()
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { m.Close() })
+	// The certificate timings are package values that a test may set. A load
+	// started in the background still reads them, so the test ends only after
+	// every load is over, and only then are the values put back.
+	savedWait, savedGrace, savedRetry := certificateHandshakeWait, certificateStartGrace, certificateKeyRetry
+	t.Cleanup(func() {
+		cancel()
+		waitCertificateLoads(m)
+		certificateHandshakeWait, certificateStartGrace, certificateKeyRetry = savedWait, savedGrace, savedRetry
+		m.Close()
+	})
 	cert, _ := ingressCertificate(t)
 	return m, ctx, fileCertificateSource(cert)
 }

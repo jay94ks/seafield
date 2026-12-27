@@ -25,6 +25,15 @@ type RaftNodeStatus struct {
 	// Features are the feature names the server last reported (its own row:
 	// this build's), empty for the major's baseline.
 	Features []string `json:",omitempty"`
+	// WebDaemon is the server's sfwd, for a server that runs one, from a
+	// fresh report (buildinfo.MemberWebDaemonV1).
+	WebDaemon *observability.WebDaemon `json:",omitempty"`
+}
+
+// WebWriter names the web's writer and its number.
+type WebWriter struct {
+	Node      string
+	Term, Seq uint64
 }
 
 type RaftStatus struct {
@@ -35,8 +44,11 @@ type RaftStatus struct {
 	Leader, ObservedBy                                  string
 	Term, CommitIndex, AppliedIndex, ConfigurationIndex uint64
 	Voters, Quorum, RespondingVoters                    int
-	ObservedAt, ContactMaxAge                           uint64
-	Stale, LocalLastAppliedAuthorization                bool
+	// WebWriter is the server whose sfwd writes the web data, as the
+	// answering server's hold table has it (voters only).
+	WebWriter                            *WebWriter `json:",omitempty"`
+	ObservedAt, ContactMaxAge            uint64
+	Stale, LocalLastAppliedAuthorization bool
 	// QuorumHeld: the cluster has a working majority as far as this server
 	// can tell. On the leader it is RespondingVoters >= Quorum. A follower
 	// sees only itself and the leader directly (RespondingVoters <= 2), so

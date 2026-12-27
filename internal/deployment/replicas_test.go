@@ -17,7 +17,7 @@ func replicaFixture(t *testing.T) (*fixture, Compose, PlanningContext) {
 	t.Helper()
 	f, c, ctx := managedNetworkFixture(t)
 	web := c.Services["web"]
-	web.Sfc.Node, web.Sfc.Nodes, web.Sfc.PerNode = "", []string{"node-a", "node-b"}, 1
+	web.Sfc.Node, web.Sfc.Nodes, web.Sfc.PerNode = "", []string{srvA, srvB}, 1
 	attachment := web.Networks["app"]
 	attachment.IPv4, attachment.IPv6 = "", ""
 	web.Networks["app"] = attachment
@@ -39,7 +39,7 @@ func TestReplicaPlanFreezesIndependentTasksInputsAndCapacity(t *testing.T) {
 	steps := stepMap(b)
 	var addresses []string
 	var bindings []Binding
-	for _, node := range []string{"node-a", "node-b"} {
+	for _, node := range []string{srvA, srvB} {
 		id := (TaskInstance{Service: "web", Node: node, Ordinal: 1}).ResourceID()
 		key := ResourceKey("task", "tenant", "php-mysql", id)
 		step, exists := steps[key]
@@ -47,7 +47,7 @@ func TestReplicaPlanFreezesIndependentTasksInputsAndCapacity(t *testing.T) {
 			t.Fatal("instance identity or owner not frozen", step)
 		}
 		for _, dependency := range step.Dependencies {
-			for _, other := range []string{"node-a", "node-b"} {
+			for _, other := range []string{srvA, srvB} {
 				otherID := (TaskInstance{Service: "web", Node: other, Ordinal: 1}).ResourceID()
 				if dependency.Key == ResourceKey("task", "tenant", "php-mysql", otherID) {
 					t.Fatal("rollout ordering became a replica lifetime dependency")
@@ -87,9 +87,9 @@ func TestReplicaPlanFreezesIndependentTasksInputsAndCapacity(t *testing.T) {
 	// Reservations include every replica's resource demand on its actual node.
 	limited := ctx
 	limited.Nodes = maps.Clone(ctx.Nodes)
-	node := limited.Nodes["node-b"]
+	node := limited.Nodes[srvB]
 	node.Capacity.CPU = 1e9 // database already needs this whole capacity
-	limited.Nodes["node-b"] = node
+	limited.Nodes[srvB] = node
 	if _, err := CompileApp(c, f.c, limited); err == nil {
 		t.Fatal("replica bypassed aggregate node capacity")
 	}
@@ -101,7 +101,7 @@ func TestReplicaPlacementRejectsWriterStaticAddressAndUnmanagedDNS(t *testing.T)
 		func(c *Compose) {
 			s := c.Services["db"]
 			s.Sfc.Node = ""
-			s.Sfc.Nodes = []string{"node-a", "node-b"}
+			s.Sfc.Nodes = []string{srvA, srvB}
 			c.Services["db"] = s
 		},
 		func(c *Compose) {
@@ -111,10 +111,10 @@ func TestReplicaPlacementRejectsWriterStaticAddressAndUnmanagedDNS(t *testing.T)
 			s.Networks["app"] = a
 			c.Services["web"] = s
 		},
-		func(c *Compose) { s := c.Services["web"]; s.Sfc.Node = "node-a"; c.Services["web"] = s },
+		func(c *Compose) { s := c.Services["web"]; s.Sfc.Node = srvA; c.Services["web"] = s },
 		func(c *Compose) {
 			s := c.Services["web"]
-			s.Sfc.Nodes = []string{"node-a", "node-a"}
+			s.Sfc.Nodes = []string{srvA, srvA}
 			c.Services["web"] = s
 		},
 		func(c *Compose) { s := c.Services["web"]; s.Sfc.PerNode = 65; c.Services["web"] = s },
@@ -136,7 +136,7 @@ func TestReplicaPlacementRejectsWriterStaticAddressAndUnmanagedDNS(t *testing.T)
 
 func TestReplicaIngressUsesEveryExactBackendAndNetworkDependency(t *testing.T) {
 	f, c, ctx := replicaFixture(t)
-	i := &IngressDeclaration{Node: "node-a", Host: "app.test", Listeners: []ListenerDeclaration{{Address: "192.0.2.11:8080"}}, Runtime: IngressRuntime{MaxRequests: 2, MaxConnections: 8, MaxHeaderBytes: 4096, MaxBodyBytes: 1 << 20, BufferBytes: 128 << 10, RequestTimeoutMS: 30000, DialTimeoutMS: 1000, ResponseHeaderTimeoutMS: 2000, HealthIntervalMS: 100}}
+	i := &IngressDeclaration{Node: srvA, Host: "app.test", Listeners: []ListenerDeclaration{{Address: "192.0.2.11:8080"}}, Runtime: IngressRuntime{MaxRequests: 2, MaxConnections: 8, MaxHeaderBytes: 4096, MaxBodyBytes: 1 << 20, BufferBytes: 128 << 10, RequestTimeoutMS: 30000, DialTimeoutMS: 1000, ResponseHeaderTimeoutMS: 2000, HealthIntervalMS: 100}}
 	i.Backend.Service, i.Backend.Port, i.Backend.HealthPath = "web", 8080, "/readyz"
 	c.Sfc.Ingress = i
 	b, err := CompileApp(c, f.c, ctx)
@@ -153,8 +153,8 @@ func TestReplicaIngressUsesEveryExactBackendAndNetworkDependency(t *testing.T) {
 	for _, step := range b.Steps() {
 		inventory.d.Claims = append(inventory.d.Claims, Claim{Step: step})
 	}
-	firstID := (TaskInstance{Service: "web", Node: "node-a", Ordinal: 1}).ResourceID()
-	secondID := (TaskInstance{Service: "web", Node: "node-b", Ordinal: 1}).ResourceID()
+	firstID := (TaskInstance{Service: "web", Node: srvA, Ordinal: 1}).ResourceID()
+	secondID := (TaskInstance{Service: "web", Node: srvB, Ordinal: 1}).ResourceID()
 	selected, err := inventory.retirementSelection([]string{ResourceKey("task", "tenant", "php-mysql", firstID)}, false)
 	if err != nil || selected[ResourceKey("task", "tenant", "php-mysql", secondID)] || !selected[ResourceKey("inputs", "tenant", "php-mysql", firstID)] || selected[ResourceKey("ingress", "tenant", "php-mysql", "http")] {
 		t.Fatal("single replacement lost its own pins or retired another replica", selected, err)
@@ -204,7 +204,7 @@ func TestReplicaIngressUsesEveryExactBackendAndNetworkDependency(t *testing.T) {
 }
 
 func TestTaskInstanceIdentityAndProjectionCannotBeForged(t *testing.T) {
-	for _, instance := range []TaskInstance{{Service: "web", Node: "node-a"}, {Service: "web", Node: "node-a", Ordinal: 1}, {Service: "web", Node: "node-b", Ordinal: 128}} {
+	for _, instance := range []TaskInstance{{Service: "web", Node: srvA}, {Service: "web", Node: srvA, Ordinal: 1}, {Service: "web", Node: srvB, Ordinal: 128}} {
 		service := ComposeService{Sfc: ServiceExtension{Node: instance.Node}}
 		if instance.Ordinal != 0 {
 			copy := instance
@@ -223,7 +223,7 @@ func TestTaskInstanceIdentityAndProjectionCannotBeForged(t *testing.T) {
 			t.Fatal("foreign tenant identity accepted")
 		}
 	}
-	if (TaskInstance{Service: "web", Node: "node-a", Ordinal: 129}).ResourceID() != "" {
+	if (TaskInstance{Service: "web", Node: srvA, Ordinal: 129}).ResourceID() != "" {
 		t.Fatal("unbounded ordinal")
 	}
 }
@@ -231,7 +231,7 @@ func TestTaskInstanceIdentityAndProjectionCannotBeForged(t *testing.T) {
 func TestReplicaReadOnlyFixedVolumeIsStillRejected(t *testing.T) {
 	f, c, ctx, _ := fixedAppFixture(t)
 	service := c.Services["db"]
-	service.Sfc.Node, service.Sfc.Nodes, service.Sfc.PerNode = "", []string{"node-b"}, 2
+	service.Sfc.Node, service.Sfc.Nodes, service.Sfc.PerNode = "", []string{srvB}, 2
 	for index := range service.Volumes {
 		service.Volumes[index].ReadOnly = true
 	}
@@ -249,17 +249,17 @@ func TestReplicaReadOnlyFixedVolumeIsStillRejected(t *testing.T) {
 func TestReplicaOrdinalsOnOneNodeKeepSeparateOwnedNeeds(t *testing.T) {
 	f, c, ctx := replicaFixture(t)
 	web := c.Services["web"]
-	web.Sfc.Nodes, web.Sfc.PerNode = []string{"node-a"}, 2
+	web.Sfc.Nodes, web.Sfc.PerNode = []string{srvA}, 2
 	c.Services["web"] = web
 	b, err := CompileApp(c, f.c, ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	first, err := b.Inputs("web/node-a/r1", "first", 10, public(private(30)))
+	first, err := b.Inputs("web/"+srvA+"/r1", "first", 10, public(private(30)))
 	if err != nil {
 		t.Fatal(err)
 	}
-	second, err := b.Inputs("web/node-a/r2", "second", 11, public(private(30)))
+	second, err := b.Inputs("web/"+srvA+"/r2", "second", 11, public(private(30)))
 	if err != nil || !useEqual(first.Use, second.Use) || first.Instance == nil || second.Instance == nil || first.Instance.Ordinal != 1 || second.Instance.Ordinal != 2 {
 		t.Fatal("ordinal changed logical permission or reused the wrong Task", err)
 	}
@@ -268,12 +268,12 @@ func TestReplicaOrdinalsOnOneNodeKeepSeparateOwnedNeeds(t *testing.T) {
 	if first.Instance.Ordinal != 1 || !validInputMetadata(first) {
 		t.Fatal("returned metadata aliases the original instance")
 	}
-	copy.Instance.Node = "node-b"
+	copy.Instance.Node = srvB
 	if validInputMetadata(copy) {
 		t.Fatal("projection instance owner differs from its authorized use")
 	}
-	left, _, _ := b.TaskInput("web/node-a/r1")
-	right, _, _ := b.TaskInput("web/node-a/r2")
+	left, _, _ := b.TaskInput("web/" + srvA + "/r1")
+	right, _, _ := b.TaskInput("web/" + srvA + "/r2")
 	if left.Networks["app"].IPv4 == right.Networks["app"].IPv4 {
 		t.Fatal("same-node ordinals reused a static address")
 	}
@@ -283,7 +283,7 @@ func TestReplicaOrdinalsOnOneNodeKeepSeparateOwnedNeeds(t *testing.T) {
 	}
 	webUses := 0
 	for _, use := range uses["tenant"] {
-		if use.Service == "web" && use.Node == "node-a" {
+		if use.Service == "web" && use.Node == srvA {
 			webUses++
 		}
 	}

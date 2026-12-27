@@ -46,7 +46,7 @@ func (g *globals) readIngressTree(c *cli.Context, s *session, scope string) (api
 }
 
 func ingressTreeCommand(g *globals) *cli.Command {
-	var cluster bool
+	var cluster, unpermitted bool
 	return &cli.Command{
 		Name:  "tree",
 		Args:  "[ADDR]",
@@ -54,9 +54,15 @@ func ingressTreeCommand(g *globals) *cli.Command {
 		Long: `Shows the tenant's ingress tree (--cluster: the cluster's, system
 administrators). Each slot line has its address, kind, state, who built it
 (auto: an app.yaml) and its entries; ADDR shows only that address and
-what is under it.`,
+what is under it. --unpermitted lists only the slots that lost their
+domain permit (the cluster stops serving them): address, owner and why.
+Reading it changes nothing, so it can be run before an upgrade that starts
+enforcing the permit to see which slots would stop. The server judges it
+with the whole tree; from a server that does not say, only --cluster can be
+listed (a tenant's own tree leaves out the points of other owners).`,
 		Flags: func(fs *flag.FlagSet) {
 			fs.BoolVar(&cluster, "cluster", false, "the cluster's tree (system administrators)")
+			fs.BoolVar(&unpermitted, "unpermitted", false, "only the slots without a domain permit, with the reason (read-only)")
 		},
 		Run: g.withSession(func(c *cli.Context, s *session, args []string) error {
 			if len(args) > 1 {
@@ -78,7 +84,14 @@ what is under it.`,
 			if err != nil {
 				return err
 			}
-			rows := ingressTreeRows(r.View.Tree, under)
+			permits, judged := ingressPermitsOf(r.View, scope)
+			if unpermitted {
+				if !judged {
+					return cli.Usagef("this server cannot tell a tenant's slots without a permit; use --cluster")
+				}
+				return ingressUnpermitted(c, g, scope, r.View.Tree, permits, under)
+			}
+			rows := ingressTreeRows(r.View.Tree, permits, under)
 			out := map[string]any{"scope": scope, "revision": r.View.Revision, "scopeRevision": r.View.Roots[scope], "points": r.View.Tree.Points, "slots": r.View.Tree.Slots, "autoStatus": r.View.AutoStatus}
 			err = cli.Print(c.Out, g.output.Format(), out, func() cli.Rows {
 				t := cli.Rows{Header: []string{"address", "kind", "state", "owner", "entries", "id", "revision"}}
@@ -95,9 +108,50 @@ what is under it.`,
 	}
 }
 
+// ingressPermitsOf is the slots of the view that lost their domain permit,
+// with the reasons. The server judges it with the whole tree (a tenant's own
+// tree leaves out the points of other owners); a server that does not say
+// leaves it to the cluster view, which holds every point, and judged is false
+// for a tenant's view then (the shown states are best effort).
+func ingressPermitsOf(v control.IngressTreeView, scope string) (permits map[string]string, judged bool) {
+	if v.PermitChecked {
+		return v.Unpermitted, true
+	}
+	return tree.Build(v.Tree).Unpermitted(), scope == control.IngressClusterScope
+}
+
+// ingressUnpermitted prints the slots of t that have no domain permit, each
+// with its owner and the reason, in address order.
+func ingressUnpermitted(c *cli.Context, g *globals, scope string, t tree.Tree, permits map[string]string, under *tree.Address) error {
+	type row struct {
+		Address string `json:"address"`
+		Owner   string `json:"owner"`
+		Reason  string `json:"reason"`
+		ID      string `json:"id"`
+	}
+	var rows []row
+	for id, why := range permits {
+		sl, ok := t.Slots[id]
+		if !ok || !ingressUnder(sl.Address, under) {
+			continue
+		}
+		rows = append(rows, row{ingressSlotLabel(sl), ingressOwner(sl.Owner, sl.Auto), why, id})
+	}
+	sort.Slice(rows, func(i, j int) bool {
+		return rows[i].Address < rows[j].Address || rows[i].Address == rows[j].Address && rows[i].ID < rows[j].ID
+	})
+	return cli.Print(c.Out, g.output.Format(), map[string]any{"scope": scope, "unpermitted": rows}, func() cli.Rows {
+		t := cli.Rows{Header: []string{"address", "owner", "reason"}}
+		for _, r := range rows {
+			t.Add(r.Address, r.Owner, r.Reason)
+		}
+		return t
+	})
+}
+
 // ingressTreeRows walks the built tree depth first, indenting each line by
 // its depth; folded (implicit) mappables print no line of their own.
-func ingressTreeRows(t tree.Tree, under *tree.Address) [][]any {
+func ingressTreeRows(t tree.Tree, permits map[string]string, under *tree.Address) [][]any {
 	v := tree.Build(t)
 	var rows [][]any
 	seen := map[string]bool{}
@@ -109,7 +163,7 @@ func ingressTreeRows(t tree.Tree, under *tree.Address) [][]any {
 		seen[id] = true
 		if s, ok := t.Slots[id]; ok {
 			if ingressUnder(s.Address, under) {
-				rows = append(rows, []any{strings.Repeat("  ", depth) + ingressSlotLabel(s), s.Kind, ingressSlotState(t, v, s), ingressOwner(s.Owner, s.Auto), ingressEntries(s), s.ID, s.Revision})
+				rows = append(rows, []any{strings.Repeat("  ", depth) + ingressSlotLabel(s), s.Kind, ingressSlotState(v, permits, s), ingressOwner(s.Owner, s.Auto), ingressEntries(s), s.ID, s.Revision})
 			}
 			return
 		}
@@ -158,7 +212,7 @@ func ingressTreeRows(t tree.Tree, under *tree.Address) [][]any {
 	for _, id := range rest {
 		s := t.Slots[id]
 		if ingressUnder(s.Address, under) {
-			rows = append(rows, []any{ingressSlotLabel(s), s.Kind, ingressSlotState(t, v, s), ingressOwner(s.Owner, s.Auto), ingressEntries(s), s.ID, s.Revision})
+			rows = append(rows, []any{ingressSlotLabel(s), s.Kind, ingressSlotState(v, permits, s), ingressOwner(s.Owner, s.Auto), ingressEntries(s), s.ID, s.Revision})
 		}
 	}
 	return rows
@@ -281,7 +335,10 @@ func ingressOwner(o tree.Owner, auto *tree.Auto) string {
 
 // ingressSlotState is the slot's voted state, or the state of the first
 // mappable above it that stops it (pending, off).
-func ingressSlotState(t tree.Tree, v *tree.View, s tree.Slot) string {
+func ingressSlotState(v *tree.View, permits map[string]string, s tree.Slot) string {
+	if why, no := permits[s.ID]; no {
+		return "no permit: " + why
+	}
 	for id := v.SlotParent[s.ID]; id != ""; {
 		n, ok := v.Nodes[id]
 		if !ok {
@@ -720,17 +777,23 @@ func ingressSlotSetCommand(g *globals) *cli.Command {
 		weight   int
 		order    int
 		recheck  int
+		limits   slotLimitFlags
 		id       cli.IDFlag
 		revision cli.RevisionFlag
 	)
 	return &cli.Command{
 		Name:  "set",
 		Args:  "ADDR",
-		Short: "Change a slot's rotation, pattern order or recheck wait, or an entry's weight",
+		Short: "Change a slot's limits, rotation, pattern order or recheck wait, or an entry's weight",
 		Long: `Changes one slot made by hand: --rotation (how it picks an entry),
 --order (where a pattern slot is tried among its siblings; lower first),
 --recheck (seconds before a down backend is checked again, 10 to 300;
 0 restores the default 180),
+the limits of a request (--request-timeout, --idle, --response, --body, --requests;
+a value not given stays; a slot without limits needs --requests and takes
+app.yaml's defaults for the rest; --requests above the listener's bound
+makes the gateway ignore the slot's limits; --no-limits removes them; see
+'sfcli ingress limits'),
 or --entry E --weight W (E is the entry's target, such as app/shop/api:8080,
 or its ID). Slots an app.yaml built change only through the app.yaml.`,
 		Flags: func(fs *flag.FlagSet) {
@@ -741,6 +804,7 @@ or its ID). Slots an app.yaml built change only through the app.yaml.`,
 			fs.IntVar(&weight, "weight", -1, "the entry's new `weight`")
 			fs.IntVar(&order, "order", -1, "the pattern slot's `order`")
 			fs.IntVar(&recheck, "recheck", -1, "`seconds` before a down backend is checked again, 10 to 300, or 0 for the default (180)")
+			limits.register(fs)
 			fs.Var(&id, "id", "operation `ID` (default: a new one)")
 			fs.Var(&revision, "if-revision", "only if the tree of the scope is still at this `revision`")
 		},
@@ -752,8 +816,9 @@ or its ID). Slots an app.yaml built change only through the app.yaml.`,
 			if (entry == "") != (weight < 0) {
 				return cli.Usagef("--entry and --weight go together")
 			}
-			if rotation == "" && order < 0 && recheck < 0 && entry == "" {
-				return cli.Usagef("set needs --rotation, --order, --recheck or --entry with --weight")
+			limited := limits.none || limits.values()
+			if rotation == "" && order < 0 && recheck < 0 && entry == "" && !limited {
+				return cli.Usagef("set needs --rotation, --order, --recheck, a limit or --entry with --weight")
 			}
 			if recheck > 0 && (recheck < tree.RecheckMin || recheck > tree.RecheckMax) {
 				return cli.Usagef("--recheck is 10 to 300 seconds, or 0 for the default")
@@ -782,7 +847,7 @@ or its ID). Slots an app.yaml built change only through the app.yaml.`,
 			}
 			var ops []tree.Op
 			var said []string
-			if rotation != "" || order >= 0 || recheck >= 0 {
+			if rotation != "" || order >= 0 || recheck >= 0 || limited {
 				v := tree.SlotValue{Kind: current.Kind, Internal: current.Internal, Name: current.Name, Order: current.Order, Off: current.Off, Rotation: current.Rotation,
 					Limits: current.Limits, Recheck: current.Recheck, Static: current.Static, Redirect: current.Redirect, Disabled: current.Disabled}
 				if rotation != "" {
@@ -798,6 +863,14 @@ or its ID). Slots an app.yaml built change only through the app.yaml.`,
 				if recheck >= 0 {
 					v.Recheck = uint16(recheck)
 					said = append(said, "recheck "+strconv.Itoa(recheck)+"s")
+				}
+				if limited {
+					raw, what, err := limits.apply(current.Limits)
+					if err != nil {
+						return err
+					}
+					v.Limits = raw
+					said = append(said, what)
 				}
 				raw, _ := json.Marshal(v)
 				ops = append(ops, place.op(tree.Op{Op: tree.OpSlotUpdate, Value: raw}, a.String()))

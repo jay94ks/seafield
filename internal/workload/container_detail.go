@@ -463,3 +463,14 @@ func NativeDetail(got container.InspectResponse) (containerops.ContainerDetail, 
 	}
 	return d, nil
 }
+
+// EndedForMemory reports whether the target's container was killed for memory
+// when it last ended.
+func (m *Manager) EndedForMemory(ctx context.Context, target containerops.Target) (bool, error) {
+	inspection, err := m.inspectDetailNative(ctx, target)
+	if err != nil {
+		return false, err
+	}
+	state := inspection.native.State
+	return state != nil && state.OOMKilled, nil
+}

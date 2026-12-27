@@ -22,7 +22,7 @@ func init() {
 	defineNodeRead((*Runtime).nodeReadCheckerArtifactPermit, false, "checker-artifact-permit")
 	defineNodeRead((*Runtime).nodeReadCheckerCacheGcFence, false, "checker-cache-gc-fence")
 	defineNodeRead((*Runtime).nodeReadCheckerSourcePermit, false, "checker-source-permit")
-	defineNodeRead((*Runtime).nodeReadCheckerProbePermit, true, "checker-probe-permit", "checker-shutdown-permit", "app-native-permit", "app-result", "app-binding-permit", "app-input-read-permit")
+	defineNodeRead((*Runtime).nodeReadCheckerProbePermit, true, "checker-probe-permit", "checker-shutdown-permit", "app-native-permit", "app-result", "app-binding-permit", "app-input-read-permit", "app-restore-permit")
 }
 
 func (r *Runtime) nodeReadCheckerArtifactPermit(ctx context.Context, method, key string, input []byte, v cluster.View) (json.RawMessage, error) {
@@ -125,6 +125,18 @@ func (r *Runtime) nodeReadCheckerProbePermit(ctx context.Context, method, key st
 			return nil, errors.New("stale input fetch request")
 		}
 		permit, err := r.controlPolicy.AppInputFetchPermit(v.State, caller, request)
+		if err != nil {
+			return nil, err
+		}
+		return json.Marshal(permit)
+	}
+	if method == "app-restore-permit" {
+		request, err := schema.Decode[control.AppBindingRequest](input)
+		now := time.Now().Unix()
+		if err != nil || !access.Recent(request.At, now, 30) {
+			return nil, errors.New("stale app restore request")
+		}
+		permit, err := r.readPolicy().AppRestorePermit(v.State, caller, request)
 		if err != nil {
 			return nil, err
 		}

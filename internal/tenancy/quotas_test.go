@@ -345,7 +345,7 @@ func TestRaisedIngressDefaultsLeaveStoredLimitsAlone(t *testing.T) {
 	if old.MaxIngressRequests != 2048 || old.IngressBufferBytes != 128<<20 {
 		t.Fatalf("old default %+v", old)
 	}
-	q = q.WithRaisedIngressDefaults(true)
+	q = q.WithRaisedIngressDefaults(true, false)
 	raised, _ := q.Limit("", "node-a")
 	if raised.MaxIngressRequests != RaisedMaxIngressRequests || raised.IngressBufferBytes != RaisedIngressBufferBytes || raised.MaxIngressInstances != 16 || raised.MaxIngressConnections != 16384 {
 		t.Fatalf("raised default %+v", raised)

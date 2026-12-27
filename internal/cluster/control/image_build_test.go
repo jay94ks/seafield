@@ -41,6 +41,9 @@ func imageBuildFixture(t *testing.T) (*nodeStorageFixture, imagebuild.ContextSpe
 	root := f.root().Reference(f.p.Cluster)
 	policy := imagebuild.Policy{Schema: 1, Tenant: "tenant", Nodes: []imagebuild.NodeRoot{{Node: "node-a", Root: root}}, Concurrency: 1, Seconds: 600, CPUMillis: 1000, MemoryBytes: 128 << 20, WorkspaceBytes: 1 << 30, CacheBytes: 1 << 30, Registry: registry.ID, Platforms: []string{"linux/amd64"}, BuilderImage: "docker.io/moby/buildkit@sha256:" + strings.Repeat("a", 64), Cleanup: imagebuild.CleanupPolicy{HighWaterPercent: 80, UnusedDays: 7}}
 	f.apply("manager", "set-image-build-policy", 0, ImageBuildPolicyPut{policy}, state.Applied)
+	if reason, err := f.p.registryStillNamed(f.s, "tenant", registry.ID); err != nil || reason == "" {
+		t.Fatal("the build policy does not hold its registry's name", reason, err)
+	}
 	spec := imagebuild.ContextSpec{Tenant: "tenant", ID: "source", Kind: "upload", Root: root, Dockerfile: "Dockerfile", Repository: "team/app", Tags: []string{"context-{version}"}, Platforms: []string{"linux/amd64"}}
 	f.apply("manager", "put-build-context", 0, ImageBuildContextPut{spec}, state.Applied)
 	return f, spec

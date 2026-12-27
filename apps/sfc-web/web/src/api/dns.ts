@@ -152,6 +152,8 @@ export interface DnsHistory {
   error?: string;
   snapshot?: string;
   revertOf?: string;
+  /** 같은 이름의 이전 테넌트를 위한 변경 (시스템 관리자에게만 옴) */
+  earlierTenant?: boolean;
 }
 export interface DnsSnapshot {
   id: string;
@@ -293,9 +295,17 @@ export const VENDOR_LOGO: Record<string, [string, string]> = {
   fake: ['F', '#1F5FBF'],
 };
 
+/** 공급자의 DNS 관리 화면. 주소가 없는 공급자(rfc2136 등)는 링크를 두지 않는다 */
+export const VENDOR_CONSOLE: Record<string, string> = {
+  hostinger: 'https://hpanel.hostinger.com/domains',
+  cloudflare: 'https://dash.cloudflare.com/',
+  route53: 'https://console.aws.amazon.com/route53/v2/hostedzones',
+};
+
 export const DNS_ERROR: Record<string, string> = {
   'borrow-key-missing': tr('자동 작업 계정의 빌리기 키가 등록돼 있지 않습니다 · 웹 앱 설정 › 자동 작업 계정에서 다시 등록하세요'),
-  'borrow-denied': tr('클러스터가 공급자 키를 빌려 주지 않았습니다 · 빌리기 키의 허용 동작을 확인하세요'),
+  'borrow-not-allowed': tr('이 로그인의 허용 동작에 borrow-provider-key가 없습니다 · 다른 로그인을 쓰거나 허용 동작에 더하세요'),
+  'borrow-denied': tr('클러스터가 공급자 키를 빌려 주지 않았습니다 · 로그인의 허용 동작에 borrow-provider-key가 없거나, 누른 사람의 권한 또는 빌리기 키의 허용 동작이 모자랍니다'),
   'provider-missing': tr('공급자 계정이 없거나 이 기능이 꺼져 있습니다 · 설정 › 외부 공급자를 확인하세요'),
   'dns-auth-failed': tr('공급자 인증 실패 · 토큰이 틀렸거나 만료됐습니다'),
   'dns-forbidden': tr('이 토큰으로는 그 도메인을 다룰 수 없습니다'),

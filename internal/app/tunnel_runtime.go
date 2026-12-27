@@ -428,6 +428,18 @@ func (t *tunnelRuntime) acceptPathLocal(v cluster.View, s *sfcp.Session, p sfcp.
 	return nil
 }
 
+// peerReturned checks at once the backends this server's ingress holds down
+// on node, when a connection with node starts: its sfcd may have restarted
+// while its containers and the paths to them did not change.
+func (r *Runtime) peerReturned(node string) {
+	if r.ingress == nil || node == "" {
+		return
+	}
+	if n := r.ingress.Returned(node); n > 0 {
+		logsub.Infof(logsub.Network, "node %s connected again: checking %d down ingress backend(s) there now", node, n)
+	}
+}
+
 // pathOpened checks at once the backends this server's ingress holds down
 // on node: the TUN path to node just opened (it restarted), so they need
 // not wait out their recheck (Jay 2026-12-03). One still down follows the
@@ -483,6 +495,7 @@ func (t *tunnelRuntime) reconcile(v cluster.View, views map[string]tunnelView) e
 		}
 	}
 	var failed error
+	dials := passDials{}
 	for _, name := range desired.Sorted(views) {
 		view := views[name]
 		_, _, local := tunnelFor(view.Topology.Tunnels, t.r.owner)
@@ -493,7 +506,7 @@ func (t *tunnelRuntime) reconcile(v cluster.View, views map[string]tunnelView) e
 		if err != nil {
 			return err
 		}
-		if err = i.Reconcile(v, view); err != nil {
+		if err = i.reconcileWith(v, view, dials); err != nil {
 			failed = errors.Join(failed, fmt.Errorf("%s: %w", name, err))
 		}
 	}
@@ -720,6 +733,16 @@ func (r *Runtime) warnForeignBridges() {
 		return
 	}
 	notes, err := r.network.ForeignBridges()
+	if _, builds, e := r.buildNetworkNames(); e == nil {
+		notes = slices.DeleteFunc(notes, func(note string) bool {
+			for device := range builds {
+				if strings.Contains(note, device) {
+					return true
+				}
+			}
+			return false
+		})
+	}
 	if err != nil || len(notes) == 0 {
 		return
 	}
@@ -743,8 +766,13 @@ func (r *Runtime) sweepForeignDevices() {
 		}
 	}
 	r.sweepStaleEngineNetworks()
+	_, builds, err := r.buildNetworkNames()
+	if err != nil {
+		logsub.Warnf(logsub.Network, "sfc device sweep: the build networks cannot be read: %v", err)
+		return
+	}
 	removed, kept, err := network.RemoveIdleForeignDevices(func() map[string]bool {
-		own := map[string]bool{}
+		own := maps.Clone(builds)
 		for _, o := range owners {
 			for _, name := range o.tunnel.manager.OwnDevices() {
 				own[name] = true
@@ -838,6 +866,13 @@ func (r *Runtime) sweepStaleEngineNetworks() {
 			}
 			maps.Copy(own, names)
 		}
+	}
+	builds, _, err := r.buildNetworkNames()
+	if err != nil {
+		logsub.Warnf(logsub.Network, "engine network sweep: the build networks are not judged: %v", err)
+		own = nil
+	} else if own != nil {
+		maps.Copy(own, builds)
 	}
 	var removed, kept []string
 	for _, n := range listed.Items {

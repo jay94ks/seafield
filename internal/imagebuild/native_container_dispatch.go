@@ -57,7 +57,7 @@ func (n *NativeJobs) createNativeContainer(ctx context.Context, identity engine.
 		}
 		image, imageErr := n.docker.LocalImage(ctx, options.Config.Image)
 		if imageErr != nil {
-			return nativeFailure(ctx)
+			return nativeFailure(ctx, "look at the builder image", imageErr)
 		}
 		if image.Config == nil || image.Os != "linux" || image.Architecture != runtime.GOARCH || !nativeImageID(image.ID) {
 			return engine.ErrOwnership
@@ -97,7 +97,7 @@ func (n *NativeJobs) createNativeContainer(ctx context.Context, identity engine.
 					return err
 				}
 			}
-			return nativeFailure(ctx)
+			return nativeFailure(ctx, "create the build container", createErr)
 		}
 		if !nativeID(created.ID) {
 			return engine.ErrOwnership
@@ -109,7 +109,7 @@ func (n *NativeJobs) createNativeContainer(ctx context.Context, identity engine.
 		got, err = n.docker.ContainerInspect(ctx, r.NativeID)
 	}
 	if err != nil {
-		return nativeFailure(ctx)
+		return nativeFailure(ctx, "look at the build container", err)
 	}
 	if !r.CreateSent || !matchNativeContainerOptions(got.Container, identity, r.ImageID, r.NativeID, options) {
 		return engine.ErrOwnership
@@ -129,7 +129,7 @@ func (n *NativeJobs) startNativeContainer(ctx context.Context, identity engine.I
 	defer api.Close()
 	got, err := n.docker.ContainerInspect(ctx, r.NativeID)
 	if err != nil {
-		return nativeFailure(ctx)
+		return nativeFailure(ctx, "look at the build container", err)
 	}
 	if !matchNativeContainerOptions(got.Container, identity, r.ImageID, r.NativeID, options) {
 		return engine.ErrOwnership
@@ -148,7 +148,7 @@ func (n *NativeJobs) startNativeContainer(ctx context.Context, identity engine.I
 		return err
 	}
 	if _, err := api.ContainerStart(ctx, r.NativeID, client.ContainerStartOptions{}); err != nil {
-		return nativeFailure(ctx)
+		return nativeFailure(ctx, "start the build container", err)
 	}
 	return nil
 }
@@ -165,7 +165,7 @@ func (n *NativeJobs) observeNativeContainerExit(ctx context.Context, id engine.I
 			return reconcile.ErrPending
 		}
 		if err != nil {
-			return nativeFailure(ctx)
+			return nativeFailure(ctx, "look at the build container", err)
 		}
 		if !matchNativeContainerOptions(got.Container, id, r.ImageID, r.NativeID, opts) {
 			return engine.ErrOwnership
@@ -184,7 +184,7 @@ func (n *NativeJobs) observeNativeContainerExit(ctx context.Context, id engine.I
 		return save(*r)
 	}
 	if err != nil {
-		return nativeFailure(ctx)
+		return nativeFailure(ctx, "look at the build container", err)
 	}
 	if !matchNativeContainerOptions(got.Container, id, r.ImageID, r.NativeID, opts) {
 		return engine.ErrOwnership
@@ -197,7 +197,7 @@ func (n *NativeJobs) observeNativeContainerExit(ctx context.Context, id engine.I
 			return reconcile.ErrPending
 		}
 		if err := n.docker.StopContainer(ctx, r.NativeID, engine.StopPolicy{GraceSeconds: 10, Signal: "SIGTERM"}); err != nil {
-			return nativeFailure(ctx)
+			return nativeFailure(ctx, "stop the build container", err)
 		}
 	}
 	wait := n.docker.ContainerWait(ctx, r.NativeID, client.ContainerWaitOptions{Condition: container.WaitConditionNotRunning})
@@ -208,7 +208,7 @@ func (n *NativeJobs) observeNativeContainerExit(ctx context.Context, id engine.I
 		}
 		got, err := n.docker.ContainerInspect(ctx, r.NativeID)
 		if err != nil {
-			return nativeFailure(ctx)
+			return nativeFailure(ctx, "look at the build container", err)
 		}
 		if !matchNativeContainerOptions(got.Container, id, r.ImageID, r.NativeID, opts) || got.Container.State.Running || got.Container.State.Paused || got.Container.State.Restarting {
 			return engine.ErrOwnership
@@ -219,8 +219,8 @@ func (n *NativeJobs) observeNativeContainerExit(ctx context.Context, id engine.I
 		} else if !stopping {
 			return reconcile.ErrPending
 		}
-	case <-wait.Error:
-		return nativeFailure(ctx)
+	case cause := <-wait.Error:
+		return nativeFailure(ctx, "wait for the build container", cause)
 	}
 	return save(*r)
 }
@@ -238,7 +238,7 @@ func (n *NativeJobs) removeNativeContainer(ctx context.Context, id engine.Identi
 		return save(*r)
 	}
 	if err != nil {
-		return nativeFailure(ctx)
+		return nativeFailure(ctx, "look at the build container", err)
 	}
 	if !matchNativeContainerOptions(got.Container, id, r.ImageID, r.NativeID, opts) || got.Container.State.Running || got.Container.State.Paused || got.Container.State.Restarting {
 		return engine.ErrOwnership
@@ -251,7 +251,7 @@ func (n *NativeJobs) removeNativeContainer(ctx context.Context, id engine.Identi
 		return err
 	}
 	if err := n.docker.ContainerRemove(ctx, r.NativeID, client.ContainerRemoveOptions{}); err != nil {
-		return nativeFailure(ctx)
+		return nativeFailure(ctx, "remove the build container", err)
 	}
 	if _, err := n.docker.ContainerInspect(ctx, r.NativeID); !cerrdefs.IsNotFound(err) {
 		return reconcile.ErrPending

@@ -138,6 +138,9 @@ func gatewayDeployFeaturesWith(t *testing.T, approval, grant bool) (buildinfo.Fe
 	if gatewayWithIngressDefaults {
 		list, opts.IngressDefaults = append(list, buildinfo.AppIngressDefaultsV1), true
 	}
+	if gatewayWithIngressKept {
+		list = append(list, buildinfo.AppIngressDefaultsKeptV1)
+	}
 	features, ok := buildinfo.NewFeatures(list...)
 	if !ok {
 		t.Fatal("features")
@@ -148,6 +151,9 @@ func gatewayDeployFeaturesWith(t *testing.T, approval, grant bool) (buildinfo.Fe
 // gatewayWithIngressDefaults makes the next gatewayDeployFeaturesWith plan
 // with app-ingress-defaults (a test sets it and restores it).
 var gatewayWithIngressDefaults bool
+
+// gatewayWithIngressKept makes it name app-ingress-defaults-kept too.
+var gatewayWithIngressKept bool
 
 // gatewayUpload plans the document like `sfcli app deploy` and uploads the plan.
 func gatewayUpload(t *testing.T, f *backupCoreFixture, opts AppPlanOptions) AppBegin {

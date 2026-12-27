@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { describe, expect, it } from 'vitest';
+import liveDoc from '../../../../../docs/reference/web-api/56-live.md?raw';
+import watchSource from '../../../../../internal/cluster/control/watch.go?raw';
 import { ApiError } from '../api/client';
 import type { LiveRef } from './live';
-import { BOOK, acmeCertLive, appIncidentLive, loginRecordLive, ownAccountLive, webRecordLive, anyLive, bookLive, kindsLive, appLive, appsLive, certLive, certStoreLive, dashboardLive, dnsUpstreamLive, domainListLive, domainLive, incidentLive, ingressHistoryLive, ingressLive, ingressTreeLive, networkDnsLive, networksLive, nodeNamesLive, serverUsage, serversUsage, notificationsLive, opsLive, patchList, registriesLive, routesLive, serverLive, serversLive, standaloneLive, volumesLive } from './liveTopics';
+import { BOOK, acmeCertLive, appIncidentLive, loginRecordLive, ownAccountLive, webRecordLive, anyLive, bookLive, kindsLive, appLive, appsLive, certLive, certStoreLive, dashboardLive, dnsUpstreamLive, domainListLive, domainLive, incidentLive, ingressHistoryLive, ingressLive, ingressTreeLive, networkDnsLive, networksLive, nodeNamesLive, serverUsage, serversUsage, ingressBlocksLive, notificationsLive, opsLive, patchList, registriesLive, routesLive, serverLive, serversLive, standaloneLive, volumesLive , APPROVAL_REFS, approvalsLive, ingressServersLive} from './liveTopics';
 
 type Row = { id: string; v: number };
 
@@ -208,5 +210,49 @@ describe('own account topic', () => {
     expect(ownAccountLive('alice').match({ kind: 'own-account', name: 'bob' })).toBe(false);
     expect(ownAccountLive('alice').match({ kind: 'user', name: 'alice' })).toBe(false);
     expect(ownAccountLive(undefined).match({ kind: 'own-account', name: '' })).toBe(false);
+  });
+});
+
+describe('ingress block list refs', () => {
+  const t = ingressBlocksLive('shop');
+  it('follows block changes and nodes only', () => {
+    expect(t.match({ kind: 'ingress', tenant: 'shop', name: 'block/x' })).toBe(true);
+    expect(t.match({ kind: 'ingress', name: 'block/x' })).toBe(true);
+    expect(t.match({ kind: 'node', name: 'n' })).toBe(true);
+    expect(t.match({ kind: 'ingress', tenant: 'shop', name: 'balance/a/b' })).toBe(false);
+    expect(t.match({ kind: 'ingress', tenant: 'other', name: 'block/x' })).toBe(false);
+    expect(t.match({ kind: 'app', tenant: 'shop', name: 'a' })).toBe(false);
+  });
+});
+
+describe('ingress node card refs', () => {
+  it('follows nodes, gateways and app routes only', () => {
+    expect(ingressServersLive.match({ kind: 'node', name: 'n' })).toBe(true);
+    expect(ingressServersLive.match({ kind: 'app', tenant: 't', name: 'a' })).toBe(true);
+    expect(ingressServersLive.match({ kind: 'ingress', name: 'gateway/n' })).toBe(true);
+    expect(ingressServersLive.match({ kind: 'ingress', tenant: 't', name: 'balance/a/b' })).toBe(false);
+    expect(ingressServersLive.match({ kind: 'ingress', name: 'block/x' })).toBe(false);
+  });
+});
+
+describe('approval refs', () => {
+  // 브라우저가 받는 참조 종류: 계약 문서의 목록과 sfcd 변경 감시가 내는 것
+  const kinds = new Set<string>();
+  const doc = liveDoc;
+  for (const line of doc.slice(doc.indexOf('`refs` 항목'), doc.indexOf('## 조회 번호')).split('\n')) {
+    const head = /^- ((?:`[^`]+`·?)+)/.exec(line);
+    if (head) for (const m of head[1].matchAll(/`([^`]+)`/g)) kinds.add(m[1]);
+  }
+  for (const m of watchSource.matchAll(/WatchKey\{Kind: "([^"]+)"/g)) kinds.add(m[1]);
+
+  it('says for every ref kind whether it can change the approvals', () => {
+    expect(kinds.size).toBeGreaterThan(30);
+    expect([...kinds].filter((k) => !(k in APPROVAL_REFS))).toEqual([]);
+  });
+
+  it('reads again for a kind the table does not know', () => {
+    expect(approvalsLive.match({ kind: 'something-new', name: 'x' })).toBe(true);
+    expect(approvalsLive.match({ kind: 'node-observation', name: 'n' })).toBe(false);
+    expect(approvalsLive.match({ kind: 'app', tenant: 't', name: 'a' })).toBe(true);
   });
 });

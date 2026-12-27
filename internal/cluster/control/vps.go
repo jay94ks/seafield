@@ -352,6 +352,9 @@ type VPSStatus struct {
 	Leader   string
 	Servers  []VPSServerStatus
 	Accounts []VPSAccountStatus
+	// EngineNotes: by server name, why the leader set it up without the
+	// container engine. In the leader's memory only.
+	EngineNotes map[string]string `json:",omitempty"`
 }
 
 // VPSServerStatus is one running server's month as the leader last read it.

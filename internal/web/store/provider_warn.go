@@ -28,7 +28,7 @@ func (s *Store) GetProviderTokenWarn(account string) (*ProviderTokenWarn, error)
 
 // PutProviderTokenWarn stores or replaces the account's notice state.
 func (s *Store) PutProviderTokenWarn(w *ProviderTokenWarn) error {
-	return s.db.Update(func(tx *bolt.Tx) error {
+	return s.update(func(tx *bolt.Tx) error {
 		return putJSON(tx.Bucket(bucketProviderWarn), []byte(w.Account), w)
 	})
 }
@@ -51,7 +51,7 @@ func (s *Store) ListProviderTokenWarns() ([]*ProviderTokenWarn, error) {
 
 // DeleteProviderTokenWarn forgets a removed account (no error when none).
 func (s *Store) DeleteProviderTokenWarn(account string) error {
-	return s.db.Update(func(tx *bolt.Tx) error {
+	return s.update(func(tx *bolt.Tx) error {
 		return tx.Bucket(bucketProviderWarn).Delete([]byte(account))
 	})
 }

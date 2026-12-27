@@ -55,7 +55,7 @@ func appFieldTarget(s state.State, apps Apps, entry appEntry, path []string) [32
 		target.Transition = &v
 	}
 	if e, ok := entry.Inventory.Execution(); ok {
-		target.Operation, target.Status, target.Plan = e.ActiveOperation(), e.Status(), e.Blueprint().Digest()
+		target.Operation, target.Status, target.Plan = e.ActiveOperation(), e.Status(), e.PlanID()
 	}
 	if blueprint, ok := d.CandidateBlueprint(); ok {
 		instances, err := blueprint.ServiceInstances(path[1])

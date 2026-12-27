@@ -292,7 +292,7 @@ func TestNativeVolumeLostCreateRecoversOriginalAndRetainsPins(t *testing.T) {
 	}
 }
 
-func TestNativeVolumeMissingUnknownAndForeignNeverRecreate(t *testing.T) {
+func TestNativeVolumeMissingIsCreatedAgainAndForeignNeverAdopted(t *testing.T) {
 	ctx := context.Background()
 	s := nativeTestSpec(t)
 	f := nativeSDK(t, s)
@@ -310,14 +310,16 @@ func TestNativeVolumeMissingUnknownAndForeignNeverRecreate(t *testing.T) {
 	if err = m.Step(ctx, key); err == nil {
 		t.Fatal("lost create response accepted")
 	}
-	if err = m.Step(ctx, key); !errors.Is(err, reconcile.ErrPending) || f.createCount() != 1 {
-		t.Fatal("absence recreated uncertain original", err)
+	// The create was lost and left no volume: a volume that does not exist
+	// holds no data, so each pass sends the same create again.
+	if err = m.Step(ctx, key); !errors.Is(err, reconcile.ErrPending) || f.createCount() != 2 {
+		t.Fatal("a create that left no volume was not sent again", err)
 	}
 	f.mu.Lock()
 	f.exists = true
 	f.value.Labels["org.sfc.spec"] = "foreign"
 	f.mu.Unlock()
-	if err = m.Step(ctx, key); !errors.Is(err, engine.ErrOwnership) || f.createCount() != 1 || f.deleteCount() != 0 {
+	if err = m.Step(ctx, key); !errors.Is(err, engine.ErrOwnership) || f.createCount() != 2 || f.deleteCount() != 0 {
 		t.Fatal("foreign volume adopted/mutated", err)
 	}
 	r, _ := m.View(key)
@@ -404,5 +406,57 @@ func TestNativeVolumeConcurrentDeclarationsKeepOneMaterialization(t *testing.T) 
 	}
 	if f.createCount() != 0 || f.deleteCount() != 0 {
 		t.Fatal("metadata conflict caused native effects")
+	}
+}
+
+// A failed create (the Engine answers an error and made nothing) is sent
+// again on the next pass until the volume exists, and the volume then carries
+// on as the original. A volume that already holds data is never created over
+// or emptied: it is found by name and labels and used as it is.
+func TestNativeVolumeFailedCreateIsRepeatedAndDataIsNeverTouched(t *testing.T) {
+	ctx := context.Background()
+	s := nativeTestSpec(t)
+	f := nativeSDK(t, s)
+	f.loseCreate, f.forgetCreate = true, true
+	path := filepath.Join(t.TempDir(), "native.db")
+	m, err := OpenNative(path, f.client)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = m.Close() }()
+	key, err := m.Desired(s, 1, 1, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = m.Step(ctx, key); err == nil {
+		t.Fatal("a failed create was accepted")
+	}
+	f.mu.Lock()
+	f.forgetCreate = false
+	f.mu.Unlock()
+	if err = m.Step(ctx, key); err != nil || f.createCount() != 2 {
+		t.Fatal("the create was not sent again", err, f.createCount())
+	}
+	r, _ := m.View(key)
+	if r.State.Pending != nil || !r.State.Applied.Present {
+		t.Fatal("the volume did not become the original")
+	}
+	// Data is written; a restart with a pending Apply finds the volume and
+	// leaves it alone.
+	if err = os.WriteFile(filepath.Join(f.data, "kept"), []byte("data"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err = m.Close(); err != nil {
+		t.Fatal(err)
+	}
+	m, err = OpenNative(path, f.client)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = m.Step(ctx, key); err != nil || f.createCount() != 2 || f.deleteCount() != 0 {
+		t.Fatal("a volume that holds data was touched", err)
+	}
+	if b, e := os.ReadFile(filepath.Join(f.data, "kept")); e != nil || string(b) != "data" {
+		t.Fatal("the data was lost", e)
 	}
 }

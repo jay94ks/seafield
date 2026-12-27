@@ -204,7 +204,7 @@ func (s *Server) handleDNSDomains(w http.ResponseWriter, r *http.Request, ws *we
 	defer cancel()
 	var cd *clusterDomains
 	if err := ws.do(ctx, func(ctx context.Context, c sfc.Conn) (err error) {
-		cd, err = readClusterDomains(ctx, c, true)
+		cd, err = readClusterDomains(ctx, c, false) // the rows name no user
 		return err
 	}); err != nil {
 		s.writeBackendError(w, ws, err)
@@ -296,8 +296,8 @@ func lookupDomain(ctx context.Context, prov dns.Provider, domain string) (dns.Do
 
 // checkProviderZone checks that provider p serves domain's zone and returns
 // the provider's minimum TTL. It writes the error itself.
-func (s *Server) checkProviderZone(w http.ResponseWriter, r *http.Request, p *store.DNSProvider, domain string) (minTTL int, ok bool) {
-	prov, ok := s.dnsProvider(w, r, p, "dns-read")
+func (s *Server) checkProviderZone(w http.ResponseWriter, r *http.Request, ws *webSession, p *store.DNSProvider, domain string) (minTTL int, ok bool) {
+	prov, ok := s.dnsProvider(w, r, ws, "", p, "dns-read")
 	if !ok {
 		return 0, false
 	}
@@ -362,7 +362,7 @@ func (s *Server) handleDNSAddDomain(w http.ResponseWriter, r *http.Request, ws *
 		if req.DefaultTTL == 0 {
 			req.DefaultTTL = 3600
 		}
-		minTTL, ok := s.checkProviderZone(w, r, p, name)
+		minTTL, ok := s.checkProviderZone(w, r, ws, p, name)
 		if !ok {
 			return
 		}
@@ -518,7 +518,7 @@ func (s *Server) handleDNSPutDomainProvider(w http.ResponseWriter, r *http.Reque
 		writeError(w, http.StatusNotFound, "missing", "the domain is not in the cluster domain list")
 		return
 	}
-	minTTL, ok := s.checkProviderZone(w, r, p, name)
+	minTTL, ok := s.checkProviderZone(w, r, ws, p, name)
 	if !ok {
 		return
 	}

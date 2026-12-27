@@ -206,7 +206,7 @@ func (d Delivery) SourceFailed(expected uint64, f DeliveryFetch, code string) (D
 	}
 	// Transport/private exception text never becomes replicated source status.
 	switch code {
-	case "fetch", "missing", "invalid", "scope", "policy", "name-conflict", "alias-conflict":
+	case "fetch", "missing", "invalid", "scope", "policy", "name-conflict", "alias-conflict", "requests-limit":
 	default:
 		return d, ErrInputs
 	}
@@ -235,6 +235,12 @@ func (d Delivery) Received(expected uint64, c access.Catalog, ctx PlanningContex
 		return n, nil
 	}
 	candidate, err := d.compile(c, ctx, input.artifact)
+	// A new file is a new choice: one that writes more requests than its
+	// ingress serves is not taken. What is already accepted is planned with
+	// the limit.
+	if err == nil && (d.d.Candidate == nil || d.d.Candidate.Artifact.Digest != candidate.Artifact.Digest) && (Blueprint{candidate.Plan}).RequestsOverLimit() != nil {
+		return d.SourceFailed(expected, input.fetch, "requests-limit")
+	}
 	if err != nil {
 		var conflict *InputError
 		if errors.As(err, &conflict) {
@@ -271,6 +277,9 @@ func (d Delivery) SubmitFile(expected uint64, c access.Catalog, ctx PlanningCont
 	}
 	candidate, err := d.compile(c, ctx, deliveryArtifact{Original: true, Kind: "file", Digest: sha256.Sum256(raw), Body: bytes.Clone(raw)})
 	if err != nil {
+		return d, err
+	}
+	if err := (Blueprint{candidate.Plan}).RequestsOverLimit(); err != nil {
 		return d, err
 	}
 	n, err := d.clone()
@@ -360,10 +369,7 @@ func (d Delivery) compile(c access.Catalog, ctx PlanningContext, a deliveryArtif
 	} else {
 		// Old file artifacts may have been generated from a normalized model.
 		// They remain valid execution sources, not proof of original bytes.
-		input, err = mergeLocalServices(input, d.d.LocalServices, AppScope{Tenant: ctx.Tenant, App: ctx.Project, Deployment: ctx.Deployment})
-		if err == nil {
-			input, err = applyDeliveryOverrides(input, d.d.Overrides)
-		}
+		input, err = d.derivedInput(input, a.Digest, AppScope{Tenant: ctx.Tenant, App: ctx.Project, Deployment: ctx.Deployment})
 		if err == nil {
 			b, err = CompileApp(input, c, ctx)
 		}
@@ -509,7 +515,7 @@ func (d Delivery) Start(expected uint64, c access.Catalog, ctx PlanningContext, 
 	}
 	for _, step := range b.Steps() {
 		if index := a.claim(step.Key); replacement == nil && index >= 0 && !a.d.Claims[index].Removed && !deliveryDesiredMatches(step, b, ctx) {
-			if IngressRuntimeUpdateWith(a.d.Claims[index], step, ctx.Features[FeatureIngressSharedRuntime]) || TaskAliasRuntimeUpdate(a.d.Claims[index], step) || TaskNetworkRuntimeUpdate(a.d.Claims[index], step) || TaskSecretSocketRuntimeUpdate(a.d.Claims[index], step) || TaskSettingsRuntimeUpdate(a.d.Claims[index], step) {
+			if IngressRuntimeUpdateSet(a.d.Claims[index], step, ctx.Features[FeatureIngressSharedRuntime], ctx.Features[FeatureIngressRouteSet], ctx.Features[FeatureIngressServiceSet] && ctx.Features[FeatureIngressRouteSet]) || TaskAliasRuntimeUpdate(a.d.Claims[index], step) || TaskNetworkRuntimeUpdate(a.d.Claims[index], step) || TaskSecretSocketRuntimeUpdate(a.d.Claims[index], step) || TaskSettingsRuntimeUpdate(a.d.Claims[index], step) {
 				continue
 			}
 			switch step.Kind {
@@ -537,7 +543,7 @@ func (d Delivery) Start(expected uint64, c access.Catalog, ctx PlanningContext, 
 // AdvanceExecution delegates original command/result/native-observation checks
 // to Inventory.Advance. It does not use the newest source as a recovery recipe.
 func (d Delivery) AdvanceExecution(expected uint64, next Execution, shared state.State) (Delivery, error) {
-	if expected != d.Revision() || d.d.Running == nil || next.d.Operation != d.d.Running.Operation || next.d.Submitter != d.d.Running.Submitter || next.d.Epoch != d.d.Running.Epoch || (Blueprint{next.d.Plan}).Digest() != (Blueprint{d.d.Running.Candidate.Plan}).Digest() {
+	if expected != d.Revision() || d.d.Running == nil || next.d.Operation != d.d.Running.Operation || next.d.Submitter != d.d.Running.Submitter || next.d.Epoch != d.d.Running.Epoch || next.PlanID() != (Blueprint{d.d.Running.Candidate.Plan}).Digest() {
 		return d, ErrInputs
 	}
 	a := d.Inventory()
@@ -593,4 +599,40 @@ func (d Delivery) Pause(expected uint64, c access.Catalog, actor string, paused 
 	n.d.CatalogFloor = c.Revision()
 	n.d.Inventory = a.d
 	return n, nil
+}
+
+// derivedInput is what is compiled from input, the reading of a text of
+// digest that the cluster wrote: the local services and overrides of the
+// delivery on it, and `requests` marked as in the plan of the text. The marks
+// are taken after the overrides, which write the text again.
+func (d Delivery) derivedInput(input Compose, digest [32]byte, scope AppScope) (Compose, error) {
+	input, err := mergeLocalServices(input, d.d.LocalServices, scope)
+	if err != nil {
+		return Compose{}, err
+	}
+	input, err = applyDeliveryOverrides(input, d.d.Overrides)
+	if err != nil {
+		return Compose{}, err
+	}
+	return plannedRequests(input, d.plannedInput(digest)), nil
+}
+
+// plannedInput is the input of the plan that the delivery keeps with the
+// artifact of digest; empty when it keeps none.
+func (d Delivery) plannedInput(digest [32]byte) Compose {
+	var kept []deliveryCandidate
+	if d.d.Candidate != nil {
+		kept = append(kept, *d.d.Candidate)
+	}
+	for _, selected := range []*deliverySelection{d.d.Running, d.d.LastSuccess} {
+		if selected != nil {
+			kept = append(kept, selected.Candidate)
+		}
+	}
+	for _, c := range kept {
+		if c.Artifact.Digest == digest {
+			return c.Plan.Input
+		}
+	}
+	return Compose{}
 }

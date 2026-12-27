@@ -197,9 +197,6 @@ func (r *Runtime) collectReport(ctx context.Context) (workload.Report, error) {
 	}
 	if b, ok := r.memoryBudget(); ok {
 		n.Capacity.Memory = budgetCapacity(n.Capacity.Memory, n.Used.Memory, b)
-		// Best effort, written again every report: the slice appears with
-		// the first container and a failed write must not stop the report.
-		_, _ = writeSliceBudget(b)
 	}
 	report.Node = n
 	return report, nil
@@ -218,7 +215,6 @@ func (r *Runtime) reportLoop(peers map[sfcp.Identity]sfcp.Peer) {
 		ctx, cancel := context.WithTimeout(r.ctx, 30*time.Second)
 		r.reportHardware(ctx)
 		r.syncSoftMemory(ctx)
-		r.syncDaemonMemory()
 		report, err := r.collectReport(ctx)
 		if err != nil {
 			r.mu.Lock()

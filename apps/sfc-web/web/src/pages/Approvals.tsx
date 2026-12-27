@@ -30,6 +30,7 @@ import {
   REASON_MAX,
   type Approval,
 } from '../lib/approvals';
+import { useSession } from '../auth/session';
 import { useOffline } from '../mobile/MobileShell';
 import { tr } from '../i18n';
 
@@ -43,7 +44,7 @@ export function ApprovalsPage() {
   const { tenant } = useParams();
   const phone = usePhone();
   const scope = tenant ? ({ kind: 'tenant', tenant } as const) : ({ kind: 'cluster' } as const);
-  const [view, setView] = useState<'all' | 'mine' | 'done'>('all');
+  const [view, setView] = useState<'all' | 'mine' | 'asked' | 'done'>('all');
   const [kind, setKind] = useState('');
   const [open, setOpen] = useState<{ a: Approval; mode: 'approve' | 'deny' }>();
   // 결과를 받지 못한 결정: 같은 opId로만 다시 보낸다 (이 화면에 있는 동안만 기억)
@@ -52,8 +53,13 @@ export function ApprovalsPage() {
   const now = Date.now();
   const items = useMemo(() => (q.data?.items ?? []).filter((a) => inScope(a, scope)), [q.data, scope.kind, tenant]);
   const mine = items.filter((a) => decidable(a, now) && !checking(a));
+  const session = useSession();
+  // requestedBy는 항목에 따라 사용자 ID나 이름이다
+  const asked = items.filter((a) => a.requestedBy === session.user.id || a.requestedBy === session.user.username);
+  // 클러스터 화면: 테넌트마다 기다리는 수 (클러스터 항목이 아닌 것도 센다)
+  const perTenant = !tenant && view !== 'done' ? [...(q.data?.items ?? []).reduce((m, a) => (a.scope.tenant ? m.set(a.scope.tenant, (m.get(a.scope.tenant) ?? 0) + 1) : m), new Map<string, number>())].sort() : [];
   const kinds = [...new Set(items.map((a) => a.kind))];
-  const shown = items.filter((a) => (view === 'mine' ? decidable(a, now) && !checking(a) : true)).filter((a) => !kind || a.kind === kind);
+  const shown = (view === 'asked' ? asked : view === 'mine' ? mine : items).filter((a) => !kind || a.kind === kind);
   const where = tenant ? tr('테넌트 {tenant}', { tenant: tenant }) : tr('클러스터');
   return (
     <>
@@ -67,6 +73,7 @@ export function ApprovalsPage() {
             [
               ['all', tr('전체 {v}', { v: view === 'done' ? '' : items.length }).trim()],
               ['mine', tr('내가 결정 {v}', { v: view === 'done' ? '' : mine.length }).trim()],
+              ['asked', tr('내가 요청 {v}', { v: view === 'done' ? '' : asked.length }).trim()],
               ['done', tr('끝난 것')],
             ] as const
           ).map(([v, l]) => (
@@ -84,6 +91,16 @@ export function ApprovalsPage() {
           ))}
         </select>
       </div>
+      {perTenant.length > 0 && (
+        <div className="row small" style={{ gap: 8, flexWrap: 'wrap' }}>
+          <span className="muted">{tr('테넌트별 대기')}</span>
+          {perTenant.map(([t, n]) => (
+            <Link key={t} to={`/t/${encodeURIComponent(t)}/approvals`}>
+              {t} {n}
+            </Link>
+          ))}
+        </div>
+      )}
       <Load q={q} what={tr('승인 대기를 불러오지 못했습니다')} rows={5}>
         {() =>
           shown.length === 0 ? (
@@ -101,6 +118,8 @@ export function ApprovalsPage() {
                   <tr>
                     <th>{tr('종류')}</th>
                     <th>{tr('무엇을')}</th>
+                    <th>{tr('승인하면')}</th>
+                    <th>{tr('어디서')}</th>
                     <th>{view === 'done' ? tr('결과') : tr('남은 시간')}</th>
                     <th>{tr('누가 결정')}</th>
                     <th />
@@ -113,10 +132,11 @@ export function ApprovalsPage() {
                       <td className="wrap">
                         <b>{a.subject}</b>
                         <div className="small muted">
-                          {a.scope.app ? `${a.scope.app} · ` : ''}
                           {a.requestedBy} · {ago(iso(a.requestedAt))}
                         </div>
                       </td>
+                      <td className="wrap small">{a.effect}</td>
+                      <td className="small">{a.scope.level === 'cluster' ? tr('클러스터') : a.scope.app ? `${a.scope.tenant} › ${a.scope.app}` : a.scope.tenant}</td>
                       <td>
                         <StateCell a={a} now={now} />
                       </td>

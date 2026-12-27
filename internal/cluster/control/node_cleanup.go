@@ -527,6 +527,19 @@ func (p Policy) cleanupClaims(s state.State, keys map[[32]byte]bool, run *nodeCl
 			run.items = append(run.items, item)
 			run.abandoned = append(run.abandoned, AbandonedSource{Kind: c.Step.Kind, Key: c.Step.Key, Generation: c.Result.Generation, Revision: max(c.Result.Revision, c.Result.Generation)})
 		}
+		// A generation a takeover left behind holds leases like a claim.
+		open := entry.Inventory.OpenAbandoned()
+		for _, key := range slices.Sorted(maps.Keys(open)) {
+			old := open[key]
+			if !keys[old.Step.Owner] {
+				continue
+			}
+			if _, _, done := p.abandonedBy(s, key, old.Result.Generation); done {
+				continue
+			}
+			run.items = append(run.items, NodeCleanupItem{Kind: old.Step.Kind, Target: scope.Tenant + "/" + scope.App + " " + key, State: CleanupAbandon})
+			run.abandoned = append(run.abandoned, AbandonedSource{Kind: old.Step.Kind, Key: key, Generation: old.Result.Generation, Revision: max(old.Result.Revision, old.Result.Generation)})
+		}
 	}
 	return nil
 }

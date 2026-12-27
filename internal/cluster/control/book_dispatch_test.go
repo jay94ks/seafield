@@ -127,8 +127,17 @@ func legacyReduce(p Policy, s state.State, command state.Command) (map[string][]
 	if command.Key == AppFactsKey {
 		return p.reduceAppFacts(s, command)
 	}
+	if command.Key == TransitPermitsKey {
+		return p.reduceTransitPermits(s, command)
+	}
 	if command.Key == TombstonePurgeKey {
 		return p.reduceTombstonePurge(s, command)
+	}
+	if command.Kind == state.Module && command.Key == VirtualAppsKey {
+		return p.reduceVirtualApps(s, command)
+	}
+	if command.Kind == state.Module && command.Key == VPNAddressesKey {
+		return p.reduceVPNAddresses(s, command)
 	}
 	if command.Kind != state.Module || command.Key != CatalogKey {
 		return nil, state.Invalid

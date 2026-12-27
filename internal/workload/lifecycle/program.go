@@ -91,6 +91,10 @@ type ResolvedProgram struct {
 	Scripts  map[string]ScriptSelection
 	Checks   []ResolvedCheck
 	Services map[string][]ResolvedCheck
+	// Exit holds each service's exit check. It is apart from Services: it is
+	// asked about an ended container, so it takes no part in what reads a
+	// running one.
+	Exit map[string]ResolvedCheck `json:",omitempty"`
 	// The app planner merges these edges into its existing dependency DAG;
 	// resolution alone is not permission to bypass its cycle/health checks.
 	Dependencies map[string][]string
@@ -293,6 +297,22 @@ func ResolveProgram(tenant string, p Program, named []NamedSource, defaults Timi
 	return out, nil
 }
 
+// HasExit reports whether any service declares an exit check.
+func (p Program) HasExit() bool {
+	for _, checks := range p.Services {
+		if slices.ContainsFunc(checks, func(c Check) bool { return c.Phase == contract.Exit }) {
+			return true
+		}
+	}
+	return false
+}
+
+// An exit check is asked again no sooner than minExitInterval.
+const (
+	minExitIntervalMS     = 5000
+	defaultExitIntervalMS = 30000
+)
+
 // CheckProgram checks declaration syntax and scoped checks without a tenant
 // catalog or fabricated source facts. It proves no named source availability,
 // policy permission, merged DAG validity, source staging or runner readiness.
@@ -335,6 +355,7 @@ func resolveProgramChecks(p Program, defaults Timing, maxTimeoutMS int64) (Resol
 			return nil, ErrContract
 		}
 		var result []ResolvedCheck
+		exit := false
 		seen := map[string]bool{}
 		hasActions := false
 		for _, c := range checks {
@@ -359,7 +380,18 @@ func resolveProgramChecks(p Program, defaults Timing, maxTimeoutMS int64) (Resol
 			if !validTemplate(t) {
 				return nil, ErrContract
 			}
-			timing, err := resolveTiming(c, defaults, maxTimeoutMS)
+			base := defaults
+			if c.Phase == contract.Exit {
+				if exit || t.Script == "" || c.Retries != nil || c.StartPeriod != "" {
+					return nil, ErrContract
+				}
+				exit = true
+				base.IntervalMS = defaultExitIntervalMS
+			}
+			timing, err := resolveTiming(c, base, maxTimeoutMS)
+			if err == nil && c.Phase == contract.Exit && timing.IntervalMS < minExitIntervalMS {
+				err = ErrContract
+			}
 			if err != nil {
 				return nil, err
 			}
@@ -384,6 +416,13 @@ func resolveProgramChecks(p Program, defaults Timing, maxTimeoutMS int64) (Resol
 				if scope != "" && r.Builtin.Dependency != nil {
 					out.Dependencies[scope] = append(out.Dependencies[scope], r.Builtin.Dependency.Services...)
 				}
+			}
+			if c.Phase == contract.Exit {
+				if out.Exit == nil {
+					out.Exit = map[string]ResolvedCheck{}
+				}
+				out.Exit[scope] = r
+				continue
 			}
 			result = append(result, r)
 		}

@@ -74,7 +74,7 @@
 
 1. 먼저 `0.1.2.44`로 올린다. 그 전 빌드의 클러스터는 비밀 값과 인증서 키를 꺼내 줄 수 없다.
 2. `0.1.2.44`가 더한 `seal-export` 호출이 값과 키를 새 클러스터의 가져오기 공개키에 봉인해 돌려준다. 옛 master 키와 평문은 클러스터 밖으로 나가지 않는다. 쓰기는 없다(읽기 전용). 시스템 관리자만 부를 수 있고, 한 번에 256항목까지다. 하나라도 열 수 없으면 전체가 거절된다.
-3. `sfcli cluster export --import-key <가져오기 공개키> --import-key-fingerprint <지문> --out DIR`로 번들을 만든다. 새 클러스터의 `sfcli cluster import-key show`가 보이는 공개키와 지문을 그대로 쓴다(맞지 않으면 읽기 전에 거절). `--check`는 봉인·쓰기 없이 종류별 개수만 보여 준다. 새 클러스터에서 `sfcli cluster import --check BUNDLE`로 번들을 검증하고 가져온다.
+3. 새 클러스터에서 `sfcli cluster import-recipients show --out FILE`을 실행해 투표 노드 목록 파일을 받고 출력된 지문을 적어 둔다(이 호출이 클러스터를 가져오기에 연다). 옛 클러스터에서 `sfcli cluster export --import-recipients FILE --import-recipients-fingerprint <지문> --out DIR`로 번들을 만든다. 파일의 서명이나 지문이 맞지 않으면 읽기 전에 거절하고, 값은 투표 노드마다 자기 봉인 키로만 열리는 봉투로 나간다. `--check`는 봉인·쓰기 없이 종류별 개수만 보여 준다. 새 클러스터에서 `sfcli cluster import --check BUNDLE`로 번들을 검증하고 가져온 뒤 `sfcli cluster import-recipients revoke`로 가져오기를 닫는다. (옛 단일 키 방식 `--import-key`는 새 클러스터가 더는 키를 내주지 않으므로 이 절차에서 쓰지 않는다.)
 
 `0.1.2.44`는 읽기 전용 **스냅샷 내보내기**도 더한다(`sfcli cluster export`가 쓴다). 리더가 지금의 상태 스냅샷과 서명된 매니페스트(클러스터 id, 적용 index, 시각)를 돌려주며, 백업과 달리 작업 기록(Raft 쓰기)이 없고 마스터 키를 보내지 않는다. 시스템 관리자만 받을 수 있고, 호출마다 누가, 어느 index의 스냅샷(크기, 다이제스트 앞부분)을 받았는지 리더 로그에 남긴다(내용은 남기지 않는다).
 

@@ -163,7 +163,7 @@ func (e Execution) settledFailure() bool {
 		return false
 	}
 	for _, s := range e.d.Stages {
-		if s.Journal.Pending != nil || s.Replay != nil || s.Previous != nil || s.Command != nil && !s.Noop && s.Result == nil {
+		if s.openSend() || s.Previous != nil {
 			return false
 		}
 	}
@@ -174,7 +174,7 @@ func (e Execution) settledFailure() bool {
 // replaces. A settled Failed one is kept as Closed with Failed set, the
 // shape history already has for a failed deploy that ended.
 func replacedStatus(e Execution) string {
-	if e.settledFailure() {
+	if e.replaceable() {
 		return "Closed"
 	}
 	return e.Status()

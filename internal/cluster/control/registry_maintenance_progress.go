@@ -217,7 +217,7 @@ func (p Policy) RegistryMaintenanceStatus(s state.State, session access.Session,
 		return RegistryMaintenanceStatus{}, err
 	}
 	row, ok := jobs.Record(operation)
-	if !ok || row.Change.Tenant != tenant {
+	if !ok || row.Change.Tenant != tenant || row.Origin.At < p.earlierTenantSince(c, session, at, tenant) {
 		return RegistryMaintenanceStatus{}, access.ErrDenied
 	}
 	return RegistryMaintenanceStatus{Schema: 1, Tenant: tenant, Operation: operation, Action: row.Origin.Change.Action, User: row.Origin.Session.User, State: row.State, Revision: row.Revision, RootRevision: s.Object(RegistryMaintenanceKey).Revision, At: row.At, Change: row.Change, Result: row.Result}, nil

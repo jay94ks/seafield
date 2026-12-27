@@ -11,7 +11,9 @@ import (
 	"fmt"
 	"github.com/jay94ks/seafield/internal/buildinfo"
 	"github.com/jay94ks/seafield/internal/eventlog"
+	"github.com/jay94ks/seafield/internal/observability"
 	"io"
+	"maps"
 	"slices"
 	"strings"
 
@@ -62,6 +64,7 @@ func appDownTarget(origin UserOperation) [32]byte {
 }
 
 type appEntry struct {
+	Held *appHeld `json:",omitempty"`
 	// Standalone is the progressive app marker and its lifetime metadata
 	// (stored as "Progressive"): the app record behind a standalone container.
 	Standalone        *StandaloneMetadata  `json:"Progressive,omitempty"`
@@ -84,6 +87,7 @@ type appEntry struct {
 	views *appEntryViews `json:"-"`
 }
 type appRow struct {
+	Held          *appHeld             `json:",omitempty"`
 	Standalone    *StandaloneMetadata  `json:"Progressive,omitempty"`
 	Local         *AppLocalGrant       `json:",omitempty"`
 	LocalEdit     *UserOperation       `json:",omitempty"`
@@ -126,6 +130,12 @@ type Apps struct {
 	// diskRaw are the stored bytes of those rows (nil when the book was
 	// decoded without row memo).
 	diskRaw map[string]json.RawMessage
+	// takeover is set on a copy used to plan a deploy that may take a rollout
+	// over (never stored): the generations that would leave, by key.
+	takeover map[string]uint64
+	// takeoverInputs is set on a copy used to plan or validate an entry that
+	// names buildinfo.AppTakeoverInputsV1 (never stored).
+	takeoverInputs bool
 }
 
 func appKey(tenant, app string) string     { return tenant + "/" + app }
@@ -248,6 +258,10 @@ func (p Policy) decodeAppsWith(s state.State, raw []byte, revision uint64, rowMe
 				_, exists := c.Tenant(hit.Inventory.Scope().Tenant)
 				_, userExists := c.User(hit.Origin.Session.User)
 				key := appKey(hit.Inventory.Scope().Tenant, hit.Inventory.Scope().App)
+				if h := hit.Held; h != nil {
+					_, known := c.User(h.Origin.Session.User)
+					userExists = userExists && known
+				}
 				if key <= last || !exists || !userExists {
 					return a, invariantFailure("row-key app=" + key)
 				}
@@ -297,15 +311,24 @@ func (p Policy) decodeAppsWith(s state.State, raw []byte, revision uint64, rowMe
 			active, ok = *row.Compacted, true
 		}
 		_, executing := inventory.Execution()
-		if !ok || active.ID != identity.Operation || active.Submitter != identity.Submitter || active.Epoch != identity.Epoch || executing && execution.Scope().Actor != row.Origin.Session.User {
+		// A held deploy that ended and had nothing of the row kept (begun
+		// without AppHeldReplanV1) stays the row's acceptance, while the
+		// execution is the one before it, which may be another user's.
+		endedHeld := ok && executing && execution.ActiveOperation() != identity.Operation && active.Status == "Closed" && active.Failed && active.Reason != ""
+		if !ok || active.ID != identity.Operation || active.Submitter != identity.Submitter || active.Epoch != identity.Epoch || executing && !endedHeld && execution.Scope().Actor != row.Origin.Session.User {
 			return a, invariantFailure("row-operation app=" + key)
 		}
 		last = key
-		entry := appEntry{Standalone: row.Standalone, LocalEdit: row.LocalEdit, Local: row.Local, CDHistory: row.CDHistory, CDHistoryNext: row.CDHistoryNext, CDDecision: row.CDDecision, TaskRestarts: row.TaskRestarts, LastVersion: row.LastVersion, Versions: row.Versions, Inventory: inventory, Origin: row.Origin, Down: row.Down, Compacted: row.Compacted, Delivery: delivery, DeliveryInput: row.DeliveryInput, Sync: row.Sync, PendingSync: row.PendingSync}
+		entry := appEntry{Standalone: row.Standalone, LocalEdit: row.LocalEdit, Local: row.Local, CDHistory: row.CDHistory, CDHistoryNext: row.CDHistoryNext, CDDecision: row.CDDecision, TaskRestarts: row.TaskRestarts, LastVersion: row.LastVersion, Versions: row.Versions, Inventory: inventory, Origin: row.Origin, Down: row.Down, Compacted: row.Compacted, Delivery: delivery, DeliveryInput: row.DeliveryInput, Sync: row.Sync, PendingSync: row.PendingSync, Held: row.Held}
 		entry.views = &appEntryViews{key: entry.Inventory.ViewKey()}
 		for _, claim := range entry.Inventory.Claims() {
 			if claim.Observation != nil && !validUserRestart(entry, *claim.Observation) {
 				return a, invariantFailure("row-restart-claim app=" + key)
+			}
+		}
+		if h := entry.Held; h != nil {
+			if _, known := c.User(h.Origin.Session.User); !known || h.Origin.VerifyOriginal(p.Cluster) != nil {
+				return a, invariantFailure("row-held app=" + key)
 			}
 		}
 		if !validStandaloneMetadata(entry.Standalone, scope) || !validStandaloneExtensionOrigin(entry) || entry.Standalone != nil && (entry.Local != nil || (entry.Delivery != nil || entry.Sync != nil) && entry.Standalone.Lifetime != "fixed") || !validCDHistory(entry) || !validCDDecision(entry.CDDecision, scope) || !validAppVersions(entry) || p.validateAppEntryDown(entry) != nil || validateTaskRestarts(entry.TaskRestarts, scope) != nil {
@@ -415,7 +438,7 @@ func (p Policy) appsCheckpointBody(s state.State, a Apps, at uint64) (appCheckpo
 		if validateAppLocal(e) != nil {
 			return appCheckpoint{}, nil, "LOCAL_SERVICES app=" + app
 		}
-		row := appRow{Standalone: e.Standalone, LocalEdit: e.LocalEdit, Local: ownLocalGrant(e.Local), CDDecision: e.CDDecision, TaskRestarts: e.TaskRestarts, LastVersion: e.LastVersion, Versions: e.Versions, Origin: e.Origin, Down: e.Down, Compacted: e.Compacted, DeliveryInput: e.DeliveryInput, Sync: e.Sync, PendingSync: e.PendingSync}
+		row := appRow{Standalone: e.Standalone, LocalEdit: e.LocalEdit, Local: ownLocalGrant(e.Local), CDDecision: e.CDDecision, TaskRestarts: e.TaskRestarts, LastVersion: e.LastVersion, Versions: e.Versions, Origin: e.Origin, Down: e.Down, Compacted: e.Compacted, DeliveryInput: e.DeliveryInput, Sync: e.Sync, PendingSync: e.PendingSync, Held: e.Held}
 		if reused, ok := previous.reusableRow(key, a.entries[key]); ok {
 			if appRowReuseVerify {
 				fresh, why := p.freshAppRow(app, e, row, previous, at)
@@ -576,6 +599,40 @@ func (p Policy) AppPlanning(s state.State, actor, tenant string) (deployment.Pla
 	return p.appPlanningFromApps(s, actor, tenant, apps)
 }
 
+// appPlanningWith is AppPlanning for a deploy of app that may take its
+// rollout over ("" when it may not). The plan then keeps off the addresses of
+// the running originals, even if no applied entry has used the feature yet (a
+// rollout already in progress when the cluster got it), and has the room of
+// the generations the takeover removes.
+func (p Policy) appPlanningWith(s state.State, actor, tenant, app string, aside, inputs bool) (deployment.PlanningContext, error) {
+	apps, err := p.readOnlyApps(s)
+	if err != nil {
+		return deployment.PlanningContext{}, err
+	}
+	apps.takeoverInputs = inputs
+	var promotes map[string]bool
+	if app != "" {
+		apps.takeover = map[string]uint64{}
+		running := apps.entries[appKey(tenant, app)].Inventory.WithTakeoverInputs(inputs)
+		maps.Copy(apps.takeover, running.TakeoverFrees())
+		promotes = running.TakeoverPromotes()
+		// An abandoned generation keeps its address until it is closed, so
+		// the generation that replaces it takes another one even when its
+		// configuration did not change.
+		if aside {
+			for key := range apps.takeover {
+				if promotes == nil {
+					promotes = map[string]bool{}
+				}
+				promotes[key] = true
+			}
+		}
+	}
+	ctx, err := p.appPlanningFromApps(s, actor, tenant, apps)
+	ctx.Promoted = promotes
+	return ctx, err
+}
+
 // The caller checked apps against this exact immutable state. No grant or
 // decoded view survives the call; public planning outputs still own their data.
 func (p Policy) appPlanningFromApps(s state.State, actor, tenant string, apps Apps) (deployment.PlanningContext, error) {
@@ -726,21 +783,21 @@ func (p Policy) reduceApps(s state.State, cmd state.Command) (map[string][]byte,
 		}
 		return p.reduceStandalonePin(s, a, op)
 	case "put-app-local-services", "clear-app-local-services":
-		return p.reduceAppLocal(s, a, op)
+		return p.reduceAppLocal(s, a, op, cmd.Uses(buildinfo.From(buildinfo.AppCDCarriedPlanV1)))
 	case "cd-approve", "cd-reject":
 		return p.reduceCDDecision(s, a, op)
 	case "grant-cd-approver", "revoke-cd-approver":
 		return p.reduceCDApprover(s, a, op)
 	case "standalone-stop", "standalone-start", "standalone-restart", "restart-task":
-		return p.beginTaskRestart(s, a, op)
+		return p.beginTaskRestart(s, a, op, cmd.Uses(buildinfo.From(buildinfo.AppKeptTaskStartV1)))
 	case "resume-app-retirement":
 		return p.reduceAppRetirementReplay(s, a, op)
 	case "resume-app-step":
-		return p.reduceAppStepReplay(s, a, op)
+		return p.reduceAppStepReplay(s, a, op, cmd.Uses(buildinfo.From(buildinfo.AppDeploymentTakeoverV1)))
 	case "override-app", "release-app-override":
-		return p.reduceAppOverride(s, a, op)
+		return p.reduceAppOverride(s, a, op, cmd.Uses(buildinfo.From(buildinfo.AppCDCarriedPlanV1)))
 	case "sync-app", "recover-app", "replan-app", "configure-app-cd", "pause-app-cd", "resume-app-cd", "abandon-app-sync":
-		return p.reduceUserCD(s, a, op)
+		return p.reduceUserCD(s, a, op, cmd.Uses(buildinfo.From(buildinfo.AppCDCarriedPlanV1)))
 	case "begin-app-upload":
 		var v AppUploadBegin
 		if canonical(change.Payload, &v) != nil {
@@ -813,6 +870,16 @@ func (p Policy) reduceApps(s state.State, cmd state.Command) (map[string][]byte,
 		if registry.appMovePending(v.Tenant, v.App) {
 			return state.Refuse("a volume move for the app is pending")
 		}
+		virtual, err := p.VirtualApps(s)
+		if err != nil {
+			p.note("the virtual app book does not read: " + err.Error())
+			return nil, state.Invalid
+		}
+		if _, taken := virtual.Lookup(v.Tenant, v.App); taken {
+			// An app and a virtual app share one name space of the tenant.
+			p.note("the tenant " + v.Tenant + " has a virtual app named " + v.App + ", and an app cannot take its name")
+			return state.Refuse("a virtual app has that name")
+		}
 		index := slices.IndexFunc(a.uploads, func(u deployment.Upload) bool {
 			return u.Tenant == v.Tenant && u.User == change.Principal && u.ID == v.Upload && u.App == v.App && u.Deployment == v.Deployment
 		})
@@ -837,9 +904,18 @@ func (p Policy) reduceApps(s state.State, cmd state.Command) (map[string][]byte,
 		if p.imageCacheBlueprintAvailable(s, plan) != nil {
 			return appRefusal("the plan's images are not in the image cache", p.imageCacheBlueprintAvailable(s, plan))
 		}
-		ctx, err := p.AppPlanning(s, change.Principal, v.Tenant)
+		takeoverApp := ""
+		if cmd.Uses(buildinfo.From(buildinfo.AppDeploymentTakeoverV1)) {
+			takeoverApp = v.App
+		}
+		ctx, err := p.appPlanningWith(s, change.Principal, v.Tenant, takeoverApp, cmd.Uses(buildinfo.From(buildinfo.AppTakeoverAddressesV1)), cmd.Uses(buildinfo.From(buildinfo.AppTakeoverInputsV1)))
 		if err != nil {
 			return nil, state.Forbidden
+		}
+		if cmd.Uses(buildinfo.From(buildinfo.AppPauseWaitV1)) {
+			if err = p.admitPaused(s, &ctx); err != nil {
+				return nil, state.Invalid
+			}
 		}
 		ctx.Project, ctx.Deployment, ctx.DefaultNode = v.App, v.Deployment, v.DefaultNode
 		// A begin-app holds for its tags and re-creates moved Tasks
@@ -852,6 +928,37 @@ func (p Policy) reduceApps(s state.State, cmd state.Command) (map[string][]byte,
 		// entry's (AppIngressSharedRuntimeV1), the same one the diff gave.
 		sharedIngress := cmd.Uses(buildinfo.From(buildinfo.AppIngressSharedRuntimeV1))
 		ctx.Features[deployment.FeatureIngressSharedRuntime] = sharedIngress
+		routeSet := cmd.Uses(buildinfo.From(buildinfo.AppIngressRouteSetV1))
+		ctx.Features[deployment.FeatureIngressRouteSet] = routeSet
+		serviceSet := cmd.Uses(buildinfo.From(buildinfo.AppIngressServiceSetV1))
+		ctx.Features[deployment.FeatureIngressServiceSet] = serviceSet
+		lineClose := cmd.Uses(buildinfo.From(buildinfo.AppIngressLineCloseV1))
+		ctx.Features[deployment.FeatureIngressLineClose] = lineClose
+		ctx.Features[deployment.FeatureIngressNone] = cmd.Uses(buildinfo.From(buildinfo.AppMaintenanceV1))
+		ctx.Features[deployment.FeatureIngressRouteRequests] = cmd.Uses(buildinfo.From(buildinfo.AppRouteRequestsV1))
+		ctx.Features[deployment.FeatureIngressErrorRules] = cmd.Uses(buildinfo.From(buildinfo.AppIngressErrorRulesV1))
+		ctx.Features[deployment.FeatureFailedBase] = cmd.Uses(buildinfo.From(buildinfo.AppFailedBaseV1))
+		ctx.Features[deployment.FeatureSurgeNeeds] = cmd.Uses(buildinfo.From(buildinfo.AppSurgeNeedsV1))
+		ctx.Features[deployment.FeatureSurgeNewListener] = cmd.Uses(buildinfo.From(buildinfo.AppSurgeNewListenerV1))
+		ctx.Features[deployment.FeatureHeldListenerDrain] = cmd.Uses(buildinfo.From(buildinfo.AppHeldListenerDrainV1))
+		ctx.Features[deployment.FeatureTakeoverInputs] = cmd.Uses(buildinfo.From(buildinfo.AppTakeoverInputsV1))
+		ctx.Features[deployment.FeatureSurgeIngress] = cmd.Uses(buildinfo.From(buildinfo.AppSurgeIngressV1))
+		ctx.Features[deployment.FeatureWaveSplit] = cmd.Uses(buildinfo.From(buildinfo.AppWaveSplitV1))
+		ctx.Features[deployment.FeatureImageFirst] = cmd.Uses(buildinfo.From(buildinfo.AppImageFirstV1))
+		ctx.Features[deployment.FeatureWaveSplitAdded] = cmd.Uses(buildinfo.From(buildinfo.AppWaveSplitAddedV1))
+		runOnce := cmd.Uses(buildinfo.From(buildinfo.AppOneShotEdgeV1))
+		if plan.RunOnceEdges() && !runOnce {
+			return nil, state.Invalid
+		}
+		// Only a plan that recorded the rule is compiled with it: one made
+		// before every server had the feature keeps the old rule.
+		ctx.Features[deployment.FeatureRunOnceEdges] = runOnce && plan.RunOnceEdges()
+		removing := cmd.Uses(buildinfo.From(buildinfo.AppPruneRemovedV1))
+		if plan.PruneRemoved() && !removing {
+			return nil, state.Invalid
+		}
+		ctx.Features[deployment.FeaturePruneRemoved] = removing && plan.PruneRemoved()
+		ctx.Features[deployment.FeaturePruneAsked] = plan.PruneRemoved()
 		domainPermit := cmd.Uses(buildinfo.From(buildinfo.AppIngressDomainPermitV1))
 		if plan.DomainPermit() && !domainPermit {
 			return nil, state.Invalid // the plan uses a verdict the entry does not name
@@ -893,6 +1000,20 @@ func (p Policy) reduceApps(s state.State, cmd state.Command) (map[string][]byte,
 			return nil, state.Invalid
 		}
 		ctx.Features[deployment.FeatureIngressDefaults] = ingressDefaults
+		ctx.Features[deployment.FeatureExitCheck] = cmd.Uses(buildinfo.From(buildinfo.AppExitCheckV1))
+		ctx.Features[deployment.FeatureWaitFor] = cmd.Uses(buildinfo.From(buildinfo.AppWaitForV1))
+		surgeDependents := cmd.Uses(buildinfo.From(buildinfo.AppSurgeDependentsV1))
+		if plan.SurgeDependents() && !surgeDependents {
+			return nil, state.Invalid
+		}
+		ctx.Features[deployment.FeatureSurgeDependents] = surgeDependents && plan.SurgeDependents()
+		surgeReplan := cmd.Uses(buildinfo.From(buildinfo.AppSurgeReplanV1))
+		if plan.Replaced() && !surgeReplan {
+			return nil, state.Invalid
+		}
+		ctx.Features[deployment.FeatureSurgeReplan] = surgeReplan
+		ctx.Features[deployment.FeatureTakeover] = cmd.Uses(buildinfo.From(buildinfo.AppDeploymentTakeoverV1))
+		ctx.Features[deployment.FeatureTakeoverAddresses] = cmd.Uses(buildinfo.From(buildinfo.AppTakeoverAddressesV1))
 		replaceAll := cmd.Uses(buildinfo.From(buildinfo.AppReplaceAllV1))
 		if plan.ReplaceAll() && !replaceAll {
 			return nil, state.Invalid
@@ -983,6 +1104,12 @@ func (p Policy) reduceApps(s state.State, cmd state.Command) (map[string][]byte,
 			// while its continuation is waiting on current authority/placement.
 			return state.Refuse("a recreation of the app is still pending")
 		}
+		var replaced *appHeld
+		if change.Action == "begin-app" && cmd.Uses(buildinfo.From(buildinfo.AppHeldReplanV1)) {
+			if replaced, err = heldRow(entry); err != nil {
+				return appRefusal("the deployment cannot begin", err)
+			}
+		}
 		if entry.Delivery != nil {
 			// A local upload never replaces the execution Git selected. A
 			// file with x-sfc.cd changes only the policy (its services are
@@ -1013,7 +1140,7 @@ func (p Policy) reduceApps(s state.State, cmd state.Command) (map[string][]byte,
 			a, entry = clearDeliveryInput(a, entry)
 			entry.Delivery, entry.CDDecision = nil, nil
 		}
-		entry.Inventory = entry.Inventory.WithIngressSharedRuntime(sharedIngress)
+		entry.Inventory = entry.Inventory.WithIngressSharedRuntime(sharedIngress).WithIngressRouteSet(routeSet).WithIngressLineClose(lineClose).WithIngressServiceSet(serviceSet)
 		if cmd.Uses(buildinfo.From(buildinfo.AppBindingNeedsV1)) {
 			entry.Inventory = entry.Inventory.WithBoundNeeds(a.BoundNeeds(v.Tenant, v.App))
 		}
@@ -1021,11 +1148,20 @@ func (p Policy) reduceApps(s state.State, cmd state.Command) (map[string][]byte,
 		if change.Action == "begin-app" {
 			begin = entry.Inventory.BeginDeploy
 		}
+		previousInventory := entry.Inventory
 		entry.Inventory, err = begin(entry.Inventory.Revision(), c, ctx, plan, v.Operation, cmd.Actor, cmd.Epoch, v.Prune)
 		if err != nil {
-			return appRefusal("the deployment cannot begin", err)
+			return p.refuseBegin(s, cmd, previousInventory, err)
 		}
 		if entry.Inventory.Revision() != previousRevision {
+			entry.Held = nil
+			if e, ok := entry.Inventory.Execution(); ok && e.TagHeld() {
+				// A removed or compacted app has nothing to hold for.
+				if replaced != nil && (entry.Down != nil || entry.Compacted != nil) {
+					return state.Refuse("the app has nothing to keep while its deploy waits")
+				}
+				entry.Held = replaced
+			}
 			entry.Origin = op
 			// A new explicit app acceptance is its own source. Historical
 			// recreation records keep their original signed proof separately.
@@ -1055,20 +1191,27 @@ func (p Policy) reduceApps(s state.State, cmd state.Command) (map[string][]byte,
 			return state.Refuse("no app of that name, or it is a standalone app")
 		}
 		expected := change.Expected
+		surgeDown := cmd.Uses(buildinfo.From(buildinfo.AppSurgeDownV1))
+		// A down made without the feature that cannot finish is taken up by
+		// the same request sent again.
+		restart := surgeDown && entry.Down != nil && entry.Delivery == nil && entry.Inventory.SurgeDownStuck()
 		if AppDownCASAllowed(op.Change) {
-			if v.Target == nil || *v.Target != entry.downTarget() || expected > entry.Inventory.Revision() || entry.Down != nil {
+			if v.Target == nil || *v.Target != entry.downTarget() || expected > entry.Inventory.Revision() || entry.Down != nil && !restart {
 				return nil, state.ConditionFailed // target CAS: another intent replaced it
 			}
 			expected = entry.Inventory.Revision()
 		} else if expected != entry.Inventory.Revision() {
 			return nil, state.ConditionFailed
 		}
-		if entry.Delivery != nil {
+		if restart {
+			entry.Inventory, err = entry.Inventory.RestartSurgeDown(expected)
+		} else if entry.Delivery != nil {
 			ctx, contextErr := p.AppPlanning(s, op.Session.User, v.Tenant)
 			if contextErr != nil {
 				return appRefusal("the tenant's planning context does not read", contextErr)
 			}
 			carryDomainPermit(&ctx, entry)
+			ctx.Features[deployment.FeatureSurgeDown] = surgeDown
 			ctx.Project, ctx.Deployment, ctx.Actor = v.App, entry.Inventory.Scope().Deployment, entry.Delivery.Principal()
 			d, downErr := entry.Delivery.BeginTransition(entry.Delivery.Revision(), c, ctx, op.Session.User, v.Operation, cmd.Actor, cmd.Epoch, deployment.DeliveryDown)
 			if downErr != nil {
@@ -1077,12 +1220,19 @@ func (p Policy) reduceApps(s state.State, cmd state.Command) (map[string][]byte,
 			a, entry = clearDeliveryInput(a, entry)
 			entry.Delivery, entry.Inventory = &d, d.Inventory()
 		} else {
-			entry.Inventory, err = entry.Inventory.Retire(expected, c, change.Principal, v.Operation, cmd.Actor, cmd.Epoch, nil, true)
+			inventory := entry.Inventory
+			if surgeDown {
+				inventory = inventory.WithSurgeDown()
+			}
+			entry.Inventory, err = inventory.Retire(expected, c, change.Principal, v.Operation, cmd.Actor, cmd.Epoch, nil, true)
 		}
 		if err != nil {
 			return appRefusal("the app cannot go down", err)
 		}
-		entry.Down = &op
+		// A restarted down keeps the request its retirement was made from.
+		if !restart {
+			entry.Down, entry.Held = &op, nil
+		}
 		a.entries[appKey(v.Tenant, v.App)] = entry
 	case "rotate-app-history":
 		var v AppHistorySelection
@@ -1145,6 +1295,12 @@ func (p Policy) reduceApps(s state.State, cmd state.Command) (map[string][]byte,
 }
 
 type AppView struct {
+	// CannotStart is each Task the engine stopped whose start did not start
+	// its container yet.
+	CannotStart []AppStartFailure `json:",omitempty"`
+	// StartTries are its containers the engine stopped that sfcd has
+	// started again since, as their servers report them now.
+	StartTries              []observability.StartTry        `json:",omitempty"`
 	Replacement             *deployment.ReplacementProgress `json:",omitempty"`
 	Tenant, App, Deployment string
 	Revision                uint64
@@ -1160,16 +1316,29 @@ type AppView struct {
 	BeginTarget                   *[32]byte                `json:",omitempty"`
 	CD                            *AppCDView               `json:",omitempty"`
 	ImageSourceNoLongerTrusted    bool                     `json:",omitempty"`
+	// VolumeWaits says which volume of a running task has no disk, or has it
+	// back and needs a restart. From the servers' reports, for display only.
+	VolumeWaits []string `json:",omitempty"`
 	// Facts: the active execution takes fact-only observations
 	// (deployment.Execution.Facts).
 	Facts bool `json:",omitempty"`
 	// OpenOldForm: the run is still open and began before the activation,
 	// so it keeps the old observation rules until it is brought down.
 	OpenOldForm bool `json:",omitempty"`
+	// LostListeners are listeners whose server was removed and that no node
+	// cleanup or later deploy has settled.
+	LostListeners []deployment.ListenerLoss `json:",omitempty"`
+	// Waits are the wait_for entries of the deployed plan.
+	Waits []AppWait `json:",omitempty"`
+	// ErrorRules are the `errors` of the app's ingress lines.
+	ErrorRules []deployment.ErrorRuleView `json:",omitempty"`
 }
 type AppRetirementStatus struct {
 	ID, Status string
 	Pending    *AppRetirementPending `json:",omitempty"`
+	// Waiting is what holds the retirement: what an operator has to do, or
+	// which original waits for what.
+	Waiting string `json:",omitempty"`
 }
 
 // One next unresolved mutation keeps ordinary app status bounded. Its digest
@@ -1207,11 +1376,42 @@ func (a Apps) Page(c access.Catalog, actor, tenant, after string) ([]AppView, st
 		scope := i.Scope()
 		v := appView(a.entries[key], scope)
 		v.ImageSourceNoLongerTrusted = i.ImageSourceNoLongerTrusted(c)
+		v.Waits = a.waitsOf(tenant, scope.App)
+		v.ErrorRules = a.errorRulesOf(tenant, scope.App)
 		target := a.entries[key].downTarget()
 		v.DownTarget = &target
 		out = append(out, v)
 	}
 	return out, "", nil
+}
+
+// errorRulesOf are the app's `errors` rules, each marked when no running app
+// of the tenant has its target. An app that is down has none.
+func (a Apps) errorRulesOf(tenant, app string) []deployment.ErrorRuleView {
+	inventoryOf := func(name string) (deployment.Inventory, bool) {
+		for _, e := range a.entries {
+			if scope := e.Inventory.Scope(); e.Down == nil && scope.Tenant == tenant && scope.App == name {
+				return e.Inventory, true
+			}
+		}
+		return deployment.Inventory{}, false
+	}
+	own, ok := inventoryOf(app)
+	if !ok {
+		return nil
+	}
+	rules, err := own.ErrorRuleViews()
+	if err != nil {
+		return nil
+	}
+	for i, r := range rules {
+		if r.TargetApp == "" {
+			continue
+		}
+		target, ok := inventoryOf(r.TargetApp)
+		rules[i].Missing = !ok || !target.HasIngressTarget(r.TargetService, r.TargetPort)
+	}
+	return rules
 }
 
 // ObservedPage evaluates stored owner signatures at the adapter's current time.
@@ -1474,5 +1674,23 @@ func appRefusal(what string, err error) (map[string][]byte, state.Code) {
 	case errors.Is(err, access.ErrConflict):
 		return nil, state.ConditionFailed
 	}
+	var c interface{ RefusalCode() string }
+	if errors.As(err, &c) {
+		return state.RefuseCode(c.RefusalCode(), what+": "+err.Error())
+	}
 	return state.Refuse(what + ": " + err.Error())
 }
+
+// codedError is err with the closed refusal code of its cause (internal/
+// refusal): its text is err's, unchanged, so the committed reason is too; the
+// code reaches the receipt only once the state allows it (state.RefuseCode).
+type codedError struct {
+	err  error
+	code string
+}
+
+func (e codedError) Error() string       { return e.err.Error() }
+func (e codedError) Unwrap() error       { return e.err }
+func (e codedError) RefusalCode() string { return e.code }
+
+func coded(code string, err error) error { return codedError{err, code} }

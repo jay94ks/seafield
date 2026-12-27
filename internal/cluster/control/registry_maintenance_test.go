@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/jay94ks/seafield/internal/access"
+	"github.com/jay94ks/seafield/internal/buildinfo"
 	"github.com/jay94ks/seafield/internal/cluster/state"
 	"github.com/jay94ks/seafield/internal/registry"
 )
@@ -248,5 +249,46 @@ func TestMaintenanceRejectsMixedQueriesBadResultsAndRetargetedSnapshot(t *testin
 	}
 	if f.p.Validate(f.s, corrupt, cmd) == nil {
 		t.Fatal("unsigned target replacement survived FSM/snapshot validation")
+	}
+}
+
+// A deletion job left in the book belongs to the deleted registry's run: a
+// registry created again under the name has a later generation, the job
+// gives no work and takes no report, and it holds nothing of the new one.
+func TestLeftoverDeletionJobDoesNotReachARecreatedRegistry(t *testing.T) {
+	f, spec := readyMaintenanceRegistry(t)
+	digest := "sha256:" + strings.Repeat("a", 64)
+	q := RegistryMaintenanceQuery{Action: "delete-registry-image", ID: spec.ID, Repository: "team/app", Reference: "stable", Digest: digest}
+	plan, err := f.p.PlanRegistryMaintenance(f.s, f.sessions["manager"], 3, spec.Tenant, q)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := plan.Change
+	old.Operation = "leftover-delete"
+	f.apply("manager", q.Action, plan.Expected, old, state.Applied)
+	maintenanceReportFixture(t, f, old.Operation, "begin", nil, state.Applied)
+	maintenanceReportFixture(t, f, old.Operation, "complete", &RegistryMaintenanceResult{Code: "OK", At: 3000, Native: [32]byte{1}}, state.Applied)
+	f.apply("manager", "stop-registry", 1, RegistrySelection{Tenant: spec.Tenant, ID: spec.ID}, state.Applied)
+	registryReportFixture(t, f, RegistryReport{Tenant: spec.Tenant, ID: spec.ID, Action: "drain", SpecRevision: 1, Generation: 1}, state.Applied)
+	run := *registryEntry(t, f, spec).Active
+	gone, budget := registryClosureFixture(f, run.Reference())
+	registryReportFixture(t, f, RegistryReport{Tenant: spec.Tenant, ID: spec.ID, Action: "closed", SpecRevision: run.SpecRevision, Generation: run.Generation, Gone: gone, Budget: budget}, state.Applied)
+	f.apply("manager", "delete-registry", registryEntry(t, f, spec).Revision, RegistrySelection{spec.Tenant, spec.ID}, state.Applied)
+	f.features = buildinfo.MustFeatures(append(f.features.List(), buildinfo.AppDeletedNameReuseV1)...)
+	deleted := registryEntry(t, f, spec)
+	f.apply("manager", "put-registry", deleted.Revision, RegistryPut{spec}, state.Applied)
+	entry := registryEntry(t, f, spec)
+	registryReportFixture(t, f, RegistryReport{Tenant: spec.Tenant, ID: spec.ID, Action: "reserve", SpecRevision: entry.Revision, Generation: 2}, state.Applied)
+	registryReportFixture(t, f, RegistryReport{Tenant: spec.Tenant, ID: spec.ID, Action: "serving", SpecRevision: entry.Revision, Generation: 2, Observation: &RegistryObservation{Boot: [32]byte{1}, Certificate: [32]byte{2}}}, state.Applied)
+
+	work, err := f.p.RegistryMaintenanceWork(f.s, old.Run.Owner, RegistryMaintenanceWorkRequest{Operation: old.Operation, At: 3})
+	if err == nil && work.Allowed {
+		t.Fatal("the leftover job gives work", work)
+	}
+	if err = f.p.RegistryPushAvailable(f.s, spec); err != nil {
+		t.Fatal("the leftover job fences the new registry", err)
+	}
+	if _, err = f.p.PlanRegistryMaintenance(f.s, f.sessions["manager"], 3, spec.Tenant, q); err != nil {
+		t.Fatal("the new registry takes no job", err)
 	}
 }

@@ -26,6 +26,13 @@ type GrantDialer interface {
 	DialGrant(ctx context.Context, b BackendSpec) (net.Conn, error)
 }
 
+// Codes of an owner's answer that are the cluster's decision, not a node going
+// away.
+const (
+	grantDenied = "denied"
+	grantOff    = "grant-off"
+)
+
 // GrantError is a refusal or failure of one granted dial; Code is the
 // owner's reason (denied, grant-off, dial-failed) or "unreachable".
 type GrantError struct {
@@ -40,6 +47,10 @@ func (e *GrantError) Error() string {
 	return "ingress grant " + e.Code
 }
 func (e *GrantError) Unwrap() error { return e.Err }
+
+// passing reports a refusal the task's node can stop giving by itself: its
+// table or the container is about to be ready again.
+func (e *GrantError) passing() bool { return e.Code == "denied" || e.Code == "dial-failed" }
 
 var errNoGrantDialer = errors.New("ingress grant is not available on this node")
 
@@ -108,7 +119,10 @@ func (i *instance) dialGranted(ctx context.Context, s Spec) (net.Conn, error) {
 	}
 	ctx, cancel := context.WithTimeout(ctx, time.Duration(s.DialTimeoutMS)*time.Millisecond)
 	defer cancel()
-	return dialer.DialGrant(ctx, b)
+	slowFrom(ctx).step(phaseSFCPOpen)
+	conn, err := dialer.DialGrant(ctx, b)
+	slowFrom(ctx).step(phaseDial)
+	return conn, err
 }
 
 // acquireBackend and releaseBackend are the manager's only calls into the

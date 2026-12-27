@@ -138,6 +138,10 @@ func ResolveIngressRoutables(v *IngressTreeChange, cluster buildinfo.Features) e
 func IngressChangeFeatures(v IngressTreeChange) (buildinfo.Features, error) {
 	var list []buildinfo.Feature
 	for _, op := range v.Ops {
+		if op.Op == tree.OpMaintenanceSet || op.Op == tree.OpMaintenanceClear {
+			list = append(list, buildinfo.AppMaintenanceV1)
+			continue
+		}
 		if op.Op != tree.OpRoutableSet {
 			continue
 		}
@@ -202,6 +206,10 @@ func changeFeatures(op UserOperation) (buildinfo.Features, error) {
 		f, _ := buildinfo.NewFeatures(buildinfo.MemberAbortJoinV1)
 		return f, nil
 	}
+	if op.Change.Action == "pause-node" || op.Change.Action == "resume-node" {
+		f, _ := buildinfo.NewFeatures(buildinfo.MemberNodePauseV1)
+		return f, nil
+	}
 	if op.Change.Action == "register-fixed-volume" {
 		// A path relative to the tenant's directory is new; an absolute one
 		// keeps the old verdict and needs no feature.
@@ -238,9 +246,28 @@ func changeFeatures(op UserOperation) (buildinfo.Features, error) {
 		}
 		return buildinfo.Features{}, nil
 	}
+	if op.Change.Action == GrantTransitPermitAction || op.Change.Action == RevokeTransitPermitAction {
+		// The book is new: only a cluster whose members all read it takes a
+		// change to it.
+		f, _ := buildinfo.NewFeatures(buildinfo.NetworkTransitV1)
+		return f, nil
+	}
 	if op.Change.Action == ExportableAction {
 		// Only a cluster whose members all check the setting takes it.
 		f, _ := buildinfo.NewFeatures(buildinfo.MemberExportableV1)
+		return f, nil
+	}
+	if op.Change.Action == VPSCreateTimeoutAction {
+		f, _ := buildinfo.NewFeatures(buildinfo.MemberVPSCreateTimeoutV1)
+		return f, nil
+	}
+	if op.Change.Action == AddVPNKeyAction || op.Change.Action == DeleteVPNKeyAction {
+		f, _ := buildinfo.NewFeatures(buildinfo.MemberVPNKeysV1)
+		return f, nil
+	}
+	switch op.Change.Action {
+	case PutVirtualAppAction, DeleteVirtualAppAction, ReserveVPNAddressAction, ReleaseVPNAddressAction:
+		f, _ := buildinfo.NewFeatures(buildinfo.MemberVirtualAppsV1)
 		return f, nil
 	}
 	if op.Change.Action == "delete-app" {

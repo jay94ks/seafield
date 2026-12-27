@@ -25,6 +25,7 @@ import (
 	"strconv"
 	"sync"
 
+	"github.com/jay94ks/seafield/internal/logsub"
 	"github.com/jay94ks/seafield/internal/storage"
 	"github.com/jay94ks/seafield/internal/workload/volumes"
 )
@@ -94,13 +95,14 @@ type Mounts struct {
 	records  map[string]record
 	attached map[string]Attached
 	holds    map[string]map[string]bool // engine mount_ids by name
+	failed   map[string]error           // last attach error by name, until one succeeds
 }
 
 const prefix = "remote-volume/"
 
 // New keeps the journal in memory only.
 func New(attach Attach) *Mounts {
-	return &Mounts{attach: attach, records: map[string]record{}, attached: map[string]Attached{}, holds: map[string]map[string]bool{}}
+	return &Mounts{attach: attach, records: map[string]record{}, attached: map[string]Attached{}, holds: map[string]map[string]bool{}, failed: map[string]error{}}
 }
 
 // Open keeps the journal in db and loads what an earlier sfcd left.
@@ -182,10 +184,20 @@ func (m *Mounts) ensure(ctx context.Context, name string) (Attached, error) {
 	// Attach dials the home and mounts; not under the lock.
 	at, err := m.attach(ctx, r.Spec)
 	if err != nil {
+		m.mu.Lock()
+		if cur, ok := m.records[name]; ok && !cur.Released {
+			// The raw text goes to this server's log, once per change.
+			if last := m.failed[name]; last == nil || last.Error() != err.Error() {
+				logsub.Warnf(logsub.Volume, "shared volume %s: attach: %v", name, err)
+			}
+			m.failed[name] = err
+		}
+		m.mu.Unlock()
 		return Attached{}, err
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	delete(m.failed, name)
 	if won, ok := m.attached[name]; ok {
 		go func() { _ = at.Detach() }()
 		return won, nil
@@ -338,6 +350,7 @@ func (m *Mounts) Release(name string) error {
 	defer m.mu.Unlock()
 	delete(m.attached, name)
 	delete(m.holds, name)
+	delete(m.failed, name)
 	r.Starting, r.Released = false, true
 	if err := m.save(name, &r); err != nil {
 		return err
@@ -390,6 +403,58 @@ func (m *Mounts) Released() []Spec {
 		}
 	}
 	return out
+}
+
+// Status is this server's use of the Volume generation scope: the consumers
+// held and not released, how many of them are mounted now, and why one that
+// is not failed to attach last (in words: no address or path of a server).
+func (m *Mounts) Status(scope volumes.Scope) (held, mounted int, lastError string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	names := make([]string, 0, len(m.records))
+	for name, r := range m.records {
+		if !r.Released && r.Spec.Scope == scope {
+			names = append(names, name)
+		}
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		held++
+		if _, ok := m.attached[name]; ok {
+			mounted++
+		} else if e := m.failed[name]; e != nil {
+			lastError = attachReason(e)
+		}
+	}
+	return held, mounted, lastError
+}
+
+// stageError is an attach failure with the step it happened in. Its text is
+// the cause's own.
+type stageError struct {
+	stage string
+	err   error
+}
+
+func (e stageError) Error() string { return e.err.Error() }
+func (e stageError) Unwrap() error { return e.err }
+
+const (
+	stageHome  = "the volume could not be opened on its home server"
+	stageLocal = "this server could not make the local mount"
+)
+
+// attachReason words err for readers of the tenant: the step that failed, and
+// whether it ran out of time.
+func attachReason(err error) string {
+	reason := "the mount could not be attached"
+	if s := (stageError{}); errors.As(err, &s) {
+		reason = s.stage
+	}
+	if t := (interface{ Timeout() bool })(nil); errors.Is(err, context.DeadlineExceeded) || errors.As(err, &t) && t.Timeout() {
+		reason += " (no answer in time)"
+	}
+	return reason + "; see that server's log"
 }
 
 // Close stops serving every mount without unmounting: requests already read

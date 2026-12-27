@@ -56,6 +56,10 @@ func (p Policy) CurrentImageBuildBaseToken(s state.State, q ImageBuildBaseTokenR
 }
 
 func sameBuildTokenOwner(a, b ImageBuildBaseRead) bool {
+	// One token is one permit's: reads of two folder builds never share it.
+	if !buildJSONEqual(a.Query.Permit, b.Query.Permit) {
+		return false
+	}
 	if a.Cluster != b.Cluster || a.Builder != b.Builder || a.Query.Tenant != b.Query.Tenant || a.Query.Job != b.Query.Job || a.Query.Snapshot != b.Query.Snapshot || a.Target.Owner != b.Target.Owner || a.Target.Kind != b.Target.Kind || a.Target.Source != b.Target.Source || (a.Target.External == nil) != (b.Target.External == nil) || a.Target.ExternalReadSet != b.Target.ExternalReadSet {
 		return false
 	}
@@ -71,6 +75,16 @@ func (p Policy) CurrentImageBuildBaseMaterial(s state.State, original ImageBuild
 	read, err := p.CurrentImageBuildBaseRead(s, original, at)
 	if err != nil || read.Target.Code != "" {
 		return ImageBuildBaseRead{}, access.ErrDenied
+	}
+	// A folder build keeps no job record. Its permit, judged again just above,
+	// is what says the build may read: the tenant's build of that id, on this
+	// node, by an account that may still build, before its end, and only the
+	// images it names or the policy's builder, each by its digest.
+	if read.Query.Permit != nil {
+		if named, err := access.ParseImage(read.Target.Normalized); err != nil || !named.Pinned() {
+			return ImageBuildBaseRead{}, access.ErrDenied
+		}
+		return read, nil
 	}
 	book, err := p.ImageBuilds(s)
 	if err != nil {

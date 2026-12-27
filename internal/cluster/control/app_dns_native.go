@@ -21,6 +21,20 @@ func AppDNSNativeDigest(row AppDNSOwner) [32]byte {
 // AppDNSMaterial joins a single committed snapshot. Reading it grants no new
 // native effect; NativePermit separately checks current quorum/admission.
 func (p Policy) AppDNSMaterial(s state.State, owner [32]byte, tenant, id string, originals ...[32]byte) (services.DNSOwnerPolicy, AppDNSOwner, error) {
+	return p.appDNSMaterial(s, false, owner, tenant, id, originals...)
+}
+
+// AppDNSServingMaterial is AppDNSMaterial for answering a query. A managed
+// network's published row is used also while a newer view of it is not
+// published yet, so names keep answering from the applied view. It is still
+// refused at once where the network's policy, placement, owner, Bridge or
+// reference no longer allows the row. Start and native permits use
+// AppDNSMaterial.
+func (p Policy) AppDNSServingMaterial(s state.State, owner [32]byte, tenant, id string, originals ...[32]byte) (services.DNSOwnerPolicy, AppDNSOwner, error) {
+	return p.appDNSMaterial(s, true, owner, tenant, id, originals...)
+}
+
+func (p Policy) appDNSMaterial(s state.State, serving bool, owner [32]byte, tenant, id string, originals ...[32]byte) (services.DNSOwnerPolicy, AppDNSOwner, error) {
 	if len(originals) > 1 {
 		return services.DNSOwnerPolicy{}, AppDNSOwner{}, ErrCatalog
 	}
@@ -43,11 +57,10 @@ func (p Policy) AppDNSMaterial(s state.State, owner [32]byte, tenant, id string,
 			continue
 		}
 		if row.Managed != nil {
-			material, err := p.managedDNSMaterial(s, apps, owner, row)
+			material, err := p.managedDNSMaterial(s, apps, owner, row, serving)
 			// NetworkDNS made an owned Authority above. The checked Apps view
 			// is borrowed and must not escape through the returned material.
 			material.Authority = a
-			material.Config.Names = surgeServingNames(a, material.Config.Names)
 			return material, row, err
 		}
 		projection, err := p.projectResourcesFromApps(s, apps)
@@ -103,7 +116,6 @@ func (p Policy) AppDNSMaterial(s state.State, owner [32]byte, tenant, id string,
 				}
 			}
 		}
-		material.Config.Names = surgeServingNames(a, material.Config.Names)
 		return material, row, nil
 	}
 	return services.DNSOwnerPolicy{}, AppDNSOwner{}, ErrCatalog

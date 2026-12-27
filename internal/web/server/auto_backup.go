@@ -47,7 +47,7 @@ import (
 
 const (
 	autoBackupPrefix = "sfc-web-backups/"
-	backupPurpose    = "web-backup"
+	BackupPurpose    = "web-backup"
 	NotifyWebBackup  = "web-backup"
 )
 
@@ -281,7 +281,7 @@ func (s *Server) backupNow(ctx context.Context, ws *webSession, cfg store.AutoBa
 		run.Error = err.Error()
 		return run
 	}
-	sealed, err := s.opt.Seal.SealBlob(backupPurpose, buf.Bytes())
+	sealed, err := s.opt.Seal.SealBlob(BackupPurpose, buf.Bytes())
 	buf.Reset()
 	if err != nil {
 		run.Error = "seal: " + err.Error()
@@ -384,12 +384,19 @@ func (s *Server) autoBackupTick() {
 		return
 	}
 	s.backupChanged()
+	turn, release, ok := s.automatic()
+	if !ok {
+		s.backup.running.Store(false)
+		s.backupChanged()
+		return
+	}
 	go func() {
 		defer s.backupDone()
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+		defer release()
+		ctx, cancel := context.WithTimeout(turn, 10*time.Minute)
 		defer cancel()
 		var run store.AutoBackupRun
-		as, err := s.automationLogin(ctx, backupPurpose)
+		as, err := s.automationLogin(ctx, BackupPurpose)
 		if err != nil {
 			run = store.AutoBackupRun{At: s.now(), Error: ErrAutomationLogin + ": " + automationErrorCode(err)}
 		} else {
@@ -464,7 +471,7 @@ func (s *Server) handleRestoreFrom(w http.ResponseWriter, r *http.Request, ws *w
 		s.writeVolumeFileError(w, ws, err)
 		return
 	}
-	plain, err := s.opt.Seal.OpenBlob(backupPurpose, data)
+	plain, err := s.opt.Seal.OpenBlob(BackupPurpose, data)
 	clear(data)
 	if err != nil {
 		writeError(w, http.StatusUnprocessableEntity, "seal-key", "the file does not open with this web's seal key: "+err.Error())
@@ -475,7 +482,7 @@ func (s *Server) handleRestoreFrom(w http.ResponseWriter, r *http.Request, ws *w
 		writeError(w, http.StatusUnprocessableEntity, "invalid", "the backup is not a readable gzip")
 		return
 	}
-	n, err := s.stageRestore(io.LimitReader(zr, maxRestore+1))
+	n, err := s.stageRestore(io.LimitReader(zr, MaxRestore+1))
 	if err != nil {
 		var he *httpErr
 		if errors.As(err, &he) {
@@ -504,7 +511,7 @@ func (s *Server) stageRestore(src io.Reader) (int64, error) {
 	switch {
 	case err != nil:
 		return 0, &httpErr{http.StatusBadRequest, "bad-request", err.Error()}
-	case n > maxRestore:
+	case n > MaxRestore:
 		return 0, &httpErr{http.StatusRequestEntityTooLarge, "too-large", "the web data file is larger than 512 MiB"}
 	}
 	if err := store.Check(tmp.Name()); err != nil {

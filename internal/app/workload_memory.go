@@ -3,17 +3,18 @@
 package app
 
 import (
-	"slices"
-	"sync"
-
 	"context"
 	"errors"
-	"github.com/jay94ks/seafield/internal/logsub"
+	"fmt"
+	"slices"
+	"sync"
 	"time"
 
 	"github.com/jay94ks/seafield/internal/buildinfo"
 	"github.com/jay94ks/seafield/internal/cluster/control"
 	"github.com/jay94ks/seafield/internal/cluster/state"
+	"github.com/jay94ks/seafield/internal/logsub"
+	"github.com/jay94ks/seafield/internal/workload"
 	"github.com/jay94ks/seafield/internal/workload/membudget"
 )
 
@@ -148,6 +149,33 @@ func (r *Runtime) workloadMemoryStatus() *WorkloadMemory {
 		m.Pending = local.Reserve != 0 || local.Swap != 0
 	}
 	return m
+}
+
+// noteSliceBudget sets the workloads slice's budget and logs once when it was
+// set, changed or could not be set.
+func (r *Runtime) noteSliceBudget(b membudget.Budget) {
+	found, err := writeSliceBudget(b)
+	line := sliceBudgetNote(found, err, b)
+	if last := r.sliceBudget.Swap(&line); line == "" || last != nil && *last == line {
+		return
+	}
+	if err != nil {
+		logsub.Warnf(logsub.Engine, "%s", line)
+		return
+	}
+	logsub.Infof(logsub.Engine, "%s", line)
+}
+
+// sliceBudgetNote is the log line of the slice's state, empty while the slice
+// does not exist: a node without containers has none.
+func sliceBudgetNote(found bool, err error, b membudget.Budget) string {
+	switch {
+	case err != nil:
+		return fmt.Sprintf("memory budget of the workloads not applied to %s: %v", workload.SliceDir(workload.WorkloadsSlice), err)
+	case !found:
+		return ""
+	}
+	return fmt.Sprintf("memory budget of the workloads: memory.high %d, memory.swap.high %d bytes", b.RAM, b.Swap)
 }
 
 // softMemoryLimits is the soft limits of a new container with memory limit.

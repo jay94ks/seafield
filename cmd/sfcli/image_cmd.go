@@ -23,17 +23,23 @@ import (
 func imageCommand(g *globals) *cli.Command {
 	return &cli.Command{
 		Name:  "image",
-		Short: "Images in registries: list, show, usages, delete",
+		Short: "Images in registries: list, show, push, usages, delete",
 		Sub: []*cli.Command{
 			imageListCommand(g),
 			{Name: "show", Args: "IMAGE", Short: "Resolve an image and show its digest, platforms and trust", Run: g.withSession(imageResolve(g, false))},
 			{Name: "resolve", Args: "IMAGE", Short: "Print the image pinned by digest (for scripts)", Run: g.withSession(imageResolve(g, true))},
 			imagePullContentCommand(g),
+			imagePushCommand(g),
 			imageUsagesCommand(g),
 			imageDeleteCommand(g),
 		},
 	}
 }
+
+// catalogueCode is a registry's answer other than OK.
+type catalogueCode string
+
+func (c catalogueCode) Error() string { return "the registry answered " + string(c) }
 
 // readCatalogue reads all repositories (repository "") or all images of one
 // repository of a registry or external source.
@@ -46,7 +52,7 @@ func readCatalogue(ctx context.Context, s *session, tenant string, q control.Reg
 			return out, err
 		}
 		if result.Page.Code != "OK" {
-			return out, fmt.Errorf("the registry answered %s", result.Page.Code)
+			return out, catalogueCode(result.Page.Code)
 		}
 		if after != "" && result.Page.Root != out.Root {
 			return out, errors.New("the registry changed while reading; run the command again")

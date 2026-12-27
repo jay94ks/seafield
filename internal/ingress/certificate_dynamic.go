@@ -123,6 +123,9 @@ func (m *Manager) cachedCertificateVersions(key string) ([]CertificateVersion, b
 	if prior.checkedAt == 0 || now.UnixMilli() < prior.checkedAt || now.UnixMilli()-prior.checkedAt >= 1000 {
 		return nil, false
 	}
+	if prior.lastError == "certificate-load-pending" && len(prior.pairs) == 0 {
+		return nil, false // no voter answered: ask again, do not repeat "missing"
+	}
 	for _, pair := range prior.pairs {
 		if now.Unix() >= pair.NotAfter {
 			return nil, false
@@ -162,7 +165,7 @@ func (m *Manager) certificateVersions(ctx context.Context, name string) ([]Certi
 	}
 	// After a restart nothing is cached and the current view waits for this
 	// node to apply up to the leader's commit index: minutes on a lagging
-	// node (vps-1 2026-12-12), during which no ClientHello is answered. A
+	// node, during which no ClientHello is answered. A
 	// certificate this node already holds in its own committed state serves
 	// now and is rechecked against the current view in the background; a
 	// withdrawal still lands when the recheck ends. Only a host missing
@@ -180,7 +183,15 @@ func (m *Manager) certificateVersions(ctx context.Context, name string) ([]Certi
 		return nil, errors.New("certificate missing or expired")
 	}
 	done := m.recheckCertificate(key, name)
-	timer := time.NewTimer(certificateHandshakeWait)
+	// Right after a start the certificates are not loaded yet: a handshake
+	// waits for its host's load as long as the first seconds allow. A host
+	// with no certificate at all ends its load with a failure and is answered
+	// as before.
+	wait := certificateHandshakeWait
+	if left := certificateStartGrace - time.Since(m.openedAt); left > wait {
+		wait = left
+	}
+	timer := time.NewTimer(wait)
 	defer timer.Stop()
 	select {
 	case <-done:
@@ -196,6 +207,25 @@ func (m *Manager) certificateVersions(ctx context.Context, name string) ([]Certi
 	return nil, ErrCertificatePending
 }
 
+// ErrNoVoterReachable and ErrNoCurrentState are returned by a certificate
+// source whose read failed only because no voter answered (the mesh is not
+// back yet after a start, or a voter went down) or because the node's view of
+// the state cannot be read now (the leader is going down). They say nothing
+// about the certificate: a handshake that has none to serve tries again until
+// its own time ends; a withdrawn or missing certificate is refused at once.
+var (
+	ErrNoVoterReachable = errors.New("no voter answered")
+	ErrNoCurrentState   = errors.New("no current state yet")
+)
+
+// transientCertificateError says a failed load may succeed a moment later.
+func transientCertificateError(err error) bool {
+	return err != nil && (errors.Is(err, ErrNoVoterReachable) || errors.Is(err, ErrNoCurrentState)) && !errors.Is(err, ErrCertificateWithdrawn)
+}
+
+// certificateKeyRetry is how often a load right after a start asks again.
+var certificateKeyRetry = 250 * time.Millisecond
+
 // ErrCertificatePending means the certificate is still being loaded.
 var ErrCertificatePending = errors.New("certificate is being loaded")
 
@@ -208,7 +238,10 @@ var ErrCertificateKeyPending = errors.New("certificate key must come from anothe
 // background load. certificateFailureBackoff is how long a failed load is
 // not tried again.
 var (
-	certificateHandshakeWait  = 2 * time.Second
+	certificateHandshakeWait = 2 * time.Second
+	// certificateStartGrace is how long after the manager opened a handshake
+	// may wait for its host's first load.
+	certificateStartGrace     = 20 * time.Second
 	certificateFailureBackoff = 5 * time.Second
 	certificateLoadSlotCount  = 4
 )
@@ -277,7 +310,7 @@ func (m *Manager) staleCertificateVersions(key string) ([]CertificateVersion, bo
 	defer m.certMu.Unlock()
 	prior := m.certificateCache[key]
 	now := time.Now()
-	if prior.checkedAt == 0 || len(prior.pairs) == 0 || prior.lastError != "" && prior.lastError != "certificate-load-failed" || now.UnixMilli()-prior.loadedAt >= certificateStaleServe.Milliseconds() {
+	if prior.checkedAt == 0 || len(prior.pairs) == 0 || prior.lastError != "" && prior.lastError != "certificate-load-failed" && prior.lastError != "certificate-load-pending" || now.UnixMilli()-prior.loadedAt >= certificateStaleServe.Milliseconds() {
 		return nil, false
 	}
 	valid := []CertificateVersion{}
@@ -336,12 +369,29 @@ func (m *Manager) loadCertificateVersions(ctx context.Context, key, name string)
 	}
 	slots := m.certLoadSlots
 	m.certMu.Unlock()
-	select {
-	case slots <- struct{}{}:
-		defer func() { <-slots }()
-	case <-ctx.Done():
+	// A load holds a slot only while it asks: between two tries of a key read
+	// that no voter answers it gives the slot back, so hosts that wait for a
+	// voter never keep another host's first load waiting.
+	holding := false
+	take := func() bool {
+		select {
+		case slots <- struct{}{}:
+			holding = true
+			return true
+		case <-ctx.Done():
+			return false
+		}
+	}
+	give := func() {
+		if holding {
+			holding = false
+			<-slots
+		}
+	}
+	if !take() {
 		return nil, ctx.Err()
 	}
+	defer give()
 	if pairs, hit := m.cachedCertificateVersions(key); hit {
 		if len(pairs) == 0 {
 			return nil, errors.New("certificate missing or expired")
@@ -361,6 +411,30 @@ func (m *Manager) loadCertificateVersions(ctx context.Context, key, name string)
 		loadCtx, cancel := context.WithTimeout(ctx, certificateLoadWait)
 		pairs, err = source(loadCtx, name, previous)
 		cancel()
+		// No voter answered or the state cannot be read now (right after a
+		// start the mesh may not be back, or the leader is going down): ask
+		// again until the handshake's own time is over, which is the start
+		// window after a start and a handshake's wait later. A withdrawn or
+		// missing certificate and every other failure end the load as before.
+		until := time.Now().Add(certificateHandshakeWait)
+		if start := m.openedAt.Add(certificateStartGrace); start.After(until) {
+			until = start
+		}
+		for transientCertificateError(err) && time.Now().Before(until) {
+			give()
+			wait := time.NewTimer(certificateKeyRetry)
+			select {
+			case <-wait.C:
+			case <-ctx.Done():
+				wait.Stop()
+			}
+			if ctx.Err() != nil || !take() {
+				break
+			}
+			loadCtx, cancel = context.WithTimeout(ctx, certificateLoadWait)
+			pairs, err = source(loadCtx, name, previous)
+			cancel()
+		}
 	}
 	now := time.Now()
 	if err == nil {
@@ -391,6 +465,10 @@ func (m *Manager) loadCertificateVersions(ctx context.Context, key, name string)
 		clear(state.pairs)
 		state.pairs = nil
 		state.lastError = "certificate-withdrawn"
+	} else if transientCertificateError(err) {
+		// No voter answered or the state could not be read: the next handshake
+		// of the host starts a new load at once (still one at a time per host).
+		state.lastError = "certificate-load-pending"
 	} else {
 		state.lastError = "certificate-load-failed"
 	}

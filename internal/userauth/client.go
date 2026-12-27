@@ -47,6 +47,9 @@ func (e *Error) Error() string {
 	}
 	var input *deployment.InputError
 	if (e.Code == "invalid" || e.Code == "conflict") && errors.As(e.Cause, &input) && validInputCode(input.Code) {
+		if e.Refusal != nil && e.Refusal.Code == input.Code {
+			return "user request: " + e.Code + " (" + input.Code + ": " + e.Refusal.Reason + ")"
+		}
 		return "user request: " + e.Code + " (" + input.Code + ")"
 	}
 	if e.Code == "unavailable" && e.Refusal != nil && errors.As(e.Cause, &input) && validInputCode(input.Code) {
@@ -89,12 +92,15 @@ func (c Client) openUser(ctx context.Context, target sfcp.Peer) (*sfcp.Session, 
 type Client struct {
 	OperationReason *control.OperationReason
 	checkerUpload   *[32]byte
-	Mesh            *sfcp.Transport
-	Self            *identity.Identity
-	Cluster         [32]byte
-	Peers           []sfcp.Peer
-	Credentials     *CredentialStore
-	Username        string
+	// Releases is set by a client without Home, so that a long login can
+	// give back its settled requests too.
+	Releases    *ReleaseMemory
+	Mesh        *sfcp.Transport
+	Self        *identity.Identity
+	Cluster     [32]byte
+	Peers       []sfcp.Peer
+	Credentials *CredentialStore
+	Username    string
 	// TrustIssuer records a session issuer that a pinned node vouched for
 	// when it relayed a login (see KeyLogin); nil refuses such a login.
 	TrustIssuer func(sfcp.Peer) error
@@ -269,12 +275,16 @@ func (c Client) prepareResolved(ctx context.Context, target sfcp.Peer, session a
 		return control.UserOperation{}, err
 	}
 	var release []string
-	if view.LedgerRelease && c.Home != "" && change.Action != "rotate-ledger" {
+	if view.LedgerRelease && (c.Home != "" || c.Releases != nil) && change.Action != "rotate-ledger" {
 		epoch := view.ModuleEpoch
 		if epoch == 0 {
 			epoch = 1
 		}
-		release = ReleasableOperations(c.Home, c, session, epoch)
+		if c.Home != "" {
+			release = ReleasableOperations(c.Home, c, session, epoch)
+		} else {
+			release = c.Releases.releasable(epoch)
+		}
 	}
 	return c.prepareOperation(session, id, change, view.ModuleEpoch, view.Root(key), signingTime(change, session, time.Now().Unix()), release...)
 }
@@ -348,6 +358,11 @@ func operationTime(change control.Change, now int64) int64 {
 		var q control.ImageBuildDraftPublish
 		if json.Unmarshal(change.Payload, &q) == nil {
 			stamped = q.Frozen.Plan.CreatedAt
+		}
+	case "publish-build-zip":
+		var q control.ImageBuildZIPPublish
+		if json.Unmarshal(change.Payload, &q) == nil {
+			stamped = q.Saved.Plan.CreatedAt
 		}
 	case "publish-build-git":
 		var q control.ImageBuildGitPublish
@@ -427,6 +442,10 @@ func (c Client) operationSession(ctx context.Context, target sfcp.Peer, current 
 	if err != nil {
 		return api.OperationReply{}, err
 	}
+	// A sent request holds a place in the ledger whatever comes back.
+	if c.Releases != nil && m.Name != api.ResultMethod.Name {
+		c.Releases.note(op, nil)
+	}
 	reply, _, err := c.exchange(ctx, target, func(conn *sfcp.Session) (Envelope, error) {
 		return Envelope{Body: body, Session: &current, Signature: ed25519.Sign(c.Self.Private, access.RequestBytes(current, conn.PeerChallenge(), body))}, nil
 	}, true)
@@ -438,6 +457,9 @@ func (c Client) operationSession(ctx context.Context, target sfcp.Peer, current 
 		return api.OperationReply{}, err
 	}
 	out.Code, out.Node, out.RelayedBy = reply.Code, reply.Node, reply.RelayedBy
+	if c.Releases != nil && out.Result != nil {
+		c.Releases.note(op, out.Result)
+	}
 	return out, err
 }
 

@@ -30,8 +30,8 @@ func lifecycleInputDocument() string {
       image: {builtin: docker_health}
     checks:
       - {id: all-ready, phase: readiness, builtin: depends_on, parameters: {services: [web], condition: service_healthy}}`, 1)
-	return strings.Replace(raw, "x-sfc: {node: node-a}", `x-sfc:
-      node: node-a
+	return strings.Replace(raw, "x-sfc: {node: "+srvA+"}", `x-sfc:
+      node: `+srvA+`
       lifecycle:
         checks:
           - {id: native, phase: readiness, use: image}

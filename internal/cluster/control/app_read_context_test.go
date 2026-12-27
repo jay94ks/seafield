@@ -15,7 +15,7 @@ import (
 
 func TestAppPlanningBorrowedRecipesReturnOwnedPrograms(t *testing.T) {
 	f, _, _, _, _ := checkerProbePermitFixture(t)
-	permitAppsDecoded.Store(nil)
+	resetPermitAppsDecodes()
 	first, err := f.p.AppPlanning(f.s, "admin", "tenant")
 	if err != nil || len(first.CheckerPrograms) == 0 {
 		t.Fatal("accepted checker recipe", err)
@@ -54,7 +54,7 @@ func TestAppDeliveryBorrowedPermitOwnsOutputAndRechecksAuthority(t *testing.T) {
 	deliveryControlProgress(t, f, AppDeliveryProgress{Action: "fetch"}, state.Applied)
 	owner := [32]byte(f.node.Public().(ed25519.PublicKey))
 	q := AppDeliveryRequest{Tenant: "tenant", App: "source-app", TargetCAS: true}
-	permitAppsDecoded.Store(nil)
+	resetPermitAppsDecodes()
 	first, err := f.p.AppDeliveryPermit(f.s, owner, q)
 	if err != nil || first.Ticket == nil || first.Target == nil {
 		t.Fatal("original pending source", err)
@@ -129,7 +129,7 @@ func TestPlanningAndDeliveryRejectChangedCurrentResources(t *testing.T) {
 func TestAppCandidateValidationBorrowRechecksObjectsAndCatalog(t *testing.T) {
 	f, _, q := permitDecodeFixture(t)
 	applyDNSCoreReport(t, f, managedDNSCoreReport(t, f, f.node), state.Applied)
-	permitAppsDecoded.Store(nil)
+	resetPermitAppsDecodes()
 	if err := f.p.ValidateManaged(f.s, f.s, state.Command{}); err != nil {
 		t.Fatal("original candidate", err)
 	}
@@ -169,7 +169,7 @@ func TestAppCandidateValidationBorrowRechecksObjectsAndCatalog(t *testing.T) {
 func TestRuntimeAppsReadViewOwnsOutputsAndChecksCurrentState(t *testing.T) {
 	f, owner, q := permitDecodeFixture(t)
 	applyDNSCoreReport(t, f, managedDNSCoreReport(t, f, f.node), state.Applied)
-	permitAppsDecoded.Store(nil)
+	resetPermitAppsDecodes()
 	a, err := f.p.ReadApps(f.s)
 	if err != nil {
 		t.Fatal(err)
@@ -257,7 +257,7 @@ func TestRuntimeAppsReadViewOwnsOutputsAndChecksCurrentState(t *testing.T) {
 
 func TestRuntimeAppsReadViewOwnsDeliveryMetadata(t *testing.T) {
 	f := deliveryControlFixture(t)
-	permitAppsDecoded.Store(nil)
+	resetPermitAppsDecodes()
 	a, err := f.p.ReadApps(f.s)
 	if err != nil {
 		t.Fatal(err)

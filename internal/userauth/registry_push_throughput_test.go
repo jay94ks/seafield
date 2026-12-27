@@ -104,3 +104,11 @@ func TestRegistryPushThroughputToARegistryClient(t *testing.T) {
 	elapsed := time.Since(start)
 	t.Logf("200 MB user stream -> chunk reader -> registry HTTPS upload: %.1f MB/s, %.2f CPU-seconds in all (client, node side and fake registry in one process)", float64(size)/(1<<20)/elapsed.Seconds(), (cpuTime() - cpu).Seconds())
 }
+
+func (p *clientPusher) OpenUpload(ctx context.Context, id string, size int64) (string, int64, error) {
+	return p.a.OpenUpload(ctx, p.repo, id, size)
+}
+
+func (p *clientPusher) FinishUpload(ctx context.Context, id, digest string, offset, size int64, body io.Reader) error {
+	return p.a.FinishUpload(ctx, p.repo, id, digest, offset, size, body)
+}

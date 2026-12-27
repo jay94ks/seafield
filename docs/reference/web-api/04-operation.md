@@ -19,7 +19,7 @@
 | state | 뜻 | HTTP |
 |---|---|---|
 | `applied` | Result.Code 0 | 200 |
-| `failed` | 전달됐고 Result.Code ≠ 0 (`resultCode`: 1 CAS 실패(읽은 뒤 그사이 바뀜, 다시 읽고 보내면 된다), 2 Invalid, 3 요청 충돌, 4 Forbidden, 5 Expired, 6 LedgerFull, 51 NotMet(지금 상태에서 조건이 맞지 않음, 다시 보내도 같다. `resultReason`에 sfcd가 남긴 이유 문장이 온다)) | 200 |
+| `failed` | 전달됐고 Result.Code ≠ 0 (`resultCode`: 1 CAS 실패(읽은 뒤 그사이 바뀜, 다시 읽고 보내면 된다), 2 Invalid, 3 요청 충돌, 4 Forbidden, 5 Expired, 6 LedgerFull, 51 NotMet(지금 상태에서 조건이 맞지 않음, 다시 보내도 같다. `resultReason`에 sfcd가 남긴 이유 문장이 온다. 그 문장에 정해진 코드가 있으면 `resultReasonCode`가 함께 오고, 없으면 빠진다)) | 200 |
 | `rejected` | sfcd가 실행 전에 거부(`errorCode`: denied/invalid/unsupported/expired/ledger-full/not-session-issuer) 또는 보내기 전 로컬 실패 . sfcd가 거부 이유를 주면 `refusal`에 그 코드가 온다(예: `FEATURE_UNAVAILABLE`: 이 변경이 쓰는 기능을 아직 모든 노드가 켜지 않음) | 200 |
 | `unknown` | 결과 불명(`errorCode`: unknown/not-leader/unavailable/closed/disconnected). 원 operation을 보존한다 | 202 |
 
@@ -38,7 +38,7 @@
   - `COMPAT_FEDERATION_FULL`(48): 계정이 외부 JWT 교환 규칙(`add-compat-federation`)을 16개 가지고 있다. 쓰지 않는 규칙을 지우게 이끈다.
   - `REGISTRY_VOLUME_NOT_READY`(49): 레지스트리(`put-registry`)가 가리킨 Volume이 아직 만들어지는 중(Reserved·Creating)이다. 더 이상 '그사이 바뀜'(`RECORD_CHANGED`)으로 보이지 않는다. 상태가 Ready가 된 뒤 다시 만들게 이끈다. 이 코드는 X10 항목 없이 reducer가 돌려준다.
   - `NODE_NAME_NOT_CLEANED`(50): VPS 서버 만들기(`create-vps-node`)가 제거된 노드의 이름을 썼는데, 그 노드의 기록을 노드 정리(`node cleanup`)가 아직 놓지 않았다. 정리를 먼저 하거나 다른 이름을 쓰게 이끈다. 정리가 끝난 이름은 초대와 같은 규칙으로 다시 쓸 수 있다.
-  - NotMet(51): 이유 코드 대신 `resultReason`에 영어 문장(200바이트 이하, 커밋된 상태만으로 정해짐)이 온다. 화면은 그 문장을 그대로 보여 준다. 정리되지 않은 이전 배포 위의 배포는 이 코드여도 `errorCode`가 `earlier-deployment-unsettled`, 볼륨 만들기 거절은 `VOLUME_CREATE_REFUSED`다.
+  - NotMet(51): 이유 코드 대신 `resultReason`에 영어 문장(200바이트 이하, 커밋된 상태만으로 정해짐)이 온다. 화면은 그 문장을 그대로 보여 주고, `resultReasonCode`(예: `APP_EXECUTION_NOT_RUNNING`)가 있으면 뒤에 `[코드]`를 붙인다. 정리되지 않은 이전 배포 위의 배포는 이 코드여도 `errorCode`가 `earlier-deployment-unsettled`, 볼륨 만들기 거절은 `VOLUME_CREATE_REFUSED`다.
   - `VOLUME_CREATE_REFUSED`(웹이 붙임): 데이터 저장소 만들기·고정 등록이 sfcd에서 결과 1로 끝났다. '그사이 다른 사람이 바꿨습니다' 대신 한도·용량, 같은 이름, 앱이 쓰는 이름을 확인하게 이끈다. sfcd가 위 `VOLUME_SIZE_REQUIRED`·`VOLUME_LIMIT_MISSING`·`VOLUME_LIMIT_OWNER_CHANGED`(33–35)를 실어 보내면 그 코드와 문구를 쓴다(R2부터).
 - 같은 사용자가 같은 opId·같은 내용을 다시 보내면 **재전송하지 않고** 저장된 op를 돌려준다. 다른 내용이면 409 `op-conflict`.
 - `unknown`에는 새 opId 재제출 버튼을 두지 않는다. 아래 두 끝점만 쓴다.
@@ -47,6 +47,7 @@
 |---|---|
 | `GET /ops?state=&limit=&children=1&batch=` | 내 작업 기록(최신순). state 생략 시 전체. `batch`를 주면 그 묶음만. 배포 묶음의 단계 행(`parent`가 있는 행)은 `children=1`일 때만 |
 | `GET /ops/{id}` | 하나 |
+| `GET /ops/{id}/request` | 내 작업이 요청한 내용. 저장한 원본에서 `{requestId, at, action, principal, expected, payload?}`를 준다. 세션과 서명은 빼고, `payload` 안의 자격 증명·암호·봉인한 값은 `(가림)`으로 바꾼다. 저장한 원본이 없으면 404 `no-request`. AI 도구에는 열지 않는다 |
 | `GET /t/{t}/apps/{app}/ops?limit=&cursor=` | 앱 상세 '기록' 탭: 누가 하든 이 앱에 한 일(최신순) `{items, next?}`. 줄 `{id, source, action, state, submitter, submittedAt, target?, version?, result?:{code}}`. `source:"web"`은 모든 사용자가 웹으로 보낸 이 앱의 작업(대상 `<앱>`(배포), `app/<앱>`, `app/<앱>/…`, 묶음 단계 행 제외), `source:"sfcd"`는 웹 작업이 없는 sfcd 앱 revision(CLI·자동 배포, `action:"deploy"`, `state`는 sfcd 상태 소문자). 웹 배포가 만든 revision은 그 웹 줄의 `version`으로 붙는다. 서명 원본·입력값은 없다. sfcd에 앱 revision을 먼저 읽어 거절되면 그 오류(웹 기록도 없음). `limit` 1..200(기본 50), `cursor`는 앞 쪽의 `next`. 자동 배포 판단 기록은 `GET /t/{t}/apps/{app}/cd/history`. 다른 사람의 웹 작업은 `GET /ops/{id}`로 열리지 않는다. 실시간: 새 live 종류 없이 그 앱의 `app` ref나 내 `op` ref가 오면 다시 읽는다 |
 | `GET /t/{t}/standalone/{name}/ops?limit=&cursor=` | 단독 컨테이너 상세 '기록' 탭: 같은 모양. 대상 `<이름>`(`standalone-up`), `standalone/<이름>`인 웹 작업만이다(sfcd에 단독 컨테이너 revision 기록이 없다). sfcd에 그 컨테이너를 먼저 읽어 본다 |
 | `POST /ops/{id}/result` | 저장한 원 operation 그대로 `result`. 못 찾으면 `unknown` 유지(미실행 증거 아님) |

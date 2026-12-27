@@ -654,6 +654,8 @@ type vpsStatusRow struct {
 	UpdatedAt       string              `json:"updated_at,omitempty"`
 	Failure         string              `json:"failure,omitempty"`
 	CapStop         *control.VPSCapStop `json:"cap_stop,omitempty"`
+	// Engine is why the server was set up without the container engine.
+	Engine string `json:"no_engine,omitempty"`
 }
 
 type vpsStatusOutput struct {
@@ -695,6 +697,7 @@ the sum of our own counts.`,
 						row.UpdatedAt = time.Unix(st.UpdatedAt, 0).UTC().Format(time.RFC3339)
 					}
 				}
+				row.Engine = reply.Status.EngineNotes[string(v.Name)]
 				out.Servers = append(out.Servers, row)
 			}
 			return cli.Print(c.Out, g.output.Format(), out, func() cli.Rows {
@@ -710,6 +713,9 @@ the sum of our own counts.`,
 						note = fmt.Sprintf("stopped for the cap at %s (projected %d KRW)", time.Unix(r.CapStop.At, 0).UTC().Format(time.RFC3339), r.CapStop.ProjectedKRW)
 					case r.UpdatedAt != "" && !r.Judgeable:
 						note = "under an hour of readings"
+					}
+					if r.Engine != "" {
+						note = strings.TrimPrefix(note+"; no container engine: "+r.Engine, "; ")
 					}
 					t.Add(r.Name, r.Phase, fmt.Sprint(r.SoFarKRW), fmt.Sprint(r.ProjectedKRW), fmt.Sprint(r.CapKRW), fmt.Sprint(r.Over), fmt.Sprintf("%.1f", r.UsedGB), fmt.Sprint(r.RecentMB), r.UpdatedAt, note)
 				}

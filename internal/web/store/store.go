@@ -52,6 +52,8 @@ var (
 		bucketMCPServers, bucketWebhookCDCheckHistory, bucketTrash, bucketVPSDNS, bucketOwnedVPSWarn, bucketProviderWarn, bucketOpsAlerts, bucketOpsAlertMeta, bucketVaultPublic, bucketFirewallPresets, bucketDNSPublish}
 
 	keySchema = []byte("schema")
+
+	keyWriter = []byte("writer")
 )
 
 // ErrNotFound is returned when a record does not exist.
@@ -64,6 +66,7 @@ var ErrConflict = errors.New("store: conflict")
 type Store struct {
 	db       *bolt.DB
 	onChange atomic.Pointer[func(Change)]
+	gate     atomic.Pointer[func() error]
 }
 
 // Change is one committed write of a record the live socket reports
@@ -93,6 +96,42 @@ func (s *Store) changed(err error, c Change) {
 	if fn := s.onChange.Load(); fn != nil && *fn != nil {
 		(*fn)(c)
 	}
+}
+
+// ErrNotWriter is returned by a write refused because this server's sfwd is
+// not the writer of the web data.
+var ErrNotWriter = errors.New("store: this server does not write the web data now")
+
+// SetGate sets what every write asks before it starts. The writes that a mere
+// reader makes, and the record of a signed operation, do not ask (they call
+// db.Update; TestWritesWithoutTheGate lists them).
+func (s *Store) SetGate(allow func() error) { s.gate.Store(&allow) }
+
+func (s *Store) update(fn func(*bolt.Tx) error) error {
+	if g := s.gate.Load(); g != nil && *g != nil {
+		if err := (*g)(); err != nil {
+			return fmt.Errorf("%w: %w", ErrNotWriter, err)
+		}
+	}
+	return s.db.Update(fn)
+}
+
+// PutWriterNumber records the writer number the data was last written under.
+func (s *Store) PutWriterNumber(term, seq uint64) error {
+	return s.update(func(tx *bolt.Tx) error {
+		return tx.Bucket(bucketMeta).Put(keyWriter, append(u64(term), u64(seq)...))
+	})
+}
+
+// WriterNumber is zero before any was recorded.
+func (s *Store) WriterNumber() (term, seq uint64, err error) {
+	err = s.db.View(func(tx *bolt.Tx) error {
+		if raw := tx.Bucket(bucketMeta).Get(keyWriter); len(raw) == 16 {
+			term, seq = binary.BigEndian.Uint64(raw), binary.BigEndian.Uint64(raw[8:])
+		}
+		return nil
+	})
+	return term, seq, err
 }
 
 // Open opens (creating if needed) the DB file with mode 0600 and migrates the

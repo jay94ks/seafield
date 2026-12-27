@@ -13,6 +13,7 @@ import (
 	"github.com/jay94ks/seafield/internal/cluster/lifecycle"
 	"github.com/jay94ks/seafield/internal/cluster/state"
 	"github.com/jay94ks/seafield/internal/nodestorage"
+	"github.com/jay94ks/seafield/internal/refusal"
 	"github.com/jay94ks/seafield/internal/schema"
 	"github.com/jay94ks/seafield/internal/volumearchive"
 	"github.com/jay94ks/seafield/internal/workload/volumes"
@@ -458,7 +459,7 @@ func (p Policy) beginArchive(s state.State, c access.Catalog, v Volumes, op User
 	}
 	ref := root.Reference(p.Cluster)
 	if !rootAdmits(root, v, ref, archiveBound(q.MaxBytes)) {
-		return state.Refuse("the storage root has no room for the archive")
+		return state.Refuse(refusal.ArchiveNoRoom.Text)
 	}
 	next, consumer, err := e.State.Acquire(c, change.Principal, change.Expected, "a-"+q.ID, 1, true)
 	if err != nil {

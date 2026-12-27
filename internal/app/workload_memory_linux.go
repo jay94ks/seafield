@@ -29,7 +29,7 @@ func hostMemory() (membudget.Host, bool) {
 }
 
 // slicePath is the workloads slice's cgroup v2 directory.
-const slicePath = "/sys/fs/cgroup/" + workload.WorkloadsSlice
+var slicePath = workload.SliceDir(workload.WorkloadsSlice)
 
 // writeSliceBudget sets memory.high and memory.swap.high of the workloads
 // slice to the node's budget. The slice exists once systemd has made it for

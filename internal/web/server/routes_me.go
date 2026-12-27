@@ -5,6 +5,7 @@ package server
 import (
 	"context"
 	"encoding/hex"
+	"errors"
 	"net/http"
 	"net/netip"
 	"strings"
@@ -174,13 +175,39 @@ func (s *Server) handleOwnSessions(w http.ResponseWriter, r *http.Request, ws *w
 		if err != nil {
 			return sessionsView{}, err
 		}
-		me, _ := c.Session()
-		out := sessionsView{Items: make([]sessionRow, 0, len(p.Items)), Missing: append([]string{}, p.Missing...)}
-		for _, x := range p.Items {
-			l := loginRowOf(x)
-			out.Items = append(out.Items, sessionRow{ID: x.Session, Current: x.Session == me.ID, Method: l.Method, Credential: l.Credential, At: l.At, ExpiresAt: l.ExpiresAt, Client: l.Client, Address: l.Address, Source: l.Source, Node: l.Node})
+		return sessionsViewOf(c, p), nil
+	})
+}
+
+func sessionsViewOf(c sfc.Conn, p sfc.SessionsPage) sessionsView {
+	me, _ := c.Session()
+	out := sessionsView{Items: make([]sessionRow, 0, len(p.Items)), Missing: append([]string{}, p.Missing...)}
+	for _, x := range p.Items {
+		l := loginRowOf(x)
+		out.Items = append(out.Items, sessionRow{ID: x.Session, Current: x.Session == me.ID, Method: l.Method, Credential: l.Credential, At: l.At, ExpiresAt: l.ExpiresAt, Client: l.Client, Address: l.Address, Source: l.Source, Node: l.Node})
+	}
+	return out
+}
+
+// GET /api/v1/users/{u}/sessions: another account's sessions that may still
+// be open (system administrator).
+func (s *Server) handleUserSessions(w http.ResponseWriter, r *http.Request, ws *webSession) {
+	read(s, w, r, ws, func(ctx context.Context, c sfc.Conn) (sessionsView, error) {
+		u, err := c.UserCredentials(ctx, r.PathValue("u"))
+		if err != nil {
+			return sessionsView{}, err
 		}
-		return out, nil
+		p, err := c.UserSessions(ctx, u.ID)
+		if err != nil {
+			// A server that does not know the method answers "invalid"
+			// (the request itself holds only an account ID sfcd gave).
+			var e *sfc.Error
+			if errors.As(err, &e) && e.Code == sfc.CodeInvalid {
+				return sessionsView{}, &sfc.Error{Code: "unsupported", Method: "user-sessions"}
+			}
+			return sessionsView{}, err
+		}
+		return sessionsViewOf(c, p), nil
 	})
 }
 

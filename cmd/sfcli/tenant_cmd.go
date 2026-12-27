@@ -12,11 +12,15 @@ import (
 	"time"
 
 	"github.com/jay94ks/seafield/internal/access"
+	"github.com/jay94ks/seafield/internal/buildinfo"
 	"github.com/jay94ks/seafield/internal/cli"
 	"github.com/jay94ks/seafield/internal/cliprofile"
 	"github.com/jay94ks/seafield/internal/cluster/control"
+	"github.com/jay94ks/seafield/internal/cluster/state"
+	"github.com/jay94ks/seafield/internal/netpolicy"
 	"github.com/jay94ks/seafield/internal/network"
 	"github.com/jay94ks/seafield/internal/tenancy"
+	"github.com/jay94ks/seafield/internal/userauth"
 
 	"github.com/jay94ks/seafield/internal/workload"
 )
@@ -287,6 +291,12 @@ func tenantCreateCommand(g *globals) *cli.Command {
 			opID := id.Get()
 			fmt.Fprintf(c.Err, "Creating tenant %s (operation %s)\n", tenant, opID)
 			if _, err = g.send(c, s, change{Summary: "tenant create " + tenant, ID: opID, Action: "create-tenant", Expected: 0, Payload: control.TenantID{ID: tenant}}); err != nil {
+				ctx, cancel := g.Deadline(c)
+				old, rerr := s.Client.TenantRetirement(ctx, s.Target, s.Stored.Session, tenant, "")
+				cancel()
+				if rerr == nil && old.Tenant.Phase == access.TenantDeleted {
+					return fmt.Errorf("tenant %s was deleted, and creating it again was refused: %w", tenant, err)
+				}
 				if v, rerr := readTenant(c, g, s, tenant); rerr == nil && v.Revision > 0 {
 					return fmt.Errorf("tenant %s already exists; change its nodes with 'sfcli tenant set %s --nodes NODE,...'", tenant, tenant)
 				}
@@ -453,12 +463,45 @@ when interrupted, run 'sfcli op resume ID' later to finish.`,
 	}
 }
 
+// finishInvalid reports a finish refused as invalid, whether the server
+// answered before submitting it or the cluster recorded it.
+func finishInvalid(result *state.Result, err error) bool {
+	var remote *userauth.Error
+	if errors.As(err, &remote) {
+		return remote.Code == "invalid"
+	}
+	return result != nil && result.Code == state.Invalid
+}
+
+// finishRefused adds to a refused finish what the tenant still holds that a
+// cluster without tenant-finish-books cannot clear.
+func finishRefused(c *cli.Context, g *globals, s *session, tenant string, refused error) error {
+	var held []string
+	ctx, cancel := g.Deadline(c)
+	defer cancel()
+	if v, err := s.Client.Egress(ctx, s.Target, s.Stored.Session, control.EgressQuery{Scope: netpolicy.Scope{Tenant: tenant}}); err == nil && len(v.Own.Allow)+len(v.Own.Deny) > 0 {
+		held = append(held, "egress rules")
+	}
+	if v, err := s.Client.IngressTree(ctx, s.Target, s.Stored.Session, tenant); err == nil {
+		for _, point := range v.View.Tree.Points {
+			if point.Owner.Tenant == tenant {
+				held = append(held, "ingress domains")
+				break
+			}
+		}
+	}
+	if len(held) == 0 {
+		return fmt.Errorf("%w (if registry sources are turned off for %s, the deletion finishes once every server runs a build with tenant-finish-books)", refused, tenant)
+	}
+	return fmt.Errorf("%w (%s still has %s; the deletion finishes once every server runs a build with tenant-finish-books, and ingress domains can also be removed first with 'sfcli ingress domain remove')", refused, tenant, strings.Join(held, " and "))
+}
+
 // finishTenantDelete sends finish once nothing remains, polling until then.
 // Without wait (op show) it only reports, once, and sends nothing.
 func finishTenantDelete(c *cli.Context, g *globals, s *session, tenant, opID string, wait bool) (cli.State, string, error) {
 	printed := -1
 	for {
-		s.fresh(c.Ctx) // the wait can outlive the 5-minute CLI session
+		s.fresh(c.Ctx) // the wait can outlive the 30-minute CLI session
 		ctx, cancel := g.Deadline(c)
 		status, err := s.Client.TenantRetirement(ctx, s.Target, s.Stored.Session, tenant, "")
 		cancel()
@@ -475,8 +518,13 @@ func finishTenantDelete(c *cli.Context, g *globals, s *session, tenant, opID str
 			if !wait {
 				return cli.Accepted, "nothing remains; finish it with 'sfcli op resume " + opID + "'", nil
 			}
-			_, err = g.send(c, s, change{Summary: "tenant delete " + tenant + " (finish)", ID: opID + "-finish", Action: "finish-tenant-retirement", Expected: status.Tenant.Revision, Payload: control.TenantRetirementSelection{Tenant: tenant, Operation: opID}})
+			result, err := g.send(c, s, change{Summary: "tenant delete " + tenant + " (finish)", ID: opID + "-finish", Action: "finish-tenant-retirement", Expected: status.Tenant.Revision, Payload: control.TenantRetirementSelection{Tenant: tenant, Operation: opID}})
 			if err != nil {
+				if finishInvalid(result, err) {
+					if features, e := g.clusterFeatures(c, s); e == nil && !features.Has(buildinfo.AppTenantFinishBooksV1) {
+						err = finishRefused(c, g, s, tenant, err)
+					}
+				}
 				return cli.Accepted, "", err
 			}
 			return cli.Done, "tenant " + tenant + " deleted", nil

@@ -186,6 +186,17 @@ func (p Policy) planIngressAuto(s state.State, book IngressTreeState, tenant, sc
 		value, _ := json.Marshal(tree.SlotValue{Kind: tree.SlotBalance, Entries: w.entries, Rotation: w.rotation})
 		out.Ops = append(out.Ops, tree.Op{Op: tree.OpSlotAdd, Address: w.address.String(), Value: value})
 	}
+	key := tree.MaintenanceKey(tenant, scope)
+	_, maintained := book.Tree.Maintenance[key]
+	// In maintenance an app that is down, or whose deploy has not succeeded,
+	// keeps the slots it has, so its addresses still answer with the notice.
+	if entry, ok := apps.entries[appKey(tenant, scope)]; ok && maintained && unsettledApp(entry) {
+		for id, sl := range book.Tree.Slots {
+			if sl.Owner == owner && sl.Auto != nil {
+				wanted[id] = true
+			}
+		}
+	}
 	var stale []string
 	for id, sl := range book.Tree.Slots {
 		if sl.Owner == owner && sl.Auto != nil && !wanted[id] {
@@ -199,6 +210,10 @@ func (p Policy) planIngressAuto(s state.State, book IngressTreeState, tenant, sc
 	slices.Sort(stale)
 	for _, id := range stale {
 		out.Ops = append(out.Ops, tree.Op{Op: tree.OpSlotRemove, Slot: id})
+	}
+	// A removed app takes its maintenance record with it.
+	if maintained && out.AppRevision == 0 {
+		out.Ops = append(out.Ops, tree.Op{Op: tree.OpMaintenanceClear, Address: key})
 	}
 	status, had := book.AutoStatus[ingressAutoKey(tenant, scope)]
 	if len(out.Ops) == 0 {
@@ -218,6 +233,12 @@ func (p Policy) planIngressAuto(s state.State, book IngressTreeState, tenant, sc
 	out.Result = r
 	out.InSync = len(r.Changed) == 0 && (!had || status.Code == "")
 	return out, nil
+}
+
+// unsettledApp reports that the app is down or its last deploy has not
+// succeeded.
+func unsettledApp(e appEntry) bool {
+	return e.Down != nil || appView(e, e.Inventory.Scope()).Operation.Status != "Succeeded"
 }
 
 // sameAutoSlot reports whether slot s is already what the definition by
@@ -280,6 +301,11 @@ func (p Policy) IngressAutoApps(s state.State) ([][2]string, error) {
 			seen[[2]string{sl.Owner.Tenant, sl.Owner.App}] = true
 		}
 	}
+	for key := range book.Tree.Maintenance {
+		if tenant, app, ok := strings.Cut(key, "/"); ok {
+			seen[[2]string{tenant, app}] = true
+		}
+	}
 	// A status outlives its slots (a down app keeps it); it goes with the
 	// app record, so a removed app is listed until its status is gone.
 	for key := range book.AutoStatus {
@@ -340,6 +366,50 @@ func (p Policy) reduceIngressTreeAuto(s state.State, cmd state.Command) (map[str
 	return p.writeIngressTree(s, out)
 }
 
+// IngressLineTeardown is what taking down the ingress of a line that left the
+// file waits on (Inventory.ClosingLine): the tree holds no Auto slot of the
+// app at an address only the closing lines asked for. Revision is then the
+// tree revision the live ingress nodes must reach, 0 when there is nothing
+// to wait for (a moved line keeps its address in the tree).
+func (p Policy) IngressLineTeardown(s state.State, tenant, scope string) (removed bool, revision uint64, err error) {
+	apps, err := p.Apps(s)
+	if err != nil {
+		return false, 0, err
+	}
+	entry, ok := apps.entries[appKey(tenant, scope)]
+	if !ok {
+		return true, 0, nil
+	}
+	gone, err := entry.Inventory.ClosingAddresses()
+	if err != nil || len(gone) == 0 {
+		return err == nil, 0, err
+	}
+	book, err := p.IngressTree(s)
+	if err != nil {
+		return false, 0, err
+	}
+	// In maintenance the slots of a removed line stay until the deploy
+	// succeeds, and the notice answers them.
+	if m, on := book.Tree.Maintenance[tree.MaintenanceKey(tenant, scope)]; on && unsettledApp(entry) {
+		return true, m.Revision, nil
+	}
+	owner := tree.Owner{Kind: tree.OwnerApp, Tenant: tenant, App: scope}
+	for _, address := range gone {
+		if have, ok := book.Tree.Slots[tree.SlotID(address, false, "")]; ok && have.Owner == owner && have.Auto != nil {
+			return false, 0, nil
+		}
+	}
+	status, had := book.AutoStatus[ingressAutoKey(tenant, scope)]
+	switch {
+	case !had:
+		return true, 0, nil
+	case status.Code != "" || status.Revision == 0:
+		// The last sync wrote no revision: the current one covers the removal.
+		return true, book.Revision, nil
+	}
+	return true, status.Revision, nil
+}
+
 // IngressAutoTeardown is what taking an app's Tasks down waits on (handoff
 // 2.A.5): the leader's Auto sync removes the Auto slots of an app that is
 // down or a standalone in cleanup, and a Task goes only after the live
@@ -360,6 +430,11 @@ func (p Policy) IngressAutoTeardown(s state.State, tenant, scope string) (remove
 	book, err := p.IngressTree(s)
 	if err != nil {
 		return false, 0, err
+	}
+	// Down in maintenance the app keeps its slots, and the notice answers
+	// them: the nodes only have to serve the maintenance.
+	if m, on := book.Tree.Maintenance[tree.MaintenanceKey(tenant, scope)]; on && ok && entry.Down != nil {
+		return true, m.Revision, nil
 	}
 	owner := tree.Owner{Kind: tree.OwnerApp, Tenant: tenant, App: scope}
 	for _, sl := range book.Tree.Slots {

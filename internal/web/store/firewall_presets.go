@@ -95,7 +95,7 @@ func (s *Store) FirewallPresets(user string) (*FirewallPresets, error) {
 func (s *Store) ChangeFirewallPresets(user string, expected uint64, d FirewallPresetDelta, now time.Time) (*FirewallPresets, []string, error) {
 	var out *FirewallPresets
 	var added []string
-	err := s.db.Update(func(tx *bolt.Tx) error {
+	err := s.update(func(tx *bolt.Tx) error {
 		b := tx.Bucket(bucketFirewallPresets)
 		cur := newFirewallPresets()
 		if err := getJSON(b, []byte(user), cur); err != nil && !errors.Is(err, ErrNotFound) {

@@ -88,3 +88,63 @@ func TestForgetParkedKeepsARunningOriginal(t *testing.T) {
 		t.Fatal("running original dropped", err)
 	}
 }
+
+// A generation a takeover leaves behind is moved aside even when it never
+// settled; Park keeps refusing it.
+func TestParkAbandonedTakesAnUnsettledGeneration(t *testing.T) {
+	f := makeStartFixture(t)
+	m, err := OpenManager(filepath.Join(t.TempDir(), "workload.db"), f.engine, f.bridge)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+	if err = m.Desired("task", 1, 1, &f.spec, 8); err != nil {
+		t.Fatal(err)
+	}
+	if err = m.ParkAbandoned("task", 1); err == nil {
+		t.Fatal("parked a generation that is not applied yet")
+	}
+	if err = m.journal.Step(context.Background(), "task", readProbeAppliedFixture{}); err != nil {
+		t.Fatal(err)
+	}
+	if err = m.Desired("task", 2, 1, &f.spec, 8); err != nil {
+		t.Fatal(err)
+	}
+	if row, _ := m.View("task"); row.State.Desired.Resource != row.State.Applied {
+		if err = m.Park("task", 1); err == nil {
+			t.Fatal("Park took an unsettled generation")
+		}
+	}
+	if err = m.ParkAbandoned("task", 2); err == nil {
+		t.Fatal("parked another generation")
+	}
+	if err = m.ParkAbandoned("task", 1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = m.Parked("task", 1); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A generation that never got a container is moved aside and retired, so the
+// next one can take the key.
+func TestParkNeverStartedEndsAWantedGeneration(t *testing.T) {
+	f := makeStartFixture(t)
+	m, err := OpenManager(filepath.Join(t.TempDir(), "workload.db"), f.engine, f.bridge)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+	if err = m.Desired("task", 1, 1, &f.spec, 8); err != nil {
+		t.Fatal(err)
+	}
+	if err = m.ParkNeverStarted("task", 2); err == nil {
+		t.Fatal("parked another generation")
+	}
+	if err = m.ParkNeverStarted("task", 1); err != nil {
+		t.Fatal(err)
+	}
+	if err = m.Desired("task", 2, 2, &f.spec, 8); err != nil {
+		t.Fatal("the next generation is refused:", err)
+	}
+}

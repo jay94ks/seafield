@@ -589,17 +589,34 @@ func (p Policy) retireAbandonedAddresses(s state.State, r AppProgress, a Apps, e
 	}
 	cleaned := p.cleanedKey(s)
 	n := *a.network
+	// With the mark every allocation gets its fence before a refusal ends the
+	// report: a server still in the cluster closes only what is fenced.
+	newly := false
+	var refused error
 	for _, alloc := range allocations {
-		if _, fenced := n.Authority.AddressRetirement(alloc); !fenced {
+		_, fenced := n.Authority.AddressRetirement(alloc)
+		if !fenced {
 			n.Authority, err = n.Authority.BeginStaticRetirement(catalog, projection.Resources.Networks, entry.Origin.Session.User, n.Authority.Revision(), alloc, int64(r.At))
 			if err != nil {
 				return nil, state.ConditionFailed, "fence: " + err.Error()
 			}
+			newly = true
 		}
-		n.Authority, err = n.Authority.ReleaseAbandoned(alloc, t.Abandoned, cleaned, int64(r.At))
-		if err != nil {
-			return nil, state.ConditionFailed, "release: " + err.Error()
+		released, held := n.Authority.ReleaseAbandoned(alloc, t.Abandoned, cleaned, int64(r.At))
+		if held == nil {
+			n.Authority = released
+			continue
 		}
+		if refused == nil {
+			refused = held
+		}
+		if !r.AbandonedFence {
+			break
+		}
+		// Release on a later report.
+	}
+	if refused != nil && !(r.AbandonedFence && newly) {
+		return nil, state.ConditionFailed, "release: " + refused.Error()
 	}
 	a.network = &n
 	writes, code := p.appsCheckpoint(s, a)

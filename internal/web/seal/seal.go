@@ -591,3 +591,12 @@ func (b *Box) OpenBlob(purpose string, raw []byte) ([]byte, error) {
 	}
 	return v, nil
 }
+
+// KeyOnly is a box for SealBlob and OpenBlob alone: it has no sealed folder.
+func KeyOnly(key []byte) (*Box, error) {
+	a, id, err := newAEAD(key)
+	if err != nil {
+		return nil, err
+	}
+	return &Box{aead: a, keyID: id, key: append([]byte(nil), key...), given: id, state: StateReady}, nil
+}

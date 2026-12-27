@@ -40,13 +40,13 @@ type PendingRollout struct {
 func rolloutKey(user, op string) []byte { return []byte(user + "\x00" + op) }
 
 func (s *Store) PutPendingRollout(p *PendingRollout) error {
-	return s.db.Update(func(tx *bolt.Tx) error {
+	return s.update(func(tx *bolt.Tx) error {
 		return putJSON(tx.Bucket(bucketDeployRollouts), rolloutKey(p.User, p.Op), p)
 	})
 }
 
 func (s *Store) DeletePendingRollout(user, op string) error {
-	return s.db.Update(func(tx *bolt.Tx) error { return tx.Bucket(bucketDeployRollouts).Delete(rolloutKey(user, op)) })
+	return s.update(func(tx *bolt.Tx) error { return tx.Bucket(bucketDeployRollouts).Delete(rolloutKey(user, op)) })
 }
 
 func (s *Store) ListPendingRollouts() ([]*PendingRollout, error) {

@@ -13,6 +13,7 @@ import (
 	"io/fs"
 	"os"
 	"strconv"
+	"strings"
 
 	"github.com/jay94ks/seafield/internal/cliprofile"
 	"github.com/jay94ks/seafield/internal/identity"
@@ -190,7 +191,7 @@ func runWallet(args []string, out, diagnostic io.Writer) int {
 	}
 	defer disk.Close()
 	status, e := disk.Status()
-	if e != nil {
+	if e != nil && !(o.action == "recover" && errors.Is(e, wallet.ErrIntentUnreadable)) {
 		return walletFailure(diagnostic, e)
 	}
 	if o.action == "status" {
@@ -199,6 +200,9 @@ func runWallet(args []string, out, diagnostic io.Writer) int {
 	if o.action == "recover" {
 		if e = disk.Recover(o.abort); e != nil {
 			return walletFailure(diagnostic, e)
+		}
+		if kept := disk.KeptCandidates(); len(kept) > 0 {
+			fmt.Fprintf(diagnostic, "wallet.bin is missing and the commit record was unreadable: the unaccepted candidate is kept as ~/.sfc/%s (it may be the only copy of your keys; it was not installed or deleted) and only the record was removed\n", strings.Join(kept, ", ~/.sfc/"))
 		}
 		status, e = disk.Status()
 		if e != nil {

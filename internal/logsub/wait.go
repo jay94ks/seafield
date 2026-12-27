@@ -80,7 +80,12 @@ func WaitExit(sub Sub, key, format string, args ...any) {
 // when it differs from the last one logged for key: a refusal that repeats
 // every pass with the same reason is one line. ClearChanged forgets key.
 func Changed(sub Sub, key, format string, args ...any) {
-	text := fmt.Sprintf(format, args...)
+	ChangedDetail(sub, key, fmt.Sprintf(format, args...), "")
+}
+
+// ChangedDetail is Changed for a line with a part that differs every time (an
+// age, an index): only text decides whether it is logged, detail follows it.
+func ChangedDetail(sub Sub, key, text, detail string) {
 	waits.mu.Lock()
 	k := "changed\x00" + string(sub) + "\x00" + key
 	cur := waits.m[k]
@@ -90,7 +95,7 @@ func Changed(sub Sub, key, format string, args ...any) {
 	}
 	storeLocked(k, &waitState{reason: text, since: time.Now()})
 	waits.mu.Unlock()
-	Warnf(sub, "%s: %s", key, text)
+	Warnf(sub, "%s: %s%s", key, text, detail)
 }
 
 // ClearChanged forgets the last text of key, so the next one logs again.

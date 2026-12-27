@@ -2,6 +2,13 @@
 
 package app
 
+import (
+	"fmt"
+
+	"github.com/jay94ks/seafield/internal/logsub"
+	"github.com/jay94ks/seafield/internal/workload"
+)
+
 // DaemonMemory is the memory bound of the node daemons' slice and what the
 // slice uses now, for `sfcli node diagnostics`.
 type DaemonMemory struct {
@@ -15,11 +22,15 @@ type DaemonMemory struct {
 	// Current is the slice's memory (anon plus file plus kernel), Anon its
 	// anonymous part and File its page cache, mapped files included.
 	Current, Anon, File uint64
+	// Low is the memory.low of the slice and its parent in bytes, 0 when it
+	// is not applied; LowReason says why it is not.
+	Low       uint64
+	LowReason string
 }
 
 // syncDaemonMemory sets the daemon slice's memory.high from node.yaml
 // memory.daemons (default 10% of the node's RAM) and remembers what the slice
-// uses. Best effort, written again every report: the file is only rewritten
+// uses. Best effort, checked again by nodeMemoryLoop: the file is only rewritten
 // when it changed.
 func (r *Runtime) syncDaemonMemory() {
 	h, ok := hostMemory()
@@ -35,8 +46,45 @@ func (r *Runtime) syncDaemonMemory() {
 		m.Source = "node.yaml memory.daemons"
 	}
 	m.Applied, m.Current, m.Anon, m.File = applyDaemonSlice(high)
-	r.daemonMemory.Store(&m)
+	if m.Applied {
+		m.Low, m.LowReason = applyDaemonLow(high)
+	} else {
+		m.LowReason = "memory.high is not applied"
+	}
+	previous := r.daemonMemory.Swap(&m)
+	if line := daemonMemoryNote(previous, m); line != "" {
+		if m.Applied {
+			logsub.Infof(logsub.Diag, "%s", line)
+		} else {
+			logsub.Warnf(logsub.Diag, "%s", line)
+		}
+	}
+}
+
+// daemonMemoryNote is the log line of a bound that was set, changed or could
+// not be set, empty while nothing changed since the previous sync.
+func daemonMemoryNote(previous *DaemonMemory, m DaemonMemory) string {
+	if previous != nil && previous.Applied == m.Applied && previous.High == m.High && previous.Low == m.Low && previous.LowReason == m.LowReason {
+		return ""
+	}
+	if !m.Applied {
+		return fmt.Sprintf("memory bound of sfcd and sfed not applied: %s is missing or memory.high cannot be written (wanted %d bytes, %s)", workload.SliceDir(workload.DaemonsSlice), m.High, m.Source)
+	}
+	if m.Low == 0 {
+		return fmt.Sprintf("memory bound of sfcd and sfed: %d bytes (%s), in use %d; protected memory not applied: %s", m.High, m.Source, m.Current, m.LowReason)
+	}
+	return fmt.Sprintf("memory bound of sfcd and sfed: %d bytes (%s), protected below %d, in use %d", m.High, m.Source, m.Low, m.Current)
 }
 
 // daemonMemoryStatus is the last synced status, or nil before the first.
 func (r *Runtime) daemonMemoryStatus() *DaemonMemory { return r.daemonMemory.Load() }
+
+// noteParentLow keeps sfc.slice's memory.low at the sum of its children's and
+// logs, once per change, when it cannot.
+func (r *Runtime) noteParentLow() {
+	if _, reason := syncParentLow(); reason != "" {
+		logsub.Changed(logsub.Diag, "parent-low", "%s", reason)
+		return
+	}
+	logsub.ClearChanged(logsub.Diag, "parent-low")
+}

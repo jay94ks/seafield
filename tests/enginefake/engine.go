@@ -55,7 +55,9 @@ type Engine struct {
 	unknown    []string
 	remote     map[string]dockerspec.DockerOCIImage // pullable, by reference
 	pulls      []string
-	watchers   map[chan event]struct{}
+	// pullWait runs before a pull, without the lock (SetPullWait).
+	pullWait func(ref string)
+	watchers map[chan event]struct{}
 	// The numbered event feed sfcd reads over purpose 32 (sfcd.go).
 	boot     string
 	feed     []events.Message
@@ -66,6 +68,8 @@ type Engine struct {
 	sfcd *enginemux.Session
 	// feedGone: records with seq <= feedGone are trimmed (DropEvents).
 	feedGone uint64
+	// refuseStarts: that many next container starts fail (RefuseStarts).
+	refuseStarts int
 	// host makes kernel bridges and container namespaces, as Docker does
 	// (needs root; see host_linux.go and UseHost). Close removes what is
 	// left. hostNetNS is the node's network namespace for the bridges.
@@ -73,6 +77,10 @@ type Engine struct {
 	hostNetNS string
 	// debug is the engine's own log level and log ring (purpose 40).
 	debug debugState
+	// fault decides what goes wrong with each API call (SetFault).
+	fault        func(method, path string) Fault
+	refuseCreate func(env []string) bool
+	holdCreate   func(env []string, created bool) (drop bool)
 	// NoBuildKit is daemon.json "features": {"buildkit": false}: the node
 	// builds nothing and /build, /build/prune, /session and /grpc are not
 	// served (patch 0008).
@@ -148,7 +156,7 @@ func (e *Engine) serve(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		if args, ok := h.match(parts); ok {
-			h.fn(e, w, r, args)
+			e.serveFault(h, w, r, path, args)
 			return
 		}
 	}

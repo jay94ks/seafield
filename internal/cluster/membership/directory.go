@@ -85,6 +85,7 @@ type Directory struct {
 	Rotations []IdentityRotation `json:",omitempty"`
 	Drains    []Drain            `json:",omitempty"`
 	Cordons   []Cordon           `json:",omitempty"`
+	Pauses    []Pause            `json:",omitempty"`
 	Runtime   *RuntimeState      `json:",omitempty"`
 	Schema    uint8
 	Cluster   [32]byte
@@ -191,6 +192,7 @@ func clone(d Directory) Directory {
 	for i := range n.Cordons {
 		n.Cordons[i].Origin = bytes.Clone(n.Cordons[i].Origin)
 	}
+	n.Pauses = ownPauses(d.Pauses)
 	n.Entries = slices.Clone(d.Entries)
 	for i := range n.Entries {
 		n.Entries[i].Keys = lifecycle.OwnIdentityTransitions(n.Entries[i].Keys)
@@ -256,6 +258,29 @@ func (d Directory) MemberKey(key [32]byte) bool {
 				_, installed := t.Configuration().Member(id)
 				return exists && installed && n.Phase != lifecycle.Removed && n.Phase != lifecycle.Retired
 			})
+		}
+	}
+	return false
+}
+
+// PresentKey reports whether a server that is still a member holds or held
+// key: false once the server that had it was removed, whatever server has
+// its name now.
+func (d Directory) PresentKey(key [32]byte) bool {
+	for _, e := range d.Entries {
+		if !FullMember(e) {
+			continue
+		}
+		held := e.Peer.Key == identityHex(key)
+		for _, row := range e.Keys {
+			held = held || row.Proof.Old == key || row.Proof.New == key
+		}
+		if !held {
+			continue
+		}
+		current, err := identity.ParseKey(e.CurrentPeer().Key)
+		if err == nil && d.MemberKey(current) {
+			return true
 		}
 	}
 	return false
@@ -589,7 +614,7 @@ func (d Directory) Validate() error {
 	if d.validateIdentityRotations() != nil || d.validateDrains() != nil {
 		return ErrMember
 	}
-	if d.validateCordons() != nil {
+	if d.validateCordons() != nil || d.validatePauses() != nil {
 		return ErrMember
 	}
 	if d.Schema != 1 || d.Cluster == ([32]byte{}) || d.Revision == 0 || len(d.Entries) == 0 || len(d.Entries) > 1024 || !validPeer(d.Genesis) || !d.Genesis.Voter {
@@ -798,6 +823,7 @@ func (d Directory) CancelInvite(id string, expected uint64) (Directory, error) {
 	n.Revision++
 	n.Entries = slices.DeleteFunc(n.Entries, func(x Entry) bool { return x.Peer.ID == id })
 	n.Cordons = slices.DeleteFunc(n.Cordons, func(c Cordon) bool { return c.Node == id })
+	n.Pauses = slices.DeleteFunc(n.Pauses, func(c Pause) bool { return c.Node == id })
 	if err := n.Validate(); err != nil {
 		return d, err
 	}
@@ -849,6 +875,7 @@ func (d Directory) FinishAbortJoin(id string, expected, index uint64) (Directory
 	}
 	n.Entries = slices.DeleteFunc(n.Entries, func(x Entry) bool { return x.Peer.ID == id })
 	n.Cordons = slices.DeleteFunc(n.Cordons, func(c Cordon) bool { return c.Node == id })
+	n.Pauses = slices.DeleteFunc(n.Pauses, func(c Pause) bool { return c.Node == id })
 	if err := n.Validate(); err != nil {
 		return d, err
 	}

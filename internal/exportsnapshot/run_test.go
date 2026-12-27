@@ -43,11 +43,12 @@ type fakeSeal struct {
 func (f fakeSeal) Seal(_ context.Context, rcpt [32]byte, reqs []exportbundle.SealRequest) ([]exportbundle.SealedBox, error) {
 	var out []exportbundle.SealedBox
 	for _, r := range reqs {
-		box, err := exportseal.Seal(rcpt, r.AAD, []byte(secretValue))
+		tag := exportbundle.ContentTag([]byte("test export key"), [32]byte{1}, r.Kind, r.OldID, "value", []byte(secretValue))
+		box, err := exportseal.Seal(rcpt, exportbundle.WithTag(r.AAD, tag), []byte(secretValue))
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, exportbundle.SealedBox{Kind: r.Kind, OldID: r.OldID, OldRevision: f.rev, Box: box})
+		out = append(out, exportbundle.SealedBox{Kind: r.Kind, OldID: r.OldID, OldRevision: f.rev, Tag: tag, Box: box})
 	}
 	if f.after != nil {
 		f.after()
@@ -201,5 +202,57 @@ func TestCheckWithASealerRunsTheWholeSealAndReadBackAndWritesNothing(t *testing.
 	var ch *exportbundle.ErrChanged
 	if !errors.As(err, &ch) {
 		t.Fatalf("err=%v", err)
+	}
+}
+
+func twoVoters(t *testing.T) exportbundle.Recipients {
+	var rec exportbundle.Recipients
+	for i := 0; i < 2; i++ {
+		pub, _, err := exportseal.GenerateKey()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var key [32]byte
+		key[0] = byte(i + 1)
+		rec.Voters = append(rec.Voters, exportbundle.Voter{Key: key, Seal: pub})
+	}
+	rec.Cluster[0], rec.Epoch = 9, 2
+	return rec
+}
+
+// The recipients option writes a schema-2 bundle: one box per voter, the
+// window in the manifest, no plaintext, and the written bundle reads back.
+func TestRunWithRecipientsWritesAPerVoterBundle(t *testing.T) {
+	rec := twoVoters(t)
+	out := filepath.Join(t.TempDir(), "bundle")
+	rep, err := Run(context.Background(), fixture(), fakeSeal{rev: 5}, Options{BundleID: "b2", Recipients: rec, Out: out, Fresh: fresh(fixture())})
+	if err != nil || !rep.Written {
+		t.Fatalf("rep=%+v err=%v", rep, err)
+	}
+	b, m, err := exportbundle.Read(out)
+	if err != nil || m.Schema != 2 || m.ImportEpoch != 2 {
+		t.Fatalf("%v %+v", err, m)
+	}
+	for _, it := range b.Items {
+		if it.Kind == "secrets" && len(it.Boxes) != 2 {
+			t.Fatalf("secrets item has %d boxes", len(it.Boxes))
+		}
+	}
+}
+
+// An import key and recipients together, or recipients that do not check, are refused before reading.
+func TestRunRefusesBothKindsOfRecipientAndABadRecipientsSet(t *testing.T) {
+	pub, _, _ := exportseal.GenerateKey()
+	rec := twoVoters(t)
+	out := filepath.Join(t.TempDir(), "bundle")
+	if _, err := Run(context.Background(), fixture(), fakeSeal{rev: 5}, Options{BundleID: "b", Recipient: pub, Recipients: rec, Out: out, Fresh: fresh(fixture())}); err == nil {
+		t.Fatal("both an import key and recipients were accepted")
+	}
+	rec.Voters[1].Seal = rec.Voters[0].Seal
+	if _, err := Run(context.Background(), fixture(), fakeSeal{rev: 5}, Options{BundleID: "b", Recipients: rec, Out: out, Fresh: fresh(fixture())}); err == nil {
+		t.Fatal("two voters with one seal key were accepted")
+	}
+	if _, e := os.Stat(out); e == nil {
+		t.Fatal("a bundle directory exists after a refusal")
 	}
 }

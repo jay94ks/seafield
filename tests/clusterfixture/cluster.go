@@ -15,6 +15,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/jay94ks/seafield/internal/userauth/api"
+	"github.com/vishvananda/netns"
 	"io"
 	"net"
 	"os"
@@ -29,6 +30,7 @@ import (
 	"github.com/jay94ks/seafield/internal/app"
 	"github.com/jay94ks/seafield/internal/cluster/control"
 	"github.com/jay94ks/seafield/internal/cluster/membership"
+	"github.com/jay94ks/seafield/internal/cluster/nodeid"
 	"github.com/jay94ks/seafield/internal/cluster/state"
 	"github.com/jay94ks/seafield/internal/config"
 	"github.com/jay94ks/seafield/internal/identity"
@@ -51,9 +53,38 @@ type Node struct {
 	// Runtime is then nil.
 	child *exec.Cmd
 	stdin io.Closer
+	// kept is the child's network namespace, held across RestartDaemon so the
+	// next child runs in it; 0 when the next one gets a namespace of its own.
+	kept netns.NsHandle
+	log  childLog
 	// without are the features a child node's build leaves out (Without):
 	// it stands in for an older build of the same major.
 	without []string
+	// build is the test binary of another version that a child node runs;
+	// empty is this one.
+	build string
+	// startTry is the time between two start tries; zero is the real one.
+	startTry time.Duration
+	// lateGrants delays every renewal of the node's grant table.
+	lateGrants time.Duration
+	// lateListener: see ListenerStepAfterSurge.
+	lateListener bool
+}
+
+// LateGrants makes a node renew its grant table that much later, as a node
+// that is behind does.
+func LateGrants(id string, by time.Duration) Option {
+	return func(n *Node) {
+		if n.ID == id {
+			n.lateGrants = by
+		}
+	}
+}
+
+// ShortStartTries gives every node every between two starts of a container
+// the engine stopped, and three times that until the hand-over.
+func ShortStartTries(every time.Duration) Option {
+	return func(n *Node) { n.startTry = every }
 }
 
 // Without makes child node id run as a build without the named features
@@ -64,6 +95,17 @@ func Without(id string, features ...string) Option {
 	return func(n *Node) {
 		if n.ID == id {
 			n.without = features
+		}
+	}
+}
+
+// ListenerStepAfterSurge makes child node id prepare a listener step of a
+// deploy of two waves only once the second wave surges: the listener waits,
+// with its old service list, for the wave that waits for its report.
+func ListenerStepAfterSurge(id string) Option {
+	return func(n *Node) {
+		if n.ID == id {
+			n.lateListener = true
 		}
 	}
 }
@@ -115,7 +157,13 @@ type Option func(*Node)
 // in the test process.
 func New(t *testing.T, ctx context.Context, count int, opts ...Option) *Cluster {
 	t.Helper()
-	return newCluster(t, ctx, count, false, opts)
+	return newCluster(t, ctx, nodeNames(count), false, opts)
+}
+
+// NewIDs is New with the nodes' ids given (ServerIDs).
+func NewIDs(t *testing.T, ctx context.Context, ids []string, opts ...Option) *Cluster {
+	t.Helper()
+	return newCluster(t, ctx, ids, false, opts)
 }
 
 // NewIsolated starts a cluster like New, but node-1 onward each run as a
@@ -125,10 +173,31 @@ func New(t *testing.T, ctx context.Context, count int, opts ...Option) *Cluster 
 // must call Main. A child node's Runtime is nil.
 func NewIsolated(t *testing.T, ctx context.Context, count int, opts ...Option) *Cluster {
 	t.Helper()
-	return newCluster(t, ctx, count, true, opts)
+	return newCluster(t, ctx, nodeNames(count), true, opts)
 }
 
-func newCluster(t *testing.T, ctx context.Context, count int, isolated bool, opts []Option) *Cluster {
+// NewIsolatedIDs is NewIsolated with the nodes' ids given: server ids (16 hex
+// digits, most of which start with a digit), as installed servers have.
+func NewIsolatedIDs(t *testing.T, ctx context.Context, ids []string, opts ...Option) *Cluster {
+	t.Helper()
+	return newCluster(t, ctx, ids, true, opts)
+}
+
+// ServerIDs is count server ids as installed servers have (16 hex digits),
+// the same on every run. Some start with a digit and some with a letter.
+func ServerIDs(count int) []string {
+	return []string{"60e93a50684ef960", "c4a1f0d2b7e98351", "19a3a8746b2aa125", "e7d20b9c41f6a083", "3b58c1e9a04d7f62"}[:count]
+}
+
+func nodeNames(count int) []string {
+	var out []string
+	for i := range count {
+		out = append(out, fmt.Sprintf("node-%d", i))
+	}
+	return out
+}
+
+func newCluster(t *testing.T, ctx context.Context, ids []string, isolated bool, opts []Option) *Cluster {
 	t.Helper()
 	// Unix socket paths are limited to 107 bytes; t.TempDir can be longer.
 	root, err := os.MkdirTemp("", "cf")
@@ -168,7 +237,7 @@ func newCluster(t *testing.T, ctx context.Context, count int, isolated bool, opt
 		}
 	})
 
-	first := c.node(root, "node-0")
+	first := c.node(root, ids[0])
 	initialized, err := app.Initialize(ctx, first.Config, admin.Public, "init-cluster")
 	if err != nil {
 		t.Fatal("init", err)
@@ -176,6 +245,7 @@ func newCluster(t *testing.T, ctx context.Context, count int, isolated bool, opt
 	if first.Runtime, err = app.Open(first.Config); err != nil {
 		t.Fatal("open", err)
 	}
+	first.Runtime.HoldGrants(first.lateGrants)
 	if _, err = first.Runtime.InstallConfiguration(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -197,8 +267,8 @@ func newCluster(t *testing.T, ctx context.Context, count int, isolated bool, opt
 		t.Fatal("admin login", err)
 	}
 
-	for i := 1; i < count; i++ {
-		n, target := c.Prepare(fmt.Sprintf("node-%d", i))
+	for i := 1; i < len(ids); i++ {
+		n, target := c.Prepare(ids[i])
 		c.Change(0, "invite-"+n.ID, "invite-node", 0, control.NodeInvitation{Peer: target, JoinID: "join-" + n.ID})
 		var inv membership.Invitation
 		c.Wait("invitation "+n.ID, func() bool {
@@ -233,7 +303,7 @@ func (c *Cluster) Prepare(id string) (*Node, config.Peer) {
 		c.t.Fatal(err)
 	}
 	clear(key.Private)
-	return n, config.Peer{ID: n.ID, Key: key.Actor(), Endpoint: n.Config.Node.Listen}
+	return n, config.Peer{ID: n.ID, Name: n.Config.Node.Name, Key: key.Actor(), Endpoint: n.Config.Node.Listen}
 }
 
 // Join starts a prepared node with its invitation; it then waits as a
@@ -290,6 +360,9 @@ func (c *Cluster) node(root, id string) *Node {
 	n := &Node{ID: id, Engine: engine, Socket: filepath.Join(dir, "sfcdp.sock")}
 	n.Config = engine.Node()
 	n.Config.Node.ID, n.Config.Node.Listen, n.Config.Node.ManagementSocket = id, address, n.Socket
+	if nodeid.Text(id) {
+		n.Config.Node.Name = nodeid.Name(fmt.Sprintf("node-%d", len(c.Nodes)))
+	}
 	n.Config.Node.StateDir, n.Config.Node.IdentityDir = filepath.Join(dir, "state"), filepath.Join(dir, "node-key")
 	for _, opt := range c.opts {
 		opt(n)
@@ -377,10 +450,50 @@ func (c *Cluster) Change(i int, id, action string, expected uint64, payload any)
 	}
 }
 
+// ApplyAndAskAgain applies one change and then sends the same signed operation
+// again, as a client that lost the reply does: it fails unless the second
+// answer is the first one's result.
+func (c *Cluster) ApplyAndAskAgain(i int, id, action string, expected uint64, payload any) {
+	c.t.Helper()
+	raw, err := control.ChangeBytes(action, "u-admin", expected, payload)
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	var change control.Change
+	if err = json.Unmarshal(raw, &change); err != nil {
+		c.t.Fatal(err)
+	}
+	op, err := c.client.Prepare(c.ctx, c.Peer(i), c.session, id, change)
+	if err != nil {
+		c.t.Fatal("prepare", id, action, err)
+	}
+	for _, ask := range []string{"first", "again"} {
+		var reply api.OperationReply
+		c.Wait(ask+" "+action, func() bool {
+			reply, err = c.client.Operation(c.ctx, c.Peer(i), op, false)
+			var ue *userauth.Error
+			if errors.As(err, &ue) && ue.Code != "unknown" && ue.Code != "unavailable" {
+				return true
+			}
+			return err == nil && reply.Result != nil
+		})
+		if err != nil || reply.Result.Code != state.Applied {
+			c.t.Fatal(ask, id, action, reply.Result, err)
+		}
+	}
+}
+
 // Try is Change once, without retrying: it returns the request's error (a
 // *userauth.Error carries the server's refusal) or the applied result's
 // code, for tests that expect a refusal.
 func (c *Cluster) Try(i int, id, action string, expected uint64, payload any) (state.Code, error) {
+	c.t.Helper()
+	result, err := c.TryResult(i, id, action, expected, payload)
+	return result.Code, err
+}
+
+// TryResult is Try with the whole answer: a refusal's reason too.
+func (c *Cluster) TryResult(i int, id, action string, expected uint64, payload any) (state.Result, error) {
 	c.t.Helper()
 	raw, err := control.ChangeBytes(action, "u-admin", expected, payload)
 	if err != nil {
@@ -392,9 +505,9 @@ func (c *Cluster) Try(i int, id, action string, expected uint64, payload any) (s
 	}
 	reply, err := c.submit(i, id, change)
 	if err != nil {
-		return 0, err
+		return state.Result{}, err
 	}
-	return reply.Result.Code, nil
+	return *reply.Result, nil
 }
 
 // submit prepares change through node i and waits for its result. A
@@ -420,7 +533,10 @@ func (c *Cluster) submit(i int, request string, change control.Change) (api.Oper
 // State is node-0's latest committed state (for expected revisions).
 func (c *Cluster) State() state.State {
 	c.t.Helper()
-	view, err := c.Nodes[0].Runtime.Engine().Read(c.ctx, true)
+	engine := c.Nodes[0].Runtime.Engine()
+	// A follower answers from its own copy: a test that moves the leader
+	// reads on.
+	view, err := engine.Read(c.ctx, engine.IsLeader())
 	if err != nil {
 		c.t.Fatal(err)
 	}
@@ -454,6 +570,8 @@ func (c *Cluster) Wait(label string, check func() bool) {
 	}
 }
 
+const enginePeerEnv = "SFC_FIXTURE_ENGINE_PEER"
+
 // listenEngine opens r's engine socket in dir for the fake engine, as sfcd
 // does for sfed: event feed (32) and log queue (33, 34) travel there. The
 // socket admits only root peers, so without root there is none and the
@@ -462,7 +580,12 @@ func listenEngine(r *app.Runtime, dir string) (string, bool) {
 	if os.Geteuid() != 0 {
 		return "", false
 	}
+	// The fake engine runs in the test process, which is another binary
+	// than a node of an older build.
 	exe, err := os.Executable()
+	if parent := os.Getenv(enginePeerEnv); parent != "" {
+		exe = parent
+	}
 	if err == nil {
 		exe, err = filepath.EvalSymlinks(exe)
 	}

@@ -171,6 +171,9 @@ func (p Policy) waitingIngressHosts(s state.State, tenant string, decls []deploy
 	var out []string
 	for _, d := range decls {
 		for _, route := range deployment.IngressRoutes(d) {
+			if route.Gateway == deployment.GatewayNone {
+				continue
+			}
 			if slices.ContainsFunc(pending, func(r HostRequest) bool { return r.Host == route.Host }) && !slices.Contains(out, route.Host) {
 				out = append(out, route.Host)
 			}

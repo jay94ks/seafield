@@ -37,21 +37,21 @@ type NativeWorkspace struct {
 
 func (w NativeWorkspace) validate() error {
 	if !w.Root.valid() {
-		return ErrStorage
+		return storageFault("the workspace record is inconsistent")
 	}
 	for _, d := range []NativeDirectory{w.Job, w.Input, w.Output, w.Cache} {
 		if d != (NativeDirectory{}) && !d.valid() {
-			return ErrStorage
+			return storageFault("the workspace record is inconsistent")
 		}
 	}
 	if w.Ready && (!w.Job.valid() || !w.Input.valid() || !w.Output.valid() || !w.Cache.valid()) {
-		return ErrStorage
+		return storageFault("the workspace record is inconsistent")
 	}
 	if (w.Input.valid() || w.Output.valid() || w.Cache.valid()) && !w.Job.valid() {
-		return ErrStorage
+		return storageFault("the workspace record is inconsistent")
 	}
 	if w.Closed && !w.Removing {
-		return ErrStorage
+		return storageFault("the workspace record is inconsistent")
 	}
 	return nil
 }
@@ -63,27 +63,30 @@ type nativeCacheBorrow struct {
 	Directory    NativeDirectory
 	RootHold     *NativeRootHold        `json:",omitempty"`
 	Retirement   *NativeCacheRetirement `json:",omitempty"`
+	// Removing is set before this node deletes a folder build's cache
+	// (RemoveFolderCache); no build borrows the cache while it is set.
+	Removing bool `json:",omitempty"`
 }
 
 func nativeCacheKey(cache [32]byte) []byte { return []byte("cache/" + hex.EncodeToString(cache[:])) }
 func readNativeCache(tx *bolt.Tx, spec JobSpec, p NativePlan) (nativeCacheBorrow, error) {
 	b := tx.Bucket(nativeBucket)
 	if b == nil {
-		return nativeCacheBorrow{}, ErrStorage
+		return nativeCacheBorrow{}, storageFault("the build cache record is inconsistent")
 	}
-	c := nativeCacheBorrow{Schema: 1, Root: spec.Scope.Root, Cache: p.Cache}
+	c := nativeCacheBorrow{Schema: 1, Root: spec.Root(), Cache: p.Cache}
 	raw := b.Get(nativeCacheKey(p.Cache))
-	if raw != nil && (len(raw) > 16<<10 || json.Unmarshal(raw, &c) != nil || c.Schema != 1 || c.Root != spec.Scope.Root || c.Cache != p.Cache || c.Directory != (NativeDirectory{}) && !c.Directory.valid()) {
-		return nativeCacheBorrow{}, ErrStorage
+	if raw != nil && (len(raw) > 16<<10 || json.Unmarshal(raw, &c) != nil || c.Schema != 1 || c.Root != spec.Root() || c.Cache != p.Cache || c.Directory != (NativeDirectory{}) && !c.Directory.valid()) {
+		return nativeCacheBorrow{}, storageFault("the build cache record is inconsistent")
 	}
-	if c.RootHold != nil && c.RootHold.validate(spec.Scope.Root.Generation) != nil {
-		return nativeCacheBorrow{}, ErrStorage
+	if c.RootHold != nil && c.RootHold.validate(spec.Root().Generation) != nil {
+		return nativeCacheBorrow{}, storageFault("the build cache record is inconsistent")
 	}
 	if c.RootHold != nil && c.RootHold.Returning && (c.Owner != ([32]byte{}) || c.Directory.valid()) {
-		return nativeCacheBorrow{}, ErrStorage
+		return nativeCacheBorrow{}, storageFault("the build cache record is inconsistent")
 	}
 	if c.Retirement != nil && (!c.Retirement.valid(c) || c.Retirement.Tenant != spec.Tenant) {
-		return nativeCacheBorrow{}, ErrStorage
+		return nativeCacheBorrow{}, storageFault("the build cache record is inconsistent")
 	}
 	return c, nil
 }
@@ -99,11 +102,11 @@ func (n *NativeJobs) cacheBorrow(spec JobSpec, p NativePlan, claim bool) (native
 		if c.Owner != ([32]byte{}) && c.Owner != p.Job {
 			return ErrUsed
 		}
-		if c.Retirement != nil {
+		if c.Retirement != nil || c.Removing {
 			return ErrUsed
 		}
 		if claim && (c.RootHold == nil || c.RootHold.Lease.Token == 0) {
-			return ErrStorage
+			return storageFault("the build cache has no storage hold")
 		}
 		if claim && c.RootHold != nil && (c.RootHold.Returning || c.RootHold.Returned) {
 			return ErrUsed
@@ -114,7 +117,7 @@ func (n *NativeJobs) cacheBorrow(spec JobSpec, p NativePlan, claim bool) (native
 			return b.Put(nativeCacheKey(p.Cache), raw)
 		}
 		if c.Owner != p.Job {
-			return ErrStorage
+			return storageFault("the build cache is held by another job")
 		}
 		return nil
 	}
@@ -135,7 +138,7 @@ func openNativeDirectory(root int, name string) (*os.File, unix.Stat_t, error) {
 	f := os.NewFile(uintptr(fd), "imagebuild-owned-directory")
 	if unix.Fstat(fd, &st) != nil || st.Mode&unix.S_IFMT != unix.S_IFDIR {
 		_ = f.Close()
-		return nil, st, ErrStorage
+		return nil, st, storageFault("a workspace path is not a directory")
 	}
 	return f, st, nil
 }
@@ -152,7 +155,7 @@ func openNativeRoot(declared string) (*os.File, unix.Stat_t, error) {
 	f := os.NewFile(uintptr(fd), "imagebuild-original-root")
 	if unix.Fstat(fd, &st) != nil || st.Mode&unix.S_IFMT != unix.S_IFDIR {
 		_ = f.Close()
-		return nil, st, ErrStorage
+		return nil, st, storageFault("the storage root is not a directory")
 	}
 	return f, st, nil
 }
@@ -165,7 +168,7 @@ func syncNativeParent(root int, name string) error {
 }
 func ensureNativeParent(root int, name string) error {
 	if err := unix.Mkdirat(root, name, 0700); err != nil && !errors.Is(err, unix.EEXIST) {
-		return ErrStorage
+		return storageFault("the workspace parent cannot be made: " + err.Error())
 	}
 	f, st, err := openNativeDirectory(root, name)
 	if err != nil {
@@ -173,17 +176,17 @@ func ensureNativeParent(root int, name string) error {
 	}
 	defer f.Close()
 	if st.Uid != uint32(os.Geteuid()) || st.Gid != uint32(os.Getegid()) || st.Mode&0777 != 0700 {
-		return ErrStorage
+		return storageFault("the workspace parent is not sfcd's own private directory")
 	}
 	if f.Sync() != nil {
-		return ErrStorage
+		return storageFault("the workspace parent cannot be synced")
 	}
 	return syncNativeParent(root, name)
 }
 func prepareNativeDirectory(root int, name string, original NativeDirectory, uid, gid int, mode uint32) (NativeDirectory, error) {
 	if original == (NativeDirectory{}) {
 		if err := unix.Mkdirat(root, name, 0700); err != nil && !errors.Is(err, unix.EEXIST) {
-			return NativeDirectory{}, ErrStorage
+			return NativeDirectory{}, storageFault("the workspace directory cannot be made: " + err.Error())
 		}
 	}
 	f, st, err := openNativeDirectory(root, name)
@@ -193,7 +196,7 @@ func prepareNativeDirectory(root int, name string, original NativeDirectory, uid
 	defer f.Close()
 	if original != (NativeDirectory{}) {
 		if nativeDirectory(st) != original || st.Uid != uint32(uid) || st.Gid != uint32(gid) || st.Mode&0777 != mode {
-			return NativeDirectory{}, ErrStorage
+			return NativeDirectory{}, storageFault("the workspace directory changed since it was made")
 		}
 		return original, nil
 	}
@@ -201,26 +204,26 @@ func prepareNativeDirectory(root int, name string, original NativeDirectory, uid
 	// committed yet. Only an EMPTY daemon/builder-owned allocation can finish
 	// that phase; existing data or a previously recorded inode is never reset.
 	if st.Uid != uint32(os.Geteuid()) && st.Uid != uint32(uid) || st.Mode&0777 != 0700 && st.Mode&0777 != mode {
-		return NativeDirectory{}, ErrStorage
+		return NativeDirectory{}, storageFault("the workspace directory is not owned as prepared")
 	}
 	if entries, err := f.ReadDir(1); len(entries) != 0 || !errors.Is(err, io.EOF) {
-		return NativeDirectory{}, ErrStorage
+		return NativeDirectory{}, storageFault("the workspace directory is not empty")
 	}
 	if st.Uid != uint32(uid) || st.Gid != uint32(gid) {
 		if unix.Fchown(int(f.Fd()), uid, gid) != nil {
-			return NativeDirectory{}, ErrStorage
+			return NativeDirectory{}, storageFault("the workspace owner cannot be set")
 		}
 	}
 	if st.Mode&0777 != mode {
 		if unix.Fchmod(int(f.Fd()), mode) != nil {
-			return NativeDirectory{}, ErrStorage
+			return NativeDirectory{}, storageFault("the workspace mode cannot be set")
 		}
 	}
 	if f.Sync() != nil || syncNativeParent(root, name) != nil || unix.Fstat(int(f.Fd()), &st) != nil {
-		return NativeDirectory{}, ErrStorage
+		return NativeDirectory{}, storageFault("the workspace directory cannot be synced")
 	}
 	if st.Uid != uint32(uid) || st.Gid != uint32(gid) || st.Mode&0777 != mode {
-		return NativeDirectory{}, ErrStorage
+		return NativeDirectory{}, storageFault("the workspace owner or mode did not take")
 	}
 	return nativeDirectory(st), nil
 }
@@ -243,23 +246,26 @@ func (n *NativeJobs) PrepareWorkspace(ctx context.Context, spec JobSpec, rootFD 
 		return ErrConflict
 	}
 	if r.Root == nil || r.Root.Lease.Token == 0 || r.Root.Returning || r.Root.Returned {
-		return ErrStorage
+		return storageFault("the job has no storage hold")
 	}
-	root, st, err := openNativeRoot(spec.Scope.Root.Path)
+	root, st, err := openNativeRoot(spec.Root().Path)
 	if err != nil {
-		return ErrStorage
+		return storageFault("the storage root cannot be opened: " + err.Error())
 	}
 	defer root.Close()
 	var pinned unix.Stat_t
 	if rootFD < 0 || unix.Fstat(rootFD, &pinned) != nil || nativeDirectory(pinned) != nativeDirectory(st) {
-		return ErrStorage
+		return storageFault("the storage root is not the one held")
 	}
-	spool, err := OpenExistingSpool(rootFD, spec.Scope.Root, n.db)
-	if err != nil {
-		return err
-	}
-	if err = spool.Close(); err != nil {
-		return err
+	// An upload's spool must still be there; a folder job has none.
+	if spec.Folder == nil {
+		spool, err := OpenExistingSpool(rootFD, spec.Scope.Root, n.db)
+		if err != nil {
+			return err
+		}
+		if err = spool.Close(); err != nil {
+			return err
+		}
 	}
 	if r.Workspace == nil {
 		r.Workspace = &NativeWorkspace{Root: nativeDirectory(st)}
@@ -267,7 +273,7 @@ func (n *NativeJobs) PrepareWorkspace(ctx context.Context, spec JobSpec, rootFD 
 			return err
 		}
 	} else if r.Workspace.Root != nativeDirectory(st) {
-		return ErrStorage
+		return storageFault("the storage root changed since the job began")
 	}
 	p, err := PlanNative(spec, n.docker.Owner)
 	if err != nil {
@@ -277,7 +283,7 @@ func (n *NativeJobs) PrepareWorkspace(ctx context.Context, spec JobSpec, rootFD 
 	if err != nil {
 		return err
 	}
-	for _, name := range []string{".sfc-imagebuild/jobs", ".sfc-imagebuild/build-cache"} {
+	for _, name := range []string{".sfc-imagebuild", ".sfc-imagebuild/jobs", ".sfc-imagebuild/build-cache"} {
 		if err := ensureNativeParent(rootFD, name); err != nil {
 			return err
 		}
@@ -306,7 +312,7 @@ func (n *NativeJobs) PrepareWorkspace(ctx context.Context, spec JobSpec, rootFD 
 		return err
 	}
 	if r.Workspace.Cache != (NativeDirectory{}) && cache.Directory != r.Workspace.Cache {
-		return ErrStorage
+		return storageFault("the build cache directory changed")
 	}
 	cache.Directory, err = prepareNativeDirectory(rootFD, names[2], cache.Directory, nativeBuilderUID, nativeBuilderUID, 0700)
 	if err != nil {
@@ -315,18 +321,18 @@ func (n *NativeJobs) PrepareWorkspace(ctx context.Context, spec JobSpec, rootFD 
 	r.Workspace.Cache = cache.Directory
 	r.Workspace.Ready = true
 	if r.Validate() != nil {
-		return ErrStorage
+		return storageFault("the workspace record is inconsistent")
 	}
 	jobRaw, _ := json.Marshal(r)
 	cacheRaw, _ := json.Marshal(cache)
 	return n.db.Update(func(tx *bolt.Tx) error {
 		b := tx.Bucket(nativeBucket)
 		if b == nil {
-			return ErrStorage
+			return storageFault("the native journal has no records")
 		}
 		var held nativeCacheBorrow
 		if json.Unmarshal(b.Get(nativeCacheKey(p.Cache)), &held) != nil || held.Owner != p.Job || held.Root != cache.Root || held.Cache != cache.Cache {
-			return ErrStorage
+			return storageFault("the build cache hold changed")
 		}
 		if err := b.Put(nativeCacheKey(p.Cache), cacheRaw); err != nil {
 			return err
@@ -365,10 +371,10 @@ func (f *nativeWorkspaceFiles) Sources() []engine.BindSource {
 }
 func (n *NativeJobs) openWorkspace(r NativeRecord) (*nativeWorkspaceFiles, error) {
 	if r.Workspace == nil || !r.Workspace.Ready || r.Workspace.Removing || r.Workspace.Closed {
-		return nil, ErrStorage
+		return nil, storageFault("the workspace is not ready")
 	}
 	if r.Root != nil && (r.Root.Returning || r.Root.Returned) {
-		return nil, ErrStorage
+		return nil, storageFault("the workspace's storage was returned")
 	}
 	p, err := PlanNative(r.Spec, n.docker.Owner)
 	if err != nil {
@@ -376,14 +382,14 @@ func (n *NativeJobs) openWorkspace(r NativeRecord) (*nativeWorkspaceFiles, error
 	}
 	cache, err := n.cacheBorrow(r.Spec, p, false)
 	if err != nil || cache.Directory != r.Workspace.Cache {
-		return nil, ErrStorage
+		return nil, storageFault("the build cache is not the job's")
 	}
 	f := &nativeWorkspaceFiles{paths: nativeWorkspacePaths(r.Spec, p)}
 	var st unix.Stat_t
-	f.root, st, err = openNativeRoot(r.Spec.Scope.Root.Path)
+	f.root, st, err = openNativeRoot(r.Spec.Root().Path)
 	if err != nil || nativeDirectory(st) != r.Workspace.Root {
 		_ = f.Close()
-		return nil, ErrStorage
+		return nil, storageFault("the storage root changed")
 	}
 	names := nativeWorkspaceNames(p)
 	job, st, err := openNativeDirectory(int(f.root.Fd()), filepath.ToSlash(filepath.Dir(names[0])))
@@ -392,14 +398,14 @@ func (n *NativeJobs) openWorkspace(r NativeRecord) (*nativeWorkspaceFiles, error
 			_ = job.Close()
 		}
 		_ = f.Close()
-		return nil, ErrStorage
+		return nil, storageFault("the job directory changed")
 	}
 	_ = job.Close()
 	for i, identity := range []NativeDirectory{r.Workspace.Input, r.Workspace.Output, r.Workspace.Cache} {
 		f.leaves[i], st, err = openNativeDirectory(int(f.root.Fd()), names[i])
 		if err != nil || nativeDirectory(st) != identity {
 			_ = f.Close()
-			return nil, ErrStorage
+			return nil, storageFault("a workspace directory changed")
 		}
 	}
 	return f, nil

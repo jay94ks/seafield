@@ -3,8 +3,6 @@
 package sfc
 
 import (
-	"archive/zip"
-	"bytes"
 	"crypto/sha256"
 	"math/rand/v2"
 	"testing"
@@ -14,23 +12,6 @@ import (
 	"github.com/jay94ks/seafield/internal/imagebuild"
 )
 
-func buildZip(t *testing.T, files map[string][]byte) []byte {
-	t.Helper()
-	var buf bytes.Buffer
-	zw := zip.NewWriter(&buf)
-	for _, k := range sortedKeys(files) {
-		fw, err := zw.CreateHeader(&zip.FileHeader{Name: k, Method: zip.Store})
-		if err != nil {
-			t.Fatal(err)
-		}
-		fw.Write(files[k])
-	}
-	zw.Close()
-	return buf.Bytes()
-}
-
-// REQ-47 in sfcd's real shape: begin → transfer part → put receipt … →
-// seal → upload-build-zip with the Fact.
 func TestBuildZipRealUpload(t *testing.T) {
 	f, _ := newTestFake(t)
 	f.SetIdleTimeout(0)
@@ -169,7 +150,7 @@ func TestBuildZipRealUpload(t *testing.T) {
 
 // uploadZip runs the whole real-shape upload of data to worker as c and
 // returns the new version's ID.
-func uploadZip(t *testing.T, f *Fake, c Conn, id string, data []byte) [32]byte {
+func uploadZipChunks(t *testing.T, f *Fake, c Conn, id string, data []byte) [32]byte {
 	t.Helper()
 	b := control.ImageBuildUploadBegin{Tenant: "shop", Context: "worker", Upload: id, Length: int64(len(data)), Digest: sha256.Sum256(data), ExpiresAt: uint64(f.now().Add(time.Hour).Unix())}
 	if _, res := submit(t, c, ActionBeginBuildZipUpload, 0, b, rootFor(t, c, ActionBeginBuildZipUpload)); res.Code != ResultApplied {

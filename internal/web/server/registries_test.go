@@ -91,8 +91,15 @@ func TestRegistries(t *testing.T) {
 	if code, out := act("start"); code != 404 {
 		t.Fatalf("start deleted: %d %v", code, out)
 	}
-	if code, out := put(map[string]any{}); code != 409 {
+	// The deleted ID is taken again, as a new registry.
+	if code, out := put(map[string]any{}); code != 422 {
+		t.Fatalf("reuse deleted ID without what a new one needs: %d %v", code, out)
+	}
+	if code, out := put(map[string]any{"authority": "reg.payments.example.com:5443", "volume": "ledger-data"}); opState(t, code, out) != "applied" {
 		t.Fatalf("reuse deleted ID: %d %v", code, out)
+	}
+	if r = row("payments", "private"); r["status"] == "deleted" {
+		t.Fatalf("reused: %v", r)
 	}
 
 	bobLogin(t, f) // a reader: sfcd refuses

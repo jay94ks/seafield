@@ -21,6 +21,8 @@ export interface IngressDownBackend {
 export interface IngressHealthNode {
   node: string;
   down: number;
+  /** 한 응답에 다 담지 못해 down과 items가 일부다 */
+  truncated?: boolean;
   /** 그 노드에 인그레스가 없음 */
   unavailable?: boolean;
   error?: string;

@@ -16,7 +16,7 @@ import (
 
 func nativeTestRoot(t *testing.T, spec JobSpec) *os.File {
 	t.Helper()
-	f, err := os.Open(spec.Scope.Root.Path)
+	f, err := os.Open(spec.Root().Path)
 	if err != nil {
 		t.Fatal(err)
 	}

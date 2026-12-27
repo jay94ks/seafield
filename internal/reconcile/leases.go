@@ -4,6 +4,7 @@ package reconcile
 
 import (
 	"errors"
+	"slices"
 	"sort"
 )
 
@@ -18,6 +19,9 @@ type Leases struct {
 	capacity         int
 	draining         bool
 	active           map[uint64]Lease
+	// detached marks leases that stay held but no longer count toward the
+	// capacity (a connection that turned long lived).
+	detached map[uint64]bool
 }
 
 func NewLeases(generation uint64, capacity int) (*Leases, error) {
@@ -28,7 +32,7 @@ func NewLeases(generation uint64, capacity int) (*Leases, error) {
 }
 
 func (b *Leases) Acquire() (Lease, error) {
-	if b.draining || len(b.active) >= b.capacity || b.next == ^uint64(0) {
+	if b.draining || b.Busy() >= b.capacity || b.next == ^uint64(0) {
 		return Lease{}, ErrLease
 	}
 	b.next++
@@ -43,11 +47,28 @@ func (b *Leases) Release(l Lease) error {
 		return ErrLease
 	}
 	delete(b.active, l.Token)
+	delete(b.detached, l.Token)
 	return nil
 }
 
-func (b *Leases) Drain()          { b.draining = true }
-func (b *Leases) Count() int      { return len(b.active) }
+// Detach keeps l held, so Drain still waits for it, and gives its share of the
+// capacity back.
+func (b *Leases) Detach(l Lease) error {
+	if stored, ok := b.active[l.Token]; !ok || stored != l {
+		return ErrLease
+	}
+	if b.detached == nil {
+		b.detached = map[uint64]bool{}
+	}
+	b.detached[l.Token] = true
+	return nil
+}
+
+func (b *Leases) Drain()     { b.draining = true }
+func (b *Leases) Count() int { return len(b.active) }
+
+// Busy is the leases that count toward the capacity.
+func (b *Leases) Busy() int       { return len(b.active) - len(b.detached) }
 func (b *Leases) CanRetire() bool { return b.draining && len(b.active) == 0 }
 
 // Resize changes admission only. A reduction never revokes existing users;
@@ -75,6 +96,8 @@ type LeaseJournal struct {
 	Capacity         int
 	Draining         bool
 	Active           []Lease
+	// Detached lists the tokens of Active that hold no capacity.
+	Detached []uint64 `json:",omitempty"`
 }
 
 func (b *Leases) Checkpoint() LeaseJournal {
@@ -83,6 +106,10 @@ func (b *Leases) Checkpoint() LeaseJournal {
 		j.Active = append(j.Active, l)
 	}
 	sort.Slice(j.Active, func(i, k int) bool { return j.Active[i].Token < j.Active[k].Token })
+	for token := range b.detached {
+		j.Detached = append(j.Detached, token)
+	}
+	slices.Sort(j.Detached)
 	return j
 }
 func RestoreLeases(j LeaseJournal) (*Leases, error) {
@@ -100,5 +127,16 @@ func RestoreLeases(j LeaseJournal) (*Leases, error) {
 		b.active[l.Token] = l
 		previous = l.Token
 	}
+	for _, token := range j.Detached {
+		l, ok := b.active[token]
+		if !ok || b.Detach(l) != nil {
+			return nil, ErrLease
+		}
+	}
 	return b, nil
 }
+
+// Resume lets a draining Leases take new leases again. Its leases in flight
+// are untouched. Only a listener whose service list took a service back while
+// a request still ran on it uses it.
+func (l *Leases) Resume() { l.draining = false }

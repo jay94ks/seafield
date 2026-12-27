@@ -180,6 +180,10 @@ func (c *Client) StopContainer(ctx context.Context, native string, p StopPolicy)
 	return err
 }
 
+// StopResendMargin is added to the stop policy's grace period before the same
+// stop may be sent again.
+const StopResendMargin = 5 * time.Second
+
 func CheckStopBudget(ctx context.Context, p StopPolicy) error {
 	if ctx == nil || p.Validate() != nil {
 		return ErrStopPolicy

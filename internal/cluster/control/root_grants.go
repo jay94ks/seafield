@@ -52,6 +52,9 @@ type RootGrantDelta struct {
 type RootGrantChange struct {
 	Origin   UserOperation
 	From, To uint64
+	// TenantGone marks the removal of a tenant name's grants when the name
+	// is taken again; it is no user's change and has no Origin.
+	TenantGone bool `json:",omitempty"`
 }
 
 type rootGrantCheckpoint struct {
@@ -167,7 +170,7 @@ func (p Policy) rootGrants(s state.State) (RootGrantBook, RootGrantChange, error
 		return RootGrantBook{Grants: []RootGrant{}}, RootGrantChange{}, nil
 	}
 	var disk rootGrantCheckpoint
-	if canonical(raw, &disk) != nil || disk.Schema != 1 || disk.Cluster != p.Cluster || !disk.Book.Valid() || disk.Book.Revision != revision || disk.Last.To != revision || disk.Last.From+1 != revision || disk.Last.Origin.VerifyOriginal(p.Cluster) != nil || disk.Last.Origin.Change.Action != RootGrantAction || disk.Last.Origin.Change.Expected != disk.Last.From {
+	if canonical(raw, &disk) != nil || disk.Schema != 1 || disk.Cluster != p.Cluster || !disk.Book.Valid() || disk.Book.Revision != revision || disk.Last.To != revision || disk.Last.From+1 != revision || !disk.Last.TenantGone && (disk.Last.Origin.VerifyOriginal(p.Cluster) != nil || disk.Last.Origin.Change.Action != RootGrantAction || disk.Last.Origin.Change.Expected != disk.Last.From) {
 		return RootGrantBook{}, RootGrantChange{}, ErrCatalog
 	}
 	if disk.Book.Grants == nil {
@@ -237,7 +240,7 @@ func rootGrantEvents(p Policy, before, after state.State, emit eventEmitter) err
 		return err
 	}
 	next, last, err := p.rootGrants(after)
-	if err != nil || next.Revision == old.Revision {
+	if err != nil || next.Revision == old.Revision || last.TenantGone {
 		return err
 	}
 	detail := eventlog.Detail{Operation: last.Origin.RequestID, FromVersion: last.From, ToVersion: last.To}

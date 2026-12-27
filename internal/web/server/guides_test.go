@@ -26,6 +26,7 @@ func TestGuides(t *testing.T) {
 		"approvers": map[string]any{"label": "관리자", "deadlineMinutes": 30}, "quiet": []string{}, "newAppDefault": "suggest"}); code != 200 {
 		t.Fatalf("policy: %d %v", code, out)
 	}
+	eventsOnly(f)
 	if code, out := guidePut(f, "cluster", 0, "# 클러스터\n밤에는 보수적으로", map[string]any{"avoid": map[string]any{"actions": []string{"pause-cd"}}}); code != 200 || out["version"] != float64(1) {
 		t.Fatalf("cluster: %d %v", code, out)
 	}

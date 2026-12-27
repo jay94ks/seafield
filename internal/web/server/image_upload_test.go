@@ -332,3 +332,23 @@ func TestLegacyDockerSave(t *testing.T) {
 		t.Fatalf("legacy manifest: %d %v", code, m)
 	}
 }
+
+// The web moving to another data folder (a switch between the container and
+// sfwd) leaves an upload in progress behind: it is gone, not listed.
+func TestUploadAfterDataFolderChange(t *testing.T) {
+	f, _ := newRegistryFixture(t)
+	fakeLogin(t, f, "alice")
+	base := "/api/v1/t/shop/registries/builtin"
+	code, up := f.do("POST", base+"/uploads", map[string]any{"fileName": "tool.tar", "bytes": 10})
+	if code != 201 {
+		t.Fatalf("create: %d %v", code, up)
+	}
+	f.srv.opt.DataDir = t.TempDir()
+	f.srv.uploads.m = nil // the new daemon starts with nothing in memory
+	if code, out := f.do("GET", base+"/uploads/"+up["id"].(string), nil); code != 404 {
+		t.Fatalf("get: %d %v", code, out)
+	}
+	if code, out := f.do("GET", base+"/uploads", nil); code != 200 || len(out["items"].([]any)) != 0 {
+		t.Fatalf("list: %d %v", code, out)
+	}
+}

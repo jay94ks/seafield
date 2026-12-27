@@ -189,6 +189,20 @@ func NewTree(cluster [32]byte, tenant, root string) (Tree, error) {
 	o := Object{ID: root, Kind: Group, Generation: 1, Revision: 1, PolicyRevision: 1, Status: Active}
 	return Tree{cluster: cluster, tenant: tenant, root: root, revision: 1, objects: map[string]Object{root: o}, writeEpoch: 1, profiles: map[string]WriteProfile{}, writes: map[string]WriteRecord{}, builtin: map[string]BuiltinHolding{}}, nil
 }
+
+// NewTreeAt is NewTree for a realm name that had a tree before: its object
+// revisions and write epoch start above floor, so nothing made in it repeats a
+// generation or a write of the earlier one.
+func NewTreeAt(cluster [32]byte, tenant, root string, revision, writeEpoch uint64) (Tree, error) {
+	t, err := NewTree(cluster, tenant, root)
+	if err != nil || revision == 0 || writeEpoch == 0 || revision == ^uint64(0) || writeEpoch == ^uint64(0) {
+		return Tree{}, ErrPolicy
+	}
+	o := t.objects[root]
+	o.Generation, o.Revision, o.PolicyRevision = revision+1, revision+1, revision+1
+	t.objects[root], t.revision, t.writeEpoch = o, revision+1, writeEpoch+1
+	return t, nil
+}
 func (t Tree) Revision() uint64                { return t.revision }
 func (t Tree) Object(id string) (Object, bool) { o, ok := t.objects[id]; return ownObject(o), ok }
 func (t Tree) managed(c access.Catalog, actor string) bool {

@@ -158,7 +158,7 @@ type vpsDNSDomain struct {
 
 // vpsDNSDomains: the domains server is a linked server of. A domain whose
 // provider cannot be opened or read is returned with err set.
-func (s *Server) vpsDNSDomains(ctx context.Context, server string, want func(domain string) bool) ([]vpsDNSDomain, error) {
+func (s *Server) vpsDNSDomains(ctx context.Context, who *webSession, server string, want func(domain string) bool) ([]vpsDNSDomain, error) {
 	ds, err := s.opt.Store.ListDNSDomains()
 	if err != nil {
 		return nil, err
@@ -176,7 +176,7 @@ func (s *Server) vpsDNSDomains(ctx context.Context, server string, want func(dom
 		v := vpsDNSDomain{d: d, links: links, row: row}
 		p, err := s.dnsRow(d.Provider)
 		if err == nil {
-			v.prov, err = s.openDNS(ctx, p, "dns-change")
+			v.prov, err = s.openDNS(ctx, who, "", p, "dns-change")
 		}
 		if err == nil {
 			v.z, err = v.prov.GetZone(ctx, d.Domain)
@@ -348,7 +348,7 @@ func (s *Server) vpsDNSPoll(ctx context.Context, ws *webSession) {
 }
 
 func (s *Server) vpsDNSWithdrawServer(ctx context.Context, ws *webSession, v control.VPSServer, n dnsNode, held map[string]*store.VPSDNSHold, why vpsDNSWhy) {
-	domains, err := s.vpsDNSDomains(ctx, string(v.Name), func(domain string) bool { return held[domain] == nil || held[domain].Request != v.PowerRequest })
+	domains, err := s.vpsDNSDomains(ctx, nil, string(v.Name), func(domain string) bool { return held[domain] == nil || held[domain].Request != v.PowerRequest })
 	if err != nil {
 		s.log.Error("vps dns: domains", "err", err)
 		return
@@ -427,7 +427,7 @@ func (s *Server) vpsDNSRestoreServer(ctx context.Context, ws *webSession, v cont
 	if !s.vpsDNSReady(ctx, v, held) {
 		return // the next round checks again
 	}
-	domains, err := s.vpsDNSDomains(ctx, string(v.Name), func(domain string) bool { return held[domain] != nil && len(held[domain].Sets) > 0 })
+	domains, err := s.vpsDNSDomains(ctx, nil, string(v.Name), func(domain string) bool { return held[domain] != nil && len(held[domain].Sets) > 0 })
 	if err != nil {
 		s.log.Error("vps dns: domains", "err", err)
 		return
@@ -562,7 +562,7 @@ func (s *Server) handleVPSDNSPlan(w http.ResponseWriter, r *http.Request, ws *we
 		s.writeBackendError(w, ws, err)
 		return
 	}
-	domains, err := s.vpsDNSDomains(ctx, name, nil)
+	domains, err := s.vpsDNSDomains(ctx, ws, name, nil)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal", err.Error())
 		return

@@ -11,6 +11,7 @@ memory:
 - `memory.high`는 한도이자 회수 지점이다. 넘으면 커널이 slice의 파일 페이지(fsm.db, raft.db의 mmap 포함)를 먼저 회수하고 할당을 늦춘다. `memory.max`는 쓰지 않아서 데몬이 이 값 때문에 죽지 않는다.
 - 값은 백분율(`10%`, 0 초과 100 이하) 또는 크기다. 잘못된 값은 node.yaml을 읽을 때 거부한다.
 - 실제 값과 현재 사용량은 `sfcli node diagnostics`의 `status.json` 안 `DaemonMemory`에 있다: `High`, `Source`(`node.yaml memory.daemons` 또는 `default 10% of RAM`), `Applied`(slice가 있고 값이 써졌는지), `Current`, `Anon`, `File`(페이지 캐시).
+- `memory.low`: sfcd는 같은 값의 75%를 `sfc-daemons.slice`의 `memory.low`로 쓴다. 노드가 바쁠 때(예: 큰 저널을 읽는 셸이 페이지 캐시를 채울 때) 커널의 전역 회수가 데몬의 작업 집합을 먼저 내보내지 않게 하는 보호다. `sfc.slice`(부모)의 `memory.low`는 이 값과 워크로드 slice의 `memory.low`의 합으로 쓴다: 부모의 값이 자식의 보호를 넘지 못하게 막기 때문이다. `memory.high`가 써지지 않으면 `memory.low`도 쓰지 않는다. cgroup2가 `memory_recursiveprot`로 마운트돼 있지 않으면(systemd는 기본으로 그렇게 마운트한다) slice 안의 서비스까지 보호가 닿지 않으므로 쓰지 않고 이유를 한 줄 로그로 남긴다. `DaemonMemory.Low`(적용된 값, 0이면 적용 안 됨)와 `LowReason`에 있다.
 - 새 유닛 파일은 패키지를 올린 뒤 sfcd와 sfed를 다시 시작해야 slice로 들어간다. 그 전에는 `Applied`가 false다.
 - 노드의 anon 메모리가 이 값보다 크면(예: 7.2GB 노드의 10%는 약 720MB) 커널이 계속 회수·스왑하므로 느려질 수 있다. 그때는 값을 올린다.
 

@@ -34,7 +34,12 @@ func listenNodeAddress(ctx context.Context, address string, explicit bool, liste
 		}
 		return err
 	}
-	if err = listenAddressAppears(ctx, address, listen); !errors.Is(err, syscall.EADDRNOTAVAIL) {
+	err = listenAddressAppears(ctx, address, listen)
+	if ctx.Err() != nil {
+		// A stop is not the address staying away: open nothing else.
+		return ctx.Err()
+	}
+	if !errors.Is(err, syscall.EADDRNOTAVAIL) {
 		if err == nil {
 			logsub.Infof(logsub.SFCP, "listen %s: the address came up", address)
 		}

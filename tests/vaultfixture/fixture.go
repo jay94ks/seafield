@@ -43,6 +43,13 @@ type Vault struct {
 	persistentRoot                                       bool
 }
 
+// OpenOn is Open with the listener on host, an address of this machine that a
+// node in another network namespace reaches.
+func OpenOn(t *testing.T, host string) *Vault {
+	t.Helper()
+	return openNew(t, "", host, pinnedBinary(t))
+}
+
 func Open(t *testing.T) *Vault {
 	t.Helper()
 	return open(t, "")
@@ -62,7 +69,7 @@ func OpenAt(t *testing.T, root string) *Vault {
 func open(t *testing.T, root string) *Vault {
 	t.Helper()
 	binary := pinnedBinary(t)
-	return openNew(t, root, binary)
+	return openNew(t, root, "127.0.0.1", binary)
 }
 
 func pinnedBinary(t *testing.T) string {
@@ -126,7 +133,7 @@ func ResumeWithTLS(t *testing.T, root, address, admin, unseal, configuration, ca
 	return v
 }
 
-func openNew(t *testing.T, root, binary string) *Vault {
+func openNew(t *testing.T, root, host, binary string) *Vault {
 	t.Helper()
 	persistentRoot := root != ""
 	if root == "" {
@@ -136,7 +143,7 @@ func openNew(t *testing.T, root, binary string) *Vault {
 	}
 	v := &Vault{t: t, binary: binary, Root: root, persistentRoot: persistentRoot}
 	free := func() string {
-		l, err := net.Listen("tcp", "127.0.0.1:0")
+		l, err := net.Listen("tcp", net.JoinHostPort(host, "0"))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -150,7 +157,7 @@ func openNew(t *testing.T, root, binary string) *Vault {
 		t.Fatal(err)
 	}
 	defer clear(key)
-	template := x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "owned-vault-test"}, NotBefore: time.Now().Add(-time.Minute), NotAfter: time.Now().Add(time.Hour), KeyUsage: x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}, BasicConstraintsValid: true, IsCA: true, IPAddresses: []net.IP{net.ParseIP("127.0.0.1")}}
+	template := x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "owned-vault-test"}, NotBefore: time.Now().Add(-time.Minute), NotAfter: time.Now().Add(time.Hour), KeyUsage: x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}, BasicConstraintsValid: true, IsCA: true, IPAddresses: []net.IP{net.ParseIP(host)}}
 	der, err := x509.CreateCertificate(rand.Reader, &template, &template, pub, key)
 	if err != nil {
 		t.Fatal(err)

@@ -19,7 +19,7 @@ import (
 func (r *Runtime) reconcileImageBuildDraftFiles(ctx context.Context, view cluster.View) error {
 	b, err := r.controlPolicy.ImageBuilds(view.State)
 	ownedDraft := func(c control.ImageBuildContextRecord) bool {
-		return (c.Spec.Kind == "draft" || c.Spec.Kind == "git") && c.Spec.Root.Key == r.Identity.Public
+		return (c.Spec.Kind == "draft" || c.Spec.Kind == "git" || c.Spec.Kind == "upload") && c.Spec.Root.Key == r.Identity.Public
 	}
 	if err != nil || !slices.ContainsFunc(b.Contexts, ownedDraft) {
 		return err
@@ -63,6 +63,10 @@ func (r *Runtime) reconcileImageBuildDraftFiles(ctx context.Context, view cluste
 		}
 		visited++
 		failed = errors.Join(failed, r.collectImageBuildGenerated(ctx, b, c, view.State.Index(), view.State.ModuleEpoch()))
+		if c.Spec.Kind == "upload" {
+			failed = errors.Join(failed, r.collectImageBuildZIPPartials(ctx, c))
+			continue
+		}
 		if c.Spec.Kind == "git" {
 			failed = errors.Join(failed, r.collectImageBuildGitStages(ctx, b, c, view.State.Index(), view.State.ModuleEpoch()))
 			continue

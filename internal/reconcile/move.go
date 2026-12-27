@@ -36,10 +36,10 @@ func (j *Journal) Move(from, to string, accept func(Record) bool) error {
 	if to < from {
 		first, second = dst, src
 	}
-	first.mu.Lock()
-	defer first.mu.Unlock()
-	second.mu.Lock()
-	defer second.mu.Unlock()
+	first.step.Lock()
+	defer first.step.Unlock()
+	second.step.Lock()
+	defer second.step.Unlock()
 	if src.failed || dst.failed {
 		return ErrJournalUncertain
 	}
@@ -58,10 +58,13 @@ func (j *Journal) Move(from, to string, accept func(Record) bool) error {
 		return err
 	}
 	if err = j.db.Write(map[string][]byte{"resource/" + from: nil, "resource/" + to: b}); err != nil {
-		src.failed, dst.failed = true, true
+		src.fail()
+		dst.fail()
 		return errors.Join(ErrJournalUncertain, err)
 	}
-	dst.r, src.r = r, Record{}
+	// At no moment is the record under neither key.
+	dst.publish(r)
+	src.publish(Record{})
 	return nil
 }
 
@@ -77,8 +80,8 @@ func (j *Journal) Drop(key string, accept func(Record) bool) error {
 	if err != nil {
 		return err
 	}
-	e.mu.Lock()
-	defer e.mu.Unlock()
+	e.step.Lock()
+	defer e.step.Unlock()
 	if e.failed {
 		return ErrJournalUncertain
 	}
@@ -89,9 +92,9 @@ func (j *Journal) Drop(key string, accept func(Record) bool) error {
 		return ErrMove
 	}
 	if err = j.db.Write(map[string][]byte{"resource/" + key: nil}); err != nil {
-		e.failed = true
+		e.fail()
 		return errors.Join(ErrJournalUncertain, err)
 	}
-	e.r = Record{}
+	e.publish(Record{})
 	return nil
 }

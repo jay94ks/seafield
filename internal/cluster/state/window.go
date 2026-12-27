@@ -52,6 +52,18 @@ func (s State) ModuleExpired(c Command) bool {
 	return (c.Kind == Module || c.Kind == ModuleReport || c.Kind == ModuleUpload || c.Kind == ModuleAppDown || c.Kind == ModuleWindow || c.Kind == Mutate) && moduleActor(c.Actor) && c.Epoch != s.ModuleEpoch() || s.reportExpired(c)
 }
 
+// RequestKnown reports whether the ledger or the maintenance window holds a
+// request of c's actor and request ID, whatever it carried. LookupResult
+// finds nothing for a request this says is unknown.
+func (s State) RequestKnown(c Command) bool {
+	s.readOther(ReadResults)
+	if w := s.window; w != nil && c.Actor == w.Actor && c.RequestID == w.ID {
+		return true
+	}
+	_, found := s.request(requestKey{c.Actor, c.RequestID})
+	return found
+}
+
 func (s State) windowResult(c Command) (Result, bool) {
 	w := s.window
 	if w != nil && c.Kind == ModuleWindow && c.Epoch == w.Epoch-1 && c.Actor == w.Actor && c.RequestID == w.ID && Digest(c) == w.Digest {

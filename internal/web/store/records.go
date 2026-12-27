@@ -154,7 +154,7 @@ func archivedKey(tenant, app, deployment string, at time.Time) string {
 // PutArchived stores an archived app and returns its key.
 func (s *Store) PutArchived(a *ArchivedApp) (string, error) {
 	a.Key = archivedKey(a.Tenant, a.App, a.Deployment, a.DownAt)
-	err := s.db.Update(func(tx *bolt.Tx) error {
+	err := s.update(func(tx *bolt.Tx) error {
 		return putJSON(tx.Bucket(bucketArchived), []byte(a.Key), a)
 	})
 	s.changed(err, Change{Kind: "archived-app", Tenant: a.Tenant, ID: a.App})
@@ -163,7 +163,7 @@ func (s *Store) PutArchived(a *ArchivedApp) (string, error) {
 
 // UpdateArchived replaces an existing archived row.
 func (s *Store) UpdateArchived(a *ArchivedApp) error {
-	err := s.db.Update(func(tx *bolt.Tx) error {
+	err := s.update(func(tx *bolt.Tx) error {
 		b := tx.Bucket(bucketArchived)
 		if b.Get([]byte(a.Key)) == nil {
 			return ErrNotFound
@@ -207,7 +207,7 @@ func (s *Store) GetArchived(k string) (*ArchivedApp, error) {
 // DeleteArchived removes an archived app (explicit purge only).
 func (s *Store) DeleteArchived(k string) error {
 	var a ArchivedApp
-	err := s.db.Update(func(tx *bolt.Tx) error {
+	err := s.update(func(tx *bolt.Tx) error {
 		b := tx.Bucket(bucketArchived)
 		if b.Get([]byte(k)) == nil {
 			return ErrNotFound
@@ -224,7 +224,7 @@ func (s *Store) DeleteArchived(k string) error {
 // opID in tenant (used when that down turns out not to have applied).
 func (s *Store) DeleteArchivedByOp(tenant, opID string) error {
 	var gone []string
-	err := s.db.Update(func(tx *bolt.Tx) error {
+	err := s.update(func(tx *bolt.Tx) error {
 		b := tx.Bucket(bucketArchived)
 		c := b.Cursor()
 		p := prefix(tenant)

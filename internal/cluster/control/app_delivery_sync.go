@@ -162,6 +162,7 @@ func (p Policy) acceptCDSync(s state.State, entry appEntry, choice AppDeliveryCh
 	if err != nil {
 		return entry, err
 	}
+	carryForCandidate(&ctx, entry)
 	if member != nil && d.Policy().Sync.Mode != "automatic" && !acceptedCDApproval(c, entry) {
 		return entry, access.ErrDenied
 	}
@@ -232,7 +233,7 @@ func (p Policy) acceptCDSync(s state.State, entry appEntry, choice AppDeliveryCh
 	return entry, nil
 }
 
-func (p Policy) continueCDSync(s state.State, entry appEntry, at uint64) (appEntry, error) {
+func (p Policy) continueCDSync(s state.State, entry appEntry, at uint64, carried bool) (appEntry, error) {
 	if entry.Delivery == nil {
 		return entry, ErrCatalog
 	}
@@ -255,6 +256,10 @@ func (p Policy) continueCDSync(s state.State, entry appEntry, at uint64) (appEnt
 		return entry, err
 	}
 	carryDomainPermit(&ctx, entry)
+	// The stopped app is started as its candidate was planned.
+	if plan, ok := d.TransitionPlan(); ok {
+		carryForContinue(&ctx, plan, carried)
+	}
 	ctx.Project, ctx.Deployment, ctx.Actor = scope.App, scope.Deployment, d.Principal()
 	if begin, err := appOriginBegin(entry.Origin, scope); err == nil {
 		ctx.DefaultNode = begin.DefaultNode
@@ -347,7 +352,7 @@ func (p Policy) validateAppEntryDown(entry appEntry) error {
 	return p.validateAppDownTarget(entry.Inventory, entry.Origin, entry.Down, entry.downTarget(), "")
 }
 
-func (p Policy) reduceUserCD(s state.State, a Apps, op UserOperation) (map[string][]byte, state.Code) {
+func (p Policy) reduceUserCD(s state.State, a Apps, op UserOperation, carried bool) (map[string][]byte, state.Code) {
 	var q AppCDChange
 	if canonical(op.Change.Payload, &q) != nil {
 		return nil, state.Invalid
@@ -385,6 +390,13 @@ func (p Policy) reduceUserCD(s state.State, a Apps, op UserOperation) (map[strin
 	ctx.Project, ctx.Deployment, ctx.Actor = scope.App, scope.Deployment, d.Principal()
 	if begin, err := appOriginBegin(entry.Origin, scope); err == nil {
 		ctx.DefaultNode = begin.DefaultNode
+	}
+	switch op.Change.Action {
+	case "replan-app", "configure-app-cd":
+		if carried {
+			ctx.Features[deployment.FeatureReplaceAll] = false
+			ctx.Features[deployment.FeatureCDCarriedPlan] = true
+		}
 	}
 	switch op.Change.Action {
 	case "sync-app", "recover-app":

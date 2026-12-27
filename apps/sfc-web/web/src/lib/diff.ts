@@ -59,3 +59,25 @@ export function diffCounts(lines: DiffLine[]): { add: number; remove: number } {
   }
   return { add, remove };
 }
+
+/** 나란히 보기의 줄: [앞, 뒤, 바뀜]. 지운 줄과 더한 줄이 잇따르면 차례로 마주 놓고, 모자란 쪽은 비운다 */
+export function sideRows(lines: DiffLine[]): [string | undefined, string | undefined, boolean][] {
+  const out: [string | undefined, string | undefined, boolean][] = [];
+  let del: string[] = [];
+  let add: string[] = [];
+  const flush = () => {
+    for (let i = 0; i < Math.max(del.length, add.length); i++) out.push([del[i], add[i], true]);
+    del = [];
+    add = [];
+  };
+  for (const l of lines) {
+    if (l.op === '-') del.push(l.text);
+    else if (l.op === '+') add.push(l.text);
+    else {
+      flush();
+      out.push([l.text, l.text, false]);
+    }
+  }
+  flush();
+  return out;
+}

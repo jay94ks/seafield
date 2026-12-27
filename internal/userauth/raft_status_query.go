@@ -63,6 +63,9 @@ func (s Service) raftStatus(ctx context.Context, view cluster.View, session acce
 	}
 	now := uint64(time.Now().UnixMilli())
 	status := api.RaftStatus{Leader: local.Leader, ObservedBy: s.Engine.ObservedNodeID(), Term: local.Term, CommitIndex: local.CommitIndex, AppliedIndex: local.AppliedIndex, ObservedAt: now, ContactMaxAge: s.Engine.ContactObservationMaxAge(), Stale: true, LocalLastAppliedAuthorization: true, Local: local, Nodes: []api.RaftNodeStatus{}}
+	if s.WebWriter != nil && s.Engine.ClusterFeatures().Has(buildinfo.MemberWebDaemonV1) {
+		status.WebWriter = s.WebWriter()
+	}
 	if writes, since := s.Engine.WriteCounts(); len(writes) != 0 {
 		status.Writes, status.WritesSince = writes, uint64(since.UnixMilli())
 	}
@@ -165,6 +168,9 @@ func (s Service) raftStatus(ctx context.Context, view cluster.View, session acce
 		}
 		if report, found := hosts[row.Node]; found {
 			row.Version, row.Features = report.Host.Version, report.Host.Features
+			if observability.Fresh(report.At, now) {
+				row.WebDaemon = report.Host.WebDaemon
+			}
 		}
 		if row.Node == s.Engine.ObservedNodeID() {
 			row.Term, row.ObservedAt, row.Stale = local.Term, now, false

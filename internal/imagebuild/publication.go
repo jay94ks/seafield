@@ -96,7 +96,7 @@ func (p NativePublication) result(spec JobSpec) (JobResult, bool) {
 			failure = "TIMEOUT"
 		case "DENIED", "UNAUTHORIZED":
 			failure = "PERMISSION_REVOKED"
-		case "UNAVAILABLE", "CLOSED":
+		case "UNAVAILABLE", "CLOSED", "RECORDS_FULL":
 			failure = "STORAGE_UNAVAILABLE"
 		default:
 			failure = "BUILD_FAILED"

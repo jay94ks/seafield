@@ -6,6 +6,7 @@ import (
 	"github.com/jay94ks/seafield/internal/access"
 	"github.com/jay94ks/seafield/internal/cluster/state"
 	"github.com/jay94ks/seafield/internal/deployment"
+	"strconv"
 )
 
 // TenantIngressRuntime is the listener-wide limit set of tenant's ingress on
@@ -33,6 +34,9 @@ const (
 	RegistryDataForeign = "REGISTRY_DATA_FOREIGN"
 	// RegistryDataDamaged: the registry data is incomplete or inconsistent.
 	RegistryDataDamaged = "REGISTRY_DATA_DAMAGED"
+	// RegistryDataEarlier: the Volume holds an earlier registry of the same
+	// name and none of this one's data (a restored backup of it).
+	RegistryDataEarlier = "REGISTRY_DATA_EARLIER"
 	// RegistryStartFailed: anything else (certificate, port, Volume access).
 	RegistryStartFailed = "REGISTRY_START_FAILED"
 )
@@ -45,5 +49,16 @@ type RegistryStartProblem struct {
 }
 
 func (q RegistryStartProblem) valid(at int64) bool {
-	return q.At == at && (q.Code == RegistryDataForeign || q.Code == RegistryDataDamaged || q.Code == RegistryStartFailed)
+	return q.At == at && (q.Code == RegistryDataForeign || q.Code == RegistryDataDamaged || q.Code == RegistryDataEarlier || q.Code == RegistryStartFailed)
+}
+
+// RegistryDataDir is the directory on its Volume of one life of a registry:
+// life is 0 for a name's first registry, else the revision of the deleted row
+// the registry was created over. A later life never opens an earlier one's
+// directory.
+func RegistryDataDir(life uint64) string {
+	if life == 0 {
+		return "registry"
+	}
+	return "registry-" + strconv.FormatUint(life, 10)
 }

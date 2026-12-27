@@ -26,6 +26,8 @@ type clusterAppsState struct {
 	webPort clusterAppPort
 	// webDirect is the root-only Unix socket to sfc-web (webDirectSocket).
 	webDirect clusterAppPort
+	// daemon runs sfwd when node.yaml says run: daemon.
+	daemon webDaemon
 	// nat is network.SetClusterApps on a real server.
 	nat func([]network.ClusterAppForward) error
 	// resolver is cluster apps' DNS when their egress list has domains.

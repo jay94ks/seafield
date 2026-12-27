@@ -25,7 +25,7 @@ sfcli app down shop
 | `app archive APP [--store NAME] [--no-compress]` | 내린 앱의 볼륨을 모두 압축·봉인해 보관하고 비운다. 되살리기는 `volume unarchive`. [볼륨 보관](volume.md#내린-앱의-볼륨-보관하기) |
 | `app resend APP [STEP]` | 배포가 `unknown`이면, 보냈지만 도착했는지 모르는 단계를 한 번 더 보낸다(확인 질문). 같은 명령이라 이미 도착했으면 두 번 적용되지 않는다. 그런 단계가 하나면 STEP을 빼도 된다 |
 | `app list` | tenant의 앱 목록 |
-| `app show APP` | 배포 상태, health, 마지막 작업, CD. route host가 클러스터 도메인 아래면 그 host의 상태(`waiting for approval`, `denied`, `approved`)도 보여 준다. 테넌트 자기 도메인 아래 host는 늘 열려 있어 적지 않는다. `-o json`은 `route_hosts: [{host, state}]`([host 승인](domain.md)). `--operation`을 주면 현재 작업이 왜 기다리는지·실패했는지(`waiting`, `cannot start`, 단계별 결과 코드·이유 또는 owner가 보고한 실패)를 함께 보여 주고 JSON에는 `execution`으로 담는다 |
+| `app show APP` | 배포 상태, health, 마지막 작업, CD. route host가 클러스터 도메인 아래면 그 host의 상태(`waiting for approval`, `denied`, `approved`)도 보여 준다. 테넌트 자기 도메인 아래 host는 늘 열려 있어 적지 않는다. `-o json`은 `route_hosts: [{host, state}]`([host 승인](domain.md)). app.yaml의 `errors` 규칙은 `error rule 주소` 줄에 조건과 대상을 보이며, 대상이 없으면 `(target not there)`가 붙는다(`-o json`은 `ErrorRules`). 엔진이 멈춘 뒤(노드 재부팅 등) 다시 시작한 컨테이너가 있으면 `after restart` 줄에 `started N of 3 times after the server restart`와 다음 시각 또는 `handed over to the automatic response`를 보인다. 웹이 그 넘김을 가져갔으면 뒤에 `(the web took it over)`가 붙는다(`-o json`은 `StartTries`). 컨테이너를 돌리는 서버가 보고하지 않으면 적지 않는다. 끝나지 않은 배포는 `--operation` 없이도 기다리는 이유(`waiting`)를 보여 준다. `--operation`을 주면 현재 작업이 왜 기다리는지·실패했는지(`waiting`, `cannot start`, 단계별 결과 코드·이유(정해진 코드가 있는 이유는 `result code 51 [APP_EXECUTION_NOT_RUNNING]: …`처럼 코드가 붙는다) 또는 owner가 보고한 실패)를 함께 보여 주고 JSON에는 `execution`으로 담는다. `waiting` 줄에는 서버가 보고한 이유가 붙는다: 시작할 수 없는 단계는 `it cannot start: no space left on device`, 켜진 뒤 끝나는 새 컨테이너는 `the new container exits right after start: code 137 (killed, usually out of memory), restarted 5 times`. 서버 보고가 아직 오지 않았으면 붙지 않는다. 옛 컨테이너를 먼저 내려야 하는 교체는 서버에 새 이미지가 생길 때까지 옛 컨테이너를 두고 `the old container keeps running until the server has image IMAGE`로 보이며, 뒤에 서버의 지금 상태가 붙는다: 받는 중이면 `(it is getting it, for at least 12m0s)`(답하는 leader가 처음 본 때부터), 받지 못하면 `(it cannot pull IMAGE: 코드)`, 서버는 받았다고 답했는데 배포가 아직 기다리면 `(it has it; the leader (NODE) has not taken the answer yet)`, 이번 작업에 대한 답이 없으면 `(no answer from it; its last report came T ago)` 또는 `(no answer from it: no report from it at all)`(아래) |
 | `app history APP [--after CURSOR]` | 배포한 버전 목록(최근 것부터) |
 | `app source APP [--revision N] [--section S]` | 노드가 보관한 그 버전의 app.yaml 원문 |
 
@@ -33,7 +33,9 @@ sfcli app down shop
 
 - `--no-wait`: 노드가 받기만 하면 돌아온다.
 - `--wait-timeout 15m`: 기다리는 시간. 넘기면 종료 코드 4로 돌아오지만 배포는 계속된다.
+- 새 컨테이너를 옛 컨테이너 옆에 띄울 수 없는 교체(volume, 고정 주소 등)는 새 이미지가 서버에 있어야 옛 컨테이너를 내린다(기능 `app-image-first-v1`). 그 서버가 받기를 5초부터 두 배씩, 최대 5분 간격으로 다시 시도하는 동안 옛 컨테이너는 계속 응답한다. 없는 태그, 레지스트리 오류, 만료된 토큰, 디스크 부족은 모두 기다리며, 배포 스스로 실패하지 않는다. 내용을 고친 새 배포가 첫 wave를 이어받고, `app down`도 된다. 서버가 옛 컨테이너를 내리기 전에는 받을 수 없는 이미지(그 서버에 옛 컨테이너가 없거나, 옛 바인딩에 없는 자격 증명이 필요한 경우)는 확인 없이 지나가고 leader 로그에 남는다.
 - 기다리는 동안 healthy가 아닌 이유가 바뀔 때마다 `waiting: TASK_EXITED api on jay2 (exit 2)`처럼 한 줄씩 적는다. 컨테이너가 시작조차 못 하거나(`TASK_FAILED`) 30초 넘게 계속 0이 아닌 코드로 끝나면(`TASK_EXITED`) 기다리지 않고 그 이유를 적은 뒤 종료 코드 1로 돌아온다(결과를 모르는 4가 아니다). 배포는 그대로이니 `sfcli app logs APP SERVICE`로 원인을 보고 app.yaml을 고쳐 다시 배포하거나 `sfcli app down APP`으로 내린다.
+- 새 ingress 줄의 상태 확인이 통과하지 않아 기다리면 `waiting: listener … is not healthy: mnn.example/mnn-s2 -> garage-s2:3900: GET / answered 403 (backend …)`처럼 줄, 서비스와 포트, 확인의 응답을 적는다.
 - Ctrl-C는 기다리기만 멈추고 배포를 멈추지 않는다.
 - 끊긴 작업은 `sfcli op show ID`로 확인하고 `sfcli op resume ID`로 같은 작업을 이어 간다. 새 배포를 보내지 않는다.
 - `--id ID`로 ID를 직접 정할 수 있다. 같은 ID로 다시 실행하면 새로 보내지 않고 그 작업을 이어 가거나 결과를 보여 준다.
@@ -58,11 +60,40 @@ sfcli app down shop
 | `app restart APP SERVICE` | 컨테이너를 제자리에서 다시 시작(확인 질문). 로그와 writable layer는 남는다 |
 | `app clear-logs APP [SERVICE]` | 노드마다 보관한 로그를 지운다(확인 질문). SERVICE를 빼면 앱 전체. 컨테이너는 그대로 돈다. 지운 로그는 되살릴 수 없다 |
 
+### 노드 재부팅 뒤
+
+엔진이 멈출 때(엔진 정지, 노드 재부팅) 돌고 있던 컨테이너만 다시 시작한다. 그전에 끝났거나 사용자가 멈춘 컨테이너는 그대로 둔다. 처음 시작하고, 5분 뒤와 10분 뒤에 그때 0이 아닌 코드로 멈춰 있으면 다시 시작한다(그 시각에 돌고 있으면 그 차례는 넘어간다). 마지막 차례 뒤에도 처음 시작에서 15분 안에 0이 아닌 코드로 멈춰 있으면 `task-start-gave-up` 이벤트 하나를 남기고 더 시작하지 않는다. 0으로 끝났거나 15분 뒤에 돌고 있으면 끝난 것으로 본다. 그 사이에 사용자가 다시 시작하거나 멈추거나 새로 배포하면 횟수를 버린다. restart 정책이 있는 단독 컨테이너는 그 정책을 따르고, 정책이 없는 것만 위와 같다.
+
+### 기다릴 서비스 (`x-sfc.wait_for`)
+
+서비스가 같은 테넌트의 어느 서비스를 기다리는지 적는다. 모든 노드가 `app-wait-for`를 알기 전에는 이 항목이 있는 파일을 `FEATURE_UNAVAILABLE`(`app-wait-for`)로 거절한다.
+
+이 항목이 있는 서비스는 노드 재부팅 뒤뿐 아니라 컨테이너가 0이 아닌 코드로 끝난 뒤에도 sfcd가 다시 시작한다(앱 배포가 진행 중일 때 끝난 것은 빼고). 다시 시작하기 전에 적힌 서비스마다 살아 있는 Task가 하나 이상 있는지 본다. 보고가 끊긴 서버의 Task는 세지 않는다.
+
+- 기다리는 동안은 시도로 세지 않는다. 모두 갖춰지면 5초 안에 시작하고, 그 시각이 T0이다. 그 뒤의 차례와 넘기기는 위 [노드 재부팅 뒤](#노드-재부팅-뒤)와 같다.
+- 메모리 부족으로 두 번 잇따라 끝나면 더 시작하지 않고 바로 `task-start-gave-up`으로 넘긴다.
+- 서로를 기다리는 서비스만 남으면 Task 키가 가장 작은 것이 먼저 시작한다.
+- 기다리기 시작할 때와 끝날 때 `task-start-waiting` 이벤트를 하나씩 남긴다. `app show`의 `after restart` 줄에 무엇을 기다리는지 나온다.
+- 사용자가 멈추거나 다시 시작하거나 새로 배포하면 기다리던 시작을 버린다.
+
+```yaml
+services:
+  api:
+    x-sfc:
+      wait_for:
+        - {app: data, service: postgres}              # 조건을 빼면 service_healthy
+        - {service: cache, condition: service_started}   # app을 빼면 이 앱
+```
+
+- 서비스마다 8개까지다. 배포, `app restart`, `app up`, 손으로 하는 시작은 이것 때문에 기다리지 않는다.
+- 계획에서 거절한다: 자기 자신(`WAIT_FOR_SELF`), 한 파일 안의 순환(`WAIT_FOR_CYCLE`), health check가 없는 같은 파일의 서비스를 `service_healthy`로 기다림(`WAIT_FOR_NEEDS_HEALTHCHECK`), 그 밖의 잘못된 항목(`INVALID_WAIT_FOR`).
+- 아직 없는 앱이나 서비스는 거절하지 않는다. `app diff`와 `app deploy`가 경고하고 `app show`의 `wait for` 줄에 없다고 나온다.
+
 모든 컨테이너 명령은 `--instance TASK`로 서비스의 여러 Task 중 하나를 고르고, `--max-bytes N`으로 출력 크기를 줄인다. `-o json`은 logs·top·stats의 구조화된 결과를 준다. 자세한 동작은 [컨테이너 운영](../reference/container-operations.md)에 있다.
 
 `exec`는 결과를 되찾을 수 있게 실행마다 이 컴퓨터에 기록을 남긴다. 끝난 실행을 이 컴퓨터가 보면(종료 코드를 받았거나, 같은 `--id`로 다시 불러 끝났다고 들었으면) 그 기록을 지운다. 노드가 기록을 이미 지웠다고(`EXEC_RECORD_EXPIRED`) 답해도 지운다. 그 뒤 같은 `--id`는 다시 쓸 수 없다. 결과를 못 본 기록이 사용자마다 256개 쌓이면 새 `exec`는 한도 초과로 거절되고 3으로 끝난다. 그때 `sfcli manage prune`이 노드에 상태를 물어 끝났거나 노드에서 만료된 실행의 기록을 지운다(`exec_removed`, `exec_kept`).
 
-`restart`는 노드가 받으면 돌아오고, 진행은 `sfcli op show ID`로 본다. `clear-logs`는 작업 기록이 없는 요청 하나다. 노드마다 결과(`ok`, `denied`, `unreachable`, `unavailable`)와 지운 줄 수를 보여 주고, 지우지 못한 노드가 있으면 "N대 중 M대 지움"을 알리고 1로 끝난다. 같은 명령을 다시 실행하면 나머지 노드도 지운다.
+`restart`는 노드가 받으면 돌아오고, 진행은 `sfcli op show ID`로 본다. 서버가 볼륨을 열지 못해 재시작이 끝나지 않으면 `op show`에 `a volume of it cannot be opened: …`가 붙는다. 돌고 있는 앱의 볼륨 디스크가 빠지면 `app show`에 `disk` 줄로 `its disk is not there`가 보이고, 디스크를 다시 마운트하면 `its disk is back`과 함께 재시작을 알려 준다(기능 `app-volume-wait-v1`). 서비스는 계속 떠 있다. `clear-logs`는 작업 기록이 없는 요청 하나다. 노드마다 결과(`ok`, `denied`, `unreachable`, `unavailable`)와 지운 줄 수를 보여 주고, 지우지 못한 노드가 있으면 "N대 중 M대 지움"을 알리고 1로 끝난다. 같은 명령을 다시 실행하면 나머지 노드도 지운다.
 
 ## 종료 코드
 

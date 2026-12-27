@@ -121,7 +121,11 @@ func (g *dnsSocketGroup) serveUDP() {
 			g.recordError(err)
 			return
 		}
-		if n > 4096 || n < 12 || !takeBudget(g.owner.requests) {
+		if n > 4096 || n < 12 {
+			continue
+		}
+		if !takeBudget(g.owner.requests) {
+			g.owner.overLimit()
 			continue
 		}
 		raw := append([]byte(nil), buffer[:n]...)
@@ -188,6 +192,7 @@ func (g *dnsSocketGroup) serveConnection(c net.Conn) {
 			return
 		}
 		if !takeBudget(g.owner.requests) {
+			g.owner.overLimit()
 			return
 		}
 		wire, finish, e := g.owner.query(g.owner.ctx, g, peer.Addr(), raw, true)

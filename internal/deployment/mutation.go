@@ -25,6 +25,9 @@ type MutationReplay struct {
 	Request    string
 	Revision   uint64
 	Dispatched bool
+	// Settles: once this resend went out and the stage has its result, it no
+	// longer holds the execution open (app-deployment-takeover).
+	Settles bool `json:",omitempty"`
 }
 
 func (m Mutation) Dispatchable() bool {

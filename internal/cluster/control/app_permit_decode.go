@@ -4,6 +4,7 @@ package control
 
 import (
 	"bytes"
+	"sync"
 	"sync/atomic"
 
 	"github.com/jay94ks/seafield/internal/cluster/state"
@@ -46,6 +47,58 @@ var permitAppsCurrentInputs = validateCheck{name: "apps-current", inputs: []stri
 
 var permitAppsDecoded atomic.Pointer[permitAppsDecode]
 
+// permitAppsOlderCount is how many earlier decodes are kept beside the
+// latest. Callers read the book of different states at once (a reconcile pass
+// holds the state it started on while the FSM applies later entries and reads
+// the state before and after each): one entry would be replaced by every
+// alternate call and the whole book decoded again each time.
+const permitAppsOlderCount = 2
+
+var (
+	permitAppsOlderMu sync.Mutex
+	permitAppsOlder   []*permitAppsDecode // the most recent last
+)
+
+// matchesApps reports whether d is the decode of exactly this book.
+func (d *permitAppsDecode) matchesApps(id [32]byte, revision uint64, raw []byte) bool {
+	return d != nil && d.policy == id && d.revision == revision && sameBytes(d.raw, raw)
+}
+
+// findOlderApps returns an earlier decode of this book and makes it the
+// latest one again; the decode it replaces moves to the older ones.
+func findOlderApps(id [32]byte, revision uint64, raw []byte) *permitAppsDecode {
+	permitAppsOlderMu.Lock()
+	defer permitAppsOlderMu.Unlock()
+	for i := len(permitAppsOlder) - 1; i >= 0; i-- {
+		if d := permitAppsOlder[i]; d.matchesApps(id, revision, raw) {
+			permitAppsOlder = append(permitAppsOlder[:i], permitAppsOlder[i+1:]...)
+			replaceLatestApps(d)
+			return d
+		}
+	}
+	return nil
+}
+
+// replaceLatestApps makes d the latest decode. The one it replaces stays among
+// the older ones, which hold at most permitAppsOlderCount.
+func replaceLatestApps(d *permitAppsDecode) {
+	if prior := permitAppsDecoded.Swap(d); prior != nil && prior != d {
+		permitAppsOlder = append(permitAppsOlder, prior)
+		if len(permitAppsOlder) > permitAppsOlderCount {
+			permitAppsOlder[0] = nil
+			permitAppsOlder = permitAppsOlder[1:]
+		}
+	}
+}
+
+// resetPermitAppsDecodes drops every kept decode (tests).
+func resetPermitAppsDecodes() {
+	permitAppsOlderMu.Lock()
+	permitAppsOlder = nil
+	permitAppsOlderMu.Unlock()
+	permitAppsDecoded.Store(nil)
+}
+
 // ReadApps returns checked metadata for read-only runtime scheduling. Its
 // exported accessors return owned mutable outputs. The interpretation may be
 // shared, so control reducers must use Apps instead. This grants no authority:
@@ -64,7 +117,11 @@ func (p Policy) readOnlyApps(s state.State) (Apps, error) {
 		return p.emptyApps(), nil
 	}
 	id := p.ID()
-	if cached := permitAppsDecoded.Load(); cached != nil && cached.policy == id && cached.revision == revision && sameBytes(cached.raw, raw) {
+	cached := permitAppsDecoded.Load()
+	if !cached.matchesApps(id, revision, raw) {
+		cached = findOlderApps(id, revision, raw)
+	}
+	if cached != nil {
 		// Compare every current structural input, including state outside Apps.
 		if err := cached.validateCurrent(p, s); err != nil {
 			return Apps{}, err
@@ -87,7 +144,9 @@ func (p Policy) readOnlyApps(s state.State) (Apps, error) {
 	}
 	// decodeApps already checked the same structural dependencies.
 	decoded.current.Store(&permitAppsCurrent{p.Genesis, permitAppsCurrentInputs.pass(s, [32]byte{})})
-	permitAppsDecoded.Store(decoded)
+	permitAppsOlderMu.Lock()
+	replaceLatestApps(decoded)
+	permitAppsOlderMu.Unlock()
 	return a, nil
 }
 

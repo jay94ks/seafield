@@ -146,13 +146,25 @@ func isolationLocalInputRules(s IsolationSpec, bridge IsolationBridge, iface iso
 			if peer.Tenant != bridge.Tenant {
 				continue
 			}
+			if bridge.Sealed && peer.Device != bridge.Device {
+				continue
+			}
 			for _, destination := range peer.Prefixes {
 				if source.Addr().Is4() != destination.Addr().Is4() {
 					continue
 				}
 				rule := append(iface(expr.MetaKeyIIFNAME, bridge.Device), address(source, false)...)
 				rule = append(rule, address(destination, true)...)
-				rules = append(rules, append(rule, &expr.Verdict{Kind: expr.VerdictReturn}))
+				if !bridge.Sealed {
+					rules = append(rules, append(rule, &expr.Verdict{Kind: expr.VerdictReturn}))
+					continue
+				}
+				for _, protocol := range []byte{unix.IPPROTO_UDP, unix.IPPROTO_TCP} {
+					rules = append(rules, append(slices.Clone(rule),
+						&expr.Meta{Key: expr.MetaKeyL4PROTO, Register: 1}, &expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: []byte{protocol}},
+						&expr.Payload{DestRegister: 1, Base: expr.PayloadBaseTransportHeader, Offset: 2, Len: 2}, &expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: []byte{0, 53}},
+						&expr.Verdict{Kind: expr.VerdictReturn}))
+				}
 			}
 		}
 	}

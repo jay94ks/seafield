@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
@@ -45,6 +46,10 @@ const (
 	// RecoveryCard is an account's recovery card. It never logs in: only
 	// the recovery entrance accepts it, and it opens a recovery session.
 	RecoveryCard Method = "recovery-card"
+	// VPNKey is a WireGuard access key of a cluster account (vpn_keys.go):
+	// the public key of a key pair the user made on their own device. It
+	// never logs in to the cluster.
+	VPNKey Method = "wireguard-key"
 )
 
 // Credential contains only public metadata and protected-backend references.
@@ -154,6 +159,10 @@ type Tenant struct {
 	Retirement   *TenantRetirement
 	AllowedNodes []string
 	ImageSources []TrustRule
+	// Since is set on a tenant created under the name of a deleted one: the
+	// signed time (seconds) of its create request. Nothing signed before it
+	// acts on this tenant.
+	Since int64 `json:",omitempty"`
 }
 type Action string
 
@@ -188,6 +197,7 @@ type Catalog struct {
 	clock       ClockPolicy
 	access      AccessPolicy
 	export      ExportPolicy
+	vps         VPSPolicy
 	nodeKeys    map[[32]byte]bool // borrowed membership context, never checkpointed
 	// credentialRevisions: per-credential revisions are on (X10
 	// account-credential-revisions-v1, credential_revisions.go).
@@ -302,6 +312,7 @@ func validUser(u User) bool {
 		return !u.SystemAdmin && u.RecoveryRequest == nil
 	}
 	seen, keys, enabled, cards := map[string]bool{}, map[[32]byte]bool{}, 0, 0
+	vpnKeys := map[[32]byte]bool{}
 	if !validCompatCredentials(u.Credentials) {
 		return false
 	}
@@ -316,6 +327,11 @@ func validUser(u User) bool {
 				return false
 			}
 			keys[v.PublicKey] = true
+		case VPNKey:
+			if v.PublicKey == ([32]byte{}) || vpnKeys[v.PublicKey] || v.VerifierRef != "" || u.AutomationOnly {
+				return false
+			}
+			vpnKeys[v.PublicKey] = true
 		case CompatToken:
 			if v.PublicKey != ([32]byte{}) || v.VerifierRef != "" || !validTokenFields(v) {
 				return false
@@ -342,7 +358,7 @@ func validUser(u User) bool {
 			return false
 		}
 		// A compat password or token is no cluster login method.
-		if v.Enabled && !compatMethod(v.Method) {
+		if v.Enabled && !compatMethod(v.Method) && v.Method != VPNKey {
 			enabled++
 		}
 	}
@@ -369,6 +385,7 @@ func (c Catalog) clone() (Catalog, error) {
 	n.clock = c.clock
 	n.access = c.access
 	n.export = c.export
+	n.vps = c.vps
 	n.credentialRevisions = c.credentialRevisions
 	n.recoveryCards = c.recoveryCards
 	n.trustPrefixes = c.trustPrefixes
@@ -577,6 +594,56 @@ func (c Catalog) CreateTenant(actor, id string, expected uint64) (Catalog, error
 	return n, nil
 }
 
+// RecreateTenant creates a tenant over the row of a deleted one. at is the
+// signed time of the create request. The new tenant starts as a new name does:
+// no members, nodes, volume file grants or retirement.
+func (c Catalog) RecreateTenant(actor, id string, expected uint64, at int64) (Catalog, error) {
+	if !c.SystemAllowed(actor) {
+		return c, ErrDenied
+	}
+	if old, ok := c.tenants[id]; !ok || old.Phase != TenantDeleted {
+		return c, ErrConflict
+	}
+	if at <= 0 {
+		return c, ErrInvalid
+	}
+	n, err := c.WithoutTenant(id).CreateTenant(actor, id, expected)
+	if err != nil {
+		return c, err
+	}
+	// One revision step for the whole change.
+	n.revision = c.revision + 1
+	row := n.tenants[id]
+	row.Revision, row.Since = n.revision, at
+	n.tenants[id] = row
+	return n, nil
+}
+
+// WithoutTenant is c as if id had never been created, at the same revision. It
+// is the view the books' cleanups run against when a name is taken again.
+func (c Catalog) WithoutTenant(id string) Catalog {
+	n := c
+	n.tenants = maps.Clone(c.tenants)
+	delete(n.tenants, id)
+	n.members = maps.Clone(c.members)
+	maps.DeleteFunc(n.members, func(_ string, m Membership) bool { return m.Tenant == id })
+	n.volumeFiles = slices.DeleteFunc(slices.Clone(c.volumeFiles), func(g VolumeFileFolderGrant) bool { return g.Tenant == id })
+	n.users = maps.Clone(c.users)
+	for key, u := range n.users {
+		if !slices.ContainsFunc(u.Credentials, func(v Credential) bool {
+			return slices.ContainsFunc(v.VolumeFiles, func(g VolumeFileGrant) bool { return g.Tenant == id })
+		}) {
+			continue
+		}
+		u.Credentials = slices.Clone(u.Credentials)
+		for i := range u.Credentials {
+			u.Credentials[i].VolumeFiles = slices.DeleteFunc(slices.Clone(u.Credentials[i].VolumeFiles), func(g VolumeFileGrant) bool { return g.Tenant == id })
+		}
+		n.users[key] = u
+	}
+	return n
+}
+
 // SetNodes is ChangeNodes for a caller that holds the whole wanted list
 // (fixtures and tests). It computes the delta from the current list; the
 // set-nodes action itself carries only Add and Remove.
@@ -774,6 +841,7 @@ type catalogRecord struct {
 	Clock       *ClockPolicy   `json:",omitempty"`
 	Access      *AccessPolicy  `json:",omitempty"`
 	Export      *ExportPolicy  `json:",omitempty"`
+	VPS         *VPSPolicy     `json:",omitempty"`
 	// CredentialRevisions: per-credential revisions are on.
 	CredentialRevisions bool `json:",omitempty"`
 	// RecoveryCards: recovery cards are on.
@@ -799,6 +867,10 @@ func (c Catalog) Encode() ([]byte, error) {
 	if c.export.Revision != 0 {
 		policy := c.export
 		r.Export = &policy
+	}
+	if c.vps.Revision != 0 {
+		policy := c.vps
+		r.VPS = &policy
 	}
 	for _, v := range c.users {
 		v.Credentials = ownCredentials(v.Credentials)
@@ -881,6 +953,12 @@ func fromRecord(r catalogRecord) (Catalog, error) {
 		}
 		c.export = *r.Export
 	}
+	if r.VPS != nil {
+		if r.VPS.Revision == 0 || r.VPS.Revision > r.Revision || r.VPS.CreateMinutes > MaxVPSCreateMinutes {
+			return Catalog{}, ErrInvalid
+		}
+		c.vps = *r.VPS
+	}
 	names := map[string]bool{}
 	admins := 0
 	for _, u := range r.Users {
@@ -897,7 +975,7 @@ func fromRecord(r catalogRecord) (Catalog, error) {
 		}
 	}
 	for _, t := range r.Tenants {
-		if !identifier(t.ID) || t.Revision == 0 || t.Revision > c.revision || len(t.AllowedNodes) > maxRecords || !validRetirement(t) {
+		if !identifier(t.ID) || t.Revision == 0 || t.Revision > c.revision || len(t.AllowedNodes) > maxRecords || !validRetirement(t) || t.Since < 0 {
 			return Catalog{}, ErrInvalid
 		}
 		if _, exists := c.tenants[t.ID]; exists {

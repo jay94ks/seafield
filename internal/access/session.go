@@ -6,6 +6,7 @@ import (
 	"crypto/ed25519"
 	"encoding/binary"
 	"encoding/json"
+	"fmt"
 
 	"github.com/jay94ks/seafield/internal/sigverify"
 )
@@ -327,7 +328,7 @@ func (c Catalog) authorizeSession(s Session, cluster [32]byte, issuer Issuer, no
 	if c.nodeCLI.DisableNodeCLIOperation && tenant != "" && !c.SystemAllowed(s.User) && !c.manager(s.User, tenant) {
 		return ErrDenied
 	}
-	return c.authorizeScope(s, tenant, action, node, cleanup)
+	return c.authorizeScope(s, now, tenant, action, node, cleanup)
 }
 
 // AuthorizeAccepted consumes ONLY a grant already retained in an authenticated
@@ -340,7 +341,7 @@ func (c Catalog) AuthorizeAccepted(s Session, cluster [32]byte, acceptedAt int64
 	if c.VerifyLogoutReceipt(s, cluster, issuer, acceptedAt) != nil {
 		return ErrDenied
 	}
-	return c.authorizeScope(s, tenant, action, node, false)
+	return c.authorizeScope(s, acceptedAt, tenant, action, node, false)
 }
 
 // AuthorizeAcceptedCleanup consumes a retained cleanup grant, preserving its
@@ -351,13 +352,45 @@ func (c Catalog) AuthorizeAcceptedCleanup(s Session, cluster [32]byte, acceptedA
 	if c.VerifyLogoutReceipt(s, cluster, issuer, acceptedAt) != nil {
 		return ErrDenied
 	}
-	return c.authorizeScope(s, tenant, action, "", true)
+	return c.authorizeScope(s, acceptedAt, tenant, action, "", true)
 }
 
-func (c Catalog) authorizeScope(s Session, tenant string, action Action, node string, cleanup bool) error {
+// SignedBeforeTenantError refuses a request signed before the tenant of that
+// name was created. It is an ErrDenied.
+type SignedBeforeTenantError struct {
+	Tenant  string
+	Seconds int64
+}
+
+func (e SignedBeforeTenantError) Error() string {
+	return fmt.Sprintf("signed %d seconds before tenant %s was created; check this computer's clock", e.Seconds, e.Tenant)
+}
+
+func (e SignedBeforeTenantError) Unwrap() error { return ErrDenied }
+
+// SignedBefore is the refusal of a request signed at (seconds) that names a
+// tenant created after it under a used name, or nil.
+func (c Catalog) SignedBefore(tenant string, at int64) error {
+	if t, ok := c.tenants[tenant]; ok && at < t.Since {
+		return SignedBeforeTenantError{Tenant: tenant, Seconds: t.Since - at}
+	}
+	return nil
+}
+
+// authorizeScope judges a grant used at (seconds).
+func (c Catalog) authorizeScope(s Session, at int64, tenant string, action Action, node string, cleanup bool) error {
+	if err := c.SignedBefore(tenant, at); err != nil {
+		return err
+	}
+	// A scope that names a tenant grants nothing on a later tenant of that
+	// name. A "*" scope names none.
+	older := false
+	if t, ok := c.tenants[tenant]; ok {
+		older = s.IssuedAt < t.Since
+	}
 	allowed := false
 	for _, scope := range s.Scopes {
-		if scope.Tenant == "*" || scope.Tenant == tenant {
+		if scope.Tenant == "*" || scope.Tenant == tenant && !older {
 			for _, a := range scope.Actions {
 				if a == action {
 					allowed = true

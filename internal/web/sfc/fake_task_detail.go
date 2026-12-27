@@ -447,6 +447,16 @@ func (f *Fake) KillTask(tenant, app, service, instance, reason string, code int)
 	t.ExitCode, t.StartedAt = code, now
 }
 
+// CrashTask leaves a task that should run exited with code, its present
+// run started at startedAt.
+func (f *Fake) CrashTask(tenant, app, service, instance string, code int, startedAt int64) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	t, _ := f.taskFor(tenant, app, service, instance)
+	delete(f.w.apps[tenant+"/"+app].overrides, service+"/"+instance)
+	t.Desired, t.Observed, t.Health, t.ExitCode, t.LastCheck, t.StartedAt = "running", "exited", "none", code, "", startedAt
+}
+
 // SetTaskDrift sets the fields task-detail reports as drifted.
 func (f *Fake) SetTaskDrift(tenant, app, service, instance string, fields []string) {
 	f.mu.Lock()
@@ -465,4 +475,12 @@ func (f *Fake) SetTaskImage(tenant, app string, v ImageFreshness) {
 			a.tasks[i].ImageFreshness = v
 		}
 	}
+}
+
+// StopTask leaves a task stopped.
+func (f *Fake) StopTask(tenant, app, service, instance string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	t, _ := f.taskFor(tenant, app, service, instance)
+	t.Observed, t.Health = "exited", "unhealthy"
 }

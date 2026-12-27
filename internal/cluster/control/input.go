@@ -113,6 +113,8 @@ func InputChange(raw []byte, principal string) (Change, error) {
 		payload, err = normalizedPayload[ImageBuildUploadSelection](d.Payload)
 	case "publish-build-draft":
 		payload, err = normalizedPayload[ImageBuildDraftPublish](d.Payload)
+	case "publish-build-zip":
+		payload, err = normalizedPayload[ImageBuildZIPPublish](d.Payload)
 	case "publish-build-git":
 		payload, err = normalizedPayload[ImageBuildGitPublish](d.Payload)
 	case "upload-build-zip":
@@ -315,6 +317,10 @@ func InputChange(raw []byte, principal string) (Change, error) {
 		payload, err = normalizedPayload[credentials.CompatFact](d.Payload)
 	case "delete-compat-credential": // DeleteCompatCredentialAction
 		payload, err = normalizedPayload[access.CompatCredentialDelete](d.Payload)
+	case "add-vpn-key": // AddVPNKeyAction
+		payload, err = normalizedPayload[access.VPNKeyChange](d.Payload)
+	case "delete-vpn-key": // DeleteVPNKeyAction
+		payload, err = normalizedPayload[access.VPNKeyDelete](d.Payload)
 	case "add-compat-token": // AddCompatTokenAction
 		payload, err = normalizedPayload[access.CompatTokenChange](d.Payload)
 	case "add-compat-federation": // AddCompatFederationAction
@@ -327,6 +333,8 @@ func InputChange(raw []byte, principal string) (Change, error) {
 		payload, err = normalizedPayload[access.AccessPolicyChange](d.Payload)
 	case "set-exportable": // ExportableAction
 		payload, err = normalizedPayload[access.ExportPolicyChange](d.Payload)
+	case "set-vps-create-timeout": // VPSCreateTimeoutAction
+		payload, err = normalizedPayload[access.VPSPolicyChange](d.Payload)
 	case "set-clock-skew": // ClockSkewAction
 		payload, err = normalizedPayload[ClockSkewChange](d.Payload)
 	case "create-tenant":
@@ -351,7 +359,9 @@ func InputChange(raw []byte, principal string) (Change, error) {
 		payload, err = normalizedPayload[NodeInvitation](d.Payload)
 	case "cordon-node":
 		payload, err = normalizedPayload[NodeCordonChange](d.Payload)
-	case "uncordon-node", "promote-node", "demote-node", "cancel-node-invite", "abort-node-join":
+	case "pause-node":
+		payload, err = normalizedPayload[NodePauseChange](d.Payload)
+	case "resume-node", "uncordon-node", "promote-node", "demote-node", "cancel-node-invite", "abort-node-join":
 		payload, err = normalizedPayload[NodeSelection](d.Payload)
 	case "force-remove-node":
 		payload, err = normalizedPayload[NodeForceChange](d.Payload)

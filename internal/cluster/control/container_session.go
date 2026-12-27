@@ -32,7 +32,7 @@ func (p Policy) ContainerSessionTarget(s state.State, q ContainerSessionPlan, at
 	if q.Spec.Validate() != nil || q.Spec.Query != nil && q.Spec.Query.Selection != q.Selection {
 		return containerops.Target{}, access.ErrDenied
 	}
-	t, err := p.containerSelectionTarget(s, q.Session, at, q.Tenant, q.Selection)
+	t, err := p.containerSelectionTarget(s, q.Session, at, q.Tenant, q.Selection, true)
 	switch {
 	case errors.Is(err, containerops.ErrTarget):
 		return containerops.Target{}, err

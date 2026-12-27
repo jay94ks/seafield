@@ -129,3 +129,14 @@ func inputEnvironment(ctx context.Context, base []string, files []InputFile) ([]
 	}
 	return result, nil
 }
+
+// lostEnvironment are the environment names of the lost files.
+func lostEnvironment(files []InputFile) map[string]bool {
+	names := map[string]bool{}
+	for _, f := range files {
+		if f.Lost && f.Kind == "env" {
+			names[f.Target] = true
+		}
+	}
+	return names
+}

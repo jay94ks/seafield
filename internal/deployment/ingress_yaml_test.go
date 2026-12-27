@@ -12,19 +12,19 @@ import (
 )
 
 func TestIngressYAMLIsALineList(t *testing.T) {
-	const list = `- {node: node-b, host: Shop.Example.com, service: web, port: 8080, health: /readyz, aliases: [www]}
-- {node: node-b, host: shop.example.com, path: /admin/, ports: [8443], service: web, port: 8080, gateway: local, weight: 90, limits: {timeout: 5s, body: 1MiB}}
-- {node: node-b, host: shop.example.com, path: /admin, ports: [8443], service: web-next, port: 8080, gateway: local, weight: 10, limits: {timeout: 5s, body: 1MiB}}
+	const list = `- {node: ` + srvB + `, host: Shop.Example.com, service: web, port: 8080, health: /readyz, aliases: [www]}
+- {node: ` + srvB + `, host: shop.example.com, path: /admin/, ports: [8443], service: web, port: 8080, gateway: local, weight: 90, limits: {timeout: 5s, body: 1MiB}}
+- {node: ` + srvB + `, host: shop.example.com, path: /admin, ports: [8443], service: web-next, port: 8080, gateway: local, weight: 10, limits: {timeout: 5s, body: 1MiB}}
 `
 	var d IngressDeclaration
 	if err := yaml.Unmarshal([]byte(list), &d); err != nil {
 		t.Fatal(err)
 	}
-	if d.Node != "node-b" || d.Runtime != DefaultIngressRuntime || len(d.Listeners) != 0 || len(d.Routes) != 3 {
+	if d.Node != srvB || d.Runtime != DefaultIngressRuntime || len(d.Listeners) != 0 || len(d.Routes) != 3 {
 		t.Fatalf("parse: %+v", d)
 	}
 	r := d.Routes[1]
-	if r.Node != "node-b" || r.Weight != 90 || r.Gateway != "local" || r.Limits == nil || r.Limits.TimeoutMS != 5000 || r.Limits.BodyBytes != 1<<20 || r.Limits.IdleMS != DefaultRouteLimits.IdleMS || r.Limits.Requests != 64 {
+	if r.Node != srvB || r.Weight != 90 || r.Gateway != "local" || r.Limits == nil || r.Limits.TimeoutMS != 5000 || r.Limits.BodyBytes != 1<<20 || r.Limits.IdleMS != DefaultRouteLimits.IdleMS || r.Limits.Requests != 64 {
 		t.Fatalf("line 2: %+v %+v", r, r.Limits)
 	}
 	for i, want := range []string{"shop.example.com", "shop.example.com:8443/admin", "shop.example.com:8443/admin"} {
@@ -50,11 +50,11 @@ func TestIngressYAMLIsALineList(t *testing.T) {
 	}
 	// Lines may name different servers: each keeps its own.
 	var mixed IngressDeclaration
-	if err := yaml.Unmarshal([]byte(list+"- {node: node-a, host: b.example.com, service: web, port: 8080}\n"), &mixed); err != nil || mixed.Routes[len(mixed.Routes)-1].Node != "node-a" || mixed.Node != mixed.Routes[0].Node || mixed.Node == "node-a" {
+	if err := yaml.Unmarshal([]byte(list+"- {node: "+srvA+", host: b.example.com, service: web, port: 8080}\n"), &mixed); err != nil || mixed.Routes[len(mixed.Routes)-1].Node != srvA || mixed.Node != mixed.Routes[0].Node || mixed.Node == srvA {
 		t.Fatal("lines on two servers", mixed, err)
 	}
 	for name, bad := range map[string]struct{ doc, code string }{
-		"object":     {"node: node-b\nhost: a.example.com\n", "INVALID_INGRESS"},
+		"object":     {"node: " + srvB + "\nhost: a.example.com\n", "INVALID_INGRESS"},
 		"empty":      {"[]\n", "INVALID_INGRESS"},
 		"both":       {strings.Replace(list, "gateway: local", "gateway: both", 1), "INVALID_INGRESS_ROUTE"},
 		"id":         {strings.Replace(list, "health: /readyz", "health: /readyz, id: admin", 1), "INVALID_FIELD"},
@@ -82,7 +82,7 @@ func TestIngressYAMLIsALineList(t *testing.T) {
 }
 
 func TestIngressGatewayListenersAndLimits(t *testing.T) {
-	d := IngressDeclaration{Node: "node-b", Runtime: DefaultIngressRuntime, Routes: []IngressRouteDeclaration{{Host: "a.example.com", Service: "web", Port: 8080, Gateway: "external"}}}
+	d := IngressDeclaration{Node: srvB, Runtime: DefaultIngressRuntime, Routes: []IngressRouteDeclaration{{Host: "a.example.com", Service: "web", Port: 8080, Gateway: "external"}}}
 	gateways := ingress.GatewayConfiguration{
 		External: ingress.Gateway{Enabled: true, Listeners: []ingress.Listener{{ID: "http"}, {ID: "https", TLS: true}}},
 		Local:    ingress.Gateway{Enabled: true, Listeners: []ingress.Listener{{ID: "internal"}}},

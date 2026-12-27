@@ -251,11 +251,12 @@ func (p Policy) ExternalRegistryPage(s state.State, session access.Session, at i
 	} else if counts, err = p.TenantsOff(s); err != nil {
 		return nil, "", err
 	}
+	since := p.earlierTenantSince(c, session, at, tenant)
 	var rows []ExternalRegistryView
 	for _, e := range entries {
 		// A workspace page also lists the cluster-owned sources it may use;
 		// they sort first ("/" + ID) and are read-only for the workspace.
-		if e.Spec.Tenant != tenant && !e.Spec.Cluster() || e.Spec.Key() <= after {
+		if e.Spec.Tenant != tenant && !e.Spec.Cluster() || e.Spec.Key() <= after || e.Spec.Tenant == tenant && e.Origin.At < since {
 			continue
 		}
 		if len(rows) == 8 {

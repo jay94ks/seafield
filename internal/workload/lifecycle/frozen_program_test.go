@@ -187,3 +187,23 @@ func TestCheckerFrozenHistoryDoesNotResurrectCurrentNamedOrPolicyPermission(t *t
 		t.Fatal("named revision silently remapped to another signed fact")
 	}
 }
+
+func TestExitCheckReachesTheTaskWithItsScript(t *testing.T) {
+	book, p, inline, _ := frozenProgramFixture(t)
+	actions := exitActions
+	check := p.Services["alpha"][0]
+	check.ID, check.Phase, check.Actions = "after", contract.Exit, &actions
+	check.Retries, check.StartPeriod, check.Interval = nil, "", ""
+	p.Services["alpha"] = append(p.Services["alpha"], check)
+	frozen, err := FreezeProgram("tenant", p, book, inline, programDefaults())
+	if err != nil {
+		t.Fatal(err)
+	}
+	task, err := frozen.Task("alpha")
+	if err != nil || task.Validate(book.Cluster()) != nil || task.Exit == nil || task.Exit.ID != "after" {
+		t.Fatal("the exit check did not reach the Task", task.Exit, err)
+	}
+	if _, err := task.CheckSourceDigest(*task.Exit); err != nil {
+		t.Fatal(err)
+	}
+}

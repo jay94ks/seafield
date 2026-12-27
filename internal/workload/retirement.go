@@ -7,6 +7,8 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"sync"
+	"time"
 
 	cerrdefs "github.com/containerd/errdefs"
 	"github.com/jay94ks/seafield/internal/engine"
@@ -20,6 +22,20 @@ type containerRetirement struct {
 	NativeID, Name, SpecDigest string
 	StopSent                   bool `json:",omitempty"`
 }
+
+const stopResendMargin = engine.StopResendMargin
+
+var (
+	// retireNow is the clock of the stop timing; tests replace it.
+	retireNow = time.Now
+	// retireFirstPass is the time a stop mark is counted from when this
+	// process has not sent that stop itself: the start of this process.
+	retireFirstPass = time.Now()
+	// stopSentAt keeps, per native container ID, when this process last sent
+	// its stop. It is not stored in the receipt: the receipt format stays what
+	// older builds read, and a restart counts from retireFirstPass.
+	stopSentAt sync.Map
+)
 
 func (d *DockerDriver) RemoveCheckpoint(ctx context.Context, key string, op reconcile.Operation, receipt []byte, save func([]byte) error) (reconcile.Outcome, error) {
 	if op.Kind != reconcile.Remove || op.Phase != reconcile.Dispatched && op.Phase != reconcile.RecoveryRequired {
@@ -74,6 +90,7 @@ func (d *DockerDriver) Retire(ctx context.Context, key string, op reconcile.Oper
 			if err = d.retireVolumes(ctx, s, key, op); err != nil {
 				return false, err
 			}
+			forgetNative(proof.NativeID)
 			_, err = d.release(ctx, s, id, key, op.Target.Generation)
 			return err == nil, err
 		}
@@ -88,6 +105,7 @@ func (d *DockerDriver) Retire(ctx context.Context, key string, op reconcile.Oper
 				return false, errors.Join(reconcile.ErrPending, goneErr)
 			}
 		}
+		forgetNative(proof.NativeID)
 		_, err = d.release(ctx, s, id, key, op.Target.Generation)
 		return err == nil, err
 	}
@@ -119,16 +137,28 @@ func (d *DockerDriver) Retire(ctx context.Context, key string, op reconcile.Oper
 		if err = d.retireVolumes(ctx, s, key, op); err != nil {
 			return false, err
 		}
+		forgetNative(proof.NativeID)
 		_, err = d.release(ctx, s, id, key, op.Target.Generation)
 		return err == nil, err
 	}
 	if got.Container.State.Running {
-		if proof.StopSent {
-			return false, reconcile.ErrPending
-		}
 		policy, policyErr := engine.MatchStopPolicy(op.Target.Spec, got.Container.Config)
 		if policyErr != nil {
 			return false, policyErr
+		}
+		now := retireNow()
+		if proof.StopSent {
+			// The mark is written before the call, so it proves only that this
+			// stop was meant. The same stop goes again once the grace period
+			// and a margin have passed since it was sent: a program that reads
+			// a second SIGTERM as "exit at once" must never get it earlier.
+			sent := retireFirstPass
+			if at, ok := stopSentAt.Load(proof.NativeID); ok {
+				sent = at.(time.Time)
+			}
+			if now.Before(sent.Add(time.Duration(policy.GraceSeconds)*time.Second + stopResendMargin)) {
+				return false, reconcile.ErrPending
+			}
 		}
 		if err = engine.CheckStopBudget(ctx, policy); err != nil {
 			return false, err
@@ -138,6 +168,7 @@ func (d *DockerDriver) Retire(ctx context.Context, key string, op reconcile.Oper
 		if err = save(raw); err != nil {
 			return false, err
 		}
+		stopSentAt.Store(proof.NativeID, now)
 		if err = d.Engine.StopContainer(ctx, proof.NativeID, policy); err != nil {
 			return false, err
 		}
@@ -155,6 +186,7 @@ func (d *DockerDriver) Retire(ctx context.Context, key string, op reconcile.Oper
 	if _, err = d.Engine.ContainerInspect(ctx, proof.NativeID); !cerrdefs.IsNotFound(err) {
 		return false, errors.Join(reconcile.ErrPending, err)
 	}
+	forgetNative(proof.NativeID)
 	_, err = d.release(ctx, s, id, key, op.Target.Generation)
 	return err == nil, err
 }

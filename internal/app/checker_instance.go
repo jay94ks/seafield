@@ -40,7 +40,7 @@ func (r *Runtime) checkerRestartEvidence(stage deployment.StageRecord, started i
 	}
 	r.checkers.runMu.Lock()
 	defer r.checkers.runMu.Unlock()
-	rows, err := r.reports.ScanBounded(checkerObservationPrefix, maxCheckerObservationSlots, maxCheckerObservationTotal)
+	rows, err := r.checkerRows("")
 	if err != nil {
 		return nil, err
 	}

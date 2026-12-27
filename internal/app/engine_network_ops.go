@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/netip"
 	"os"
+	"strings"
 
 	"github.com/jay94ks/seafield/internal/engine"
 	"github.com/jay94ks/seafield/internal/network"
@@ -260,6 +261,9 @@ func (r *Runtime) engineNetworkAdmit(q network.EngineAdmit) error {
 			return nil
 		}
 		return errors.New("only the cluster app the journal holds joins the system bridge")
+	}
+	if strings.HasPrefix(q.Key, "build/") {
+		return (&buildNetworks{r: r}).join(q)
 	}
 	record, err := r.network.View(q.Key)
 	if err != nil {

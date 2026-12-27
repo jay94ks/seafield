@@ -35,6 +35,7 @@ func (d Directory) Clone() Directory {
 			n.Cordons[i] = c
 		}
 	}
+	n.Pauses = ownPauses(d.Pauses)
 	if d.Runtime != nil {
 		runtime := RuntimeState{Topology: bytes.Clone(d.Runtime.Topology)}
 		if d.Runtime.Operations != nil {

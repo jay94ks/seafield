@@ -784,6 +784,21 @@ on('DELETE', '/me/sessions/:id', (m, body) => {
     otherSessions.set(user.id, othersOf(user.id).filter((x) => x.id !== m[0]));
   });
 });
+on('GET', '/t/:t/apps/:app/alerts', () => {
+  requireSession();
+  return ok({ items: [] });
+});
+on('GET', '/users/:u/sessions', (m) => {
+  const { user } = requireSession();
+  requireAdmin(user);
+  const u = fx.users.find((x) => x.id === m[0] || x.username === m[0]);
+  if (!u) return err(404, 'not-found', '사용자를 찾지 못했습니다.');
+  return ok({ items: othersOf(u.id), missing: [] });
+});
+on('GET', '/node-cli-policy', () => {
+  requireAdmin(requireSession().user);
+  return ok({ revision: 3, disable_node_cli_operation: false });
+});
 on('GET', '/me/logins', (_m, _b, query) => {
   requireSession();
   const t = (min: number) => new Date(Date.now() - min * 60_000).toISOString();
@@ -1849,6 +1864,10 @@ on('GET', '/mesh', (_m, _b, q) => {
 on('GET', '/tenants', () => {
   const { user } = requireSession();
   return ok(page(visibleTenants(user).map((t): D.DTenantView => ({ id: t, revision: fx.tenantRev[t] ?? 1, role: roleIn(user, t) ?? 'manager' })), 22));
+});
+on('GET', '/tenant-summaries', () => {
+  const { user } = requireSession();
+  return ok({ items: visibleTenants(user).map((t) => ({ id: t, phase: 'active', enabled: true, members: Object.keys(fx.memberships[t] ?? {}).length, nodes: (fx.tenantNodes[t] ?? []).length, apps: 2, networks: 1, volumes: 1 })) });
 });
 on('GET', '/tenants/:t', (m) => {
   const { user } = requireSession();
@@ -5955,6 +5974,9 @@ on('POST', '/t/:t/standalone/:n/(pin|remove|extend|stop|start|restart)', (m, bod
 });
 
 // 작업
+// 내린 앱의 기록 회수 상태. 목업 클러스터는 요청 장부를 갱신한 적이 없다
+on('GET', '/t/:t/apps/:app/history-status', () => ok({ supported: true, revision: 1, blocked: 'ledger-not-renewed' }));
+
 // 관리 변경 (UI-A1) 동작 목록. 계약 초안 contracts/ops-actions.md 모양. 목업은 몇 동작만 싣는다
 // sfcd 입력 형식에서 뽑은 동작 목록(데몬 #575 control.InputActions + ops_actions.go의 분류·offer·base)
 const OP_ACTIONS = opActionCatalog as D.DOpAction[];

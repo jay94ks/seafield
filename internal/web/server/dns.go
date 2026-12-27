@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"maps"
 	"net/http"
 	"slices"
 	"sort"
@@ -75,14 +76,18 @@ func (s *Server) dnsAccess(w http.ResponseWriter, r *http.Request, ws *webSessio
 		s.writeBackendError(w, ws, err)
 		return nil, false
 	}
-	a := &dnsAccess{admin: who.User.SystemAdmin, manages: map[string]bool{}, member: map[string]bool{}}
+	return newDNSAccess(who.User.SystemAdmin, tenants), true
+}
+
+func newDNSAccess(admin bool, tenants []sfc.TenantView) *dnsAccess {
+	a := &dnsAccess{admin: admin, manages: map[string]bool{}, member: map[string]bool{}}
 	for _, t := range tenants {
 		a.member[t.ID] = true
 		if t.Role == sfc.RoleManager {
 			a.manages[t.ID] = true
 		}
 	}
-	return a, true
+	return a
 }
 
 // ranges returns the name patterns the caller may write in d (nil for an
@@ -97,6 +102,46 @@ func (a *dnsAccess) ranges(d *store.DNSDomain, manage bool) (patterns []string, 
 	return
 }
 
+// loanTenant is the tenant a non-administrator borrows d's token through
+// (§4.1): one whose assignment in d they belong to (manage: manage). An
+// administrator borrows as one ("").
+func (a *dnsAccess) loanTenant(d *store.DNSDomain, manage bool) string {
+	if a.admin {
+		return ""
+	}
+	_, tenants := a.ranges(d, manage)
+	if len(tenants) > 0 {
+		return tenants[0]
+	}
+	// handleDNSPlan and handleDNSApply let any tenant manager in; the
+	// change itself is checked against their ranges here
+	set := a.member
+	if manage {
+		set = a.manages
+	}
+	if ts := slices.Sorted(maps.Keys(set)); len(ts) > 0 {
+		return ts[0]
+	}
+	return ""
+}
+
+// recordsLoanTenant is loanTenant for the cluster-record routes, which read
+// the provider zone for whoever may see the domain's records.
+func (s *Server) recordsLoanTenant(ctx context.Context, ws *webSession, c sfc.Conn, domain string) string {
+	if ws.user.SystemAdmin {
+		return ""
+	}
+	d, err := s.opt.Store.GetDNSDomain(domain)
+	if err != nil {
+		return ""
+	}
+	tenants, err := c.Tenants(ctx)
+	if err != nil {
+		return ""
+	}
+	return newDNSAccess(false, tenants).loanTenant(d, false)
+}
+
 // tenantFor returns the tenant whose assignment covers name for this
 // caller ("" if none).
 func (a *dnsAccess) tenantFor(d *store.DNSDomain, name string) string {
@@ -108,12 +153,13 @@ func (a *dnsAccess) tenantFor(d *store.DNSDomain, name string) string {
 	return ""
 }
 
-// dnsProvider opens the provider of p with a borrowed token. purpose is
-// dns-read or dns-change. It writes the error itself.
-func (s *Server) dnsProvider(w http.ResponseWriter, r *http.Request, p *store.DNSProvider, purpose string) (dns.Provider, bool) {
+// dnsProvider opens the provider of p with a token lent to ws (through
+// tenant for a non-administrator, loanTenant). purpose is dns-read or
+// dns-change. It writes the error itself.
+func (s *Server) dnsProvider(w http.ResponseWriter, r *http.Request, ws *webSession, tenant string, p *store.DNSProvider, purpose string) (dns.Provider, bool) {
 	ctx, cancel := s.dnsCtx(r)
 	defer cancel()
-	prov, err := s.openDNS(ctx, p, purpose)
+	prov, err := s.openDNS(ctx, ws, tenant, p, purpose)
 	if err != nil {
 		writeDNSOpenError(w, err)
 		return nil, false
@@ -123,9 +169,10 @@ func (s *Server) dnsProvider(w http.ResponseWriter, r *http.Request, p *store.DN
 
 // openDNS borrows the token of account p.ID and opens its provider. The
 // token goes only to the adapter. A row that has no vendor yet takes the
-// account's.
-func (s *Server) openDNS(ctx context.Context, p *store.DNSProvider, purpose string) (dns.Provider, error) {
-	acct, key, err := s.providerKey(ctx, p.ID, control.ProviderDNS, purpose)
+// account's. who is the person asking (tenant: the tenant a
+// non-administrator asks through); nil is unattended work.
+func (s *Server) openDNS(ctx context.Context, who *webSession, tenant string, p *store.DNSProvider, purpose string) (dns.Provider, error) {
+	acct, key, err := s.providerKey(ctx, who, tenant, p.ID, control.ProviderDNS, purpose)
 	if err != nil {
 		return nil, err
 	}
@@ -313,7 +360,7 @@ func (s *Server) handleDNSCheckProvider(w http.ResponseWriter, r *http.Request, 
 	if !ok {
 		return
 	}
-	prov, ok := s.dnsProvider(w, r, p, "dns-read")
+	prov, ok := s.dnsProvider(w, r, ws, "", p, "dns-read")
 	if !ok {
 		return
 	}
@@ -337,7 +384,7 @@ func (s *Server) handleDNSProviderDomains(w http.ResponseWriter, r *http.Request
 	if !ok {
 		return
 	}
-	prov, ok := s.dnsProvider(w, r, p, "dns-read")
+	prov, ok := s.dnsProvider(w, r, ws, "", p, "dns-read")
 	if !ok {
 		return
 	}
@@ -459,7 +506,7 @@ func (s *Server) handleDNSRecords(w http.ResponseWriter, r *http.Request, ws *we
 		}
 	}
 	writable, _ := a.ranges(d, true)
-	prov, ok := s.dnsProvider(w, r, p, "dns-read")
+	prov, ok := s.dnsProvider(w, r, ws, a.loanTenant(d, false), p, "dns-read")
 	if !ok {
 		return
 	}
@@ -638,7 +685,7 @@ func (s *Server) handleDNSPlan(w http.ResponseWriter, r *http.Request, ws *webSe
 		writeError(w, http.StatusForbidden, "denied", "no access to this domain")
 		return
 	}
-	prov, ok := s.dnsProvider(w, r, p, "dns-read")
+	prov, ok := s.dnsProvider(w, r, ws, a.loanTenant(d, true), p, "dns-read")
 	if !ok {
 		return
 	}
@@ -715,7 +762,7 @@ func (s *Server) handleDNSApply(w http.ResponseWriter, r *http.Request, ws *webS
 			return
 		}
 	}
-	prov, ok := s.dnsProvider(w, r, p, "dns-change")
+	prov, ok := s.dnsProvider(w, r, ws, a.loanTenant(d, true), p, "dns-change")
 	if !ok {
 		return
 	}
@@ -851,11 +898,28 @@ func (s *Server) handleDNSHistory(w http.ResponseWriter, r *http.Request, ws *we
 	}
 	out := []*store.DNSHistory{}
 	for _, h := range hs {
-		if a.admin || slices.Contains(tenants, h.Tenant) {
+		earlier, err := s.ofEarlierTenant(h)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "internal", err.Error())
+			return
+		}
+		// An earlier tenant of the name is for system administrators.
+		if a.admin || !earlier && slices.Contains(tenants, h.Tenant) {
+			h.Earlier = earlier
 			out = append(out, h)
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": out})
+}
+
+// ofEarlierTenant reports whether h was made for an earlier tenant of the
+// name it carries.
+func (s *Server) ofEarlierTenant(h *store.DNSHistory) (bool, error) {
+	if h.Tenant == "" {
+		return false, nil
+	}
+	since, err := s.opt.Store.TenantSince(h.Tenant)
+	return h.At.Unix() < since, err
 }
 
 // POST /dns/domains/{domain}/history/{id}/revert → a change request that
@@ -875,7 +939,12 @@ func (s *Server) handleDNSRevert(w http.ResponseWriter, r *http.Request, ws *web
 		writeError(w, http.StatusNotFound, "missing", "no such change")
 		return
 	}
-	if !a.admin && (h.Tenant == "" || !a.manages[h.Tenant]) {
+	earlier, err := s.ofEarlierTenant(h)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal", err.Error())
+		return
+	}
+	if !a.admin && (earlier || h.Tenant == "" || !a.manages[h.Tenant]) {
 		writeError(w, http.StatusForbidden, "denied", "no access to this change")
 		return
 	}
@@ -919,7 +988,7 @@ func (s *Server) snapshotter(w http.ResponseWriter, r *http.Request, ws *webSess
 	if !ok {
 		return nil, nil, false
 	}
-	prov, ok := s.dnsProvider(w, r, p, "dns-change")
+	prov, ok := s.dnsProvider(w, r, ws, "", p, "dns-change")
 	if !ok {
 		return nil, nil, false
 	}

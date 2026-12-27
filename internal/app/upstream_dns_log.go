@@ -7,6 +7,7 @@ import (
 	"crypto/ed25519"
 	"encoding/json"
 	"errors"
+	"github.com/jay94ks/seafield/internal/deployment"
 	"github.com/jay94ks/seafield/internal/logsub"
 	"math"
 	"slices"
@@ -62,9 +63,8 @@ func dnsSource(attrs map[string]string) (upstreamlog.Source, bool) {
 	if app := attrs["org.sfc.cluster-app"]; app != "" {
 		return upstreamlog.Source{App: app}, true
 	}
-	parts := strings.Split(attrs["org.sfc.key"], "/")
-	if (len(parts) == 5 || len(parts) == 7) && parts[0] == "workload" && parts[1] == "task" && parts[2] != "" && parts[3] != "" {
-		return upstreamlog.Source{Tenant: parts[2], App: parts[3]}, true
+	if tenant, app, _, err := deployment.TaskFromKey(attrs["org.sfc.key"]); err == nil {
+		return upstreamlog.Source{Tenant: tenant, App: app}, true
 	}
 	return upstreamlog.Source{}, false
 }

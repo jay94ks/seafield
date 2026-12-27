@@ -43,7 +43,10 @@ type View struct {
 	SlotParent map[string]string
 	// Orphans are slots no registered domain covers.
 	Orphans []string
-	tree    Tree
+	// unpermitted are the slots whose owner no longer holds the place
+	// (permit.go); they never serve.
+	unpermitted map[string]string
+	tree        Tree
 }
 
 // Tree is the records the view was built from.
@@ -107,6 +110,7 @@ func Build(t Tree) *View {
 		g := groups[d]
 		v.Domains[d] = v.buildHosts(t, d, g.hosts, g.patterns, hostSlots)
 	}
+	v.computePermits()
 	return v
 }
 

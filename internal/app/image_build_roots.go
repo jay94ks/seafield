@@ -37,7 +37,7 @@ func (r *Runtime) openImageBuildRoot(ctx context.Context, native *imagebuild.Nat
 	if hold.Returning || hold.Returned {
 		return nodestorage.RootPin{}, imagebuild.ErrUsed
 	}
-	ref := spec.Scope.Root
+	ref := spec.Root()
 	pin, held, err := r.nodeRoots.RecordedPin(ref, consumer)
 	if err != nil {
 		return nodestorage.RootPin{}, err
@@ -116,7 +116,7 @@ func (r *Runtime) returnImageBuildRoot(native *imagebuild.NativeJobs, spec image
 	if err != nil {
 		return err
 	}
-	pin, held, err := r.nodeRoots.RecordedPin(spec.Scope.Root, consumer)
+	pin, held, err := r.nodeRoots.RecordedPin(spec.Root(), consumer)
 	if err != nil {
 		return err
 	}

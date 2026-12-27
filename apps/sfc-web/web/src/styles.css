@@ -328,6 +328,9 @@ table.tbl { width: 100%; border-collapse: collapse; font-size: 13px; }
 
 /* ── 코드·diff ─────────────────────────────── */
 .code { margin: 0; padding: 12px 14px; background: var(--code-bg); border: 1px solid var(--line); border-radius: 8px; font-family: var(--mono); font-size: 12px; line-height: 20px; white-space: pre; overflow: auto; max-height: 60vh; }
+/* Two files side by side: one vertical scroll keeps their rows level. */
+.diff-side { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; align-items: start; max-height: 60vh; overflow-y: auto; }
+.diff-side > .code { max-height: none; overflow-y: hidden; }
 .code .ln { color: var(--faint); display: inline-block; width: 32px; user-select: none; }
 .code.dark { padding: 10px 12px; background: #16191f; color: #d8dee9; border-color: #16191f; font-size: 11px; line-height: 17px; white-space: pre-wrap; word-break: break-all; }
 .diff .add { background: var(--ok-bg); color: var(--ok); display: block; }

@@ -19,6 +19,11 @@ func Validate(t Tree) error {
 		groups[a.Host][a.PortKey()] = true
 	}
 	fallback := map[string]string{}
+	for _, key := range sortedKeys(t.Maintenance) {
+		if err := validMaintenance(key, t.Maintenance[key]); err != nil {
+			return err
+		}
+	}
 	for _, id := range sortedKeys(t.Slots) {
 		s := t.Slots[id]
 		if err := validSlot(s); err != nil {

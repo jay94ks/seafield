@@ -204,6 +204,7 @@ const (
     exec: async (q = {}) => { const r = call("exec", q); return { exited: r.exited, exitCode: r.exitCode, stdout: Uint8Array.from(r.stdout), truncated: r.truncated }; },
     file: async (q = {}) => call("file", q),
     dependency: async (q = {}) => call("dependency", q),
+    resolve: async (q = {}) => call("resolve", q),
   });
   Object.defineProperty(globalThis, "__sfc_probe_object", { value: probe });
 })();`
@@ -259,6 +260,15 @@ type jsRequest struct {
 	Targets    []jsTarget        `json:"targets"`
 	Parameters map[string]string `json:"parameters"`
 	Deadline   int64             `json:"deadline"`
+	Exit       *jsExit           `json:"exit,omitempty"`
+}
+
+type jsExit struct {
+	Code        int   `json:"code"`
+	OOMKilled   bool  `json:"oomKilled"`
+	UptimeMs    int64 `json:"uptimeMs"`
+	Attempt     int   `json:"attempt"`
+	FirstExitAt int64 `json:"firstExitAt"`
 }
 
 type jsTarget struct {
@@ -273,6 +283,9 @@ func javaScriptRequest(r contract.Request) jsRequest {
 	out := jsRequest{RunID: r.RunID, Phase: r.Phase, Tenant: r.Tenant, App: r.App, Checker: r.Checker, Parameters: map[string]string{}, Deadline: r.DeadlineUnixMilli, Targets: []jsTarget{}}
 	for k, v := range r.Parameters {
 		out.Parameters[k] = v
+	}
+	if x := r.Exit; x != nil {
+		out.Exit = &jsExit{Code: x.Code, OOMKilled: x.OOMKilled, UptimeMs: x.UptimeMilli, Attempt: x.Attempt, FirstExitAt: x.FirstExitAtMilli}
 	}
 	for _, t := range r.Targets {
 		out.Targets = append(out.Targets, jsTarget{Service: t.Service, TaskKey: t.TaskKey, Generation: t.Generation, Revision: t.Revision, StartedAt: t.StartedAt})
@@ -296,6 +309,8 @@ type jsProbeQuery struct {
 	Kind      string   `json:"kind"`
 	Digest    string   `json:"digest"`
 	Condition string   `json:"condition"`
+	App       string   `json:"app"`
+	Name      string   `json:"name"`
 }
 
 func intsToBytes(v []int) ([]byte, bool) {
@@ -343,7 +358,7 @@ func javaScriptProbe(ctx context.Context, probe contract.Probe, kind, raw string
 		if !ok {
 			return answer(nil, ErrJavaScript)
 		}
-		r, err := probe.Connect(ctx, contract.TCPProbe{Service: q.Service, Port: q.Port, Request: send, ReadBytes: q.ReadBytes})
+		r, err := probe.Connect(ctx, contract.TCPProbe{Service: q.Service, App: q.App, Name: q.Name, Port: q.Port, Request: send, ReadBytes: q.ReadBytes})
 		return answer(map[string]any{"connected": r.Connected, "data": bytesToInts(r.Data)}, err)
 	case "exec":
 		r, err := probe.Exec(ctx, contract.ExecProbe{Service: q.Service, Argv: q.Argv, MaxBytes: q.MaxBytes})
@@ -354,6 +369,13 @@ func javaScriptProbe(ctx context.Context, probe contract.Probe, kind, raw string
 	case "dependency":
 		r, err := probe.Dependency(ctx, contract.DependencyProbe{Service: q.Service, Condition: q.Condition})
 		return answer(map[string]any{"status": r.Status, "generation": r.Generation, "revision": r.Revision}, err)
+	case "resolve":
+		resolver, ok := probe.(contract.Resolver)
+		if !ok {
+			return answer(nil, ErrJavaScript)
+		}
+		r, err := resolver.Resolve(ctx, contract.ResolveProbe{App: q.App, Service: q.Service, Name: q.Name})
+		return answer(map[string]any{"found": r.Found}, err)
 	}
 	return answer(nil, ErrJavaScript)
 }

@@ -15,6 +15,7 @@ type AppDeliveryWorkRequest struct {
 	Tenant, App string
 	At          uint64
 	TargetCAS   bool `json:",omitempty"`
+	CarriedPlan bool `json:",omitempty"` // the reader's cluster has app-cd-carried-plan
 }
 type AppDeliveryWork struct {
 	Schema                        uint8
@@ -50,7 +51,7 @@ func (p Policy) AppDeliverySyncWork(s state.State, caller [32]byte, q AppDeliver
 	}
 	if t, pending := d.Transition(); pending {
 		if t.Phase == "ready" {
-			if _, err := p.continueCDSync(s, entry, q.At); err == nil {
+			if _, err := p.continueCDSync(s, entry, q.At, q.CarriedPlan); err == nil {
 				out.Action = "continue"
 			} else {
 				out.Reason = "transition-blocked"
@@ -78,6 +79,7 @@ func (p Policy) AppDeliverySyncWork(s state.State, caller [32]byte, q AppDeliver
 		out.Reason = "current-authority"
 		return out, nil
 	}
+	carryForCandidate(&ctx, entry)
 	if d.Policy().Sync.Mode != "automatic" && !acceptedCDApproval(c, entry) {
 		out.Reason = "awaiting-candidate-approval"
 		return out, nil

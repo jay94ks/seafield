@@ -1,0 +1,16 @@
+#!/bin/sh
+# SPDX-License-Identifier: Apache-2.0
+# Makes the daemon's user. Never enables or starts the unit: sfcd does.
+set -e
+if [ "$1" = configure ]; then
+	if ! getent passwd sfwd >/dev/null; then
+		adduser --system --group --no-create-home --home /var/lib/sfwd sfwd
+	fi
+	if [ -d /run/systemd/system ]; then
+		systemctl daemon-reload || true
+		if [ -n "$2" ]; then
+			deb-systemd-invoke try-restart sfwd.service || true
+		fi
+	fi
+fi
+exit 0

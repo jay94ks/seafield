@@ -5,6 +5,8 @@ package control
 import (
 	"bytes"
 	"slices"
+
+	"github.com/jay94ks/seafield/internal/deployment"
 )
 
 // AppDeclaration is what the export of an app carries: the submitted app
@@ -30,6 +32,23 @@ type AppDeclaration struct {
 	// when the plan of that document is no longer kept (a taken down app
 	// without continuous delivery).
 	DefaultNode string
+	// Deployment is the app's deployment ID.
+	Deployment string
+	// CD is the continuous delivery of the app when it is on.
+	CD *AppDeclarationCD
+	// CDOff: continuous delivery is off but still holds a source or approvers,
+	// which are not carried.
+	CDOff bool
+	// Images is what each running Task that names a tag runs.
+	Images []deployment.RunningImage
+}
+
+// AppDeclarationCD is what continuous delivery holds apart from the document
+// of the newest version: the policy, the pause and the approvers.
+type AppDeclarationCD struct {
+	Policy    deployment.DeliveryDeclaration
+	Paused    bool     `json:",omitempty"`
+	Approvers []string `json:",omitempty"` // user IDs
 }
 
 // Declarations lists every app of the book in key order.
@@ -43,7 +62,10 @@ func (a Apps) Declarations() []AppDeclaration {
 	for _, k := range keys {
 		e := a.entries[k]
 		scope := e.Inventory.Scope()
-		d := AppDeclaration{Tenant: scope.Tenant, App: scope.App, Standalone: e.Standalone != nil, Down: e.Down != nil}
+		d := AppDeclaration{Tenant: scope.Tenant, App: scope.App, Deployment: scope.Deployment, Standalone: e.Standalone != nil, Down: e.Down != nil}
+		if e.Down == nil {
+			d.Images = e.Inventory.RunningImages()
+		}
 		if n := len(e.Versions); n > 0 {
 			v := e.Versions[n-1]
 			d.Revision = v.Revision
@@ -51,6 +73,11 @@ func (a Apps) Declarations() []AppDeclaration {
 			d.Overlays = slices.Clone(v.Overlays)
 			d.LocalBody = bytes.Clone(v.LocalBody)
 			d.DefaultNode = declaredDefaultNode(e, v.Body)
+		}
+		if delivery := e.Delivery; delivery != nil && delivery.Policy().Enabled {
+			d.CD = &AppDeclarationCD{Policy: delivery.Policy(), Paused: delivery.Paused(), Approvers: delivery.Approvers()}
+		} else if delivery != nil {
+			d.CDOff = delivery.Policy().Source.Repository != "" || len(delivery.Approvers()) != 0
 		}
 		out = append(out, d)
 	}

@@ -1,0 +1,13 @@
+[
+ {
+  "kind": "apps",
+  "oldId": "shop/web",
+  "oldRevision": 3,
+  "data": {
+   "Tenant": "shop",
+   "App": "web",
+   "Down": false,
+   "Document": "name: web\n"
+  }
+ }
+]

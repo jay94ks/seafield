@@ -91,3 +91,11 @@ var AppPlanMethod = Method[AppPlanQuery, control.AppPlanPart]{Name: "app-plan"}
 // AppPlanStreamMethod has its own stream path (streamAppPlan); it needs
 // Deploy in the tenant (checked in execute).
 var AppPlanStreamMethod = Method[AppPlanStreamQuery, control.AppPlanPart]{Name: "app-plan-stream"}
+
+// NodePauseStatusQuery names a paused node.
+type NodePauseStatusQuery struct{ Node string }
+
+func (q NodePauseStatusQuery) Valid() bool { return q.Node != "" }
+
+// NodePauseStatusMethod needs ManageCluster.
+var NodePauseStatusMethod = Method[NodePauseStatusQuery, control.PauseStatus]{Name: "node-pause-status"}

@@ -43,7 +43,7 @@ func TestDrainingDynamicSameRevisionIsNotAChangedSource(t *testing.T) {
 	}
 	// A serving (not draining) instance still refuses a changed source at
 	// the same revision when it is not a dynamic backend update.
-	if reason := sourceRefusal(instanceRecord{Revision: 8, Generation: 7, Spec: backendUpdateSpec()}, 8, 7, again, false, false); reason == "" {
+	if reason := sourceRefusal("k", instanceRecord{Revision: 8, Generation: 7, Spec: backendUpdateSpec()}, 8, 7, again, false, false); reason == "" {
 		t.Fatal("a changed source was accepted")
 	}
 }

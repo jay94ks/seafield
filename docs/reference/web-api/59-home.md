@@ -76,16 +76,36 @@ v2 캔버스(Jay 승인 2026-11-29 12:07 KST) 보드 HomeDashboard가 한 번에
 | `client` | 브라우저 user agent. 없으면 생략 |
 | `method`, `node` | 로그인 방식(`password`, `private-key` 등), 받은 노드 |
 
+## 칸만 읽기 `GET /home?sections=a,b[&tenant=t]`
+
+`sections`에 이름을 댄 칸만 sfcd에서 읽는다. 응답 모양은 같고, 읽은 칸을 `sections[]`에 적는다. 읽지 않은 칸은 `null`이거나 빈 목록이라, 화면은 `sections[]`의 칸만 지금 값에 끼워 넣는다. 매개변수가 없으면 전체를 읽고 `sections[]`는 없다.
+
+| 이름 | 칸 |
+|---|---|
+| `nodes` | `cluster.nodes`, `cluster.resources` |
+| `consensus`, `ingress`, `certificates`, `vps` | `cluster`의 같은 이름 |
+| `tenants` | `tenants[]`. `tenant=`(여러 번)를 주면 내 테넌트 가운데 그것의 카드만 |
+| `previousLogin`, `alarms` | 같은 이름 |
+
+`cluster.admin`과 `asOf`는 늘 온다. 모르는 이름은 무시한다.
+
+칸은 한 번에 4개까지 함께 읽는다. 읽기 전체(전체 요약도 같다)는 시작부터 8초 안에 답하고, 그때까지 못 읽은 칸은 `null`과 `errors[]` 한 줄이 된다(테넌트 카드는 `state:"problem"`). 관리자가 아닌 사용자의 `nodes`는 테넌트 목록이 필요해서, 목록을 못 읽으면 `cluster.nodes` 실패다.
+
 ## 실시간 반영
 
-새 live 종류는 없다. 화면은 [`GET /live`](56-live.md)에서 아래 ref 중 하나가 오면 이 요약을 다시 읽는다. 여러 개가 한꺼번에 오면 2초에 한 번으로 묶는다. 권한은 live가 이미 거르므로, 받은 ref는 모두 그 사용자 숫자에 영향을 줄 수 있다.
+새 live 종류는 없다. 화면은 [`GET /live`](56-live.md)에서 온 ref가 움직일 수 있는 칸만 `?sections=`로 다시 읽는다. ref는 모아서 1.5초에 한 번만 읽는다. 권한은 live가 이미 거른다.
 
-- `node`, `node-observation`(노드·자원·합의 관찰의 구조 변경): `cluster.nodes`, `consensus`, 테넌트 문제 수
-- `node-measured`(노드가 잰 CPU·메모리·디스크 수치): `resources`, `consensus`. 보이는 탭만 따른다(숨은 탭은 받지 않고 다시 보일 때 한 번 읽는다)
-- `app`, `tenant`, `engine.container`: 테넌트 카드
-- `ingress`: `cluster.ingress`
-- `certificate`: `cluster.certificates`
-- `vps`: `cluster.vps`
-- `notification`: `alarms`
-- `previousLogin`은 로그인할 때만 바뀌므로 live로 다시 읽지 않는다
-- `resync`: 전부
+| ref | 다시 읽는 칸 |
+|---|---|
+| `node` | `nodes`, `consensus`, `ingress`, `tenants` |
+| `node-observation`(앱 작업) | `nodes`, 그 테넌트의 카드 |
+| `node-observation`(그 밖), `node-measured` | `nodes`, `consensus`, `ingress` |
+| `engine.container` | `nodes`, `tenants`(ref에 테넌트가 있으면 그 카드) |
+| `app` | `ingress`, 그 테넌트의 카드 |
+| `tenant` | `nodes`, `tenants`(목록 전부) |
+| `ingress`, `certificate`, `vps` | 같은 이름의 칸(`certificate` → `certificates`) |
+| `notification` | `alarms` |
+
+- `node-measured`는 보이는 탭만 따른다(숨은 탭은 받지 않고 다시 보일 때 한 번 읽는다).
+- `previousLogin`은 로그인할 때만 바뀌므로 live로 다시 읽지 않는다.
+- `resync`는 전체를 읽는다.

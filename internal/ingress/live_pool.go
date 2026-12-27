@@ -3,7 +3,11 @@
 package ingress
 
 import (
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
 	"slices"
+	"strings"
 	"sync"
 )
 
@@ -97,23 +101,53 @@ func (p *LivePool) evictParkedLocked(owner [32]byte, all bool) bool {
 	return true
 }
 
+// Verdict is what the pool did with one report (Offer).
+type Verdict string
+
+const (
+	// Accepted: stored, and Raft's order already lists it.
+	Accepted Verdict = "accepted"
+	// Parked: stored before the gateway has read the order that lists it; it
+	// serves once SetOrder lists it.
+	Parked Verdict = "parked"
+	// Stale: the pool already holds a report of this task generation from
+	// this owner that is as new or newer.
+	Stale Verdict = "stale"
+	// Superseded: Raft's order lists a newer generation of the task and not
+	// this one: it is not wanted. Final for the sender.
+	Superseded Verdict = "superseded"
+	// Refused: not stored; the reason says why.
+	Refused Verdict = "refused"
+)
+
 // Accept stores r when it is newer than the kept report of its task
 // generation from the same owner, and reports whether it did. Reports of
 // different owners never compete: Rank picks the one of the owner Raft
 // assigned.
 func (p *LivePool) Accept(r BackendReport) bool {
+	v, _ := p.Offer(r)
+	return v == Accepted || v == Parked
+}
+
+// Offer is Accept with the pool's answer: what it did with r, and for a
+// refusal why.
+func (p *LivePool) Offer(r BackendReport) (Verdict, string) {
 	if r.Key == "" || r.Service == "" || r.Task == "" || r.Generation == 0 || r.Epoch == 0 || r.Seq == 0 || r.Owner == ([32]byte{}) {
-		return false
+		return Refused, "a field of the report is empty"
 	}
 	k := poolKey{r.Key, r.Service, r.Task, r.Generation, r.Owner}
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	old, ok := p.reports[k]
 	if ok && !r.newerThan(old.BackendReport) {
-		return false
+		return Stale, ""
+	}
+	ordered := p.orderedLocked(k)
+	if !ordered && p.olderThanOrderLocked(k) {
+		delete(p.reports, k)
+		return Superseded, ""
 	}
 	if !ok {
-		ordered := p.orderedLocked(k)
 		if !ordered {
 			parked := 0
 			for pk := range p.reports {
@@ -122,11 +156,11 @@ func (p *LivePool) Accept(r BackendReport) bool {
 				}
 			}
 			if parked >= maxUnorderedPerOwner && !p.evictParkedLocked(r.Owner, false) {
-				return false
+				return Refused, "the owner has too many reports parked for generations Raft has not ordered"
 			}
 		}
 		if len(p.reports) >= maxReports && (!ordered || !p.evictParkedLocked(r.Owner, true)) {
-			return false
+			return Refused, "the pool is full"
 		}
 	}
 	if p.reports == nil {
@@ -134,7 +168,19 @@ func (p *LivePool) Accept(r BackendReport) bool {
 	}
 	p.count++
 	p.reports[k] = kept{r, p.count}
-	return true
+	if !ordered {
+		return Parked, ""
+	}
+	return Accepted, ""
+}
+
+// olderThanOrderLocked says whether the order lists a newer generation of
+// k's task than k's. A task the order does not know, or a generation newer
+// than any listed, may still be ordered.
+func (p *LivePool) olderThanOrderLocked(k poolKey) bool {
+	return slices.ContainsFunc(p.orders[serviceKey{k.key, k.service}], func(o Ordered) bool {
+		return o.Task == k.task && o.Generation > k.generation
+	})
 }
 
 // Forget drops every report of key (its ingress is gone).
@@ -258,4 +304,98 @@ func (p *LivePool) Reported(key, service string, order []Ordered) bool {
 		_, ok := p.reports[poolKey{key, service, o.Task, o.Generation, o.Owner}]
 		return ok
 	})
+}
+
+// Digest is the hash of a set of reports, whatever the order they are given
+// in: it covers each report's key, service, task, generation, whether it is
+// gone and its backend, and not its Epoch, Seq or Owner, so the owner and the
+// gateway get the same value for the same set. The owner compares what it
+// meant to hold on the gateway with what the gateway says it holds.
+func Digest(reports []BackendReport) [32]byte {
+	type row struct {
+		key, service, task string
+		generation         uint64
+		body               []byte
+	}
+	rows := make([]row, 0, len(reports))
+	for _, r := range reports {
+		raw, _ := json.Marshal(struct {
+			B    BackendSpec
+			Gone bool
+		}{r.Backend, r.Gone})
+		rows = append(rows, row{r.Key, r.Service, r.Task, r.Generation, raw})
+	}
+	slices.SortFunc(rows, func(a, b row) int {
+		if c := strings.Compare(a.key, b.key); c != 0 {
+			return c
+		}
+		if c := strings.Compare(a.service, b.service); c != 0 {
+			return c
+		}
+		if c := strings.Compare(a.task, b.task); c != 0 {
+			return c
+		}
+		switch {
+		case a.generation < b.generation:
+			return -1
+		case a.generation > b.generation:
+			return 1
+		}
+		return 0
+	})
+	h := sha256.New()
+	for _, r := range rows {
+		fmt.Fprintf(h, "%d:%s\x00%d:%s\x00%d:%s\x00%d\x00%d:", len(r.key), r.key, len(r.service), r.service, len(r.task), r.task, r.generation, len(r.body))
+		h.Write(r.body)
+	}
+	var out [32]byte
+	copy(out[:], h.Sum(nil))
+	return out
+}
+
+// Held is what the pool holds of owner (reports that say the backend is gone
+// are not part of it), as Digest hashes it, and how many reports that is.
+func (p *LivePool) Held(owner [32]byte) ([32]byte, int) {
+	p.mu.Lock()
+	var rs []BackendReport
+	for k, v := range p.reports {
+		if k.owner == owner && !v.Gone {
+			rs = append(rs, v.BackendReport)
+		}
+	}
+	p.mu.Unlock()
+	return Digest(rs), len(rs)
+}
+
+// ReplaceOwner makes the pool hold exactly reports of owner: what it holds of
+// owner that reports does not list is dropped, and each report is offered as
+// usual (a report the pool already holds as new or newer stays). It returns
+// the verdicts in the order of reports and how many held reports it dropped.
+// Reports carry their owner; a report of another owner is refused. A held
+// report newer than (baseEpoch, baseSeq), the owner's counter when it took the
+// snapshot, was accepted while the snapshot was in flight and is kept.
+func (p *LivePool) ReplaceOwner(owner [32]byte, baseEpoch, baseSeq uint64, reports []BackendReport) (verdicts []Verdict, dropped int) {
+	listed := make(map[poolKey]bool, len(reports))
+	for _, r := range reports {
+		if r.Owner == owner {
+			listed[poolKey{r.Key, r.Service, r.Task, r.Generation, r.Owner}] = true
+		}
+	}
+	p.mu.Lock()
+	for k, v := range p.reports {
+		if k.owner == owner && !listed[k] && !v.newerThan(BackendReport{Epoch: baseEpoch, Seq: baseSeq}) {
+			delete(p.reports, k)
+			dropped++
+		}
+	}
+	p.mu.Unlock()
+	verdicts = make([]Verdict, len(reports))
+	for n, r := range reports {
+		if r.Owner != owner {
+			verdicts[n] = Refused
+			continue
+		}
+		verdicts[n], _ = p.Offer(r)
+	}
+	return verdicts, dropped
 }

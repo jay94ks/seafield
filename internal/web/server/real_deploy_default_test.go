@@ -28,7 +28,7 @@ func TestRealServerDeployDefaultDeployment(t *testing.T) {
 	var cfg dockerspec.DockerOCIImage
 	cfg.Config.User, cfg.Config.Cmd = "10001:10001", []string{"/bin/sh"}
 	c.Nodes[1].Engine.Publish(cfg, image)
-	doc := "name: box\nservices:\n box:\n  image: " + image + "\n  cpus: 0.1\n  mem_limit: 16m\n  networks: {app: {}}\n  x-sfc: {node: node-1}\nnetworks:\n app: {external: true, name: lan}\n"
+	doc := "name: box\nservices:\n box:\n  image: " + image + "\n  cpus: 0.1\n  mem_limit: 16m\n  networks: {app: {}}\n  x-sfc: {node: " + srv1 + "}\nnetworks:\n app: {external: true, name: lan}\n"
 	code, out := f.do("POST", "/api/v1/t/shop/apps/deploy", map[string]any{"opId": op(), "yaml": doc})
 	if state := opState(t, code, out); state != "applied" {
 		t.Fatalf("deploy: %s %d %v", state, code, out)

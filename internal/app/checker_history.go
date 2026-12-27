@@ -112,8 +112,7 @@ func (r *Runtime) addContainerCheckerDetails(result *containerops.Result, q cont
 	}
 	// Read durable rows directly. A slow in-flight checker need not finish
 	// before a read-only inspector can show its last completed observations.
-	prefix := checkerObservationPrefix + result.Target.Tenant + "/" + result.Target.App + "/service/" + result.Target.Service + "/"
-	index, err := r.reports.SizesBounded(prefix, maxCheckerObservationSlots, maxCheckerObservationTotal)
+	rows, err := r.checkerRows(result.Target.Tenant + "/" + result.Target.App + "/service/" + result.Target.Service + "/")
 	if err != nil {
 		return err
 	}
@@ -121,23 +120,16 @@ func (r *Runtime) addContainerCheckerDetails(result *containerops.Result, q cont
 	if limit == 0 {
 		limit = 20
 	}
-	for key := range index {
-		if !strings.HasPrefix(key, prefix) {
-			continue
-		}
-		raw, err := r.reports.GetBounded(key, maxCheckerObservationBytes)
-		if err != nil {
-			return err
-		}
+	for key, raw := range rows {
 		point, err := schema.Decode[checkerObservation](raw)
-		if err != nil || point.validate(r.controlPolicy.Cluster, r.Identity.Public) != nil || checkerObservationKey(point.Checkpoint.Definition) != key || point.Checkpoint.Definition.Request.Tenant != result.Target.Tenant || point.Checkpoint.Definition.Request.App != result.Target.App {
+		if err != nil || point.validate(r.controlPolicy.Cluster, r.Identity.Public) != nil || !point.keptAt(key) || point.Checkpoint.Definition.Request.Tenant != result.Target.Tenant || point.Checkpoint.Definition.Request.App != result.Target.App {
 			return checker.ErrContract
 		}
 		if point.Task.Key != result.Target.Instance || point.Checkpoint.Definition.Scope != result.Target.Service {
 			continue
 		}
-		rows := point.Recent[max(0, len(point.Recent)-limit):]
-		result.Detail.Checks = append(result.Detail.Checks, rows...)
+		recent := point.Recent[max(0, len(point.Recent)-limit):]
+		result.Detail.Checks = append(result.Detail.Checks, recent...)
 	}
 	slices.SortFunc(result.Detail.Checks, func(a, b containerops.DetailCheck) int {
 		if d := b.At.Compare(a.At); d != 0 {

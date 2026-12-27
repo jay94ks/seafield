@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -22,14 +23,14 @@ import (
 // else asks the owner over Management (as nodeDiagnostics does).
 func (r *Runtime) nodeLogs(ctx context.Context, read control.NodeLogsRead) (control.NodeLogsPage, error) {
 	if !read.Valid() {
-		return control.NodeLogsPage{}, sfcp.ErrAdmission
+		return control.NodeLogsPage{}, fmt.Errorf("%w: the read request is not valid", sfcp.ErrAdmission)
 	}
 	if read.Read.Owner == r.Identity.Public {
 		return r.nodeLogsLocal(ctx, read)
 	}
 	peer, ok := r.Mesh.Peer(sfcp.Identity(read.Read.Owner))
 	if !ok || !peer.Member || peer.ID != read.Read.Node {
-		return control.NodeLogsPage{}, sfcp.ErrAdmission
+		return control.NodeLogsPage{}, fmt.Errorf("%w: this server has no member peer for %s (found %t, member %t, named %q)", sfcp.ErrAdmission, read.Read.Node, ok, peer.Member, peer.ID)
 	}
 	raw, _ := json.Marshal(read)
 	reply, err := cluster.CallManagement(ctx, r.Mesh, r.Identity, r.controlPolicy.Cluster, peer, cluster.ManagementRequest{Method: "node-logs-owner", Input: raw})
@@ -37,8 +38,11 @@ func (r *Runtime) nodeLogs(ctx context.Context, read control.NodeLogsRead) (cont
 		return control.NodeLogsPage{}, err
 	}
 	page, err := schema.Decode[control.NodeLogsPage](reply.Data)
-	if err != nil || !page.Valid(read.Query) {
-		return page, sfcp.ErrAdmission
+	if err != nil {
+		return page, fmt.Errorf("%w: the answer of the log's server does not decode: %v", sfcp.ErrAdmission, err)
+	}
+	if err := page.Check(read.Query); err != nil {
+		return page, fmt.Errorf("%w: the answer of the log's server: %v", sfcp.ErrAdmission, err)
 	}
 	return page, nil
 }

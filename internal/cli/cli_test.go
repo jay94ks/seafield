@@ -293,3 +293,39 @@ func TestOpListKeepsSavedStateWhenServerFails(t *testing.T) {
 		t.Fatalf("list %d %q", code, out)
 	}
 }
+
+// A saved state that the server could not confirm is marked, with the reason
+// once on stderr and in the JSON; an exit code stays 0.
+func TestOpListSaysWhenAStateWasNotChecked(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "ops")
+	var format FormatFlag
+	expired := errors.New("your login has expired; run 'sfcli login'")
+	kinds := map[string]Handler{"volume-backup": {
+		Show: func(*Context, Op) (State, string, error) { return Done, "", expired },
+	}}
+	open := func() (*Ops, error) { return OpenOps(dir) }
+	root := &Command{Name: "sfcli", Flags: func(fs *flag.FlagSet) { fs.Var(&format, "o", "output") }, Sub: []*Command{OpCommand(open, &format, kinds)}}
+	x, _ := open()
+	_ = x.Add(Op{ID: "bk01", Kind: "volume-backup", Context: "prod", Summary: "volume backup create shop/db"})
+	_ = x.Add(Op{ID: "bk02", Kind: "volume-backup", Context: "prod", Summary: "volume backup create shop/db2"})
+	x.Close()
+	code, out, diag := run(t, root, "op", "list")
+	if code != 0 || strings.Count(out, "(not checked)") != 2 || strings.Count(diag, "could not be checked") != 1 || !strings.Contains(diag, "2 operation(s)") || !strings.Contains(diag, "login has expired") {
+		t.Fatalf("list %d %q %q", code, out, diag)
+	}
+	code, out, _ = run(t, root, "-o", "json", "op", "list")
+	if code != 0 || strings.Count(out, `"unchecked": "your login has expired`) != 2 && strings.Count(out, `"unchecked":"your login has expired`) != 2 {
+		t.Fatalf("json %d %q", code, out)
+	}
+	// A login that failed is named before a kind that cannot be asked about.
+	x, _ = open()
+	_ = x.Add(Op{ID: "zz01", Kind: "no-such-kind", Context: "prod", Summary: "something"})
+	x.Close()
+	if _, _, diag = run(t, root, "op", "list"); !strings.Contains(diag, "login has expired") || !strings.Contains(diag, "3 operation(s)") {
+		t.Fatalf("reason order %q", diag)
+	}
+	// --local asks nothing and says nothing.
+	if code, out, diag = run(t, root, "op", "list", "--local"); code != 0 || strings.Contains(out, "not checked") || diag != "" {
+		t.Fatalf("local %d %q %q", code, out, diag)
+	}
+}

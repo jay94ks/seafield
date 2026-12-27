@@ -39,16 +39,16 @@ func TestReplacementIdentityNewTaskBorrowsOriginalVolumeAndBridge(t *testing.T) 
 		}
 	}
 	key := private(75)
-	node := ctx.Nodes["node-b"]
+	node := ctx.Nodes[srvB]
 	node.Key = public(key)
-	node.ResourceKeys = replacementResourceKey(t, f.cluster, "node-b", f.nb, key)
-	ctx.Nodes["node-b"] = node
+	node.ResourceKeys = replacementResourceKey(t, f.cluster, srvB, f.nb, key)
+	ctx.Nodes[srvB] = node
 	next, err := Compile(smallCompose(t), f.c, ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
 	steps := stepMap(next)
-	if steps[ResourceKey("task", "tenant", "php-mysql", "db")].Owner != public(key) || steps[ResourceKey("volume", "tenant", "php-mysql", "mysql-data")].Owner != public(f.nb) || steps[ResourceKey("bridge", "tenant", "php-mysql", "app/node-b")].Owner != public(f.nb) {
+	if steps[ResourceKey("task", "tenant", "php-mysql", "db")].Owner != public(key) || steps[ResourceKey("volume", "tenant", "php-mysql", "mysql-data")].Owner != public(f.nb) || steps[ResourceKey("bridge", "tenant", "php-mysql", "app/"+srvB)].Owner != public(f.nb) {
 		t.Fatal("new task or original data owner was relabeled")
 	}
 	// The old writer is explicitly closed in the modeled input. Key rotation

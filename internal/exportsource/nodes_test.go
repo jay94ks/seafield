@@ -60,3 +60,15 @@ func TestStorageRefusesDrainingClosedAndUnknownNodes(t *testing.T) {
 		t.Fatal("a root of an unknown node exported")
 	}
 }
+
+// The owner labels of a node go into its item sorted and without a duplicate;
+// a node without any carries no field.
+func TestNodesCarryTheirOldOwnersSorted(t *testing.T) {
+	recs, err := Nodes([]NodeFact{{Name: "a", ID: "00000000000000a1", Revision: 2, Owners: []string{"c/2", "c/1", "c/2"}}, {Name: "b", Revision: 1}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(recs[0].Data) != `{"Name":"a","OldNodeID":"00000000000000a1","OldOwners":["c/1","c/2"]}` || string(recs[1].Data) != `{"Name":"b"}` {
+		t.Fatalf("data %s / %s", recs[0].Data, recs[1].Data)
+	}
+}

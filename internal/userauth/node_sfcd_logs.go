@@ -4,11 +4,13 @@ package userauth
 
 import (
 	"context"
+	"fmt"
 	"time"
 
 	"github.com/jay94ks/seafield/internal/access"
 	"github.com/jay94ks/seafield/internal/cluster"
 	"github.com/jay94ks/seafield/internal/cluster/control"
+	"github.com/jay94ks/seafield/internal/logsub"
 	"github.com/jay94ks/seafield/internal/sfcp"
 	"github.com/jay94ks/seafield/internal/userauth/api"
 )
@@ -23,8 +25,8 @@ func (c Client) NodeSfcdLogs(ctx context.Context, peer sfcp.Peer, session access
 	if err != nil {
 		return control.NodeSfcdLogsPage{}, err
 	}
-	if !page.Valid(q) {
-		return control.NodeSfcdLogsPage{}, sfcp.ErrAdmission
+	if err := page.Check(q); err != nil {
+		return control.NodeSfcdLogsPage{}, fmt.Errorf("%s: node %s sent a page this client cannot use: %w", api.NodeSfcdLogsMethod.Name, q.Node, err)
 	}
 	return page, nil
 }
@@ -42,7 +44,11 @@ var _ = define(api.NodeSfcdLogsMethod, true, func(ctx context.Context, s Service
 		return control.NodeSfcdLogsPage{}, "unavailable"
 	}
 	page, err := s.NodeSfcdLogs(ctx, control.NodeSfcdLogsRead{Read: read, Query: q})
-	if err != nil || !page.Valid(q) {
+	if err == nil {
+		err = page.Check(q)
+	}
+	if err != nil {
+		logsub.WarnEvery(logsub.Diag, "node-sfcd-logs/"+q.Node, time.Minute, "node-sfcd-logs of %s unavailable: %v", q.Node, err)
 		return control.NodeSfcdLogsPage{}, "unavailable"
 	}
 	return page, "ok"

@@ -4,22 +4,21 @@ import { NodeName, nodeName } from '../lib/nodeNames';
 import { changedLines, DraftBand, useStoredDraft, useUnsaved } from '../components/Unsaved';
 import { createContext, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, Route, Routes, useLocation, useNavigate, useParams } from 'react-router-dom';
-import YAML from 'yaml';
 import { enc } from '../api/client';
-import { app as fetchApp, appBasePath, appPath, appRevisions, appSource, appTasks, containerPath } from '../api/endpoints';
+import { app as fetchApp, appBasePath, appPath, appRevisions, appSource, appTasks, containerPath, appOpLines, failureLine } from '../api/endpoints';
 import { usePhone } from '../lib/viewport';
 import { useMobileTop } from '../mobile/top';
 import type { AppRevision, AppView, DiffLine, TaskView } from '../api/types';
 import { useAuth, useTenantRole } from '../auth/session';
-import { Badge, Card, Hash, HealthBadge, HelpBox, KV, PageHeader, Segmented } from '../components/ui';
+import { Badge, Card, HealthBadge, HelpBox, KV, PageHeader, Segmented } from '../components/ui';
 import { GraphView } from '../components/graph/GraphView';
+import { AppEditForm } from '../components/AppEditForm';
 import { Empty, ErrorBand, Load } from '../components/states';
 import { Refresh } from '../components/Refresh';
 import { Tabs } from '../components/Tabs';
 import { Drawer } from '../components/Drawer';
 import { ConfirmDialog, Dialog } from '../components/Dialog';
-import { DataTable } from '../components/DataTable';
-import { CodeView, DiffView, YamlEditor } from '../components/Code';
+import { YamlEditor } from '../components/Code';
 import { casFailed, MutationError, OpPanel, useMutation } from '../components/OpPanel';
 import { usePoll, DEFAULT_POLL_MS, type Loaded } from '../lib/usePoll';
 import { lineDiff } from '../lib/diff';
@@ -30,6 +29,8 @@ import { DeployFlow, Steps, type FlowStep } from './DeployFlow';
 import { PlacementTab } from './Placement';
 import { CdPauseDialog, CdTab } from './AppCd';
 import { AppIncidentTab } from './AppIncident';
+import { AppGaveUp } from '../components/AppGaveUp';
+import { AppStartWaits } from '../components/AppStartWaits';
 import { AppEgressTab, AppIngressTab } from './AppTabs';
 import { appLive, ingressLive, opsLive } from '../lib/liveTopics';
 import { ingress } from '../api/ingress';
@@ -43,33 +44,12 @@ import { useOpenFromQuery } from '../lib/openFromQuery';
 import { useUserNames } from '../lib/userNames';
 import { useComparePick } from '../lib/compareQuery';
 import { paths } from '../lib/paths';
+import { shapeOf, type Shape } from '../lib/appShape';
+import { changeLine, dayTime, monthDay, ORIGIN_CHIPS, originOf, useSources, whoOf } from '../lib/revisions';
+import { AppVersions } from '../components/AppVersions';
+import { VersionChange } from '../components/VersionChange';
 
 /** app.yaml에서 화면에 그릴 앱 구성을 뽑는다. 원문이 기준이고, 모르는 키는 무시한다. */
-interface Shape {
-  services: { name: string; image: string; node: string; replicas: number; networks: string[]; volumes: string[]; secrets: string[] }[];
-  networks: string[];
-  volumes: string[];
-  secrets: string[];
-}
-function shapeOf(text: string): Shape | undefined {
-  try {
-    const doc = YAML.parse(text) as Record<string, unknown>;
-    const keys = (v: unknown) => (Array.isArray(v) ? v.map(String) : v && typeof v === 'object' ? Object.keys(v) : []);
-    const services = Object.entries((doc.services ?? {}) as Record<string, Record<string, unknown>>).map(([name, v]) => ({
-      name,
-      image: String(v?.image ?? ''),
-      node: String(((v?.['x-sfc'] ?? {}) as Record<string, unknown>).node ?? ''),
-      replicas: Number(((v?.deploy ?? {}) as Record<string, unknown>).replicas ?? 1),
-      networks: keys(v?.networks),
-      volumes: ((v?.volumes as unknown[]) ?? []).map((x) => (typeof x === 'string' ? x.split(':')[0] : String((x as Record<string, unknown>)?.source ?? ''))),
-      secrets: ((v?.secrets as unknown[]) ?? []).map((x) => (typeof x === 'string' ? x : String((x as Record<string, unknown>)?.source ?? ''))),
-    }));
-    return { services, networks: keys(doc.networks), volumes: keys(doc.volumes), secrets: keys(doc.secrets) };
-  } catch {
-    return undefined;
-  }
-}
-
 function DownDialog({ a, volumes, onClose }: { a: AppView; volumes: string[]; onClose: () => void }) {
   const { session } = useAuth();
   const navigate = useNavigate();
@@ -195,6 +175,8 @@ export function AppDetailPage() {
           </>
         }
       />
+      <AppGaveUp tenant={tenant} app={app} />
+      <AppStartWaits rows={a.data?.startTries} tasks={hubTasks.data?.items} />
       {!phone && <RelatedStrip relations={relations} />}
       <Tabs
         label={tr('앱 탭')}
@@ -219,7 +201,7 @@ export function AppDetailPage() {
             <Route index element={phone ? <MOverview a={v} shape={shape} /> : <Overview a={v} shape={shape} srcError={src.error} />} />
             <Route path="edit" element={<Edit a={v} current={src.data?.yaml} />} />
             <Route path="place" element={<PlacementTab a={v} current={src.data?.yaml} services={shape?.services} />} />
-            <Route path="revisions" element={phone ? <MRevisions a={v} /> : <Revisions a={v} />} />
+            <Route path="revisions" element={phone ? <MRevisions a={v} /> : <AppVersions a={v} />} />
             <Route path="cd" element={<CdTab a={v} current={src.data?.yaml} />} />
             <Route path="incident" element={<AppIncidentTab a={v} />} />
             <Route path="ingress" element={<AppIngressTab a={v} q={hubIngress} />} />
@@ -274,6 +256,7 @@ function MOverview({ a, shape }: { a: AppView; shape?: Shape }) {
           </span>
         </div>
       </div>
+      <VersionChange tenant={a.tenant} app={a.app} version={a.revision} lead={tr('마지막 변경')} />
       {a.lastOp?.failed && <div className="bn err">{tr('마지막 작업이 실패했습니다. 버전 기록에서 바뀐 점을 확인하세요.')}</div>}
       <div className="m-sec">
         <span>{tr('컨테이너')}{' '}{list.length}</span>
@@ -332,6 +315,9 @@ function MOverview({ a, shape }: { a: AppView; shape?: Shape }) {
 function Overview({ a, shape, srcError }: { a: AppView; shape?: Shape; srcError?: unknown }) {
   const who = useUserNames(a.tenant);
   const tasks = useHubTasks();
+  // 건강하지 않으면 왜인지: 지금 작업의 실패한 단계와 사유
+  const sick = a.health === 'healthy' ? undefined : a.lastOp?.id;
+  const why = usePoll((s) => (sick ? appOpLines(a.tenant, a.app, sick, s) : Promise.resolve(undefined)), [a.tenant, a.app, sick, a.observedAt], 0, appLive(a.tenant, a.app)).data;
   return (
     <>
       <HelpBox terms={tr('앱 (app) · 서비스 (service) · 컨테이너 (Task) · 망 · 데이터 저장소 · 비밀값 (이름 참조)')}>
@@ -342,6 +328,7 @@ function Overview({ a, shape, srcError }: { a: AppView; shape?: Shape; srcError?
             items={[
               [tr('상태'), <HealthBadge health={a.health} reason={a.reason} />],
               [tr('실행 중 버전'), a.revision],
+              [tr('마지막 변경'), <VersionChange tenant={a.tenant} app={a.app} version={a.revision} />],
               [tr('배포 구성'), a.deployment],
               [tr('최근 작업'), a.lastOp ? `${a.lastOp.status} · ${who(a.lastOp.submitter) ?? '—'}${a.lastOp.at ? ` · ${fmtTime(a.lastOp.at)}` : ''}` : '—'],
               [tr('최근 작업 ID'), a.lastOp ? <code>{a.lastOp.id}</code> : '—'],
@@ -349,6 +336,23 @@ function Overview({ a, shape, srcError }: { a: AppView; shape?: Shape; srcError?
               [tr('점유 자원'), a.claims],
             ]}
           />
+          {sick && !!why?.waiting.length && (
+            <div className="note wa small">
+              <b>{tr('지금 기다리는 것')}</b>
+              <ul>
+                {why.waiting.map((line) => (
+                  <li key={line}>{line}</li>
+                ))}
+              </ul>
+            </div>
+          )}
+          {sick && !!why?.failures.length && (
+            <ul className="note er small">
+              {why.failures.map((line) => (
+                <li key={line}>{failureLine(line)}</li>
+              ))}
+            </ul>
+          )}
           {a.lastOp?.failed && <div className="note er small">{tr('마지막 작업이 실패했습니다. 버전 기록에서 바뀐 점을 확인하세요.')}</div>}
         </Card>
         <Card title={tr('앱 구성 (app.yaml 기준)')}>
@@ -400,7 +404,7 @@ function Edit({ a, current }: { a: AppView; current?: string }) {
   const carried = (loc.state as { yaml?: string; from?: string } | null) ?? null;
   const [text, setText] = useState<string>();
   const [step, setStep] = useState<FlowStep>(1);
-  const [view, setView] = useState<'yaml' | 'graph'>('yaml');
+  const [view, setView] = useState<'yaml' | 'form' | 'graph'>('yaml');
   const value = text ?? carried?.yaml ?? current ?? '';
   const scope = `${a.tenant}/${a.app}`;
   const stored = useStoredDraft<string>('app-edit', carried?.yaml ? undefined : scope);
@@ -428,14 +432,15 @@ function Edit({ a, current }: { a: AppView; current?: string }) {
           onChange={setView}
           options={[
             ['yaml', 'app.yaml'],
+            ['form', tr('폼')],
             ['graph', tr('그래프')],
           ]}
         />
-        <span className="small muted">{tr('폼으로 고치려면 app.yaml을 복사해 새 앱 배포의 폼을 쓰세요.')}</span>
         <span className="grow" />
         {un.badge}
       </div>
       <Steps step={step} />
+      {view === 'form' && <AppEditForm tenant={a.tenant} yaml={value} onChange={setText} />}
       {view === 'graph' && <GraphView tenant={a.tenant} yaml={value} onChange={setText} app={{ name: a.app, deployment: a.deployment }} canSave={canDeploy} />}
       <div className="main-side">
         <div className="primary col" style={{ gap: 16 }}>
@@ -453,134 +458,8 @@ function Edit({ a, current }: { a: AppView; current?: string }) {
   );
 }
 
-function Revisions({ a }: { a: AppView }) {
-  const who = useUserNames(a.tenant);
-  const list = usePoll((s) => appRevisions(a.tenant, a.app, s), [a.tenant, a.app], 0, appLive(a.tenant, a.app));
-  const navigate = useNavigate();
-  const [pick, setPick] = useComparePick();
-  const [from, to] = pick;
-  const left = usePoll((s) => (from ? appSource(a.tenant, a.app, from, s) : Promise.resolve(undefined)), [a.tenant, a.app, from], 0);
-  const right = usePoll((s) => (to ? appSource(a.tenant, a.app, to, s) : Promise.resolve(undefined)), [a.tenant, a.app, to], 0);
-  const toggle = (r: AppRevision) => setPick((p) => (p.includes(r.version) ? p.filter((x) => x !== r.version) : [...p, r.version].slice(-2)));
-  const statusTone = (st: string) => (st === 'succeeded' ? 'ok' : st === 'failed' ? 'er' : st === 'running' || st === 'pending' ? 'pr' : 'un');
-  return (
-    <>
-      <HelpBox terms={tr('버전 (app version) · 원문 digest')}>
-        <b>{tr('이 탭은')}</b> {' '}{tr('이 앱에 올린 app.yaml 버전을 봅니다. 두 버전을 고르면 원문 차이를 보여 주고, 예전 버전을 편집 탭으로 가져가 다시 올릴 수 있습니다.')}</HelpBox>
-      <Card title={tr('버전 기록')} actions={<Refresh q={list} />}>
-        <Load q={list}>
-          {(p) => (
-            <DataTable
-              rows={p.items}
-              rowKey={(r) => String(r.version)}
-              pageInfo={p}
-              onRowClick={toggle}
-              emptyTitle={tr('기록된 버전이 없습니다')}
-              columns={[
-                { key: 'pick', header: tr('비교'), render: (r) => <input type="checkbox" checked={pick.includes(r.version)} onChange={() => toggle(r)} aria-label={tr('버전 {version} 비교에 넣기', { version: r.version })} onClick={(e) => e.stopPropagation()} /> },
-                { key: 'v', header: tr('버전'), value: (r) => r.version, render: (r) => <b>{r.version}{r.version === a.revision ? tr(' (실행 중)') : ''}</b> },
-                { key: 'st', header: tr('결과'), value: (r) => r.status, render: (r) => <Badge tone={statusTone(r.status)}>{r.status || '—'}</Badge> },
-                { key: 'by', header: tr('올린 사람'), value: (r) => who(r.submitter) ?? '', render: (r) => who(r.submitter) },
-                { key: 'at', header: tr('시각'), value: (r) => r.at, render: (r) => fmtTime(r.at) },
-                { key: 'dg', header: tr('원문 digest'), render: (r) => <Hash value={r.digest} /> },
-                {
-                  key: 'act',
-                  header: '',
-                  render: (r) =>
-                    r.version !== a.revision && (
-                      <button type="button"
-                        className="btn sm"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          void appSource(a.tenant, a.app, r.version).then((s) => navigate(`${appPath(a.tenant, a.app)}/edit`, { state: { yaml: s.yaml, from: tr('버전 {version}', { version: r.version }) } }));
-                        }}
-                      >
-                        {tr('이 버전으로 편집')}</button>
-                    ),
-                },
-              ]}
-            />
-          )}
-        </Load>
-      </Card>
-      {from && to ? (
-        <Card title={tr('버전 {from} → {to} 차이', { from, to })}>
-          {left.error || right.error ? (
-            <ErrorBand error={left.error ?? right.error} what={tr('원문을 읽지 못했습니다(이력 정리로 지워졌을 수 있습니다)')} />
-          ) : left.data && right.data ? (
-            <DiffView lines={lineDiff(left.data.yaml, right.data.yaml)} />
-          ) : (
-            <span className="small muted">{tr('원문을 읽는 중…')}</span>
-          )}
-        </Card>
-      ) : pick.length === 1 ? (
-        <Card title={tr('버전 {p0} 원문', { p0: pick[0] })}>
-          <VersionSource a={a} version={pick[0]} />
-        </Card>
-      ) : null}
-    </>
-  );
-}
-
-function VersionSource({ a, version }: { a: AppView; version: number }) {
-  const s = usePoll((sig) => appSource(a.tenant, a.app, version, sig), [a.tenant, a.app, version], 0);
-  return <Load q={s}>{(v) => <CodeView text={v.yaml} />}</Load>;
-}
-
-
 // ── 휴대폰 버전 기록 (UI-M9 ② ③) ──────────────────────
 
-type Origin = 'user' | 'cd' | 'incident';
-/** 계약에 올린 경로 칸이 없어 작업 ID·올린 사람으로 가른다: cd-… 자동 배포, inc-…/fix-…·autofix 장애 대응 */
-const originOf = (r: AppRevision): Origin =>
-  r.submitter === 'cd' || r.operation.startsWith('cd-') ? 'cd' : /^(inc|fix)-/.test(r.operation) || r.submitter.includes('autofix') ? 'incident' : 'user';
-const whoOf = (r: AppRevision) => {
-  const o = originOf(r);
-  return o === 'cd' ? tr('⟳ 자동 배포 {p0}', { p0: r.operation.replace(/^cd-/, '').slice(0, 7) }) : o === 'incident' ? tr('⚑ 장애 대응 · {submitter}', { submitter: r.submitter }) : r.submitter;
-};
-const monthDay = (iso: string) => {
-  const d = new Date(iso);
-  return `${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-};
-/** 오늘 10:41 · 어제 18:02 · 11-19 09:12 */
-export function dayTime(iso: string): string {
-  const d = new Date(iso);
-  if (isNaN(d.getTime())) return '—';
-  const hm = d.toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit', hour12: false });
-  const day = (x: Date) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
-  const diff = Math.round((day(new Date()) - day(d)) / 86_400_000);
-  const md = monthDay(iso);
-  return diff === 0 ? tr('오늘 {hm}', { hm }) : diff === 1 ? tr('어제 {hm}', { hm }) : `${md} ${hm}`;
-}
-const tagOf = (img: string) => {
-  const noDigest = img.split('@')[0];
-  const last = noDigest.split('/').pop() ?? noDigest;
-  return last.includes(':') ? last.split(':')[1] : last || img.replace(/.*@sha256:(.{6}).*/, '@$1');
-};
-/** 두 원문에서 사람이 읽을 바뀐 점 한 줄 (서비스 추가·삭제 · 이미지 · 개수), 나머지는 줄 수 */
-export function changeLine(prev: string | undefined, cur: string): string {
-  if (prev === undefined) return tr('처음 올린 버전');
-  const a = shapeOf(prev);
-  const b = shapeOf(cur);
-  const out: string[] = [];
-  if (a && b) {
-    const before = new Map(a.services.map((x) => [x.name, x]));
-    for (const s of b.services) {
-      const o = before.get(s.name);
-      if (!o) out.push(tr('{name} 추가', { name: s.name }));
-      else {
-        if (o.image !== s.image) out.push(tagOf(o.image) !== tagOf(s.image) ? tr('{name} 이미지 {p1} → {p2}', { name: s.name, p1: tagOf(o.image), p2: tagOf(s.image) }) : tr('{name} 이미지 바꿈', { name: s.name }));
-        if (o.replicas !== s.replicas) out.push(tr('{name} {replicas}→{replicas2}개', { name: s.name, replicas: o.replicas, replicas2: s.replicas }));
-        if (o.node !== s.node) out.push(tr('{name} 노드 {p1} → {p2}', { name: s.name, p1: o.node || tr('자동'), p2: s.node || tr('자동') }));
-      }
-      before.delete(s.name);
-    }
-    for (const n of before.keys()) out.push(tr('{n} 삭제', { n }));
-  }
-  if (out.length) return out.slice(0, 3).join(', ');
-  const n = lineDiff(prev, cur).filter((l) => l.op !== ' ').length;
-  return n ? tr('그 밖 {n}줄 바뀜', { n }) : tr('원문 같음');
-}
 /** 바뀐 줄과 앞뒤 한 줄만, 사이는 접는다 */
 function changedOnly(lines: DiffLine[]) {
   const keep = lines.map((l, i) => l.op !== ' ' || lines[i - 1]?.op === '+' || lines[i - 1]?.op === '-' || lines[i + 1]?.op === '+' || lines[i + 1]?.op === '-');
@@ -588,39 +467,6 @@ function changedOnly(lines: DiffLine[]) {
   lines.forEach((l, i) => (keep[i] ? out.push(l) : out[out.length - 1] !== null && out.push(null)));
   return out;
 }
-
-/** 버전 원문을 한 번씩만 읽어 둔다. 회수된 원문은 null */
-function useSources(a: AppView, versions: number[]) {
-  const cache = useRef(new Map<number, string | null>());
-  const [, bump] = useState(0);
-  const mounted = useRef(true);
-  useEffect(() => {
-    mounted.current = true;
-    return () => {
-      mounted.current = false;
-    };
-  }, []);
-  const key = versions.join(',');
-  useEffect(() => {
-    for (const v of versions) {
-      if (cache.current.has(v)) continue;
-      cache.current.set(v, undefined as unknown as string);
-      appSource(a.tenant, a.app, v)
-        .then((s) => cache.current.set(v, s.yaml))
-        .catch(() => cache.current.set(v, null))
-        .finally(() => mounted.current && bump((x) => x + 1));
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [a.tenant, a.app, key]);
-  return (v: number) => cache.current.get(v);
-}
-
-const ORIGIN_CHIPS: [string, (r: AppRevision) => boolean][] = [
-  [tr('사용자'), (r) => originOf(r) === 'user'],
-  [tr('자동 배포'), (r) => originOf(r) === 'cd'],
-  [tr('장애 대응'), (r) => originOf(r) === 'incident'],
-  [tr('실패만'), (r) => r.status === 'failed'],
-];
 
 function MRevisions({ a }: { a: AppView }) {
   const list = usePoll((s) => appRevisions(a.tenant, a.app, s), [a.tenant, a.app], 0, appLive(a.tenant, a.app));
@@ -648,6 +494,14 @@ function MRevisions({ a }: { a: AppView }) {
   const [lo, hi] = [...pick].sort((x, y) => x - y);
   return (
     <>
+      {view.some((r) => src(r.version) === false) && (
+        <div className="bn info">
+          {tr('원문을 읽지 못했습니다')}{' '}
+          <button type="button" className="linkish" onClick={src.retry}>
+            {tr('다시 읽기')}
+          </button>
+        </div>
+      )}
       <div className="mchips">
         <button type="button" className={`mchip${chip === '' ? ' on' : ''}`} onClick={() => setChip('')}>
           {tr('전체')}{' '}{all.length}
@@ -692,7 +546,7 @@ function MRevisions({ a }: { a: AppView }) {
                         <Badge tone={tone}>{label}</Badge>
                       </span>
                     </div>
-                    <div className="ln">{cur === null ? tr('원문이 이력 정리로 회수됐습니다') : pv === null ? tr('앞 버전 원문이 없어 바뀐 점을 모릅니다') : cur === undefined || (prev !== undefined && pv === undefined) ? '…' : changeLine(pv, cur)}</div>
+                    <div className="ln">{cur === null ? tr('원문이 이력 정리로 회수됐습니다') : pv === null ? tr('앞 버전 원문이 없어 바뀐 점을 모릅니다') : cur === false || pv === false ? tr('원문을 읽지 못했습니다') : prev === undefined && list.data?.next ? tr('앞 버전이 이 목록에 없어 바뀐 점을 모릅니다') : cur === undefined || (prev !== undefined && pv === undefined) ? '…' : changeLine(pv, cur)}</div>
                     <div className="ln muted" style={{ fontSize: 12 }}>
                       {dayTime(r.at)} · {whoOf(r)}
                       {originOf(r) === 'user' && r.operation ? ` · ${r.operation}` : ''}
@@ -741,7 +595,8 @@ function MVersion({ a, r, version, against, onClose }: { a: AppView; r?: AppRevi
   const [raw, setRaw] = useState(false);
   const cur = src(version);
   const other = against === undefined ? undefined : src(against);
-  const next = usePoll((s) => appRevisions(a.tenant, a.app, s), [a.tenant, a.app], 0, appLive(a.tenant, a.app)).data?.items.find((x) => x.version === version + 1);
+  const revisions = usePoll((s) => appRevisions(a.tenant, a.app, s), [a.tenant, a.app], 0, appLive(a.tenant, a.app)).data;
+  const next = revisions?.items.find((x) => x.version === version + 1);
   const result = !r ? '—' : r.status === 'failed' ? tr('실패') : r.status === 'running' || r.status === 'pending' ? tr('진행 중') : version === a.revision ? tr('완료 · 실행 중') : next ? tr('완료 → {p0}에 버전 {version}{p2} 대체', { p0: dayTime(next.at).replace(/^(오늘|어제) /, ''), version: next.version, p2: iGa(String(next.version)) }) : tr('완료');
   // 비교는 옛 버전 → 새 버전 방향
   const [from, to] = against === undefined ? [undefined, cur] : against < version ? [other, cur] : [cur, other];
@@ -788,10 +643,17 @@ function MVersion({ a, r, version, against, onClose }: { a: AppView; r?: AppRevi
       </div>
       {cur === null ? (
         <div className="bn info">{tr('이 버전의 원문은 이력 정리로 회수돼 비교할 수 없습니다.')}</div>
+      ) : cur === false || other === false ? (
+        <div className="bn info">
+          {tr('원문을 읽지 못했습니다')}{' '}
+          <button type="button" className="linkish" onClick={src.retry}>
+            {tr('다시 읽기')}
+          </button>
+        </div>
       ) : (
         <>
           <div className="m-sec">
-            <span>{raw ? tr('원문') : against === undefined ? tr('처음 올린 버전') : tr('버전 {against}와 비교 · 바뀐 줄만', { against })}</span>
+            <span>{raw ? tr('원문') : against === undefined ? (revisions?.next ? tr('앞 버전 모름') : tr('처음 올린 버전')) : tr('버전 {against}와 비교 · 바뀐 줄만', { against })}</span>
             <button type="button" className="linkish" onClick={() => setRaw(!raw)}>
               {raw ? tr('바뀐 줄만') : tr('원문 보기')}
             </button>

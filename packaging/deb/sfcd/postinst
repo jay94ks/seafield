@@ -12,7 +12,8 @@ if [ "$1" = configure ]; then
 			deb-systemd-invoke try-restart sfed.service sfcd.service || true
 		fi
 	fi
-	if [ -z "$2" ]; then
+	# A server the cluster set up has sfcd enabled before the package comes.
+	if [ -z "$2" ] && ! systemctl is-enabled --quiet sfcd.service 2>/dev/null; then
 		cat <<'MSG'
 sfcd is installed but not enabled. Next steps:
   1. write /etc/sfc/node.yaml (examples in /usr/share/doc/sfcd/examples)

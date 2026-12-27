@@ -14,6 +14,8 @@ import (
 	"github.com/jay94ks/seafield/internal/vps"
 )
 
+const testVPSWait = 10 * time.Minute
+
 type fakeVPSProvider struct {
 	vps.ManagedProvider
 	instances []vps.Instance
@@ -159,7 +161,7 @@ func TestVPSCreateTracksTheAnsweredInstanceID(t *testing.T) {
 	server := control.VPSServer{Name: "edge-1", Zone: "KR1-Z01", Image: "PIMAGE-u", Flavor: "F1", SSHKeys: []string{"K1"}, Script: "S1", CreatedAt: now.Add(-time.Minute).Unix()}
 	ctx := context.Background()
 	f := &fakeVPSProvider{createID: "INSTANCE-1"}
-	if o := lookupVPSCreate(ctx, f, server, now, "", nil); o.Action != control.VPSCreateSent || len(f.created) != 0 {
+	if o := lookupVPSCreate(ctx, f, server, now, "", nil, testVPSWait); o.Action != control.VPSCreateSent || len(f.created) != 0 {
 		t.Fatalf("first tick = %+v, created %+v", o, f.created)
 	}
 	id, o := sendVPSCreate(ctx, f, server, "sfc:01000000:op-1")
@@ -168,29 +170,29 @@ func TestVPSCreateTracksTheAnsweredInstanceID(t *testing.T) {
 	}
 	server.CreateSentAt = now.Unix()
 	// the answered ID goes on the record first
-	if o := lookupVPSCreate(ctx, f, server, now.Add(time.Minute), id, nil); o != (vpsOutcome{Action: control.VPSInstanceCreated, InstanceID: "INSTANCE-1"}) {
+	if o := lookupVPSCreate(ctx, f, server, now.Add(time.Minute), id, nil, testVPSWait); o != (vpsOutcome{Action: control.VPSInstanceCreated, InstanceID: "INSTANCE-1"}) {
 		t.Fatalf("record id = %+v", o)
 	}
 	server.InstanceID = id
 	// not readable by ID yet, then pending, then active with an address
-	if o := lookupVPSCreate(ctx, f, server, now.Add(time.Minute), "", nil); o.Action != "" {
+	if o := lookupVPSCreate(ctx, f, server, now.Add(time.Minute), "", nil, testVPSWait); o.Action != "" {
 		t.Fatalf("not yet = %+v", o)
 	}
 	f.details = map[string]vps.Instance{id: {ID: id, Status: vps.StatusPending}}
-	if o := lookupVPSCreate(ctx, f, server, now.Add(2*time.Minute), "", nil); o.Action != "" {
+	if o := lookupVPSCreate(ctx, f, server, now.Add(2*time.Minute), "", nil, testVPSWait); o.Action != "" {
 		t.Fatalf("pending = %+v", o)
 	}
 	f.details[id] = vps.Instance{ID: id, Status: vps.StatusActive, PublicIPv4: "203.0.113.9"}
-	if o := lookupVPSCreate(ctx, f, server, now.Add(3*time.Minute), "", nil); o != (vpsOutcome{Action: control.VPSInstalling, InstanceID: id, PublicIP: "203.0.113.9"}) {
+	if o := lookupVPSCreate(ctx, f, server, now.Add(3*time.Minute), "", nil, testVPSWait); o != (vpsOutcome{Action: control.VPSInstalling, InstanceID: id, PublicIP: "203.0.113.9"}) {
 		t.Fatalf("active = %+v", o)
 	}
 	f.details[id] = vps.Instance{ID: id, Status: vps.StatusError}
-	if o := lookupVPSCreate(ctx, f, server, now.Add(3*time.Minute), "", nil); o.Action != control.VPSFailed || o.InstanceID != id {
+	if o := lookupVPSCreate(ctx, f, server, now.Add(3*time.Minute), "", nil, testVPSWait); o.Action != control.VPSFailed || o.InstanceID != id {
 		t.Fatalf("error = %+v", o)
 	}
 	// past the deadline the failure keeps the ID, so 'sfcli vps delete' can remove it
 	f.details[id] = vps.Instance{ID: id, Status: vps.StatusPending}
-	if o := lookupVPSCreate(ctx, f, server, now.Add(vpsCreateTimeout+time.Minute), "", nil); o.Action != control.VPSFailed || o.InstanceID != id || o.Failure != "TIMEOUT" {
+	if o := lookupVPSCreate(ctx, f, server, now.Add(testVPSWait+time.Minute), "", nil, testVPSWait); o.Action != control.VPSFailed || o.InstanceID != id || o.Failure != "TIMEOUT" {
 		t.Fatalf("late = %+v", o)
 	}
 	if len(f.created) != 1 {
@@ -206,21 +208,21 @@ func TestVPSLostCreateReply(t *testing.T) {
 	server := control.VPSServer{Name: "iwtest1", Zone: "kr1_z09", CreatedAt: now.Add(-3 * time.Minute).Unix(), CreateSentAt: now.Add(-2 * time.Minute).Unix()}
 	ctx := context.Background()
 	f := &fakeVPSProvider{instances: []vps.Instance{{ID: "INSTANCE-same-name", Name: "iwtest1", Zone: "kr1_z09", Status: vps.StatusActive, Started: now}}}
-	if o := lookupVPSCreate(ctx, f, server, now, "", nil); o.Action != "" || o.InstanceID != "" {
+	if o := lookupVPSCreate(ctx, f, server, now, "", nil, testVPSWait); o.Action != "" || o.InstanceID != "" {
 		t.Fatalf("lost reply = %+v", o)
 	}
-	if o := lookupVPSCreate(ctx, f, server, now.Add(vpsCreateTimeout), "", nil); o.Action != control.VPSFailed || o.InstanceID != "" || len(f.created) != 0 || f.reads != 0 {
+	if o := lookupVPSCreate(ctx, f, server, now.Add(testVPSWait), "", nil, testVPSWait); o.Action != control.VPSFailed || o.InstanceID != "" || len(f.created) != 0 || f.reads != 0 {
 		t.Fatalf("deadline = %+v, reads %d", o, f.reads)
 	}
 	// an answered ID another record already holds is not reported again
-	if o := lookupVPSCreate(ctx, f, server, now, "INSTANCE-held", []string{"INSTANCE-held"}); o.Action == control.VPSInstanceCreated {
+	if o := lookupVPSCreate(ctx, f, server, now, "INSTANCE-held", []string{"INSTANCE-held"}, testVPSWait); o.Action == control.VPSInstanceCreated {
 		t.Fatalf("held id = %+v", o)
 	}
 	// a vendor refusal on the ID read is a failure with the ID
 	server.InstanceID = "INSTANCE-1"
 	f = &fakeVPSProvider{}
 	f.details = nil
-	if o := lookupVPSCreate(ctx, &authFail{f}, server, now, "", nil); o.Failure != "AUTH" || o.InstanceID != "INSTANCE-1" {
+	if o := lookupVPSCreate(ctx, &authFail{f}, server, now, "", nil, testVPSWait); o.Failure != "AUTH" || o.InstanceID != "INSTANCE-1" {
 		t.Fatalf("auth = %+v", o)
 	}
 }
@@ -246,8 +248,8 @@ func TestVPSCreateErrors(t *testing.T) {
 		t.Fatalf("unavailable = %+v", o)
 	}
 	old := server
-	old.CreatedAt = now.Add(-vpsCreateTimeout - time.Minute).Unix()
-	if o := lookupVPSCreate(ctx, &fakeVPSProvider{}, old, now, "", nil); o.Failure != "TIMEOUT" {
+	old.CreatedAt = now.Add(-testVPSWait - time.Minute).Unix()
+	if o := lookupVPSCreate(ctx, &fakeVPSProvider{}, old, now, "", nil, testVPSWait); o.Failure != "TIMEOUT" {
 		t.Fatalf("timeout before sending = %+v", o)
 	}
 }
@@ -257,60 +259,60 @@ func TestVPSDeleteInstance(t *testing.T) {
 	ctx := context.Background()
 	known := control.VPSServer{Name: "edge-1", Zone: "kr1_z09", Phase: control.VPSDeleting, InstanceID: "INSTANCE-1", CreateSentAt: now.Unix()}
 	f := &fakeVPSProvider{}
-	if o := deleteVPSInstance(ctx, f, known, now, "", nil); o.Action != control.VPSDeleted || len(f.deleted) != 1 || f.deleted[0] != "INSTANCE-1" {
+	if o := deleteVPSInstance(ctx, f, known, now, "", nil, testVPSWait); o.Action != control.VPSDeleted || len(f.deleted) != 1 || f.deleted[0] != "INSTANCE-1" {
 		t.Fatalf("known = %+v, deleted %v", o, f.deleted)
 	}
 	f = &fakeVPSProvider{deleteErr: &vps.Error{Kind: vps.KindNotFound}}
-	if o := deleteVPSInstance(ctx, f, known, now, "", nil); o.Action != control.VPSDeleted {
+	if o := deleteVPSInstance(ctx, f, known, now, "", nil, testVPSWait); o.Action != control.VPSDeleted {
 		t.Fatalf("not found = %+v", o)
 	}
 	f = &fakeVPSProvider{deleteErr: &vps.Error{Kind: vps.KindTransport}, instances: []vps.Instance{{ID: "INSTANCE-1"}}}
-	if o := deleteVPSInstance(ctx, f, known, now, "", nil); o.Action != "" {
+	if o := deleteVPSInstance(ctx, f, known, now, "", nil, testVPSWait); o.Action != "" {
 		t.Fatalf("unknown delete result must keep the record = %+v", o)
 	}
 	// Already destroyed in the console: iwinv answers BUSY to the delete
 	// and an empty detail read; the record goes.
 	f = &fakeVPSProvider{deleteErr: &vps.Error{Kind: vps.KindBusy, Code: "DELETED_OR_WORKING_INSTANCE"}}
-	if o := deleteVPSInstance(ctx, f, known, now, "", nil); o.Action != control.VPSDeleted {
+	if o := deleteVPSInstance(ctx, f, known, now, "", nil, testVPSWait); o.Action != control.VPSDeleted {
 		t.Fatalf("gone at the vendor = %+v", o)
 	}
 	f = &fakeVPSProvider{deleteErr: &vps.Error{Kind: vps.KindBusy, Code: "DELETED_OR_WORKING_INSTANCE"}, instances: []vps.Instance{{ID: "INSTANCE-1", Status: vps.StatusWorking}}}
-	if o := deleteVPSInstance(ctx, f, known, now, "", nil); o.Action != "" || !strings.Contains(o.Note, "BUSY") || !strings.Contains(o.Note, "status") {
+	if o := deleteVPSInstance(ctx, f, known, now, "", nil, testVPSWait); o.Action != "" || !strings.Contains(o.Note, "BUSY") || !strings.Contains(o.Note, "status") {
 		t.Fatalf("still at work keeps the record and says why = %+v", o)
 	}
 	f = &fakeVPSProvider{}
-	if o := deleteVPSInstance(ctx, f, control.VPSServer{Name: "edge-1"}, now, "", nil); o.Action != control.VPSDeleted || len(f.deleted) != 0 {
+	if o := deleteVPSInstance(ctx, f, control.VPSServer{Name: "edge-1"}, now, "", nil, testVPSWait); o.Action != control.VPSDeleted || len(f.deleted) != 0 {
 		t.Fatalf("never sent = %+v", o)
 	}
 	// Sent, no ID: nothing is deleted by name (a person's same-named
 	// instance stays); the record waits for the creating lookup, then goes.
 	sent := control.VPSServer{Name: "edge-1", Zone: "kr1_z09", CreateSentAt: now.Unix()}
 	f.instances = []vps.Instance{{ID: "INSTANCE-hand", Name: "edge-1", Zone: "kr1_z09", Status: vps.StatusActive, Started: now}}
-	if o := deleteVPSInstance(ctx, f, sent, now.Add(time.Minute), "", nil); o.Action != "" || len(f.deleted) != 0 {
+	if o := deleteVPSInstance(ctx, f, sent, now.Add(time.Minute), "", nil, testVPSWait); o.Action != "" || len(f.deleted) != 0 {
 		t.Fatalf("waits = %+v", o)
 	}
-	if o := deleteVPSInstance(ctx, f, sent, now.Add(vpsCreateTimeout+time.Minute), "", nil); o.Action != control.VPSDeleted || len(f.deleted) != 0 {
+	if o := deleteVPSInstance(ctx, f, sent, now.Add(testVPSWait+time.Minute), "", nil, testVPSWait); o.Action != control.VPSDeleted || len(f.deleted) != 0 {
 		t.Fatalf("after timeout = %+v, deleted %v", o, f.deleted)
 	}
 	// The vendor refused the Create itself: no instance can turn up late,
 	// so the record goes at once; an unknown outcome (TIMEOUT) still waits.
 	refused := sent
 	refused.Failure = "UNAVAILABLE"
-	if o := deleteVPSInstance(ctx, f, refused, now.Add(time.Minute), "", nil); o.Action != control.VPSDeleted || len(f.deleted) != 0 {
+	if o := deleteVPSInstance(ctx, f, refused, now.Add(time.Minute), "", nil, testVPSWait); o.Action != control.VPSDeleted || len(f.deleted) != 0 {
 		t.Fatalf("refused create = %+v, deleted %v", o, f.deleted)
 	}
 	refused.Failure = "TIMEOUT"
-	if o := deleteVPSInstance(ctx, f, refused, now.Add(time.Minute), "", nil); o.Action != "" {
+	if o := deleteVPSInstance(ctx, f, refused, now.Add(time.Minute), "", nil, testVPSWait); o.Action != "" {
 		t.Fatalf("unknown outcome waits = %+v", o)
 	}
 	// Create answered an ID the leader holds in memory, but the user deleted
 	// before instance-created was recorded: that ID is deleted, not left billing.
 	f = &fakeVPSProvider{}
-	if o := deleteVPSInstance(ctx, f, sent, now.Add(time.Minute), "INSTANCE-7", nil); o.Action != control.VPSDeleted || len(f.deleted) != 1 || f.deleted[0] != "INSTANCE-7" {
+	if o := deleteVPSInstance(ctx, f, sent, now.Add(time.Minute), "INSTANCE-7", nil, testVPSWait); o.Action != control.VPSDeleted || len(f.deleted) != 1 || f.deleted[0] != "INSTANCE-7" {
 		t.Fatalf("known in memory = %+v, deleted %v", o, f.deleted)
 	}
 	f = &fakeVPSProvider{}
-	if o := deleteVPSInstance(ctx, f, sent, now.Add(time.Minute), "INSTANCE-7", []string{"INSTANCE-7"}); o.Action != "" || len(f.deleted) != 0 {
+	if o := deleteVPSInstance(ctx, f, sent, now.Add(time.Minute), "INSTANCE-7", []string{"INSTANCE-7"}, testVPSWait); o.Action != "" || len(f.deleted) != 0 {
 		t.Fatalf("an ID another record holds is never deleted = %+v, deleted %v", o, f.deleted)
 	}
 }
@@ -323,5 +325,27 @@ func TestVPSLoginFromInstance(t *testing.T) {
 	_, err = vpsLoginFromInstance(vps.Instance{ID: "INSTANCE-1"})
 	if err == nil || strings.Contains(err.Error(), "pw") {
 		t.Fatalf("no password = %v", err)
+	}
+}
+
+// A value made smaller applies to a create already running: it fails at the
+// next look (it is not deleted here), and a delete without an ID waits for
+// the same value.
+func TestVPSCreateTimeoutShrinks(t *testing.T) {
+	ctx, now := context.Background(), time.Unix(1_800_000_000, 0)
+	sent := control.VPSServer{Name: "edge-1", CreatedAt: now.Unix(), CreateSentAt: now.Unix()}
+	later := now.Add(3 * time.Minute)
+	if o := lookupVPSCreate(ctx, &fakeVPSProvider{}, sent, later, "", nil, 10*time.Minute); o.Action != "" {
+		t.Fatalf("inside the wait: %+v", o)
+	}
+	if o := lookupVPSCreate(ctx, &fakeVPSProvider{}, sent, later, "", nil, time.Minute); o.Action != control.VPSFailed || o.Failure != "TIMEOUT" {
+		t.Fatalf("after the value shrank: %+v", o)
+	}
+	f := &fakeVPSProvider{}
+	if o := deleteVPSInstance(ctx, f, sent, later, "", nil, 10*time.Minute); o.Action != "" {
+		t.Fatalf("delete without an id inside the wait: %+v", o)
+	}
+	if o := deleteVPSInstance(ctx, f, sent, later, "", nil, time.Minute); o.Action != control.VPSDeleted || len(f.deleted) != 0 {
+		t.Fatalf("delete without an id after the wait: %+v", o)
 	}
 }

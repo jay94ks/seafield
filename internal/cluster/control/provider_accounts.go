@@ -3,6 +3,7 @@
 package control
 
 import (
+	"crypto/ed25519"
 	"encoding/json"
 	"fmt"
 	"slices"
@@ -332,6 +333,76 @@ func (p Policy) ProviderKeyAllowed(s state.State, session access.Session, at int
 		return err
 	}
 	return users.ExplicitOperation(session, BorrowProviderKeyOperation)
+}
+
+// ProviderKeyCarrierProof is a carrier's signature over a loan request:
+// Message is what the carrier signed at At (unix seconds).
+type ProviderKeyCarrierProof struct {
+	PublicKey          [32]byte
+	At                 int64
+	Message, Signature []byte
+	// Window is how old At may be (seconds).
+	Window int64
+}
+
+// ProviderKeyLoan is who a loan is for, as ProviderKeyLoanAllowed found it.
+type ProviderKeyLoan struct {
+	// CarrierUser and CarrierCredential name the borrow key that vouched
+	// for a person's loan (empty when the session borrowed for itself).
+	CarrierUser, CarrierCredential string
+}
+
+// ProviderKeyLoanAllowed is the borrow check of a request (§4, §4.1).
+//
+// Without a carrier the session borrows for itself (ProviderKeyAllowed).
+// With one, the session is the person who asked and both must hold:
+//   - the person's own right: a system administrator for every purpose,
+//     otherwise a member of tenant (dns-read) or its manager (dns-change),
+//     and the session's credential ceiling allows borrow-provider-key;
+//   - the carrier: an enabled private-key credential listing
+//     borrow-provider-key by name signed the request bound to this session,
+//     at most Window seconds ago.
+//
+// So neither a person's session (sfcli, a stolen browser login) nor the
+// borrow key alone takes a key out.
+func (p Policy) ProviderKeyLoanAllowed(s state.State, session access.Session, at int64, feature, purpose, tenant string, carrier *ProviderKeyCarrierProof) (ProviderKeyLoan, error) {
+	if carrier == nil {
+		if tenant != "" {
+			return ProviderKeyLoan{}, access.ErrDenied
+		}
+		return ProviderKeyLoan{}, p.ProviderKeyAllowed(s, session, at)
+	}
+	cur, err := p.Current(s)
+	if err != nil {
+		return ProviderKeyLoan{}, err
+	}
+	users, err := cur.Catalog(s)
+	if err != nil {
+		return ProviderKeyLoan{}, err
+	}
+	// A person's key login may carry an approval key: OperationAllowed
+	// below holds it to that key's ceiling.
+	if !access.RecentWithin(carrier.At, at, carrier.Window, access.ClockSkew()) {
+		return ProviderKeyLoan{}, access.ErrDenied
+	}
+	user, credential, ok := users.ProviderKeyCarrier(carrier.PublicKey, BorrowProviderKeyOperation)
+	if !ok || user == session.User && credential == session.Credential || !ed25519.Verify(carrier.PublicKey[:], carrier.Message, carrier.Signature) {
+		return ProviderKeyLoan{}, access.ErrDenied
+	}
+	if tenant == "" {
+		if cur.CertificateAllowed(s, session, at, BorrowProviderKeyOperation) != nil {
+			return ProviderKeyLoan{}, access.ErrDenied
+		}
+		return ProviderKeyLoan{CarrierUser: user, CarrierCredential: credential}, nil
+	}
+	if feature != ProviderDNS || users.VerifySession(session, cur.Cluster, cur.Issuer(session.Issuer), at) != nil || users.OperationAllowed(session, BorrowProviderKeyOperation) != nil {
+		return ProviderKeyLoan{}, access.ErrDenied
+	}
+	role, ok := users.TenantRole(session.User, tenant)
+	if !ok || purpose != "dns-read" && role != access.Manager {
+		return ProviderKeyLoan{}, access.ErrDenied
+	}
+	return ProviderKeyLoan{CarrierUser: user, CarrierCredential: credential}, nil
 }
 
 // providerFeatureInUse reports whether sfcd or the web still uses feature

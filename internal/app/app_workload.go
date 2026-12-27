@@ -33,6 +33,9 @@ import (
 )
 
 func (r *Runtime) appTaskAuthority(ctx context.Context, key string, op reconcile.Operation) error {
+	if err := r.gate().check(key, op.Target.Spec); err != nil {
+		return fmt.Errorf("task start authority isolation: %w", err)
+	}
 	v, err := r.Engine().Read(ctx, false)
 	if err != nil {
 		return err
@@ -188,6 +191,7 @@ func (r *Runtime) freshAppTaskObservation(stage deployment.StageRecord, status w
 		gate = checks[0]
 	}
 	status = keepSignedExit(stage, status)
+	status.Ready = status.Ready && !r.pausedTask(stage.Key)
 	if !r.freshAppEvidence(stage, status.NativeID, status.Running || status.Exit != nil, status.Ready) {
 		return false
 	}
@@ -262,6 +266,8 @@ func (r *Runtime) appTaskObservation(app control.AppView, stage deployment.Stage
 		return deployment.Observation{}, deployment.ErrInputs
 	}
 	status = keepSignedExit(stage, status)
+	// A container the pause took off the gateways is no address of its names.
+	status.Ready = status.Ready && !r.pausedTask(stage.Key)
 	if status.Exit != nil && (status.Running || status.Ready || !status.Exit.Valid() || uint64(status.Exit.FinishedAt/1_000_000_000) > uint64(time.Now().Unix())) || status.Ready && !status.Running {
 		return deployment.Observation{}, deployment.ErrInputs
 	}
@@ -405,6 +411,7 @@ func orderAppWorkloads(work []appWorkload, at func(deployment.Observation) uint6
 // reconcileAppWorkloads consumes the same committed execution and native A2
 // journals. No source/gen, resolved image or dispatched operation is replaced.
 func (r *Runtime) reconcileAppWorkloads(ctx context.Context, v cluster.View, apps control.Apps) (bool, error) {
+	r.restoreLostInputs(v, apps)
 	r.imageUseMu.Lock()
 	defer r.imageUseMu.Unlock()
 	if r.workload == nil {
@@ -451,6 +458,21 @@ func (r *Runtime) walkAppWorkloads(ctx context.Context, works []appWorkload, ste
 		if progressed {
 			return true, errors.Join(failures...)
 		}
+	}
+	// Every app of this server failing in one pass, two or more of them, is
+	// the server's trouble (a full disk), not theirs.
+	all, failed := map[string]bool{}, map[string]bool{}
+	for _, work := range works {
+		all[work.app.Tenant+"/"+work.app.App] = true
+	}
+	for _, err := range failures {
+		if f, ok := err.(*appFailure); ok {
+			failed[f.tenant+"/"+f.app] = true
+		}
+	}
+	if len(failed) >= 2 && len(failed) == len(all) {
+		// First, so the bound on causes never drops it.
+		failures = append([]error{&nodeFailure{code: codeAllAppsFailed}}, failures...)
 	}
 	return false, errors.Join(failures...)
 }
@@ -500,11 +522,11 @@ func (r *Runtime) reconcileAppWorkload(ctx context.Context, v cluster.View, apps
 		source := deployment.ObjectRef{Key: step.Key, Revision: original.Result.Revision, Generation: original.Result.Generation}
 		binding, bound := apps.Binding(source)
 		if !bound {
-			return false, deployment.ErrInputs
+			return false, fmt.Errorf("kept container %s generation %d revision %d: no binding: %w", source.Key, source.Generation, source.Revision, deployment.ErrInputs)
 		}
 		material, err := r.controlPolicy.AppTaskMaterial(v.State, source)
 		if err != nil || material.Binding.Digest() != binding.Digest() {
-			return false, deployment.ErrInputs
+			return false, fmt.Errorf("kept container %s generation %d revision %d: material read %v, its binding matches %t: %w", source.Key, source.Generation, source.Revision, err, err == nil && material.Binding.Digest() == binding.Digest(), deployment.ErrInputs)
 		}
 		record, err := r.workload.View(step.Key)
 		if err != nil {
@@ -512,7 +534,7 @@ func (r *Runtime) reconcileAppWorkload(ctx context.Context, v cluster.View, apps
 		}
 		reuse, err := appTaskRecipeState(record, source)
 		if err != nil || !reuse {
-			return false, deployment.ErrInputs
+			return false, fmt.Errorf("kept container %s generation %d revision %d: this server has generation %d, reusable %t, %v: %w", source.Key, source.Generation, source.Revision, record.State.Desired.Generation, reuse, err, deployment.ErrInputs)
 		}
 		spec, err := workload.DecodeContainer(record.State.Desired.Spec)
 		taskID, idErr := deployment.ResourceIDFromKey("task", app.Tenant, app.App, step.Key)
@@ -865,6 +887,11 @@ func (r *Runtime) reconcileAppWorkload(ctx context.Context, v cluster.View, apps
 			if _, err = r.appRegistryImagePermit(ctx, source, b.Digest(), spec.RunImage(), spec.Process.ImageID); err != nil {
 				return false, err
 			}
+		}
+		// The abandoned generation of a takeover leaves this server before
+		// the new one starts: they never hold its room together.
+		if left := stage.Abandoned; left != nil && left.Step.Owner == r.Identity.Public && slices.Contains(e.AbandonedOpen(), step.Key) {
+			return false, fmt.Errorf("the abandoned generation %d is not gone yet: %w", left.Result.Generation, reconcile.ErrPending)
 		}
 		if err = r.parkSurgedOriginal(stage); err != nil {
 			return false, err

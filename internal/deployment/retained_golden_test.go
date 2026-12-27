@@ -63,7 +63,7 @@ func TestWriteRetainedNamespaceGolden(t *testing.T) {
 		t.Fatal(err)
 	}
 	e, _ = inv.Execution()
-	x := &inventoryFixture{&executionFixture{f, b, e, shared, 100}, inv}
+	x := &inventoryFixture{executionFixture: &executionFixture{f, b, e, shared, 100}, a: inv}
 	x.all()
 	var namespace state.Command
 	for _, claim := range x.a.Claims() {

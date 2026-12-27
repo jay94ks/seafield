@@ -20,7 +20,7 @@ func TestGatewayStepNodeOffKeepsTheOldVerdict(t *testing.T) {
 		t.Fatal("the plan recorded GatewayStep without the feature")
 	}
 	for _, s := range plan.Steps() {
-		if s.Node == "node-b" && plan.AuthNode(s) != "node-b" {
+		if s.Node == srvB && plan.AuthNode(s) != srvB {
 			t.Fatal("feature off: a gateway step is judged by", plan.AuthNode(s))
 		}
 	}
@@ -40,7 +40,7 @@ func TestGatewayStepNodeOnJudgesByStepNode(t *testing.T) {
 	gateway, other := 0, 0
 	for _, s := range plan.Steps() {
 		switch s.Node {
-		case "node-b":
+		case srvB:
 			gateway++
 			if plan.AuthNode(s) != "" {
 				t.Fatal("a gateway step still names a grant node", s.Kind)

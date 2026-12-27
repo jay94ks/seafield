@@ -46,6 +46,10 @@ CLI의 `--candidate`는 `cd status`에서 읽은 정확한 후보를 명시한�
 
 명시적인 `cd replan`만 현재 source의 반려를 해제할 수 있다. 기본 replan은 `{Tenant,App,Target}`을 서명하고, 후보·원 등록·정책·override·실행/종료 의도를 고정한다. 주기적인 source/health 관측만 바뀌면 현재 상태에서 같은 후보를 재계획할 수 있다. `--expected-revision N`은 Target을 생략하는 기존 CD/root strict CAS를 유지한다. 원 journal을 불러온 요청의 CAS 모드는 바꾸지 않는다. 일반 fetch·자동 replan·incidental rebase는 해제하지 않는다. 수동 모드에서 재계획한 후보는 다시 승인을 받아야 한다. 이미 실행 중인 미완료 후보를 뒤늦게 반려하여 수락 기록을 취소하지 않는다. 정지가 필요하면 기존 pause/down과 원 작업 정산을 사용한다.
 
+## 실행 중 계획을 이어받는 것
+
+`app-cd-carried-plan`이 켜진 클러스터에서 새 commit, replan, override, local service 변경으로 만드는 후보는 실행 중 계획이 기록한 것(다른 테넌트의 서버에 두는 ingress 주소의 허가 등)으로 계획한다. 컨테이너를 먼저 멈춘 sync는 그 후보가 만들어질 때의 것으로 이어 간다.
+
 ## 공개 조회
 
 기존 app/CD 조회의 `CD.Decision`은 `{Action,User,At,Reason?,Selection}`이다. Selection은 원 Candidate/Artifact/Plan/Intent/Commit을 포함한다. 사용자 Session·서명·자격 backend는 반환하지 않는다.

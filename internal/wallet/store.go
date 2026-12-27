@@ -3,6 +3,7 @@
 package wallet
 
 import (
+	"bytes"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -24,6 +25,10 @@ var (
 	ErrMissing   = errors.New("wallet or named key does not exist")
 	ErrPending   = errors.New("wallet commit is pending; use wallet status/recover without resubmitting")
 	ErrPublished = errors.New("wallet update is already published; finish recovery instead of aborting")
+	// ErrIntentUnreadable: wallet.intent exists but is empty, cut short or not a
+	// commit record (a crash while it was being written). The rename comes only
+	// after the intent is synced, so the installed wallet is still the old one.
+	ErrIntentUnreadable = errors.New("wallet commit record is unreadable (a crash while it was written); the installed wallet is the old one: run sfcli wallet recover --abort")
 )
 
 const walletFile = "wallet.bin"
@@ -35,10 +40,13 @@ type diskFiles interface {
 	WriteNew(string, []byte) error
 	Rename(string, string) error
 	Remove(string) error
+	List(string) ([]string, error)
 	Sync() error
 	Close() error
 }
 type Disk struct {
+	// kept is where an abort put a candidate it did not delete (KeptCandidate).
+	kept    []string
 	files   diskFiles
 	lock    *localstore.Lock
 	entries []Entry
@@ -116,7 +124,10 @@ func (d *Disk) intent() (commitIntent, bool, error) {
 		return commitIntent{}, exists, e
 	}
 	i, e := schema.Decode[commitIntent](b)
-	if e != nil || i.Schema != 1 || i.New == ([32]byte{}) || !i.OldExists && i.Old != ([32]byte{}) || i.Old == i.New {
+	if e != nil {
+		return commitIntent{}, true, ErrIntentUnreadable
+	}
+	if i.Schema != 1 || i.New == ([32]byte{}) || !i.OldExists && i.Old != ([32]byte{}) || i.Old == i.New {
 		return commitIntent{}, true, ErrWallet
 	}
 	return i, true, nil
@@ -400,10 +411,14 @@ func (d *Disk) Recover(abort bool) error {
 	if d.check() != nil {
 		return ErrWallet
 	}
+	d.kept = nil
 	Clear(d.entries)
 	d.entries = nil
 	d.loaded = false
 	i, pending, e := d.intent()
+	if errors.Is(e, ErrIntentUnreadable) {
+		return d.abortUnreadableIntent(abort)
+	}
 	if e != nil {
 		return e
 	}
@@ -419,9 +434,9 @@ func (d *Disk) Recover(abort bool) error {
 		if !abort {
 			return ErrPending
 		}
-		if _, e = DecodeHeader(raw); e != nil {
-			return e
-		}
+		// No intent accepted this candidate, so the installed wallet does not
+		// depend on it. A candidate cut short by a crash has no readable header;
+		// it is removed all the same, or no wallet command could run again.
 		if d.files.Remove(nextFile) != nil || d.files.Sync() != nil {
 			return ErrPending
 		}
@@ -470,4 +485,92 @@ func (d *Disk) ReadBack(name string, password []byte) (Entry, error) {
 		return Entry{}, err
 	}
 	return d.Get(name)
+}
+
+// abortUnreadableIntent removes an unreadable commit record and the candidate
+// it belonged to. The rename of the candidate comes only after the intent is
+// synced, so while the intent is unreadable the installed wallet is the old
+// one; it must exist and have a readable header, or nothing is removed. Only
+// abort does this: recovery without it refuses.
+func (d *Disk) abortUnreadableIntent(abort bool) error {
+	if !abort {
+		return ErrIntentUnreadable
+	}
+	raw, exists, _, e := d.current()
+	defer clear(raw)
+	if e != nil {
+		return e
+	}
+	if !exists {
+		return d.keepCandidate()
+	}
+	if _, e = DecodeHeader(raw); e != nil {
+		return e
+	}
+	for _, name := range []string{nextFile, intentFile} {
+		if e = d.files.Remove(name); e != nil && !errors.Is(e, fs.ErrNotExist) {
+			return ErrPending
+		}
+	}
+	if d.files.Sync() != nil {
+		return ErrPending
+	}
+	return nil
+}
+
+// keptPrefix names a candidate that abort moved aside instead of deleting.
+const keptPrefix = "wallet.kept-"
+
+// KeptCandidates are the file names (in ~/.sfc) the last abort names: the one
+// it just moved aside, or, when it moved nothing, every wallet.kept-* file
+// that is there.
+func (d *Disk) KeptCandidates() []string { return slices.Clone(d.kept) }
+
+// keepCandidate handles an unreadable commit record when there is no installed
+// wallet: wallet.next may be the only copy of the keys, so it is moved to
+// wallet.kept-<hash of its bytes> (never deleted, never installed), and only the
+// unreadable record is removed. With no candidate there are no keys to lose, so
+// only the record is removed; that is also where a run cut short after the move
+// and before the record was removed ends up. A wallet.kept-* file that is
+// already there is named in KeptCandidates; when it holds the same bytes as
+// wallet.next, wallet.next is removed and the run goes on.
+func (d *Disk) keepCandidate() error {
+	candidate, next, e := d.read(nextFile, MaxFileBytes)
+	defer clear(candidate)
+	if e != nil {
+		return e
+	}
+	if next {
+		sum := sha256.Sum256(candidate)
+		name := keptPrefix + hex.EncodeToString(sum[:6])
+		old, taken, e := d.read(name, MaxFileBytes)
+		defer clear(old)
+		switch {
+		case e != nil:
+			return ErrPending
+		case taken && !bytes.Equal(old, candidate):
+			// The name is taken by other bytes: do not touch either file.
+			return ErrPending
+		case taken:
+			// The same bytes are already kept: the candidate is a copy.
+			if d.files.Remove(nextFile) != nil {
+				return ErrPending
+			}
+		default:
+			if d.files.Rename(nextFile, name) != nil {
+				return ErrPending
+			}
+		}
+		d.kept = []string{name}
+	} else {
+		names, e := d.files.List(keptPrefix)
+		if e != nil {
+			return ErrPending
+		}
+		d.kept = names
+	}
+	if d.files.Remove(intentFile) != nil || d.files.Sync() != nil {
+		return ErrPending
+	}
+	return nil
 }

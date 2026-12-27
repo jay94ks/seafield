@@ -12,6 +12,7 @@ import (
 	"github.com/jay94ks/seafield/internal/cluster"
 	"github.com/jay94ks/seafield/internal/cluster/control"
 	"github.com/jay94ks/seafield/internal/cluster/lifecycle"
+	"github.com/jay94ks/seafield/internal/cluster/state"
 	"github.com/jay94ks/seafield/internal/config"
 	"github.com/jay94ks/seafield/internal/engine"
 	"github.com/jay94ks/seafield/internal/eventbus"
@@ -36,6 +37,11 @@ import (
 	"sync"
 	"time"
 )
+
+// engineStartWait is how long sfcd's start waits for an engine that is not up:
+// after a package upgrade both restart at once, and the engine reads its
+// stored state before it serves.
+const engineStartWait = 2 * time.Minute
 
 func (r *Runtime) openModules(c config.Node, peers map[sfcp.Identity]sfcp.Peer) error {
 	var err error
@@ -95,8 +101,8 @@ func (r *Runtime) openModules(c config.Node, peers map[sfcp.Identity]sfcp.Peer) 
 		if err = m.Decode(&local); err != nil {
 			return err
 		}
-		ctx, cancel := context.WithTimeout(r.ctx, 30*time.Second)
-		r.docker, err = engine.Open(ctx, c.EngineEndpoint(), r.owner)
+		ctx, cancel := context.WithTimeout(r.ctx, engineStartWait)
+		r.docker, err = engine.OpenWait(ctx, c.EngineEndpoint(), r.owner)
 		cancel()
 		if err != nil {
 			return fmt.Errorf("network module engine %s: %w", c.EngineEndpoint(), err)
@@ -213,6 +219,8 @@ func (r *Runtime) openModules(c config.Node, peers map[sfcp.Identity]sfcp.Peer) 
 		if err = r.ingress.SetLimits(local.Limits); err != nil {
 			return err
 		}
+		r.Mesh.SetIngressStreams(local.Limits.OrdinaryStreams, local.Limits.RealtimeStreams)
+		r.Mesh.SetIngressMultiPath(local.Limits.MultiPath)
 		r.ingress.SetNodeEnroll(r.serveNodeEnroll)
 		r.ingress.SetNodeBind(c.BindAddress())
 		var addresses []netip.Addr
@@ -251,6 +259,10 @@ func (r *Runtime) openModules(c config.Node, peers map[sfcp.Identity]sfcp.Peer) 
 				return r.receiveBackendReport(s, b)
 			case sfcp.KindHoldSync:
 				return r.receiveHoldSync(ctx, s, b)
+			case sfcp.KindReachReport:
+				return r.Mesh.AcceptReach(s, b)
+			case sfcp.KindTransitLoad:
+				return r.Mesh.AcceptTransitLoad(s, b)
 			}
 			return sfcp.ErrFrame
 		}); err != nil {
@@ -274,6 +286,11 @@ func (r *Runtime) startModuleLoops(c config.Node, peers map[sfcp.Identity]sfcp.P
 	r.startImageBuild()
 	r.wg.Add(1)
 	go func() { defer r.wg.Done(); r.moduleLoop() }()
+	for _, loop := range []*wait.Loop{r.grantLoop(), r.routeGateLoop(), r.networkDNSLoop()} {
+		r.addWaitLoop(loop)
+		r.wg.Add(1)
+		go func() { defer r.wg.Done(); loop.Run(r.ctx) }()
+	}
 	r.startVolumeBackups()
 	if !r.historicalOwner {
 		r.wg.Add(1)
@@ -316,6 +333,8 @@ func (r *Runtime) moduleLoop() {
 const (
 	wakeModulesKey = "modules"
 	wakeRouteGates = "route-gates"
+	// wakeImageAnswers: a report changed a server's image answers.
+	wakeImageAnswers = "image-answers"
 )
 
 // Module step drift (module-event-loop.md 4, 9.1). managedEvery bounds the
@@ -385,20 +404,13 @@ func (r *Runtime) moduleStepLoop() *wait.Loop {
 			blocks.Lock()
 			blocks.err = err
 			blocks.Unlock()
+			r.ingressBlocksFailed.Store(err != nil)
 			return wait.Result{}, err
 		}},
 		{name: "checker-preparation", drift: moduleDrift, gated: true, run: plain(func(_ context.Context, v cluster.View) error {
 			r.cancelStaleCheckerPreparation(v)
 			return nil
 		})},
-		{name: "route-gates", on: []wait.Source{wait.On(wait.Wake, wakeRouteGates)}, drift: moduleDrift, gated: true, run: func(ctx context.Context) (wait.Result, error) {
-			v, err := view(ctx)
-			if err != nil {
-				return wait.Result{}, err
-			}
-			err = r.refreshExistingRouteGates(v)
-			return wait.Result{Next: r.routeGatesDue(time.Now())}, err
-		}},
 		{name: "image-build-artifacts", books: imageBuildBooks, drift: moduleDrift, gated: true, run: plain(r.reconcileImageBuildArtifacts)},
 		{name: "image-build-drafts", books: imageBuildBooks, drift: moduleDrift, gated: true, run: plain(r.reconcileImageBuildDraftFiles)},
 		{name: "node-disks", drift: moduleDrift, gated: true, run: plain(func(ctx context.Context, _ cluster.View) error { return r.reconcileNodeDisks(ctx) })},
@@ -406,29 +418,34 @@ func (r *Runtime) moduleStepLoop() *wait.Loop {
 		{name: "dns-upstream-log", books: []string{control.DNSUpstreamsKey}, drift: moduleDrift, gated: true, run: plain(func(_ context.Context, v cluster.View) error { return r.reconcileUpstreamDNSLog(v) })},
 		{name: "root-containers", on: engine, engineDrift: true, drift: moduleDrift, gated: true, run: plain(r.reconcileRootContainers)},
 		{name: "node-storage", drift: moduleDrift, gated: true, run: plain(r.reconcileNodeStorage)},
-		// The grant table is its own step, before the managed pass and apart from
-		// it: no other step's error can keep it from being refreshed, and a
-		// table that stops refreshing denies every placed gateway after 30s
-		// (ingress_grant.go). Not gated: it reads committed state only.
-		{name: "ingress-grants", drift: managedEvery, run: plain(r.reconcileBackendGrants)},
-		{name: "managed", on: append(engine, peers...), gated: true, run: func(ctx context.Context) (wait.Result, error) {
+		{name: "managed", on: append(append([]wait.Source{wait.On(wait.Wake, wakeImageAnswers)}, engine...), peers...), gated: true, run: func(ctx context.Context) (wait.Result, error) {
 			next := wait.Result{Next: time.Now().Add(managedEvery)}
 			v, err := view(ctx)
 			if err != nil {
 				return next, err
 			}
-			return next, r.reconcileManaged(v)
+			err = r.reconcileManaged(v)
+			// A retired address waits for its DNS answers to expire: run
+			// again then, not at the next drift.
+			if owner := r.dnsOwner(); owner != nil {
+				if hold, ok := owner.NextHold(); ok && time.Now().Add(hold).Before(next.Next) {
+					next.Next = time.Now().Add(hold + 100*time.Millisecond)
+				}
+			}
+			return next, err
 		}},
 		{name: "system-network", on: peers, drift: moduleDrift, gated: true, run: plain(r.reconcileSystemNetwork)},
 		{name: "bridge-closures", on: peers, drift: moduleDrift, gated: true, run: plain(r.reconcileBridgeClosures)},
 		{name: "network-leaves", on: peers, drift: moduleDrift, gated: true, run: plain(r.reconcileNetworkLeaves)},
 		{name: "cluster-apps", on: engine, engineDrift: true, drift: moduleDrift, gated: true, run: plain(r.reconcileClusterApps)},
 		{name: "cluster-app-ingress", on: peers, drift: moduleDrift, gated: true, run: plain(r.reconcileClusterAppIngress)},
+		{name: "transit-policy", books: []string{control.TransitPermitsKey, control.MembersKey, control.ResourcesKey, control.CatalogKey, state.FeaturesUsedKey}, drift: moduleDrift, gated: true, run: plain(r.reconcileTransitPolicy)},
 		{name: "cluster-images", drift: moduleDrift, gated: true, run: plain(r.reconcileClusterImages)},
 		{name: "registries", on: engine, engineDrift: true, drift: moduleDrift, gated: true, run: plain(r.reconcileRegistries)},
 		{name: "registry-routes", drift: moduleDrift, gated: true, run: plain(func(_ context.Context, v cluster.View) error { return r.reconcileRegistryRoutes(v) })},
 		{name: "ingress-tree", on: peers, drift: moduleDrift, gated: true, run: plain(r.reconcileIngressTree)},
 		{name: "ingress-tree-auto", drift: moduleDrift, gated: true, run: plain(r.reconcileIngressTreeAuto)},
+		{name: "role-budget", books: []string{control.ResourcesKey, control.MembersKey, control.CatalogKey}, drift: moduleDrift, gated: true, run: plain(r.reconcileRoleBudget)},
 		{name: "ingress-routable-advance", on: peers, drift: moduleDrift, gated: true, run: plain(r.reconcileIngressRoutableAdvance)},
 		{name: "external-registry-readers", drift: moduleDrift, gated: true, run: plain(r.reconcileExternalRegistryReaders)},
 		{name: "checker-cache", books: []string{control.LifecycleKey, control.CatalogKey, control.MembersKey}, drift: moduleDrift, gated: true, run: func(context.Context) (wait.Result, error) {

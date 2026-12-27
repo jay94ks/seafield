@@ -18,6 +18,12 @@ type VolumeSelector struct{ App, ID string }
 
 func (q VolumeSelector) Valid() bool { return lifecycle.ValidID(q.App) && lifecycle.ValidID(q.ID) }
 
+// Named is Valid that also takes a tenant volume, which has no app: a
+// registered volume. Only reads that serve one use it.
+func (q VolumeSelector) Named() bool {
+	return lifecycle.ValidID(q.ID) && (q.App == "" || lifecycle.ValidID(q.App))
+}
+
 func sameVolumeNative(a, b volumes.NativeReady) bool {
 	x, _ := json.Marshal(a)
 	y, _ := json.Marshal(b)
@@ -36,20 +42,33 @@ var (
 )
 
 func (p Policy) VolumeNative(s state.State, session access.Session, at int64, tenant string, q VolumeSelector) (volumes.NativeReady, error) {
+	if !q.Valid() {
+		return volumes.NativeReady{}, access.ErrDenied
+	}
+	return p.VolumeUsageTarget(s, session, at, tenant, q)
+}
+
+// VolumeUsageTarget is VolumeNative for a measurement, which also serves a
+// tenant volume.
+func (p Policy) VolumeUsageTarget(s state.State, session access.Session, at int64, tenant string, q VolumeSelector) (volumes.NativeReady, error) {
 	policy, err := p.Current(s)
 	if err != nil {
 		return volumes.NativeReady{}, err
 	}
 	p = policy
 	c, err := p.Catalog(s)
-	if err != nil || tenant == "" || !q.Valid() || c.AuthorizeSession(session, p.Cluster, p.Issuer(session.Issuer), at, tenant, access.Read, "") != nil {
+	if err != nil || tenant == "" || !q.Named() || c.AuthorizeSession(session, p.Cluster, p.Issuer(session.Issuer), at, tenant, access.Read, "") != nil {
 		return volumes.NativeReady{}, access.ErrDenied
 	}
 	v, err := p.Volumes(s)
 	if err != nil {
 		return volumes.NativeReady{}, err
 	}
-	e, ok := v.entries[tenant+"/"+q.App+"/"+q.ID]
+	key := tenant + "/" + q.App + "/" + q.ID
+	if q.App == "" {
+		key = volumeKey(volumes.Scope{Tenant: tenant, ID: q.ID})
+	}
+	e, ok := v.entries[key]
 	if !ok || e.State.Deleted() {
 		return volumes.NativeReady{}, ErrNoSuchVolume
 	}

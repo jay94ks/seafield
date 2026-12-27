@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"reflect"
 	"sync"
 
@@ -49,45 +50,45 @@ func (r NativeRecord) Validate() error {
 	digest := r.Spec.Digest()
 	resource := reconcile.Resource{Present: true, Generation: 1, Spec: hex.EncodeToString(digest[:])}
 	if r.Schema != 1 || r.Spec.Validate() != nil || reconcile.Validate(r.State) != nil || r.State.Desired.Resource != resource || r.State.Desired.Revision != 1 || r.Index == 0 || r.Revision == 0 || r.NativeID != "" && (!nativeID(r.NativeID) || !r.CreateSent) || r.ImageID != "" && !nativeImageID(r.ImageID) || r.CreateSent && r.ImageID == "" || r.CreateNotSent && !r.CreateSent || r.ContextSent && r.NativeID == "" || r.ContextDone && !r.ContextSent || r.ControlsSent && !r.ContextDone || r.ControlsDone && !r.ControlsSent || r.StartSent && (!r.ContextDone || !r.ControlsDone || r.NativeID == "") || r.Exited && !r.StartSent || r.Waited && r.NativeID == "" || r.RemoveSent && (r.NativeID == "" || !r.Waited) || r.AbsentObserved && r.NativeID == "" || r.Removed && !r.RemoveSent && !r.AbsentObserved {
-		return ErrStorage
+		return storageFault("the native build record is inconsistent")
 	}
 	if r.CreateNotSent && (!r.Cancel || r.NativeID != "" || r.ContextSent || r.StartSent) || r.Exited && (!r.Waited || r.ExitCode < 0 || r.ExitCode > 255) || !r.Exited && r.ExitCode != 0 {
-		return ErrStorage
+		return storageFault("the native build record is inconsistent")
 	}
 	if r.Workspace != nil && (r.Workspace.validate() != nil || r.CreateSent && !r.Workspace.Ready || r.Workspace.Removing && (!r.CreateSent && !r.Cancel || r.CreateSent && !r.CreateNotSent && !r.Removed)) {
-		return ErrStorage
+		return storageFault("the native build record is inconsistent")
 	}
 	if r.Publication != nil {
 		if !nativeOutputSucceeded(r) || r.Workspace == nil || !r.Workspace.Ready || r.Publication.validate(r.Spec) != nil {
-			return ErrStorage
+			return storageFault("the native build record is inconsistent")
 		}
 		if _, closed := r.Publication.result(r.Spec); r.Workspace.Removing && !closed {
-			return ErrStorage
+			return storageFault("the native build record is inconsistent")
 		}
 	}
 	if r.Solve != nil && !r.Solve.valid(r) {
-		return ErrStorage
+		return storageFault("the native build record is inconsistent")
 	}
-	if r.Root != nil && r.Root.validate(r.Spec.Scope.Root.Generation) != nil {
-		return ErrStorage
+	if r.Root != nil && r.Root.validate(r.Spec.Root().Generation) != nil {
+		return storageFault("the native build record is inconsistent")
 	}
 	if r.Root != nil && r.Root.Returning && (r.Workspace != nil && !r.Workspace.Closed || r.CreateSent && !r.CreateNotSent && !r.Removed) {
-		return ErrStorage
+		return storageFault("the native build record is inconsistent")
 	}
 	if r.Completion != nil && (!r.Completion.Valid(r.Spec) || !nativeClosed(r) || r.Completion.Native != nativeCompletionWitness(r)) {
-		return ErrStorage
+		return storageFault("the native build record is inconsistent")
 	}
 	if r.Outcome != nil && (!r.Outcome.Valid(r.Spec) || r.Completion != nil && r.Completion.Result != *r.Outcome) {
-		return ErrStorage
+		return storageFault("the native build record is inconsistent")
 	}
 	if r.Outcome != nil && r.Publication != nil {
 		result, closed := r.Publication.result(r.Spec)
 		if !closed || result != *r.Outcome && !(r.Outcome.Code == "CANCELLED" && result.Code != "OK") {
-			return ErrStorage
+			return storageFault("the native build record is inconsistent")
 		}
 	}
 	if r.Outcome != nil && r.Outcome.Code == "OK" && r.Publication == nil {
-		return ErrStorage
+		return storageFault("the native build record is inconsistent")
 	}
 	return nil
 }
@@ -109,6 +110,9 @@ type NativeJobs struct {
 	logging    map[[32]byte]bool
 	logWriters map[[32]byte]bool
 	solving    map[[32]byte]bool
+	// networks, when set, gives each job's container a network of its own;
+	// without it the container asks the engine's default bridge.
+	networks Networks
 }
 type NativeGrant struct {
 	Run          JobRun
@@ -127,12 +131,12 @@ func OpenNativeJobs(db Transactions, docker *engine.Client, authorize NativeAuth
 			return err
 		}
 		if owner := b.Get([]byte("owner")); owner != nil && string(owner) != docker.Owner {
-			return ErrStorage
+			return storageFault("the native journal belongs to another owner or cannot be opened")
 		}
 		return b.Put([]byte("owner"), []byte(docker.Owner))
 	})
 	if err != nil {
-		return nil, ErrStorage
+		return nil, storageFault("the native journal belongs to another owner or cannot be opened")
 	}
 	return &NativeJobs{db: db, docker: docker, authorize: authorize, readers: map[[32]byte]int{}, publishing: map[[32]byte]bool{}, logging: map[[32]byte]bool{}, logWriters: map[[32]byte]bool{}, solving: map[[32]byte]bool{}}, nil
 }
@@ -150,33 +154,33 @@ func readNativeRecord(tx *bolt.Tx, spec JobSpec, owner string) (NativeRecord, er
 	var r NativeRecord
 	b := tx.Bucket(nativeBucket)
 	if b == nil || string(b.Get([]byte("owner"))) != owner {
-		return r, ErrStorage
+		return r, storageFault("the native journal belongs to another owner")
 	}
 	raw := b.Get(nativeKey(spec))
 	if raw == nil {
 		return r, ErrNativeMissing
 	}
 	if len(raw) > 128<<10 || json.Unmarshal(raw, &r) != nil || r.Validate() != nil || r.Spec.Digest() != spec.Digest() {
-		return r, ErrStorage
+		return r, storageFault("the native build record cannot be read back")
 	}
 	canonical, err := json.Marshal(r)
 	if err != nil || string(canonical) != string(raw) {
-		return r, ErrStorage
+		return r, storageFault("the native build record cannot be read back")
 	}
 	return r, nil
 }
 func (n *NativeJobs) save(r NativeRecord) error {
 	if r.Validate() != nil {
-		return ErrStorage
+		return storageFault("the native build record cannot be saved")
 	}
 	raw, err := json.Marshal(r)
 	if err != nil || len(raw) > 128<<10 {
-		return ErrStorage
+		return storageFault("the native build record cannot be saved")
 	}
 	return n.db.Update(func(tx *bolt.Tx) error {
 		b := tx.Bucket(nativeBucket)
 		if b == nil || string(b.Get([]byte("owner"))) != n.docker.Owner {
-			return ErrStorage
+			return storageFault("the native build record cannot be saved")
 		}
 		return b.Put(nativeKey(r.Spec), raw)
 	})
@@ -210,7 +214,7 @@ func (n *NativeJobs) accept(grant NativeGrant, cleanup bool) error {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	spec := grant.Run.Spec
-	if grant.Run.Shape() != nil || spec.Validate() != nil || n.docker.Owner != engine.Owner(spec.Cluster, spec.Scope.Root.Key) || grant.Index == 0 || grant.Run.Revision == 0 || grant.Epoch == 0 {
+	if grant.Run.Shape() != nil || spec.Validate() != nil || n.docker.Owner != engine.Owner(spec.Cluster, spec.Root().Key) || grant.Index == 0 || grant.Run.Revision == 0 || grant.Epoch == 0 {
 		return ErrInvalid
 	}
 	r, err := n.load(spec)
@@ -253,6 +257,11 @@ func (n *NativeJobs) Record(spec JobSpec) (NativeRecord, error) {
 func (n *NativeJobs) Records() ([]NativeRecord, error) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
+	return n.records()
+}
+
+// records is Records under mu.
+func (n *NativeJobs) records() ([]NativeRecord, error) {
 	var records []NativeRecord
 	err := n.db.View(func(tx *bolt.Tx) error {
 		b := tx.Bucket(nativeBucket)
@@ -309,5 +318,22 @@ func (n *NativeJobs) RecordOutcome(spec JobSpec, result JobResult) error {
 		return ErrConflict
 	}
 	r.Outcome = &result
-	return n.save(r)
+	if err := n.save(r); err != nil {
+		return err
+	}
+	if result.Code != "OK" {
+		kind := "image build failed"
+		if spec.Folder != nil {
+			kind = "folder build failed"
+		}
+		slog.Warn(kind, "tenant", spec.Tenant, "build", spec.ID, "code", result.Code, "reason", result.Reason)
+	}
+	return nil
+}
+
+// Solving counts the image builds the engine is solving now.
+func (j *NativeJobs) Solving() int {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	return len(j.solving)
 }

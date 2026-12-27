@@ -171,6 +171,7 @@ func (p Policy) imageBuildCacheScopeRead(s state.State, session access.Session, 
 	if err != nil {
 		return ImageBuildCacheRead{}, err
 	}
+	b = withoutEarlierBuilds(b, tenant, p.earlierTenantSince(c, session, at, tenant))
 	row, found := imageBuildCacheRepresentative(b, tenant, q.Node, *q.Cache)
 	if !found {
 		return ImageBuildCacheRead{}, access.ErrConflict

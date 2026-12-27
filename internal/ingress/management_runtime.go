@@ -4,12 +4,14 @@ package ingress
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net"
 	"net/http"
 	"net/netip"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/jay94ks/seafield/internal/errorpage"
@@ -18,13 +20,81 @@ import (
 type activeFlow struct {
 	target RequestTarget
 	cancel context.CancelFunc
+	// at is the backend the request is pinned to.
+	at       pinnedTo
+	started  time.Time
+	realtime bool       // the response is long lived
+	turned   func() int // what the tree has done to its route since
+	// halted is when the address was first seen stopped, zero while it serves.
+	halted   time.Time
+	leaving  time.Time // when at was first seen leaving, zero while it stays
+	stopping time.Time // when at was first seen being stopped, zero otherwise
+	// cut ends the request because its backend is leaving; nil once used.
+	cut func()
 }
 type metricResponse struct {
 	http.ResponseWriter
 	status int
 	sent   uint64
 	idle   *idleWatch
+	clock  *routeClock
+	// upgraded is set once the response switched protocols: its bytes no
+	// longer pass through Write or the request body.
+	upgraded *upgradedBody
 }
+
+// upgradedBody is the backend side of an upgraded connection. A byte moved
+// either way resets the idle watch and is counted.
+type upgradedBody struct {
+	io.ReadWriteCloser
+	idle           *idleWatch
+	sent, received atomic.Uint64
+	// lost is the node connection failing under the backend's bytes.
+	lost atomic.Pointer[error]
+}
+
+// watchUpgrade wraps resp's body, the backend connection of a 101.
+func watchUpgrade(resp *http.Response, idle *idleWatch) *upgradedBody {
+	conn, ok := resp.Body.(io.ReadWriteCloser)
+	if !ok {
+		return nil
+	}
+	u := &upgradedBody{ReadWriteCloser: conn, idle: idle}
+	resp.Body = u
+	return u
+}
+
+func (u *upgradedBody) Read(p []byte) (int, error) {
+	n, err := u.ReadWriteCloser.Read(p)
+	if n > 0 {
+		u.sent.Add(uint64(n))
+		u.idle.touch()
+	}
+	if err != nil && err != io.EOF && nodeConnectionLost(err) {
+		u.lost.Store(&err)
+	}
+	return n, err
+}
+
+func (u *upgradedBody) Write(p []byte) (int, error) {
+	n, err := u.ReadWriteCloser.Write(p)
+	if n > 0 {
+		u.received.Add(uint64(n))
+		u.idle.touch()
+	}
+	return n, err
+}
+
+// CloseWrite passes a half close on. A backend that cannot half close is
+// treated as the proxy treats one without the method: the copy ends.
+func (u *upgradedBody) CloseWrite() error {
+	if c, ok := u.ReadWriteCloser.(interface{ CloseWrite() error }); ok {
+		return c.CloseWrite()
+	}
+	return errNoHalfClose
+}
+
+var errNoHalfClose = errors.New("ingress: the upgraded backend connection cannot half close")
 
 func (w *metricResponse) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 func (w *metricResponse) WriteHeader(status int) {
@@ -39,7 +109,7 @@ func (w *metricResponse) Write(p []byte) (int, error) {
 	if w.status == 0 {
 		w.status = 200
 	}
-	n, e := w.ResponseWriter.Write(p)
+	n, e := w.clock.write(func() (int, error) { return w.ResponseWriter.Write(p) })
 	w.sent += uint64(n)
 	if n > 0 {
 		w.idle.touch()
@@ -50,7 +120,7 @@ func (w *metricResponse) Flush() {
 	if w.status == 0 {
 		w.WriteHeader(200)
 	}
-	_ = http.NewResponseController(w.ResponseWriter).Flush()
+	_, _ = w.clock.write(func() (int, error) { return 0, http.NewResponseController(w.ResponseWriter).Flush() })
 }
 
 type metricBody struct {
@@ -280,21 +350,31 @@ type observedBackendConn struct {
 }
 
 func (c *observedBackendConn) Close() error { err := c.Conn.Close(); c.once.Do(c.release); return err }
+
+// observed counts conn as an open connection of the request that dialed it,
+// until it is closed.
+func (i *instance) observed(ctx context.Context, conn net.Conn) net.Conn {
+	target, ok := ctx.Value(upstreamTargetKey{}).(upstreamTarget)
+	if !ok || i.manager.management == nil {
+		return conn
+	}
+	release := i.manager.management.ConnectionOpened(target.key, target.route, target.backend)
+	return &observedBackendConn{Conn: conn, release: release}
+}
 func (i *instance) dialBackend(s Spec) func(context.Context, string, string) (net.Conn, error) {
 	dialer := &net.Dialer{Timeout: time.Duration(s.DialTimeoutMS) * time.Millisecond, KeepAlive: -1}
 	return func(ctx context.Context, network, address string) (net.Conn, error) {
 		if isGrantHost(address) {
-			return i.dialGranted(ctx, s)
+			conn, err := i.dialGranted(ctx, s)
+			if err != nil {
+				return nil, err
+			}
+			return i.observed(ctx, conn), nil
 		}
 		conn, err := dialer.DialContext(ctx, network, address)
 		if err != nil {
 			return nil, err
 		}
-		target, ok := ctx.Value(upstreamTargetKey{}).(upstreamTarget)
-		if !ok || i.manager.management == nil {
-			return conn, nil
-		}
-		release := i.manager.management.ConnectionOpened(target.key, target.route, target.backend)
-		return &observedBackendConn{Conn: conn, release: release}, nil
+		return i.observed(ctx, conn), nil
 	}
 }

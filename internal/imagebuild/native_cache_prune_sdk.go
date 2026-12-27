@@ -40,7 +40,7 @@ func (n *NativeJobs) RunCachePrune(ctx context.Context, s NativeCachePruneSpec, 
 	}
 	got, err := n.docker.ContainerInspect(ctx, r.Daemon.Effects.NativeID)
 	if err != nil {
-		return fail(nativeFailure(ctx))
+		return fail(nativeFailure(ctx, "look at the cache cleanup container", err))
 	}
 	if !matchNativeContainerOptions(got.Container, id, r.Daemon.Effects.ImageID, r.Daemon.Effects.NativeID, opts) || !got.Container.State.Running {
 		return fail(engine.ErrOwnership)

@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jay94ks/seafield/internal/cluster"
 	"github.com/jay94ks/seafield/internal/cluster/control"
 	"github.com/jay94ks/seafield/internal/engine"
 	"github.com/jay94ks/seafield/internal/identity"
@@ -113,7 +114,7 @@ func TestOpenVirtualBridgeGrantsTheOtherNetworksServer(t *testing.T) {
 		}
 		// node-0's isolation lets the other network's pool through its
 		// edge Bridge and TUN, both ways, only while the bridge is open
-		isolation, err := m.Nodes[0].buildIsolationSpec(view, projection, false)
+		isolation, err := m.Nodes[0].lockedIsolationSpec(view, projection)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -155,7 +156,7 @@ func TestOpenVirtualBridgeGrantsTheOtherNetworksServer(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		isolation, err := m.Nodes[i].buildIsolationSpec(view, projection, false)
+		isolation, err := m.Nodes[i].lockedIsolationSpec(view, projection)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -202,7 +203,7 @@ func TestOpenVirtualBridgeGrantsTheOtherNetworksServer(t *testing.T) {
 		if got := views[wide].acrossPrefixes(y); !slices.Contains(got, netip.MustParsePrefix("10.241.10.0/24")) {
 			t.Errorf("node-1 does not route edge through its wide TUN: %v", got)
 		}
-		isolation, err := m.Nodes[0].buildIsolationSpec(view, projection, false)
+		isolation, err := m.Nodes[0].lockedIsolationSpec(view, projection)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -261,4 +262,12 @@ func TestOpenVirtualBridgeGrantsTheOtherNetworksServer(t *testing.T) {
 			t.Errorf("%s: carried=%v", name, got)
 		}
 	}
+}
+
+// lockedIsolationSpec is the spec as the owner's passes build it: the node
+// applies its own isolation while the test reads, under the same mutex.
+func (r *Runtime) lockedIsolationSpec(v cluster.View, projection control.ResourceProjection) (network.IsolationSpec, error) {
+	r.isolationMu.Lock()
+	defer r.isolationMu.Unlock()
+	return r.buildIsolationSpec(v, projection, false)
 }

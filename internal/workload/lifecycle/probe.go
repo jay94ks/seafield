@@ -34,7 +34,7 @@ func (p *guardedProbe) stopped(ctx context.Context) bool {
 }
 
 func (p *guardedProbe) normalize(ctx context.Context, capability, builtin string, parameters any) (context.Context, context.CancelFunc, *Builtin, error) {
-	if ctx == nil || p.ctx.Err() != nil || ctx.Err() != nil || !slices.Contains(p.policy.Execution.Capabilities, capability) {
+	if ctx == nil || p.ctx.Err() != nil || ctx.Err() != nil || p.request.Phase == contract.Exit || !slices.Contains(p.policy.Execution.Capabilities, capability) {
 		return nil, nil, nil, ErrContract
 	}
 	normalized, err := probeBuiltin(p.request, p.policy, capability, builtin, parameters)
@@ -65,7 +65,23 @@ func (p *guardedProbe) probeContext(ctx context.Context) (context.Context, conte
 }
 
 func normalizeTCP(request contract.Request, policy TenantPolicy, q contract.TCPProbe) (contract.TCPProbe, error) {
-	if !slices.Contains(policy.Execution.Capabilities, "connect") || q.Port == 0 || q.ReadBytes < 0 || q.ReadBytes > policy.Execution.ProbeBytes || len(q.Request) > policy.Execution.ProbeBytes-q.ReadBytes {
+	capability := "connect"
+	if request.Phase == contract.Exit {
+		capability = "exit-connect"
+	}
+	if !slices.Contains(policy.Execution.Capabilities, capability) || q.Port == 0 || q.ReadBytes < 0 || q.ReadBytes > policy.Execution.ProbeBytes || len(q.Request) > policy.Execution.ProbeBytes-q.ReadBytes {
+		return contract.TCPProbe{}, ErrContract
+	}
+	if request.Phase == contract.Exit {
+		// The service it needs is not the one that ended: which services
+		// it may reach is judged where the connection is made.
+		// An exit check writes nothing to the service it asks about.
+		if len(q.Request) != 0 || !namesService(q.App, q.Service, q.Name) {
+			return contract.TCPProbe{}, ErrContract
+		}
+		return q, nil
+	}
+	if q.App != "" || q.Name != "" {
 		return contract.TCPProbe{}, ErrContract
 	}
 	if q.Service == "" && len(request.Targets) == 1 {
@@ -78,6 +94,43 @@ func normalizeTCP(request contract.Request, policy TenantPolicy, q contract.TCPP
 		}
 	}
 	return contract.TCPProbe{}, ErrContract
+}
+
+// namesService reports whether exactly one of a cluster name, or a service
+// of this or a named app, is given.
+func namesService(app, service, host string) bool {
+	if host != "" {
+		return app == "" && service == "" && len(host) <= 253 && text(host, 253)
+	}
+	return name(service) && (app == "" || name(app))
+}
+
+func normalizeResolve(request contract.Request, policy TenantPolicy, q contract.ResolveProbe) (contract.ResolveProbe, error) {
+	if request.Phase != contract.Exit || !slices.Contains(policy.Execution.Capabilities, "exit-resolve") || !namesService(q.App, q.Service, q.Name) {
+		return contract.ResolveProbe{}, ErrContract
+	}
+	return q, nil
+}
+
+func (p *guardedProbe) Resolve(ctx context.Context, q contract.ResolveProbe) (contract.ResolveResult, error) {
+	q, err := normalizeResolve(p.request, p.policy, q)
+	native, ok := p.native.(contract.Resolver)
+	if err != nil || !ok {
+		return contract.ResolveResult{}, ErrContract
+	}
+	child, done, err := p.probeContext(ctx)
+	if err != nil {
+		return contract.ResolveResult{}, err
+	}
+	defer done()
+	r, err := native.Resolve(child, q)
+	if err != nil {
+		return contract.ResolveResult{}, err
+	}
+	if p.stopped(child) {
+		return contract.ResolveResult{}, ErrContract
+	}
+	return r, nil
 }
 
 func normalizeFile(request contract.Request, policy TenantPolicy, q contract.FileProbe) (contract.FileProbe, error) {
@@ -117,7 +170,7 @@ func (p *guardedProbe) Connect(ctx context.Context, q contract.TCPProbe) (contra
 }
 
 func probeBuiltin(request contract.Request, policy TenantPolicy, capability, builtin string, parameters any) (*Builtin, error) {
-	if !slices.Contains(policy.Execution.Capabilities, capability) {
+	if request.Phase == contract.Exit || !slices.Contains(policy.Execution.Capabilities, capability) {
 		return nil, ErrContract
 	}
 	raw, err := json.Marshal(parameters)
@@ -151,6 +204,14 @@ func NormalizeProbeCall(request contract.Request, policy TenantPolicy, c ProbeCa
 			return ProbeCall{}, err
 		}
 		c.TCP = &q
+		return c, nil
+	}
+	if c.Kind == "resolve" {
+		q, err := normalizeResolve(request, policy, *c.Resolve)
+		if err != nil {
+			return ProbeCall{}, err
+		}
+		c.Resolve = &q
 		return c, nil
 	}
 	if c.Kind == "file" {

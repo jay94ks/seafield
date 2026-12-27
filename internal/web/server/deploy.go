@@ -83,7 +83,7 @@ func (s *Server) handleDeploy(w http.ResponseWriter, r *http.Request, ws *webSes
 	defer cancel()
 	err = ws.do(ctx, func(ctx context.Context, c sfc.Conn) error {
 		if parent == nil {
-			plan, err := c.AppPlan(ctx, sfc.AppPlanRequest{Tenant: tenant, Document: doc, Deployment: req.Deployment, Node: req.Node, ReplaceAll: req.ReplaceAll})
+			plan, err := c.AppPlan(ctx, sfc.AppPlanRequest{Tenant: tenant, Document: doc, Deployment: req.Deployment, Node: req.Node, ReplaceAll: req.ReplaceAll, Prune: req.Prune})
 			if err != nil {
 				return err
 			}
@@ -271,6 +271,13 @@ func (s *Server) deployChange(ctx context.Context, c sfc.Conn, ws *webSession, j
 		cur, found, err := s.appState(ctx, c, j.Tenant, j.App)
 		if err != nil {
 			return sfc.Change{}, err
+		}
+		// An app that follows Git takes its file's sync.prune, as sfcli
+		// sends it; begin-app refuses anything else.
+		if bp, err := deployment.DecodeBlueprint(j.Document); err == nil {
+			if policy, enabled := bp.DeliveryPolicy(); enabled {
+				prune = policy.Sync.Prune
+			}
 		}
 		begin := control.AppBegin{Tenant: j.Tenant, App: j.App, Deployment: j.Deployment, Upload: j.UploadID, Operation: j.UploadID, Prune: prune, DefaultNode: j.Node}
 		action = sfc.ActionBeginApp

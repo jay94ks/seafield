@@ -18,6 +18,7 @@ import (
 	"encoding/hex"
 	"errors"
 
+	"github.com/jay94ks/seafield/internal/exportbundle"
 	"github.com/jay94ks/seafield/internal/exportseal"
 )
 
@@ -59,6 +60,9 @@ type Box struct {
 	// can fail when it differs from its snapshot (it never mixes two moments).
 	OldRevision uint64
 	Box         []byte
+	// Tag is the content tag of the value (exportbundle.ContentTag); it is in
+	// the box's associated data, so the box opens only under it.
+	Tag string
 }
 
 // Source opens the value of one item with the old master key and returns the
@@ -66,6 +70,21 @@ type Box struct {
 // returned slice; Seal does.
 type Source interface {
 	Open(kind, oldID string) (value []byte, revision uint64, err error)
+	// ContentKey is the key of the content tags of this call: derived from the
+	// old cluster's master key for the export (never the master key itself),
+	// with the old cluster's ID. Seal wipes the key when the call ends.
+	ContentKey() (key []byte, cluster [32]byte, err error)
+}
+
+// boxName says which value of an item a box holds. Today every item has one.
+func boxName(kind string) string {
+	switch kind {
+	case KindCert:
+		return "key"
+	case KindCredential:
+		return "verifier"
+	}
+	return "value"
 }
 
 // Refusal is the one error: the request is refused as a whole. OldID names the
@@ -137,13 +156,22 @@ func Seal(q Request, src Source) ([]Box, error) {
 	}
 	out := make([]Box, 0, len(q.Items))
 	total := 0
+	key, cluster, err := src.ContentKey()
+	if err != nil || len(key) == 0 {
+		clear(key)
+		return nil, Refusal{}
+	}
+	defer clear(key)
 	for _, it := range q.Items {
 		value, revision, err := src.Open(it.Kind, it.OldID)
 		if err != nil || len(value) == 0 {
 			clear(value)
 			return nil, Refusal{OldID: it.OldID}
 		}
-		box, err := exportseal.Seal(q.Recipient, it.AAD, value)
+		// The tag exists only here, where the value is: the box is bound to it
+		// by adding it to the associated data the exporter sent.
+		tag := exportbundle.ContentTag(key, cluster, it.Kind, it.OldID, boxName(it.Kind), value)
+		box, err := exportseal.Seal(q.Recipient, exportbundle.WithTag(it.AAD, tag), value)
 		clear(value)
 		if err != nil {
 			return nil, Refusal{OldID: it.OldID}
@@ -152,7 +180,7 @@ func Seal(q Request, src Source) ([]Box, error) {
 		if total > MaxResponse {
 			return nil, ErrTooLarge
 		}
-		out = append(out, Box{Kind: it.Kind, OldID: it.OldID, OldRevision: revision, Box: box})
+		out = append(out, Box{Kind: it.Kind, OldID: it.OldID, OldRevision: revision, Box: box, Tag: tag})
 	}
 	return out, nil
 }

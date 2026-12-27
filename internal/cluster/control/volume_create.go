@@ -40,6 +40,9 @@ type VolumeCreation struct {
 	Gone        *volumes.NativeRemoved      `json:",omitempty"`
 	Fixed       *nodestorage.FixedSelection `json:",omitempty"`
 	Unregister  *UserOperation              `json:",omitempty"`
+	// NameReuse: accepted by an entry that names AppDeletedNameReuseV1 over a
+	// deleted Volume, so publishing it retires that row.
+	NameReuse bool `json:",omitempty"`
 }
 
 type VolumeCreateWork struct {
@@ -138,6 +141,13 @@ func (v Volumes) creationTargetAvailable(scope volumes.Scope) bool {
 	return true
 }
 
+// replaceableByCreation reports whether scope names a later generation of a
+// deleted Volume, whose name a creation may take.
+func (v Volumes) replaceableByCreation(scope volumes.Scope) bool {
+	old, ok := v.entries[volumeKey(scope)]
+	return ok && !old.State.Fixed() && old.State.Deleted() && old.State.Scope().Generation < scope.Generation
+}
+
 func createSpec(q VolumeCreate, op UserOperation, owner [32]byte) volumes.NativeSpec {
 	raw, _ := json.Marshal(struct {
 		Origin UserOperation
@@ -181,6 +191,10 @@ func (p Policy) validateCreations(s state.State, c access.Catalog, v Volumes) er
 			}
 		}
 		e, published := v.entries[volumeKey(j.Spec.Scope)]
+		// A creation over a deleted Volume is pending beside its row.
+		if creationPending(j.Phase) && v.replaceableByCreation(j.Spec.Scope) {
+			published = false
+		}
 		switch j.Phase {
 		case "Reserved", "Creating", "Cancelling":
 			expected := uint64(1)
@@ -203,7 +217,7 @@ func (p Policy) validateCreations(s state.State, c access.Catalog, v Volumes) er
 				expected++
 			}
 			owner, err := restoreTargetOwner(j.Spec)
-			if err != nil || j.Revision != expected || j.Ready != nil || j.Gone == nil || j.Gone.Verify() != nil || j.Gone.Scope != j.Spec.Scope || j.Gone.Owner != owner || j.Gone.Key != volumes.NativeKey(j.Spec) || j.Gone.Generation != 1 || j.Gone.DeleteRevision != j.Revision-1 || published && e.State.Scope().Generation <= j.Spec.Scope.Generation {
+			if err != nil || j.Revision != expected || j.Ready != nil || j.Gone == nil || j.Gone.Verify() != nil || j.Gone.Scope != j.Spec.Scope || j.Gone.Owner != owner || j.Gone.Key != volumes.NativeKey(j.Spec) || j.Gone.Generation != 1 || j.Gone.DeleteRevision != j.Revision-1 || published && e.State.Scope().Generation <= j.Spec.Scope.Generation && !(e.State.Deleted() && e.State.Scope().Generation < j.Spec.Scope.Generation) {
 				return ErrCatalog
 			}
 		default:
@@ -218,9 +232,9 @@ func (p Policy) validateCreations(s state.State, c access.Catalog, v Volumes) er
 	return nil
 }
 
-func (p Policy) reduceVolumeCreate(s state.State, c access.Catalog, v Volumes, op UserOperation, relPaths bool) (map[string][]byte, state.Code) {
+func (p Policy) reduceVolumeCreate(s state.State, c access.Catalog, v Volumes, op UserOperation, relPaths, nameReuse, coded bool) (map[string][]byte, state.Code) {
 	if op.Change.Action == "register-fixed-volume" {
-		return p.reduceFixedRegistration(s, c, v, op, relPaths)
+		return p.reduceFixedRegistration(s, c, v, op, relPaths, nameReuse, coded)
 	}
 	if op.Change.Action == "cancel-volume-create" {
 		var scope volumes.Scope
@@ -247,11 +261,23 @@ func (p Policy) reduceVolumeCreate(s state.State, c access.Catalog, v Volumes, o
 	if spec.Validate() != nil {
 		return nil, state.Invalid
 	}
+	replacing := nameReuse && v.replaceableByCreation(q.Scope)
+	if replacing {
+		if reason := replaceRefusal(v.entries[volumeKey(q.Scope)]); reason != "" {
+			return state.Refuse(reason)
+		}
+		// The finished creations of the deleted Volume would claim the name.
+		for key, j := range v.creations {
+			if j.Fixed == nil && volumeKey(j.Spec.Scope) == volumeKey(q.Scope) && !creationPending(j.Phase) {
+				delete(v.creations, key)
+			}
+		}
+	}
 	appClaim := q.Scope.App != "" && s.Object(deployment.ResourceKey("volume", q.Scope.Tenant, q.Scope.App, q.Scope.ID)).Present
 	if !v.restoreTargetAvailable(q.Scope) || v.volumeReservations() >= maxVolumes || v.volumeMetadataSlots() >= maxVolumes || len(v.entries) >= maxVolumes || appClaim {
 		return state.Refuse("the scope is not available, an app claims it, or the volumes are full")
 	}
-	if _, exists := v.entries[volumeKey(q.Scope)]; exists {
+	if _, exists := v.entries[volumeKey(q.Scope)]; exists && !replacing {
 		return state.Refuse("a volume already exists at that scope")
 	}
 	if !v.admitOriginal(q.Scope.Tenant, q.Node, owner, q.CapacityBytes) {
@@ -261,7 +287,7 @@ func (p Policy) reduceVolumeCreate(s state.State, c access.Catalog, v Volumes, o
 	if err != nil {
 		return nil, state.Forbidden
 	}
-	v.creations[creationKey(q.Scope)] = VolumeCreation{Spec: spec, Origin: op, Revision: 1, Capacity: capacity, Phase: "Reserved"}
+	v.creations[creationKey(q.Scope)] = VolumeCreation{Spec: spec, Origin: op, Revision: 1, Capacity: capacity, Phase: "Reserved", NameReuse: replacing}
 	return p.volumeCheckpoint(s, v)
 }
 
@@ -423,12 +449,15 @@ func (p Policy) reduceVolumeCreateReport(s state.State, cmd state.Command) (map[
 		if err != nil {
 			return nil, state.Forbidden
 		}
-		if old, exists := v.entries[volumeKey(r.Scope)]; exists && (j.Fixed == nil || !old.State.Deleted() || old.State.Scope().Generation >= r.Scope.Generation) {
+		if old, exists := v.entries[volumeKey(r.Scope)]; exists && (j.Fixed == nil && !v.replaceableByCreation(r.Scope) || !old.State.Deleted() || old.State.Scope().Generation >= r.Scope.Generation) {
 			return state.Refuse("a volume still exists at that scope")
 		}
 		bytes, err := creationBytes(j)
 		if err != nil {
 			return nil, state.Invalid
+		}
+		if j.NameReuse {
+			v.retire(volumeKey(r.Scope))
 		}
 		v.entries[volumeKey(r.Scope)] = registeredVolume{Native: *r.Ready, State: core, CapacityBytes: bytes}
 		j.Ready, j.Phase, j.Revision = r.Ready, "Ready", 3

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/jay94ks/seafield/internal/buildinfo"
 	"time"
 
 	"github.com/jay94ks/seafield/internal/cluster"
@@ -43,7 +44,7 @@ func (r *Runtime) advanceAppDelivery(ctx context.Context, v cluster.View, app co
 	if app.CD == nil {
 		return false, nil
 	}
-	q := control.AppDeliveryWorkRequest{Tenant: app.Tenant, App: app.App, At: uint64(time.Now().Unix()), TargetCAS: true}
+	q := control.AppDeliveryWorkRequest{Tenant: app.Tenant, App: app.App, At: uint64(time.Now().Unix()), TargetCAS: true, CarriedPlan: r.Engine().ClusterFeatures().Has(buildinfo.AppCDCarriedPlanV1)}
 	// Local committed state is a scheduling preview, not source authority.
 	preview, err := r.controlPolicy.AppDeliverySyncWork(v.State, r.Identity.Public, q)
 	if err != nil || preview.Action == "" {

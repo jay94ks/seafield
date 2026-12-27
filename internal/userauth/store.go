@@ -16,6 +16,7 @@ import (
 
 	"github.com/jay94ks/seafield/internal/access"
 	"github.com/jay94ks/seafield/internal/cluster/control"
+	"github.com/jay94ks/seafield/internal/cluster/nodeid"
 	"github.com/jay94ks/seafield/internal/cluster/state"
 	"github.com/jay94ks/seafield/internal/identity"
 )
@@ -56,6 +57,9 @@ func (c Client) Profile() [32]byte {
 func (c Client) JournalProfile() [32]byte { return c.Profile() }
 
 func safeID(s string) bool {
+	if nodeid.Text(s) {
+		return true // a server's internal id
+	}
 	if len(s) < 1 || len(s) > 63 || s[0] < 'a' || s[0] > 'z' {
 		return false
 	}

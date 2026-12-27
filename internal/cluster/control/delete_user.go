@@ -59,6 +59,9 @@ func (p Policy) deletedUserCredentials(s state.State, user string) (map[string][
 // catalogEvents records an account delete (user-deleted): the account's ID
 // and name, the operator and the operation. No credential material.
 func catalogEvents(p Policy, e EventInput, emit eventEmitter) error {
+	if vpsCreateTimeoutEvents(e, emit) {
+		return nil
+	}
 	if exportableEvents(p, e, emit) {
 		return nil
 	}

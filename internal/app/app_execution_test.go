@@ -49,6 +49,14 @@ func TestRealControlOnlyLeaderAdvancesDeliveryMetadataWithoutNativeAdapters(t *t
 	testRealAppExecution(t, "delivery-metadata")
 }
 
+func TestRealRefusedRetirementDoesNotEndTheManagedPass(t *testing.T) {
+	testRealAppExecution(t, "retire-refused")
+}
+
+func TestRealLineTeardownWaitsForTheGateways(t *testing.T) {
+	testRealAppExecution(t, "line-wait")
+}
+
 func TestRealManagedPassCollectionDoesNotStarveNextApp(t *testing.T) {
 	testRealAppExecution(t, "managed-pass-progress")
 }
@@ -71,9 +79,16 @@ func TestRealRetirementExplicitOriginalReplay(t *testing.T) {
 	}
 }
 
+func TestRealDeployStepLostCommand(t *testing.T) {
+	for _, mode := range []string{"step-lost", "step-answer-lost", "step-lost-down"} {
+		t.Run(mode, func(t *testing.T) { testRealAppExecution(t, mode) })
+	}
+}
+
 func testRealAppExecution(t *testing.T, reportMode string) {
-	deliveryMetadata := reportMode == "delivery-metadata" || reportMode == "delivery-tenant-auth" || reportMode == "managed-pass-progress" || reportMode == "delivery-source-uncertainty" || strings.HasPrefix(reportMode, "retirement-replay") || reportMode == "step-replay"
-	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
+	deliveryMetadata := reportMode == "retire-refused" || reportMode == "line-wait" || reportMode == "delivery-metadata" || reportMode == "delivery-tenant-auth" || reportMode == "managed-pass-progress" || reportMode == "delivery-source-uncertainty" || strings.HasPrefix(reportMode, "retirement-replay") || reportMode == "step-replay" || strings.HasPrefix(reportMode, "step-lost") || reportMode == "step-answer-lost"
+	// The whole scenario is bounded once; with -race it runs four times slower.
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
 	root := t.TempDir()
 	key := func(id string) *identity.Identity {
@@ -431,6 +446,10 @@ func testRealAppExecution(t *testing.T, reportMode string) {
 		var installation managedInstallation
 		installation.record.Root.Self.ID = peer.ID // reply routing, not authority
 		r := &Runtime{Identity: node, Mesh: mesh, engine: engine, controlPolicy: policy, installation: &installation, ctx: ctx}
+		if strings.HasPrefix(reportMode, "step-lost") || reportMode == "step-answer-lost" {
+			verifyRealStepLost(t, ctx, r, read, userOp, reportMode)
+			return
+		}
 		if reportMode == "step-replay" {
 			verifyRealStepReplay(t, ctx, r, read, userOp, func() uint64 { return inventoryRevision("app") })
 			return
@@ -467,6 +486,14 @@ func testRealAppExecution(t *testing.T, reportMode string) {
 		}
 		if execution().Status() == "Succeeded" {
 			t.Fatal("metadata commit impersonated native completion")
+		}
+		if reportMode == "retire-refused" {
+			verifyRefusedRetirementHoldsOnlyItsApp(t, ctx, r, read, userOp)
+			return
+		}
+		if reportMode == "line-wait" {
+			verifyLineTeardownWait(t, r, read)
+			return
 		}
 		if strings.HasPrefix(reportMode, "retirement-replay") {
 			verifyRealRetirementReplay(t, ctx, r, read, userOp, reportMode == "retirement-replay-late")

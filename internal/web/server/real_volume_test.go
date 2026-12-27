@@ -43,7 +43,7 @@ func TestRealServerVolumeMove(t *testing.T) {
 	if code, out := keyLogin(f, "admin", c.Admin.Private); code != 200 {
 		t.Fatalf("admin login: %d %v", code, out)
 	}
-	realShopOn(t, c, "node-0", "node-1")
+	realShopOn(t, c, srv0, srv1)
 	doc := realDBApp(t, f, c, op)
 	const capacity = realDBCapacity
 	// The app's data on node-1, as its container would write it.
@@ -74,9 +74,9 @@ func TestRealServerVolumeMove(t *testing.T) {
 	if code, out := f.do("POST", base+"/move-plan", map[string]any{"yaml": doc}); code == 200 {
 		t.Fatalf("same node planned: %v", out)
 	}
-	moved := strings.ReplaceAll(doc, "node-1", "node-0")
+	moved := strings.ReplaceAll(doc, srv1, srv0)
 	code, plan := f.do("POST", base+"/move-plan", map[string]any{"yaml": moved, "maxBytes": capacity})
-	if code != 200 || plan["from"] != "node-1" || plan["to"] != "node-0" || len(plan["digest"].(string)) != 64 {
+	if code != 200 || plan["from"] != srv1 || plan["to"] != srv0 || len(plan["digest"].(string)) != 64 {
 		t.Fatalf("move plan: %d %v", code, plan)
 	}
 	refuse("POST", "/move", map[string]any{"opId": op(), "yaml": moved, "digest": strings.Repeat("0", 64), "maxBytes": capacity}, 409, "digest-mismatch")
@@ -90,7 +90,7 @@ func TestRealServerVolumeMove(t *testing.T) {
 	}
 	c.Wait("move cancelled", func() bool {
 		v := detail()
-		return v["node"] == "node-1" && v["phase"] == "Ready" && v["moveID"] == nil
+		return v["node"] == srv1 && v["phase"] == "Ready" && v["moveID"] == nil
 	})
 	o := op()
 	code, out = f.do("POST", base+"/move", map[string]any{"opId": o, "yaml": moved, "digest": plan["digest"], "maxBytes": capacity})
@@ -104,7 +104,7 @@ func TestRealServerVolumeMove(t *testing.T) {
 		t.Fatalf("begin-volume-move step: %v", out)
 	}
 	// While it moves, the volume says so and another plan waits.
-	if v := detail(); v["moveID"] != "mv-"+o || v["targetNode"] != "node-0" {
+	if v := detail(); v["moveID"] != "mv-"+o || v["targetNode"] != srv0 {
 		t.Fatalf("moving: %v", v)
 	}
 	refuse("POST", "/move-plan", map[string]any{"yaml": moved}, 409, "moving")
@@ -115,22 +115,22 @@ func TestRealServerVolumeMove(t *testing.T) {
 	c.Wait("volume moved", func() bool {
 		_, out = f.do("GET", "/api/v1/t/shop/volumes", nil)
 		v = out["items"].([]any)[0].(map[string]any)
-		return v["node"] == "node-0" && v["phase"] == "Ready"
+		return v["node"] == srv0 && v["phase"] == "Ready"
 	})
-	if retained := fmt.Sprint(v["retained"]); !strings.Contains(retained, "node:node-1") {
-		t.Fatalf("source copy on node-1 not retained: %v", v)
+	if retained := fmt.Sprint(v["retained"]); !strings.Contains(retained, "node:"+srv1) {
+		t.Fatalf("source copy on "+srv1+" not retained: %v", v)
 	}
 	got, err := os.ReadFile(filepath.Join(onlyMountpoint(t, c.Nodes[0].Engine.Mountpoints(nil)), "orders.db"))
 	if err != nil || string(got) != "order 1\n" {
 		t.Fatalf("moved data: %q %v", got, err)
 	}
-	c.Wait("app on node-0", func() bool {
+	c.Wait("app on "+srv0, func() bool {
 		_, out = f.do("GET", "/api/v1/t/shop/apps/db/tasks", nil)
 		tasks, _ := out["items"].([]any)
-		return len(tasks) == 1 && tasks[0].(map[string]any)["node"] == "node-0" && tasks[0].(map[string]any)["observed"] == "running"
+		return len(tasks) == 1 && tasks[0].(map[string]any)["node"] == srv0 && tasks[0].(map[string]any)["observed"] == "running"
 	})
 	if running := c.Nodes[1].Engine.Running(); len(running) != 0 {
-		t.Fatalf("still running on node-1: %v", running)
+		t.Fatalf("still running on "+srv1+": %v", running)
 	}
 	// The retained source copy on node-1 is deleted once.
 	if code, out := f.do("DELETE", base+"/retained/mv-"+o, map[string]any{"opId": op()}); opState(t, code, out) != "applied" {
@@ -188,7 +188,7 @@ func TestRealServerVolumes(t *testing.T) {
 	}
 
 	_, out := f.do("GET", "/api/v1/t/shop/volumes", nil)
-	if items := rows(out, "items"); len(items) != 1 || items[0]["name"] != "data" || items[0]["node"] != "node-1" || items[0]["capacityBytes"] != float64(realDBCapacity) || items[0]["consumers"] != float64(1) || items[0]["writer"] != "db/db" {
+	if items := rows(out, "items"); len(items) != 1 || items[0]["name"] != "data" || items[0]["node"] != srv1 || items[0]["capacityBytes"] != float64(realDBCapacity) || items[0]["consumers"] != float64(1) || items[0]["writer"] != "db/db" {
 		t.Fatalf("volume list: %v", out)
 	}
 	// The running service writes the volume and is on the network.
@@ -232,7 +232,7 @@ func TestRealServerVolumes(t *testing.T) {
 	}
 	code, out := f.do("PUT", base+"/capacity", map[string]any{"opId": op(), "bytes": 2 * realDBCapacity})
 	forbidden("capacity", code, out)
-	code, out = f.do("PUT", "/api/v1/t/shop/backup-limits/node-1", map[string]any{"opId": op(), "count": 1, "bytes": realDBCapacity, "stagingCount": 1, "stagingBytes": realDBCapacity})
+	code, out = f.do("PUT", "/api/v1/t/shop/backup-limits/"+srv1, map[string]any{"opId": op(), "count": 1, "bytes": realDBCapacity, "stagingCount": 1, "stagingBytes": realDBCapacity})
 	forbidden("backup limit", code, out)
 	_, out = f.do("GET", "/api/v1/t/shop/backup-limits", nil)
 	for _, l := range rows(out, "items") {
@@ -271,7 +271,7 @@ func TestRealServerVolumes(t *testing.T) {
 		return len(b) == 1 && b[0]["phase"] == "Ready"
 	})
 	backup := rows(out, "backups")[0]
-	if backup["node"] != "node-1" || backup["bytes"].(float64) == 0 {
+	if backup["node"] != srv1 || backup["bytes"].(float64) == 0 {
 		t.Fatalf("backup: %v", backup)
 	}
 	bid := backup["id"].(string)
@@ -288,7 +288,7 @@ func TestRealServerVolumes(t *testing.T) {
 	applied("restore", code, out)
 	var rq control.VolumeRestoreBegin
 	userPayload(t, f, "u-admin", o, &rq)
-	if rq.ID != "r-"+o[:8] || rq.Target.Scope.ID != "data-copy" || rq.Target.Scope.App != "db" || rq.Target.Node != "node-1" || rq.Backup.ID != bid {
+	if rq.ID != "r-"+o[:8] || rq.Target.Scope.ID != "data-copy" || rq.Target.Scope.App != "db" || rq.Target.Node != srv1 || rq.Backup.ID != bid {
 		t.Fatalf("restore payload: %+v", rq)
 	}
 	c.Wait("restored", func() bool {
@@ -316,20 +316,20 @@ func TestRealServerVolumes(t *testing.T) {
 	}
 	for _, l := range limits {
 		used := l["used"].(map[string]any)
-		if want := float64(map[string]int{"node-0": 0, "node-1": 1}[l["node"].(string)]); used["count"] != want || l["hidden"] != false {
+		if want := float64(map[string]int{srv0: 0, srv1: 1}[l["node"].(string)]); used["count"] != want || l["hidden"] != false {
 			t.Fatalf("backup limit row: %v", l)
 		}
 	}
 	o = op()
-	code, out = f.do("PUT", "/api/v1/t/shop/backup-limits/node-1", map[string]any{"opId": o, "count": 2, "bytes": 2 * realDBCapacity, "stagingCount": 1, "stagingBytes": realDBCapacity})
+	code, out = f.do("PUT", "/api/v1/t/shop/backup-limits/"+srv1, map[string]any{"opId": o, "count": 2, "bytes": 2 * realDBCapacity, "stagingCount": 1, "stagingBytes": realDBCapacity})
 	applied("backup limit", code, out)
 	// The row's move budget (Original) goes back as it was.
 	var l sfc.VolumeBackupLimit
 	userPayload(t, f, "u-admin", o, &l)
-	if l.Tenant != "shop" || l.Node != "node-1" || l.Count != 2 || l.Original == nil || l.Original.Count != 3 {
+	if l.Tenant != "shop" || l.Node != srv1 || l.Count != 2 || l.Original == nil || l.Original.Count != 3 {
 		t.Fatalf("limit payload: %+v", l)
 	}
-	_, out = f.do("GET", "/api/v1/t/shop/backup-limits?node=node-1", nil)
+	_, out = f.do("GET", "/api/v1/t/shop/backup-limits?node="+srv1, nil)
 	if l := rows(out, "items"); len(l) != 2 || l[0]["scope"] != "tenant" || l[0]["count"] != float64(2) || l[0]["revision"] != float64(2) {
 		t.Fatalf("backup limit after change: %v", out)
 	}
@@ -375,7 +375,7 @@ func realDBApp(t *testing.T, f *fixture, c *clusterfixture.Cluster, op func() st
 	for _, n := range c.Nodes {
 		n.Engine.Publish(cfg, image)
 	}
-	doc := "name: db\nservices:\n db:\n  image: " + image + "\n  cpus: 0.1\n  mem_limit: 16m\n  volumes: [data:/data]\n  networks: {app: {}}\n  x-sfc: {node: node-1}\nvolumes:\n data:\n  x-sfc: {node: node-1, uid: 10001, gid: 10001, mode: \"0750\"}\nnetworks:\n app: {external: true, name: lan}\n"
+	doc := "name: db\nservices:\n db:\n  image: " + image + "\n  cpus: 0.1\n  mem_limit: 16m\n  volumes: [data:/data]\n  networks: {app: {}}\n  x-sfc: {node: " + srv1 + "}\nvolumes:\n data:\n  x-sfc: {node: " + srv1 + ", uid: 10001, gid: 10001, mode: \"0750\"}\nnetworks:\n app: {external: true, name: lan}\n"
 	code, out := f.do("POST", "/api/v1/t/shop/apps/deploy", map[string]any{"opId": op(), "yaml": doc, "deployment": "prod"})
 	if state := opState(t, code, out); state != "applied" {
 		t.Fatalf("deploy: %s %d %v", state, code, out)
@@ -398,7 +398,7 @@ func realDBApp(t *testing.T, f *fixture, c *clusterfixture.Cluster, op func() st
 	volume, _ := volumes.Volume(ready.Spec.Scope)
 	const capacity = realDBCapacity
 	c.Change(0, "data-capacity", "set-volume-capacity", volume.Revision(), control.VolumeCapacity{Scope: ready.Spec.Scope, Native: control.VolumeNativeDigest(ready), Bytes: capacity})
-	for _, node := range []string{"node-0", "node-1"} {
+	for _, node := range []string{srv0, srv1} {
 		for _, tenant := range []string{"", "shop"} {
 			c.Change(0, "budget-"+node+"-"+tenant, "set-volume-backup-limit", 0, control.VolumeBackupLimit{Tenant: tenant, Node: node, Bytes: capacity, Count: 1, StagingBytes: capacity, StagingCount: 1, Original: &control.OriginalVolumeLimit{Bytes: 4 * capacity, Count: 3}})
 		}
@@ -422,22 +422,22 @@ func TestRealServerVolumeFiles(t *testing.T) {
 	if err := os.MkdirAll(root, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	c.Change(0, "storage", "add-node-storage", 0, nodestorage.Definition{Node: "node-0", Key: c.Nodes[0].Key, ID: "data", Path: root, Tenants: []string{"shop"}})
+	c.Change(0, "storage", "add-node-storage", 0, nodestorage.Definition{Node: srv0, Key: c.Nodes[0].Key, ID: "data", Path: root, Tenants: []string{"shop"}})
 	// node-0 attests the root before a volume is registered on it.
 	c.Wait("storage attested", func() bool {
 		roots, err := c.Policy.NodeStorage(c.State())
-		r, ok := roots.Root("node-0", "data")
+		r, ok := roots.Root(srv0, "data")
 		return err == nil && ok && r.Attestation != nil
 	})
-	if code, out := f.do("POST", "/api/v1/t/shop/volumes", map[string]any{"opId": op(), "kind": "fixed", "name": "uploads", "node": "node-0", "storage": "data", "path": "/etc"}); code != 422 || errCode(out) != "fixed-path-outside-root" {
+	if code, out := f.do("POST", "/api/v1/t/shop/volumes", map[string]any{"opId": op(), "kind": "fixed", "name": "uploads", "node": srv0, "storage": "data", "path": "/etc"}); code != 422 || errCode(out) != "fixed-path-outside-root" {
 		t.Fatalf("outside the root: %d %v", code, out)
 	}
-	if code, out := f.do("POST", "/api/v1/t/shop/volumes", map[string]any{"opId": op(), "kind": "fixed", "name": "uploads", "node": "node-0", "storage": "data", "path": "../etc"}); code != 422 || errCode(out) != "fixed-path-invalid" {
+	if code, out := f.do("POST", "/api/v1/t/shop/volumes", map[string]any{"opId": op(), "kind": "fixed", "name": "uploads", "node": srv0, "storage": "data", "path": "../etc"}); code != 422 || errCode(out) != "fixed-path-invalid" {
 		t.Fatalf("a relative path with ..: %d %v", code, out)
 	}
 	// No path: the volume's name, relative to <root>/tenants/<tenant>/, which
 	// the node creates.
-	code, out := f.do("POST", "/api/v1/t/shop/volumes", map[string]any{"opId": op(), "kind": "fixed", "name": "uploads", "node": "node-0", "storage": "data"})
+	code, out := f.do("POST", "/api/v1/t/shop/volumes", map[string]any{"opId": op(), "kind": "fixed", "name": "uploads", "node": srv0, "storage": "data"})
 	if state := opState(t, code, out); state != "applied" {
 		t.Fatalf("register: %s %d %v", state, code, out)
 	}
@@ -448,7 +448,7 @@ func TestRealServerVolumeFiles(t *testing.T) {
 		v, _ := out["volume"].(map[string]any)
 		return v != nil && v["phase"] == "Ready"
 	})
-	if v := out["volume"].(map[string]any); v["kind"] != "fixed" || v["storage"] != "data" || v["node"] != "node-0" {
+	if v := out["volume"].(map[string]any); v["kind"] != "fixed" || v["storage"] != "data" || v["node"] != srv0 {
 		t.Fatalf("fixed volume: %v", v)
 	}
 	raw := func(method, path string, body []byte) (int, string, http.Header) {

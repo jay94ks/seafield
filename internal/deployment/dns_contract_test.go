@@ -15,7 +15,7 @@ func TestComposeDNSReversePrefixBudgetsAndDisabledNoOwner(t *testing.T) {
 	if err := c.validate(); err != nil {
 		t.Fatal("declared /24 reverse", err)
 	}
-	for _, invalid := range []func(){func() { d.TTL = 3601 }, func() { d.NegativeTTL = 31 }, func() { d.Limits.Cache = 4097 }, func() { p := n.Sfc.Pools["node-a"]; p.CIDR = "10.240.10.0/28"; n.Sfc.Pools["node-a"] = p }} {
+	for _, invalid := range []func(){func() { d.TTL = 3601 }, func() { d.NegativeTTL = 31 }, func() { d.Limits.Cache = 4097 }, func() { p := n.Sfc.Pools[srvA]; p.CIDR = "10.240.10.0/28"; n.Sfc.Pools[srvA] = p }} {
 		invalid()
 		c.Networks["app"] = n
 		if err := c.validate(); err == nil {

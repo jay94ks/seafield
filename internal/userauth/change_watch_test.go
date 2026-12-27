@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -426,10 +427,10 @@ func TestChangeWatchLoginNoticeIsOwn(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	var wanted []string
-	released := 0
+	var released atomic.Int32 // each watch releases from its own goroutine
 	service := Service{Events: bus, WantLogins: func(user string) func() {
 		wanted = append(wanted, user)
-		return func() { released++ }
+		return func() { released.Add(1) }
 	}}
 	mine := service.watchTopics(ctx, "alice", []string{eventbus.TopicLogin})
 	other := service.watchTopics(ctx, "bob", []string{eventbus.TopicLogin})

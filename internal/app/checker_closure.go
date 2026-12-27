@@ -80,7 +80,7 @@ func (r *Runtime) retireTaskCheckers(ctx context.Context, task deployment.Object
 	if err := r.reports.Sync(); err != nil {
 		return err
 	}
-	rows, err := r.reports.ScanBounded(checkerObservationPrefix, maxCheckerObservationSlots, maxCheckerObservationTotal)
+	rows, err := r.checkerRows("")
 	if err != nil {
 		return err
 	}
@@ -96,13 +96,19 @@ func (r *Runtime) retireTaskCheckers(ctx context.Context, task deployment.Object
 	}
 	for key, raw := range rows {
 		p, err := schema.Decode[checkerObservation](raw)
-		if err != nil || len(raw) > maxCheckerObservationBytes || p.validate(r.controlPolicy.Cluster, r.Identity.Public) != nil || checkerObservationKey(p.Checkpoint.Definition) != key {
+		if err != nil || len(raw) > maxCheckerObservationBytes || p.validate(r.controlPolicy.Cluster, r.Identity.Public) != nil || !p.keptAt(key) {
 			return checker.ErrContract
 		}
 		r.checkers.observationSizes[key] = len(key) + len(raw)
+	}
+	// Every row is indexed before one is saved: a save looks for the replica's
+	// own row before it moves the row under the shared key.
+	for key, raw := range rows {
+		p, _ := schema.Decode[checkerObservation](raw)
 		if p.Task != task {
 			continue
 		}
+		p.row = &checkerRowAt{key: key}
 		if err = r.settleInterruptedChecker(ctx, &p); err != nil {
 			return err
 		}

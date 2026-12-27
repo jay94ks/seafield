@@ -40,7 +40,7 @@ import { Tabs } from '../components/Tabs';
 import { useToast } from '../components/Toast';
 import { usePoll } from '../lib/usePoll';
 import { ago, fmtTime, hhmmss } from '../lib/format';
-import { certStoreLive, dnsProvidersLive, domainListLive, ingressLive } from '../lib/liveTopics';
+import { certStoreLive, dnsProvidersLive, domainListLive, ingressServersLive } from '../lib/liveTopics';
 import { tr } from '../i18n';
 import { NodeName, nodeName } from '../lib/nodeNames';
 
@@ -189,7 +189,7 @@ function DesktopDomains() {
   const dq = { ...lq, data: lq.data?.items };
   // 데몬이 아직 클러스터 도메인 목록을 쓰지 않으면 등록·빼기·공급자 붙이기·떼기는 기다린다
   const pending = lq.data && !lq.data.cluster ? tr('서버 기능 대기 · 웹 서버가 아직 클러스터 도메인 목록(sfcd domain)을 쓰지 않습니다') : undefined;
-  const iq = usePoll((s) => ingress({}, s), [], 0, ingressLive());
+  const iq = usePoll((s) => ingress({}, s), [], 0, ingressServersLive);
   const { zones, hist, reload } = useZones(dq.data);
   const [find, setFind] = useState('');
   const [only, setOnly] = useState<'all' | 'none' | 'fix'>('all');

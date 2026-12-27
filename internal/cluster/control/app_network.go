@@ -246,7 +246,7 @@ func (p Policy) publishDNSGroup(s state.State, c access.Catalog, projection Reso
 	if index >= 0 && n.Groups[index].Digest == group.Digest {
 		return nil, state.ConditionFailed // already current: the projector re-reads (app_dns_projection.go)
 	}
-	if n.Revision == ^uint64(0) || index < 0 && len(n.Groups) >= 1024 || index >= 0 && n.Groups[index].Serial == ^uint32(0) {
+	if n.Revision == ^uint64(0) || index < 0 && len(n.Groups) >= maxDNSGroups || index >= 0 && n.Groups[index].Serial == ^uint32(0) {
 		return state.Refuse("the network authority or its DNS groups are full")
 	}
 	n.Revision++
@@ -267,11 +267,8 @@ func (p Policy) publishDNSGroup(s state.State, c access.Catalog, projection Reso
 	for _, pool := range book.Pools {
 		pools[pool.ID] = pool
 	}
-	for _, allocation := range book.Allocations {
-		n.Authority, err = n.Authority.WithCommittedStaticAllocation(allocation, pools[allocation.Pool].Network)
-		if err != nil {
-			return appRefusal("a committed static allocation does not apply", err)
-		}
+	if n.Authority, err = applyStaticAllocations(n.Authority, book, pools); err != nil {
+		return appRefusal("a committed static allocation does not apply", err)
 	}
 	for i := range group.Owners {
 		row := &group.Owners[i]
@@ -440,4 +437,35 @@ func dnsTaskMatches(target, key string, scope deployment.AppScope) bool {
 	}
 	service, _, _ := strings.Cut(id, "/")
 	return target == service || target == key || target == "workload/task/"+scope.App+"/"+service
+}
+
+// applyStaticAllocations makes a hold every allocation of the committed book.
+// One that a takeover set aside is set aside here too, before the newer
+// generation of its endpoint needs the slot: also on an instance that never
+// held it, since the book lists an endpoint's older generations first.
+func applyStaticAllocations(a services.Authority, book network.Journal, pools map[string]network.Pool) (services.Authority, error) {
+	left := map[network.Generation]bool{}
+	for _, aside := range book.Left {
+		left[aside] = true
+		if _, held := a.AddressBook().AllocationOf(aside.Endpoint, aside.Value); held {
+			next, err := a.SetAside(aside.Endpoint, aside.Value)
+			if err != nil {
+				return a, err
+			}
+			a = next
+		}
+	}
+	for _, allocation := range book.Allocations {
+		next, err := a.WithCommittedStaticAllocation(allocation, pools[allocation.Pool].Network)
+		if err != nil {
+			return a, err
+		}
+		if left[network.Generation{Endpoint: allocation.Endpoint, Value: allocation.Generation}] {
+			if next, err = next.SetAside(allocation.Endpoint, allocation.Generation); err != nil {
+				return a, err
+			}
+		}
+		a = next
+	}
+	return a, nil
 }

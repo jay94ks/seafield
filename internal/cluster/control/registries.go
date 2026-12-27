@@ -9,10 +9,12 @@ import (
 	"encoding/json"
 	"errors"
 	"github.com/jay94ks/seafield/internal/eventlog"
+	"log/slog"
 	"slices"
 	"strings"
 
 	"github.com/jay94ks/seafield/internal/access"
+	"github.com/jay94ks/seafield/internal/buildinfo"
 	"github.com/jay94ks/seafield/internal/cluster/state"
 	registry "github.com/jay94ks/seafield/internal/registry"
 	"github.com/jay94ks/seafield/internal/tenancy"
@@ -131,7 +133,7 @@ func (p Policy) Registries(s state.State) (Registries, error) {
 			return result, ErrCatalog
 		}
 		var initial RegistryPut
-		if entry.Initial.Change.Action != "put-registry" || entry.Initial.Change.Expected != 0 || canonical(entry.Initial.Change.Payload, &initial) != nil || initial.Spec.Key() != key || initial.Spec.Volume != entry.Spec.Volume {
+		if entry.Initial.Change.Action != "put-registry" || entry.Initial.Change.Expected >= entry.Revision || canonical(entry.Initial.Change.Payload, &initial) != nil || initial.Spec.Key() != key || initial.Spec.Volume != entry.Spec.Volume {
 			return result, ErrCatalog
 		}
 		historical, exists := members.Entry(initial.Spec.Node)
@@ -163,7 +165,10 @@ func (p Policy) Registries(s state.State) (Registries, error) {
 				return result, ErrCatalog
 			}
 		}
-		if entry.Active == nil && entry.Generation > 0 && (entry.Closed == nil || entry.Closed.Run.Generation != entry.Generation) {
+		// A row created over a deleted one keeps the run generation and
+		// has no closed run until it has run again.
+		reused := entry.Initial.Change.Expected > 0 && entry.Closed == nil
+		if entry.Active == nil && entry.Generation > 0 && !reused && (entry.Closed == nil || entry.Closed.Run.Generation != entry.Generation) {
 			return result, ErrCatalog
 		}
 		result.entries[key] = entry
@@ -432,6 +437,10 @@ func (p Policy) reduceRegistries(s state.State, cmd state.Command) (map[string][
 		}
 		spec = q.Spec
 		selection = RegistrySelection{spec.Tenant, spec.ID}
+		if startsWithDigit(spec.Node) && !cmd.Uses(buildinfo.From(buildinfo.AppRegistryServerIDV1)) {
+			slog.Info("put-registry refused: the server id starts with a digit and the cluster does not have app-registry-server-id yet", "registry", spec.Tenant+"/"+spec.ID, "node", spec.Node)
+			return nil, state.Forbidden
+		}
 	} else {
 		if canonical(op.Change.Payload, &selection) != nil {
 			return nil, state.Invalid
@@ -442,18 +451,31 @@ func (p Policy) reduceRegistries(s state.State, cmd state.Command) (map[string][
 		return state.Refuse("registry maintenance is pending")
 	}
 	entry, exists := book.entries[key]
+	// A deleted registry's name is taken again over its row: the revision
+	// and the run generation go on, so nothing of the old one matches.
+	if op.Change.Action == "put-registry" && exists && entry.Deleted && cmd.Uses(buildinfo.From(buildinfo.AppDeletedNameReuseV1)) {
+		reason, err := p.registryStillNamed(s, selection.Tenant, selection.ID)
+		if err != nil {
+			return nil, state.Invalid
+		}
+		if reason != "" {
+			return state.Refuse(reason)
+		}
+		exists = false
+	}
 	if op.Change.Action == "put-registry" && !exists {
-		if op.Change.Expected != 0 {
+		old := entry
+		if op.Change.Expected != old.Revision || old.Revision == ^uint64(0) {
 			return nil, state.ConditionFailed
 		}
-		if len(book.entries) >= maxRegistries {
+		if old.Revision == 0 && len(book.entries) >= maxRegistries {
 			return state.Refuse("the registries are full")
 		}
 		owner, err := p.nodeOwner(s, spec.Node)
 		if err != nil {
 			return nil, state.Forbidden
 		}
-		entry = RegistryEntry{Spec: spec, Revision: 1, DataOwner: owner, Initial: op, Definition: op, Origin: op}
+		entry = RegistryEntry{Spec: spec, Revision: old.Revision + 1, Generation: old.Generation, DataOwner: owner, Initial: op, Definition: op, Origin: op}
 	} else {
 		if !exists || entry.Deleted {
 			return state.Refuse("no such registry")
@@ -526,6 +548,8 @@ type RegistryView struct {
 	// TenantsOff: on the cluster page, how many workspaces turned this
 	// cluster built-in registry off.
 	TenantsOff int `json:",omitempty"`
+	// DataFolder is where a deleted registry's images stay on its Volume.
+	DataFolder string `json:",omitempty"`
 }
 
 func (p Policy) RegistryPage(s state.State, session access.Session, now int64, tenant, after string) ([]RegistryView, string, error) {
@@ -561,12 +585,16 @@ func (p Policy) RegistryPage(s state.State, session access.Session, now int64, t
 	} else if counts, err = p.TenantsOff(s); err != nil {
 		return nil, "", err
 	}
+	since := p.earlierTenantSince(c, session, now, tenant)
+	if since > 0 {
+		jobs.Records = slices.DeleteFunc(slices.Clone(jobs.Records), func(r RegistryMaintenanceRecord) bool { return r.Change.Tenant == tenant && r.Origin.At < since })
+	}
 	var rows []RegistryView
 	for _, entry := range book.Entries() {
 		// A workspace page also lists the cluster built-in registries (they
 		// sort first, "/" + ID), read-only there; a deleted one is left out.
 		cluster := tenant != "" && entry.Spec.Tenant == "" && !entry.Deleted
-		if entry.Spec.Tenant != tenant && !cluster || entry.Spec.Key() <= after {
+		if entry.Spec.Tenant != tenant && !cluster || entry.Spec.Key() <= after || entry.Spec.Tenant == tenant && entry.Origin.At < since {
 			continue
 		}
 		if len(rows) == 8 {

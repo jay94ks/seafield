@@ -168,7 +168,7 @@ function MHistory({ domain }: { domain: string }) {
               badge: h.result === 'applied' ? ['ok', tr('적용함')] : h.result === 'failed' ? ['er', tr('실패')] : ['wa', tr('결과 모름')],
               tone: h.result === 'failed' ? 'er' : h.result === 'unknown' ? 'wa' : undefined,
               lines: [...h.changes.slice(0, 4).map((c, i) => <span key={i} className="mono">{`${c.after ? (c.before ? tr('바꿈') : tr('추가')) : tr('지움')} ${fqdn(c.name, domain)} ${c.type}`}</span>), h.changes.length > 4 ? tr('외 {v}개', { v: h.changes.length - 4 }) : undefined, h.error],
-              meta: `${h.username}${h.tenant ? ` · ${h.tenant}` : ''}${h.revertOf ? tr(' · 되돌리기') : ''}`,
+              meta: `${h.username}${h.tenant ? ` · ${h.tenant}` : ''}${h.earlierTenant ? ` (${tr('이전 테넌트')})` : ''}${h.revertOf ? tr(' · 되돌리기') : ''}`,
             }))}
           />
         </>

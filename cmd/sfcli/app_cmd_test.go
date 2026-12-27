@@ -72,9 +72,7 @@ func TestAppCommandsAgainstManagedNode(t *testing.T) {
 	tenant, _ := fixture.Catalog().Tenant("tenant")
 	must(fixture.Change("nodes", "set-nodes", tenant.Revision, control.NodeChangeTo("tenant", tenant.AllowedNodes, []string{"node-a"})))
 	for i, scope := range []string{"", "tenant"} {
-		// The tenant's limit allows no connections: the deploy stays planned
-		// and 'op show' says why.
-		must(fixture.Change("quota"+string(rune('0'+i)), "set-node-quota", 0, tenancy.NodeLimit{Tenant: scope, Node: "node-a", Capacity: workload.Resources{CPU: 4e9, Memory: 1 << 30}, Networks: 4, MaxConsumers: map[string]int{"": 64}[scope]}))
+		must(fixture.Change("quota"+string(rune('0'+i)), "set-node-quota", 0, tenancy.NodeLimit{Tenant: scope, Node: "node-a", Capacity: workload.Resources{CPU: 4e9, Memory: 1 << 30}, Networks: 4, MaxConsumers: 64, PacketQueuePackets: 64, PacketQueueBytes: 1 << 20}))
 	}
 	v, err := fixture.Runtime.Engine().Read(ctx, true)
 	if err != nil {
@@ -110,6 +108,25 @@ func TestAppCommandsAgainstManagedNode(t *testing.T) {
 	if out := ok("app", "list"); !strings.Contains(out, "(none)") {
 		t.Fatal(out)
 	}
+	// A plan refused for a limit names the server and what it allows.
+	setTenantConnections := func(id string, consumers int) {
+		current, err := fixture.Runtime.Engine().Read(ctx, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		quotas, err := fixture.Policy.Resources(current.State)
+		if err != nil {
+			t.Fatal(err)
+		}
+		old, _ := quotas.Quotas.Limit("tenant", "node-a")
+		next := tenancy.NodeLimit{Tenant: "tenant", Node: "node-a", Capacity: old.Capacity, Networks: old.Networks, MaxConsumers: consumers, PacketQueuePackets: old.PacketQueuePackets, PacketQueueBytes: old.PacketQueueBytes}
+		must(fixture.Change(id, "set-node-quota", old.Revision, next))
+	}
+	setTenantConnections("quota-none", 0)
+	if code, _, e := sfcli(t, "app", "diff", "-f", file); code == 0 || !strings.Contains(e, "NODE_CONNECTIONS_NOT_ALLOWED: ") || !strings.Contains(e, "node-a") {
+		t.Fatal("refused plan without its server", code, e)
+	}
+	setTenantConnections("quota-again", 64)
 	var diff control.AppDiff
 	plan := filepath.Join(root, "plan.json")
 	if out := ok("app", "diff", "-f", file, "--save", plan, "-o", "json"); json.Unmarshal([]byte(out), &diff) != nil || diff.App != "app" || len(diff.Changes) == 0 {
@@ -129,8 +146,18 @@ func TestAppCommandsAgainstManagedNode(t *testing.T) {
 	if out := ok("op", "show", "first-deploy", "-o", "json"); !strings.Contains(out, `"kind": "app-deploy"`) || !strings.Contains(out, `"state": "accepted"`) {
 		t.Fatal(out)
 	}
-	if out := ok("op", "show", "first-deploy"); !strings.Contains(out, "allows no connections") || !strings.Contains(out, "no packet queue") || !strings.Contains(out, " on node-a ") || !strings.Contains(out, "node-a") {
-		t.Fatal("planned deploy without its reason", out)
+	// Nothing here runs the network the app needs: the deploy stays planned and
+	// 'op show' says what it waits for.
+	for {
+		out := ok("op", "show", "first-deploy")
+		if strings.Contains(out, "app planned; waiting: ") && strings.Contains(out, "waits on network/reference/tenant/app/app/node-a") {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatal("planned deploy without its reason", out)
+		case <-time.After(time.Second):
+		}
 	}
 	// Running the same ID again finishes the same deployment, never a new one.
 	if out := ok("app", "deploy", "--plan", plan, "--no-wait", "--id", "first-deploy"); !strings.Contains(out, "first-deploy") {

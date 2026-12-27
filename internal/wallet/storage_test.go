@@ -5,9 +5,13 @@ package wallet
 import (
 	"bytes"
 	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/jay94ks/seafield/internal/localstore"
@@ -367,4 +371,262 @@ func TestU0WalletRejectsSymlinkHardlinkAndUnsafeModes(t *testing.T) {
 		t.Fatal("unsafe directory adopted")
 	}
 	_ = os.Chmod(root, 0700)
+}
+
+// A candidate cut short by a crash (no intent, no readable header) is removed
+// by abort and never touches the installed wallet; without abort it is refused.
+func TestU0WalletAbortRemovesATornUnacceptedCandidate(t *testing.T) {
+	home := t.TempDir()
+	pass := []byte("native-file-password")
+	d, e := OpenDisk(home, true)
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer d.Close()
+	if e = d.Init(pass); e != nil {
+		t.Fatal(e)
+	}
+	original, e := os.ReadFile(filepath.Join(home, ".sfc", walletFile))
+	if e != nil {
+		t.Fatal(e)
+	}
+	for name, torn := range map[string][]byte{"short": original[:HeaderSize-3], "empty": {}, "flipped": append([]byte("X"), original[1:]...)} {
+		if e = os.WriteFile(filepath.Join(home, ".sfc", nextFile), torn, 0o600); e != nil {
+			t.Fatal(name, e)
+		}
+		status, e := d.Status()
+		if e != nil || !status.UnpublishedCandidate || status.Pending {
+			t.Fatal(name, "status", status, e)
+		}
+		if e = d.Recover(false); !errors.Is(e, ErrPending) {
+			t.Fatal(name, "recover without abort:", e)
+		}
+		if e = d.Recover(true); e != nil {
+			t.Fatal(name, "abort:", e)
+		}
+		if _, e = os.Stat(filepath.Join(home, ".sfc", nextFile)); !errors.Is(e, os.ErrNotExist) {
+			t.Fatal(name, "the candidate stayed", e)
+		}
+		after, e := os.ReadFile(filepath.Join(home, ".sfc", walletFile))
+		if e != nil || !bytes.Equal(after, original) {
+			t.Fatal(name, "the installed wallet changed", e)
+		}
+		if e = d.Unlock(pass); e != nil {
+			t.Fatal(name, "unlock after abort:", e)
+		}
+	}
+}
+
+// A crash while wallet.intent was written leaves it empty, cut short or
+// garbage. The rename comes after the intent is synced, so the installed wallet
+// is the old one: only abort removes both files, after checking the installed
+// wallet has a readable header, and every other command names the way out.
+func TestU0WalletAbortRemovesAnUnreadableIntentAndItsCandidate(t *testing.T) {
+	good, e := json.Marshal(commitIntent{Schema: 1, OldExists: true, Old: [32]byte{1}, New: [32]byte{2}})
+	if e != nil {
+		t.Fatal(e)
+	}
+	for name, intent := range map[string][]byte{"empty": {}, "cut short": good[:len(good)/2], "garbage": []byte("\x00\xffnot a record")} {
+		t.Run(name, func(t *testing.T) {
+			home := t.TempDir()
+			pass := []byte("native-file-password")
+			d, e := OpenDisk(home, true)
+			if e != nil {
+				t.Fatal(e)
+			}
+			defer d.Close()
+			if e = d.Init(pass); e != nil {
+				t.Fatal(e)
+			}
+			dir := filepath.Join(home, ".sfc")
+			original, _ := os.ReadFile(filepath.Join(dir, walletFile))
+			if e = os.WriteFile(filepath.Join(dir, nextFile), original, 0o600); e != nil {
+				t.Fatal(e)
+			}
+			if e = os.WriteFile(filepath.Join(dir, intentFile), intent, 0o600); e != nil {
+				t.Fatal(e)
+			}
+			if _, e = d.Status(); !errors.Is(e, ErrIntentUnreadable) || !strings.Contains(e.Error(), "wallet recover --abort") {
+				t.Fatal("status does not name the way out:", e)
+			}
+			if e = d.Unlock(pass); !errors.Is(e, ErrIntentUnreadable) {
+				t.Fatal("unlock with an unreadable intent:", e)
+			}
+			if e = d.Recover(false); !errors.Is(e, ErrIntentUnreadable) {
+				t.Fatal("recover without abort:", e)
+			}
+			if e = d.Recover(true); e != nil {
+				t.Fatal("abort:", e)
+			}
+			for _, f := range []string{nextFile, intentFile} {
+				if _, e = os.Stat(filepath.Join(dir, f)); !errors.Is(e, os.ErrNotExist) {
+					t.Fatal(f, "stayed", e)
+				}
+			}
+			after, _ := os.ReadFile(filepath.Join(dir, walletFile))
+			if !bytes.Equal(after, original) {
+				t.Fatal("the installed wallet changed")
+			}
+			if st, e := d.Status(); e != nil || st.Pending || st.UnpublishedCandidate {
+				t.Fatal("not closed:", st, e)
+			}
+			if e = d.Unlock(pass); e != nil {
+				t.Fatal("unlock after abort:", e)
+			}
+		})
+	}
+}
+
+// With an unreadable intent, abort removes nothing when the installed wallet is
+// missing or has no readable header; an intent that decodes but does not match
+// the installed wallet keeps the old refusal and removes nothing either.
+func TestU0WalletAbortRefusesWhenTheInstalledWalletCannotBeTrusted(t *testing.T) {
+	setup := func(t *testing.T, intent []byte, mutate func(dir string)) (*Disk, string) {
+		home := t.TempDir()
+		d, e := OpenDisk(home, true)
+		if e != nil {
+			t.Fatal(e)
+		}
+		t.Cleanup(func() { _ = d.Close() })
+		if e = d.Init([]byte("native-file-password")); e != nil {
+			t.Fatal(e)
+		}
+		dir := filepath.Join(home, ".sfc")
+		original, _ := os.ReadFile(filepath.Join(dir, walletFile))
+		_ = os.WriteFile(filepath.Join(dir, nextFile), original, 0o600)
+		_ = os.WriteFile(filepath.Join(dir, intentFile), intent, 0o600)
+		mutate(dir)
+		return d, dir
+	}
+	stays := func(t *testing.T, dir string) {
+		for _, f := range []string{nextFile, intentFile} {
+			if _, e := os.Stat(filepath.Join(dir, f)); e != nil {
+				t.Fatal(f, "was removed", e)
+			}
+		}
+	}
+	t.Run("wallet missing keeps the candidate", func(t *testing.T) {
+		d, dir := setup(t, nil, func(dir string) { _ = os.Remove(filepath.Join(dir, walletFile)) })
+		candidate, _ := os.ReadFile(filepath.Join(dir, nextFile))
+		if e := d.Recover(true); e != nil {
+			t.Fatal("abort with no installed wallet:", e)
+		}
+		if len(d.KeptCandidates()) != 1 || !strings.HasPrefix(d.KeptCandidates()[0], keptPrefix) {
+			t.Fatal("no kept candidate named:", d.KeptCandidates())
+		}
+		kept := d.KeptCandidates()[0]
+		got, e := os.ReadFile(filepath.Join(dir, kept))
+		if e != nil || !bytes.Equal(got, candidate) {
+			t.Fatal("the candidate was not kept as it was", e)
+		}
+		for _, f := range []string{nextFile, intentFile, walletFile} {
+			if _, e = os.Stat(filepath.Join(dir, f)); !errors.Is(e, os.ErrNotExist) {
+				t.Fatal(f, "exists after the abort", e)
+			}
+		}
+		if e = d.Recover(true); e != nil || len(d.KeptCandidates()) != 0 {
+			t.Fatal("a clean abort again:", e, d.KeptCandidates())
+		}
+	})
+	t.Run("only the unreadable record is left", func(t *testing.T) {
+		d, dir := setup(t, nil, func(dir string) {
+			_ = os.Remove(filepath.Join(dir, walletFile))
+			_ = os.Remove(filepath.Join(dir, nextFile))
+		})
+		if e := d.Recover(true); e != nil {
+			t.Fatal("abort with no keys to lose:", e)
+		}
+		if _, e := os.Stat(filepath.Join(dir, intentFile)); !errors.Is(e, os.ErrNotExist) {
+			t.Fatal("the record stayed", e)
+		}
+		if len(d.KeptCandidates()) != 0 {
+			t.Fatal("a kept file named out of nothing:", d.KeptCandidates())
+		}
+	})
+	t.Run("a run cut short after the move is finished by the next abort", func(t *testing.T) {
+		d, dir := setup(t, nil, func(dir string) {
+			_ = os.Remove(filepath.Join(dir, walletFile))
+			// the move happened, the removal of the record did not
+			_ = os.Rename(filepath.Join(dir, nextFile), filepath.Join(dir, keptPrefix+"abcdef012345"))
+		})
+		if e := d.Recover(true); e != nil {
+			t.Fatal("abort after a cut-short abort:", e)
+		}
+		if !slices.Equal(d.KeptCandidates(), []string{keptPrefix + "abcdef012345"}) {
+			t.Fatal("the kept file was not named:", d.KeptCandidates())
+		}
+		if _, e := os.Stat(filepath.Join(dir, intentFile)); !errors.Is(e, os.ErrNotExist) {
+			t.Fatal("the record stayed", e)
+		}
+		if _, e := os.Stat(filepath.Join(dir, keptPrefix+"abcdef012345")); e != nil {
+			t.Fatal("the kept file was touched", e)
+		}
+	})
+	t.Run("a run that moved nothing names every kept file", func(t *testing.T) {
+		d, _ := setup(t, nil, func(dir string) {
+			_ = os.Remove(filepath.Join(dir, walletFile))
+			_ = os.Remove(filepath.Join(dir, nextFile))
+			_ = os.WriteFile(filepath.Join(dir, keptPrefix+"aaaaaaaaaaaa"), []byte("one"), 0o600)
+			_ = os.WriteFile(filepath.Join(dir, keptPrefix+"bbbbbbbbbbbb"), []byte("two"), 0o600)
+		})
+		if e := d.Recover(true); e != nil {
+			t.Fatal(e)
+		}
+		if !slices.Equal(d.KeptCandidates(), []string{keptPrefix + "aaaaaaaaaaaa", keptPrefix + "bbbbbbbbbbbb"}) {
+			t.Fatal("not every kept file named:", d.KeptCandidates())
+		}
+	})
+	t.Run("a candidate already kept with the same bytes is dropped", func(t *testing.T) {
+		d, dir := setup(t, nil, func(dir string) { _ = os.Remove(filepath.Join(dir, walletFile)) })
+		candidate, _ := os.ReadFile(filepath.Join(dir, nextFile))
+		sum := sha256.Sum256(candidate)
+		name := keptPrefix + hex.EncodeToString(sum[:6])
+		if e := os.WriteFile(filepath.Join(dir, name), candidate, 0o600); e != nil {
+			t.Fatal(e)
+		}
+		if e := d.Recover(true); e != nil {
+			t.Fatal("same bytes kept already:", e)
+		}
+		if !slices.Equal(d.KeptCandidates(), []string{name}) {
+			t.Fatal("the kept file was not named:", d.KeptCandidates())
+		}
+		for _, f := range []string{nextFile, intentFile} {
+			if _, e := os.Stat(filepath.Join(dir, f)); !errors.Is(e, os.ErrNotExist) {
+				t.Fatal(f, "stayed", e)
+			}
+		}
+		if got, e := os.ReadFile(filepath.Join(dir, name)); e != nil || !bytes.Equal(got, candidate) {
+			t.Fatal("the kept file changed", e)
+		}
+	})
+	t.Run("the record cannot be removed", func(t *testing.T) {
+		d, dir := setup(t, nil, func(dir string) { _ = os.Remove(filepath.Join(dir, walletFile)) })
+		real := d.files
+		d.files = &cutWalletFiles{diskFiles: real, at: "intent-remove"}
+		if e := d.Recover(true); !errors.Is(e, ErrPending) {
+			t.Fatal("a failed removal of the record:", e)
+		}
+		d.files = real
+		if e := d.Recover(true); e != nil || len(d.KeptCandidates()) != 1 {
+			t.Fatal("abort again after the failed removal:", e, d.KeptCandidates())
+		}
+		if _, e := os.Stat(filepath.Join(dir, intentFile)); !errors.Is(e, os.ErrNotExist) {
+			t.Fatal("the record stayed", e)
+		}
+	})
+	t.Run("wallet header unreadable", func(t *testing.T) {
+		d, dir := setup(t, []byte("x"), func(dir string) { _ = os.WriteFile(filepath.Join(dir, walletFile), []byte("short"), 0o600) })
+		if e := d.Recover(true); e == nil {
+			t.Fatal("abort over an unreadable installed wallet")
+		}
+		stays(t, dir)
+	})
+	t.Run("intent decodes but does not match", func(t *testing.T) {
+		other, _ := json.Marshal(commitIntent{Schema: 1, OldExists: true, Old: [32]byte{1}, New: [32]byte{2}})
+		d, dir := setup(t, other, func(string) {})
+		if e := d.Recover(true); !errors.Is(e, ErrWallet) {
+			t.Fatal("a mismatching intent:", e)
+		}
+		stays(t, dir)
+	})
 }

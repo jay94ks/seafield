@@ -105,7 +105,7 @@ func buildKitSolveOptions(ctx context.Context, spec JobSpec, inputs []FrozenSour
 	if err != nil {
 		return bkclient.SolveOpt{}, ErrSourceFetch
 	}
-	attrs := map[string]string{"filename": spec.Scope.Dockerfile, "platform": strings.Join(spec.Context.Platforms, ",")}
+	attrs := map[string]string{"filename": spec.Dockerfile(), "platform": strings.Join(spec.Context.Platforms, ",")}
 	for key, value := range spec.Context.Arguments {
 		attrs["build-arg:"+key] = value
 	}
@@ -147,9 +147,9 @@ func (n *NativeJobs) StartSolve(ctx context.Context, spec JobSpec, auth *BuildKi
 	}
 	got, err := n.docker.ContainerInspect(ctx, r.NativeID)
 	if err != nil {
-		return fail(nativeFailure(ctx))
+		return fail(nativeFailure(ctx, "look at the build container", err))
 	}
-	if !matchNativeContainer(got.Container, r, plan) || !got.Container.State.Running {
+	if !n.matchNativeContainer(got.Container, r, plan) || !got.Container.State.Running {
 		return fail(engine.ErrOwnership)
 	}
 	sdk, err := openBuildKitClient(ctx, files.leaves[1])

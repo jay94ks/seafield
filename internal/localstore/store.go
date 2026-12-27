@@ -15,6 +15,7 @@ import (
 	"io/fs"
 	"os"
 	"path"
+	"slices"
 	"strings"
 	"syscall"
 )
@@ -388,6 +389,31 @@ func (r *Root) Directory(name string, create bool) (bool, error) {
 		return false, ErrState
 	}
 	return true, nil
+}
+
+// List returns the names in the root directory itself that begin with prefix
+// (at most 4096 are read).
+func (r *Root) List(prefix string) ([]string, error) {
+	if r.check() != nil {
+		return nil, ErrState
+	}
+	f, e := r.root.Open(".")
+	if e != nil {
+		return nil, ErrState
+	}
+	defer f.Close()
+	names, e := f.Readdirnames(4097)
+	if e != nil && e != io.EOF || len(names) > 4096 {
+		return nil, ErrState
+	}
+	var out []string
+	for _, name := range names {
+		if strings.HasPrefix(name, prefix) {
+			out = append(out, name)
+		}
+	}
+	slices.Sort(out)
+	return out, nil
 }
 func (r *Root) Names(name string) ([]string, error) {
 	parent, leaf, e := r.parent(name, false)

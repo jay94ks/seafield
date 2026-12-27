@@ -191,7 +191,7 @@ func (a *Access) PublishImage(ctx context.Context, target string, image v1.Image
 		} else if gate.beforeCode != "" {
 			out.Code = gate.beforeCode
 		} else {
-			out.Code = ResultCode(err)
+			out.Code = ResultCode(sanitizeUpload(err))
 			if out.Code == "OK" {
 				out.Code = "UNAVAILABLE"
 			}

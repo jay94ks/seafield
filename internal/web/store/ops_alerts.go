@@ -37,6 +37,11 @@ type OpsAlert struct {
 	Route  string `json:"route,omitempty"`
 	Days   int    `json:"days,omitempty"`
 	Detail string `json:"detail,omitempty"`
+	// start-gave-up: the container ("service/instance") and its exit code.
+	Task     string `json:"task,omitempty"`
+	ExitCode *int   `json:"exitCode,omitempty"`
+	// start-waiting: others wait for this service (Task is its name).
+	Blocking bool `json:"blocking,omitempty"`
 	// Apps: node-down, the apps each tenant had on the node when it was
 	// told (tenant → apps), so the recovery reaches the same people.
 	Apps       map[string][]string `json:"apps,omitempty"`
@@ -71,7 +76,7 @@ func (s *Store) GetOpsAlert(key string) (*OpsAlert, error) {
 // PutOpsAlert stores or replaces an alert.
 func (s *Store) PutOpsAlert(a *OpsAlert) (err error) {
 	defer func() { s.changed(err, Change{Kind: "ops-alert", ID: a.Key}) }()
-	return s.db.Update(func(tx *bolt.Tx) error {
+	return s.update(func(tx *bolt.Tx) error {
 		return putJSON(tx.Bucket(bucketOpsAlerts), []byte(a.Key), a)
 	})
 }
@@ -95,7 +100,7 @@ func (s *Store) ListOpsAlerts() ([]*OpsAlert, error) {
 // PruneOpsAlerts deletes alerts resolved before cutoff.
 func (s *Store) PruneOpsAlerts(cutoff time.Time) (int, error) {
 	n := 0
-	err := s.db.Update(func(tx *bolt.Tx) error {
+	err := s.update(func(tx *bolt.Tx) error {
 		b := tx.Bucket(bucketOpsAlerts)
 		var dead [][]byte
 		if err := b.ForEach(func(k, v []byte) error {
@@ -136,7 +141,7 @@ func (s *Store) GetOpsAlertMeta() (*OpsAlertMeta, error) {
 
 // PutOpsAlertMeta stores the alert state between rounds.
 func (s *Store) PutOpsAlertMeta(m *OpsAlertMeta) error {
-	return s.db.Update(func(tx *bolt.Tx) error {
+	return s.update(func(tx *bolt.Tx) error {
 		return putJSON(tx.Bucket(bucketOpsAlertMeta), keyOpsAlertMeta, m)
 	})
 }

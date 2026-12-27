@@ -5,8 +5,10 @@ package control
 import (
 	"bytes"
 	"crypto/ed25519"
+	"errors"
 	"testing"
 
+	"github.com/jay94ks/seafield/internal/access"
 	"github.com/jay94ks/seafield/internal/cluster/state"
 	"github.com/jay94ks/seafield/internal/workload/volumes"
 )
@@ -132,5 +134,23 @@ func TestVolumeRemoteGrantNamesTheRunner(t *testing.T) {
 	}
 	if _, err := f.p.VolumePermit(f.s, runner, request); err == nil {
 		t.Fatal("start permit without a share record")
+	}
+}
+
+// The volume's remote users are its consumers away from home, for a session
+// that may read the tenant.
+func TestVolumeRemoteUsers(t *testing.T) {
+	f, writer, _ := remoteConsumerCore(t)
+	q := VolumeSelector{App: f.scope.App, ID: f.scope.ID}
+	scope, consumers, err := f.p.VolumeRemoteUsers(f.s, f.session, 2, f.scope.Tenant, q)
+	if err != nil || scope != f.scope || len(consumers) != 1 || consumers[0] != writer {
+		t.Fatal(scope, consumers, err)
+	}
+	if _, _, err = f.p.VolumeRemoteUsers(f.s, f.session, 2, "other", q); !errors.Is(err, access.ErrDenied) {
+		t.Fatal(err)
+	}
+	q.ID = "missing"
+	if _, _, err = f.p.VolumeRemoteUsers(f.s, f.session, 2, f.scope.Tenant, q); !errors.Is(err, ErrNoSuchVolume) {
+		t.Fatal(err)
 	}
 }

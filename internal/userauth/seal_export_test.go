@@ -14,6 +14,7 @@ import (
 
 	"github.com/jay94ks/seafield/internal/access"
 	"github.com/jay94ks/seafield/internal/cluster/control"
+	"github.com/jay94ks/seafield/internal/exportbundle"
 	"github.com/jay94ks/seafield/internal/exportseal"
 	"github.com/jay94ks/seafield/internal/sealexport"
 	"github.com/jay94ks/seafield/internal/userauth/api"
@@ -27,6 +28,10 @@ func (f fakeSealSource) Open(kind, oldID string) ([]byte, uint64, error) {
 		return nil, 0, errors.New("no such item")
 	}
 	return bytes.Clone(v), 7, nil
+}
+
+func (f fakeSealSource) ContentKey() ([]byte, [32]byte, error) {
+	return []byte("0123456789abcdef0123456789abcdef"), [32]byte{7}, nil
 }
 
 func sealTestAAD(kind, oldID string, recipient [32]byte) []byte {
@@ -81,7 +86,7 @@ func TestSealExportActualWire(t *testing.T) {
 		for _, it := range q.Items {
 			if it.Kind == b.Kind && it.OldID == b.OldID {
 				want = values[b.Kind+"/"+b.OldID]
-				got, err := exportseal.Open(private, it.AAD, b.Box)
+				got, err := exportseal.Open(private, exportbundle.WithTag(it.AAD, b.Tag), b.Box)
 				if err != nil || !bytes.Equal(got, want) {
 					t.Fatalf("%s/%s does not open to its value: %v", b.Kind, b.OldID, err)
 				}
@@ -93,7 +98,7 @@ func TestSealExportActualWire(t *testing.T) {
 	}
 	// Another recipient key cannot open them.
 	_, other, _ := exportseal.GenerateKey()
-	if _, err := exportseal.Open(other, q.Items[0].AAD, reply.Boxes[0].Box); err == nil {
+	if _, err := exportseal.Open(other, exportbundle.WithTag(q.Items[0].AAD, reply.Boxes[0].Tag), reply.Boxes[0].Box); err == nil {
 		t.Fatal("another key opened the box")
 	}
 	// Turning it off again stops new exports.

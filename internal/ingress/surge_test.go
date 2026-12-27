@@ -186,9 +186,7 @@ func TestBackendUpdateSurgeServesSuccessorBeforeOlderDrains(t *testing.T) {
 		t.Fatal("surge record", err)
 	}
 	active, _ := RestoreBalancer(i.record.Balances["web"])
-	if err := active.Update(Backend{ID: "a", Generation: 3, Weight: 1, Capacity: 2, Healthy: true, ObservedAt: 100}); err != nil {
-		t.Fatal(err)
-	}
+	// It serves from the switch on, before this gateway's own first check.
 	serving := false
 	for range 4 {
 		lease, err := active.Acquire(100)

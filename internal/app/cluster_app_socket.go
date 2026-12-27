@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 
 	"github.com/jay94ks/seafield/internal/clusterapp"
 	"github.com/jay94ks/seafield/internal/config"
@@ -20,7 +21,15 @@ func (r *Runtime) ListenManagement(c config.Node) error {
 	if err := r.Mesh.ListenUnix(c.Node.ManagementSocket); err != nil {
 		return err
 	}
-	return listenClusterAppSockets(r.Mesh, c)
+	if err := listenClusterAppSockets(r.Mesh, c); err != nil {
+		return err
+	}
+	if !c.ClusterApps.Web.Daemon() {
+		r.webPresenceOn.Do(r.dropWebWriter)
+		return nil
+	}
+	r.listenWebDaemon((&webDaemon{}).run())
+	return nil
 }
 
 func listenClusterAppSockets(mesh *sfcp.Transport, c config.Node) error {
@@ -29,10 +38,18 @@ func listenClusterAppSockets(mesh *sfcp.Transport, c config.Node) error {
 		if err != nil {
 			return err
 		}
-		if err = prepareRunDir(clusterapp.RunDir(c.Node.StateDir, name)); err != nil {
+		socket := clusterapp.SocketPath(c.Node.StateDir, name)
+		if name == clusterapp.Web && c.ClusterApps.Web.Daemon() {
+			// The host daemon cannot enter the state directory: its
+			// socket is under /run.
+			socket = webDaemonSocket((&webDaemon{}).run())
+			if err = prepareHostRunDir(filepath.Dir(socket)); err != nil {
+				return fmt.Errorf("cluster app %s run directory: %w", name, err)
+			}
+		} else if err = prepareRunDir(clusterapp.RunDir(c.Node.StateDir, name)); err != nil {
 			return fmt.Errorf("cluster app %s run directory: %w", name, err)
 		}
-		if err = mesh.ListenUnixOwned(clusterapp.SocketPath(c.Node.StateDir, name), uid); err != nil {
+		if err = mesh.ListenUnixOwned(socket, uid); err != nil {
 			return fmt.Errorf("cluster app %s management socket: %w", name, err)
 		}
 	}
@@ -40,6 +57,9 @@ func listenClusterAppSockets(mesh *sfcp.Transport, c config.Node) error {
 }
 
 func clusterAppUID(c config.Node, name string) (uint32, error) {
+	if name == clusterapp.Web && c.ClusterApps.Web.Daemon() {
+		return daemonUID()
+	}
 	if name == clusterapp.Web && c.ClusterApps.Web != nil {
 		return c.ClusterApps.Web.UID, nil
 	}
@@ -62,4 +82,25 @@ func prepareRunDir(dir string) error {
 		return errors.New("not a directory")
 	}
 	return os.Chmod(dir, 0755)
+}
+
+// prepareHostRunDir is prepareRunDir for a directory under /run that a host
+// user must reach: every directory on the way is 0755 and root's.
+func prepareHostRunDir(dir string) error {
+	for _, d := range []string{filepath.Dir(dir), dir} {
+		if err := os.MkdirAll(d, 0755); err != nil {
+			return err
+		}
+		info, err := os.Lstat(d)
+		if err != nil {
+			return err
+		}
+		if !info.IsDir() {
+			return errors.New("not a directory")
+		}
+		if err := os.Chmod(d, 0755); err != nil {
+			return err
+		}
+	}
+	return nil
 }

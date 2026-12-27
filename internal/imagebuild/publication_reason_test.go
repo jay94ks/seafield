@@ -14,3 +14,12 @@ func TestPublicationFailureCarriesReason(t *testing.T) {
 		t.Fatal("reason result not valid")
 	}
 }
+
+func TestPublicationToAFullRegistryIsStorage(t *testing.T) {
+	for _, code := range []string{"UNAVAILABLE", "CLOSED", "RECORDS_FULL"} {
+		p := NativePublication{Tags: []NativePublishTag{{Target: "reg.example/app:1", Started: true, Code: code, At: 1}}}
+		if r, closed := p.result(JobSpec{}); !closed || r.Code != "STORAGE_UNAVAILABLE" {
+			t.Fatalf("%s: %v %+v", code, closed, r)
+		}
+	}
+}

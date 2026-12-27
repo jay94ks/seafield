@@ -105,10 +105,13 @@ func managementEndpoint(endpoint string) (string, error) {
 // challenge/proof exchanges. Management exchanges are sequential on Unix;
 // they are never inserted into QUIC's packet/replication session cache.
 type localConnection struct {
-	ctx       context.Context
-	cancel    context.CancelFunc
-	conn      *tls.Conn
-	uid       uint32
+	ctx    context.Context
+	cancel context.CancelFunc
+	conn   *tls.Conn
+	uid    uint32
+	// app is set on a connection accepted on a cluster app socket
+	// (ListenUnixOwned); it is set before the connection is served.
+	app       bool
 	transport *Transport
 	active    chan struct{}
 	// Guarded by transport.mu. Measured from handshake/exchange start, before
@@ -380,7 +383,7 @@ func (t *Transport) listenUnix(path string, owner int, primary bool) error {
 	}
 	t.localListeners = append(t.localListeners, unixListener{ln: ln, socket: owned, primary: primary})
 	t.wg.Add(1)
-	go t.acceptUnix(ln)
+	go t.acceptUnix(ln, !primary)
 	return nil
 }
 
@@ -424,7 +427,7 @@ func (t *Transport) ManagementAddr() net.Addr {
 	return nil
 }
 
-func (t *Transport) acceptUnix(ln *net.UnixListener) {
+func (t *Transport) acceptUnix(ln *net.UnixListener, app bool) {
 	defer t.wg.Done()
 	for {
 		c, err := ln.AcceptUnix()
@@ -437,6 +440,7 @@ func (t *Transport) acceptUnix(ln *net.UnixListener) {
 			t.serverFailure("unix", "track-connection", Identity{}, Frame{}, err)
 			continue
 		}
+		stream.app = app
 		t.mu.Lock()
 		if t.closed || t.localClosed {
 			t.mu.Unlock()
@@ -573,3 +577,7 @@ func removeStaleSocket(path string, owner int) error {
 	}
 	return os.Remove(path)
 }
+
+// FromClusterApp says the session came in on a socket opened for a cluster
+// app (ListenUnixOwned): the web, as container or daemon.
+func (s *Session) FromClusterApp() bool { return s.local != nil && s.local.app }

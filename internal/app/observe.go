@@ -66,11 +66,11 @@ type checkerRunObservation struct {
 }
 
 func (r *Runtime) taskCheckerRuns(task deployment.ObjectRef) ([]checkerRunObservation, int, error) {
-	parts := strings.Split(task.Key, "/")
-	if r.reports == nil || len(parts) != 5 || parts[0] != "workload" || parts[1] != "task" {
+	tenant, app, _, keyErr := deployment.TaskFromKey(task.Key)
+	if r.reports == nil || keyErr != nil {
 		return nil, 0, nil
 	}
-	rows, err := r.reports.ScanBounded(checkerObservationPrefix+parts[2]+"/"+parts[3]+"/", maxCheckerObservationSlots, maxCheckerObservationTotal)
+	rows, err := r.checkerRows(tenant + "/" + app + "/")
 	if err != nil {
 		return nil, 0, err
 	}

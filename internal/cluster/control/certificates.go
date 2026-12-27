@@ -12,6 +12,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 
 	"github.com/jay94ks/seafield/internal/access"
 	"github.com/jay94ks/seafield/internal/certstore"
@@ -63,7 +65,83 @@ type CertificatePut struct{ Certificate certstore.Certificate }
 // IP:port (certstore.NormalizeResponder), or empty to clear it.
 type ACMEResponderChange struct{ Address string }
 
+// catalogMemoKey names what a decoded catalog came from: the certificate book
+// and the ingress tree (its domains) as the state holds them, and the trust
+// inputs of the checks. Equal keys mean equal stored bytes and checks.
+type catalogMemoKey struct {
+	certs, tree     state.ObjectsMark
+	cluster, anchor [32]byte
+}
+
+var (
+	catalogMemoMu       sync.Mutex
+	catalogMemoLast     catalogMemoKey
+	catalogMemoCatalog  certstore.Catalog
+	catalogMemoHeld     bool
+	certificateDecodeCt atomic.Uint64
+)
+
+// CertificateCatalogDecodes counts the decodes of the certificate catalog
+// since start (a diagnostic: it stays flat while the book is unchanged).
+func CertificateCatalogDecodes() uint64 { return certificateDecodeCt.Load() }
+
+// CertificatesShared is Certificates for a caller that only reads the catalog:
+// the last decoded catalog is returned again while the certificate book and
+// the ingress tree are the stored bytes it was decoded from, so a read that
+// asks many times costs one decode and no copy. The caller must not change
+// what it gets.
+func (p Policy) CertificatesShared(s state.State) (certstore.Catalog, error) {
+	if p.Cluster == ([32]byte{}) || p.TrustRoot == ([32]byte{}) {
+		return p.Certificates(s)
+	}
+	key := catalogMemoKey{s.ObjectsMark(CertificatesKey), s.ObjectsMark(IngressTreeKey), p.Cluster, p.TrustRoot}
+	catalogMemoMu.Lock()
+	if catalogMemoHeld && catalogMemoLast == key {
+		c := catalogMemoCatalog
+		catalogMemoMu.Unlock()
+		return c, nil
+	}
+	catalogMemoMu.Unlock()
+	c, err := p.Certificates(s)
+	if err != nil {
+		return c, err
+	}
+	catalogMemoMu.Lock()
+	catalogMemoLast, catalogMemoCatalog, catalogMemoHeld = key, c, true
+	catalogMemoMu.Unlock()
+	return c, nil
+}
+
+var (
+	treeViewMu   sync.Mutex
+	treeViewKey  catalogMemoKey
+	treeViewLast *tree.View
+)
+
+// ingressTreeViewShared is tree.Build of the committed ingress tree, built
+// again only when the stored tree changed. The view is read-only.
+func (p Policy) ingressTreeViewShared(s state.State) (*tree.View, error) {
+	key := catalogMemoKey{tree: s.ObjectsMark(IngressTreeKey), cluster: p.Cluster, anchor: p.TrustRoot}
+	treeViewMu.Lock()
+	if treeViewLast != nil && treeViewKey == key {
+		v := treeViewLast
+		treeViewMu.Unlock()
+		return v, nil
+	}
+	treeViewMu.Unlock()
+	book, err := p.IngressTree(s)
+	if err != nil {
+		return nil, err
+	}
+	v := tree.Build(book.Tree)
+	treeViewMu.Lock()
+	treeViewKey, treeViewLast = key, v
+	treeViewMu.Unlock()
+	return v, nil
+}
+
 func (p Policy) Certificates(s state.State) (certstore.Catalog, error) {
+	certificateDecodeCt.Add(1)
 	c := certstore.New(p.Cluster)
 
 	raw, revision, err := readCheckpoint(s, CertificatesKey, p.Cluster, p.TrustRoot)
@@ -290,7 +368,7 @@ func (p Policy) CertificateMaterialWith(s state.State, caller [32]byte, q Certif
 	if err != nil || !members.WorkKey(caller) {
 		return certstore.Certificate{}, access.ErrDenied
 	}
-	c, err := p.Certificates(s)
+	c, err := p.CertificatesShared(s)
 	if err != nil {
 		return certstore.Certificate{}, err
 	}
@@ -346,15 +424,14 @@ func (p Policy) CertificateMaterialWith(s state.State, caller [32]byte, q Certif
 			}
 		}
 	}
-	book, err := p.IngressTree(s)
-	if err != nil {
-		return certstore.Certificate{}, err
-	}
 	// The key belongs to the certificate, not to one SNI host: a node that
 	// serves any host the certificate covers may hold it (a wildcard used by
 	// hosts on different nodes, or by a registry host on its own port,
 	// answers the handshake of every host it covers).
-	view := tree.Build(book.Tree)
+	view, err := p.ingressTreeViewShared(s)
+	if err != nil {
+		return certstore.Certificate{}, err
+	}
 	covers := func(host string) bool { return c.Serves(host, q.ID, at) }
 	if !view.CertificateHolder(q.Host, node, gateways) && !view.CertificateHolderFor(covers, node, gateways) &&
 		!(domainCert && (view.CertificateHolderDomain(q.Host, node, gateways) || view.CertificateHolderForDomains(covers, node, gateways))) {

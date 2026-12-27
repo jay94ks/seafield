@@ -67,7 +67,12 @@ func (c *realConn) LoginRecords(ctx context.Context, after string) (LoginPage, e
 		return LoginPage{}, err
 	}
 	defer done()
-	p, budget, err := c.c.LoginRecords(ctx, c.peer, s, after, LoginRecordsPage)
+	u, free, err := c.lane(ctx, m)
+	if err != nil {
+		return LoginPage{}, err
+	}
+	defer free()
+	p, budget, err := u.LoginRecords(ctx, c.peer, s, after, LoginRecordsPage)
 	if err != nil {
 		return LoginPage{}, realError(m, err)
 	}
@@ -142,11 +147,50 @@ func (c *realConn) OwnSessions(ctx context.Context) (SessionsPage, error) {
 		return SessionsPage{}, err
 	}
 	defer done()
-	p, err := c.c.OwnSessions(ctx, c.peer, s)
+	u, free, err := c.lane(ctx, m)
+	if err != nil {
+		return SessionsPage{}, err
+	}
+	defer free()
+	p, err := u.OwnSessions(ctx, c.peer, s)
 	if err != nil {
 		return SessionsPage{}, realError(m, err)
 	}
 	return SessionsPage{Items: p.Items, Missing: p.Missing}, nil
+}
+
+func (c *realConn) UserSessions(ctx context.Context, user string) (SessionsPage, error) {
+	const m = "user-sessions"
+	s, done, err := c.open(ctx, m, true)
+	if err != nil {
+		return SessionsPage{}, err
+	}
+	defer done()
+	u, free, err := c.lane(ctx, m)
+	if err != nil {
+		return SessionsPage{}, err
+	}
+	defer free()
+	p, err := u.UserSessions(ctx, c.peer, s, user)
+	if err != nil {
+		return SessionsPage{}, realError(m, err)
+	}
+	return SessionsPage{Items: p.Items, Missing: p.Missing}, nil
+}
+
+func (c *fakeConn) UserSessions(ctx context.Context, user string) (SessionsPage, error) {
+	if err := c.adminOnly(ctx, "user-sessions"); err != nil {
+		return SessionsPage{}, err
+	}
+	defer c.unlock()
+	out := SessionsPage{Items: []LoginRecord{}}
+	now := time.Now().Unix()
+	for _, r := range c.f.w.logins {
+		if r.User == user && r.OK && r.ExpiresAt > now && !c.f.w.revoked[r.User+"/"+r.Session] {
+			out.Items = append(out.Items, r)
+		}
+	}
+	return out, nil
 }
 
 func (c *fakeConn) OwnSessions(ctx context.Context) (SessionsPage, error) {

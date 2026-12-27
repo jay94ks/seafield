@@ -12,6 +12,7 @@ import (
 
 	"github.com/jay94ks/seafield/internal/access"
 	"github.com/jay94ks/seafield/internal/cluster/state"
+	"github.com/jay94ks/seafield/internal/engine"
 	"github.com/jay94ks/seafield/internal/reconcile"
 	"github.com/jay94ks/seafield/internal/workload"
 )
@@ -51,6 +52,12 @@ func (x *executionFixture) save(e Execution, err error) {
 	if err != nil {
 		x.f.t.Fatal("candidate", err)
 	}
+	// A report that names a Task which left the plan is valid only beside
+	// the Inventory that says so, not on an Execution restored on its own.
+	if len(e.left) != 0 {
+		x.e = e
+		return
+	}
 	x.e, err = DecodeExecution(raw)
 	if err != nil {
 		x.f.t.Fatal("restore", err)
@@ -80,11 +87,15 @@ func (x *executionFixture) apply(cmd state.Command) state.Result {
 func (x *executionFixture) observation(key string, healthy, released bool) Observation {
 	s, _ := x.e.Stage(key)
 	step := stepMap(x.b)[key]
+	// A kept listener reports the committed listener that stands in.
+	if source, ok := s.ListenerSource(); ok {
+		s, step = source, s.Kept.Step
+	}
 	sequence := uint64(1)
 	if s.Observation != nil {
 		sequence = s.Observation.Sequence + 1
 	}
-	o := Observation{Cluster: x.f.cluster, Plan: x.b.Digest(), Operation: x.e.d.Operation, Key: key, Native: "native-" + requestID("object", key), Owner: step.Owner, Command: state.Digest(*s.Command), Generation: s.Result.Generation, Revision: s.Result.Revision, Sequence: sequence, At: x.now, Applied: !released, Healthy: healthy, Released: released, Facts: x.e.d.Facts}
+	o := Observation{Cluster: x.f.cluster, Plan: x.e.PlanID(), Operation: x.e.d.Operation, Key: key, Native: "native-" + requestID("object", key), Owner: step.Owner, Command: state.Digest(*s.Command), Generation: s.Result.Generation, Revision: s.Result.Revision, Sequence: sequence, At: x.now, Applied: !released, Healthy: healthy, Released: released, Facts: x.e.d.Facts}
 	if step.Kind == "ingress" && x.e.d.Replacement == nil && healthy && !released {
 		// Explicit fake serving observations for initial setup. Replacement
 		// tests must supply the new backend receipts separately from Task health.
@@ -110,6 +121,14 @@ func (x *executionFixture) observe(key string, healthy, released bool) {
 	x.f.t.Helper()
 	x.save(x.e.Observe(x.e.Revision(), x.observation(key, healthy, released), x.now))
 }
+
+// exit reports that Task key ran and exited with code.
+func (x *executionFixture) exit(key string, code int) {
+	x.f.t.Helper()
+	o := x.observation(key, false, false)
+	o.Exit = &engine.ContainerExit{Code: code, StartedAt: 50_000_000_000, FinishedAt: 99_000_000_000}
+	x.save(x.e.Observe(x.e.Revision(), signCompletion(x, o), x.now))
+}
 func (x *executionFixture) completeStep(key string) {
 	x.f.t.Helper()
 	x.prepare(key)
@@ -128,7 +147,11 @@ func (x *executionFixture) flushReady() {
 			s, _ := x.e.Stage(step.Key)
 			i := x.e.index(step.Key)
 			if step.Node != "" && s.Result != nil && s.Result.Code == state.Applied && s.Observation == nil && x.e.activationReady(i) {
-				x.observe(step.Key, true, false)
+				if x.f.exits && step.Completion == Completed {
+					x.exit(step.Key, 0)
+				} else {
+					x.observe(step.Key, true, false)
+				}
 				changed = true
 			}
 		}

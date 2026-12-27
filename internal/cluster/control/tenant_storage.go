@@ -24,6 +24,9 @@ type TenantStorageRoot struct {
 	// ArchiveDefault: the node's default Volume archive location
 	// (set-node-archive-default).
 	ArchiveDefault bool `json:",omitempty"`
+	// SizeRequired: a volume there needs a size. The capacity itself and
+	// what it holds are not the tenant's to know.
+	SizeRequired bool `json:",omitempty"`
 }
 type TenantStoragePage struct {
 	Index, RootRevision, Revision uint64
@@ -94,7 +97,7 @@ func (p Policy) TenantStoragePage(s state.State, session access.Session, at int6
 			page.Next = snapshot + ":" + previous.Node + "/" + previous.ID
 			break
 		}
-		page.Items = append(page.Items, TenantStorageRoot{Node: definition.Node, ID: definition.ID, Generation: root.Generation, Revision: root.Revision, Draining: root.Draining, Allowed: true, Root: root.Reference(p.Cluster), ArchiveDefault: root.ArchiveDefault})
+		page.Items = append(page.Items, TenantStorageRoot{Node: definition.Node, ID: definition.ID, Generation: root.Generation, Revision: root.Revision, Draining: root.Draining, Allowed: true, Root: root.Reference(p.Cluster), ArchiveDefault: root.ArchiveDefault, SizeRequired: definition.CapacityBytes != 0})
 	}
 	return page, nil
 }

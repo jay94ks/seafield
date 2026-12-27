@@ -73,6 +73,13 @@ func (ws *webSession) hold(st heldStream) (release func(), ok bool) {
 	}, true
 }
 
+// over reports whether the login has ended.
+func (ws *webSession) over() bool {
+	ws.smu.Lock()
+	defer ws.smu.Unlock()
+	return ws.ended
+}
+
 type renewedConn struct {
 	conn  sfc.Conn
 	until time.Time

@@ -30,7 +30,6 @@ func TestHandshakeLongerThanItsDeadlineWaitsForTheTree(t *testing.T) {
 	m.treeReadyMu.Lock()
 	m.treeReadyCh = make(chan struct{})
 	m.treeReadyMu.Unlock()
-	m.openedAt = time.Now()
 	done := make(chan error, 1)
 	go func() { done <- dial("example.test") }()
 	time.Sleep(3 * gatewayHandshakeTimeout)

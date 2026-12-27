@@ -255,7 +255,7 @@ func (s *Server) dnsServersView(w http.ResponseWriter, r *http.Request, ws *webS
 		out["changes"], out["staged"] = map[string]any{"upsert": []dns.RRSet{}, "delete": []dns.Key{}}, 0
 		return out, true
 	}
-	prov, ok := s.dnsProvider(w, r, p, "dns-read")
+	prov, ok := s.dnsProvider(w, r, ws, a.loanTenant(d, false), p, "dns-read")
 	if !ok {
 		return nil, false
 	}

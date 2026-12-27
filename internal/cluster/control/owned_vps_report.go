@@ -292,6 +292,8 @@ func (p Policy) ownedJoinBlocker(s state.State, e membership.Entry) string {
 type OwnedVPSStatus struct {
 	Leader  string
 	Servers []OwnedVPSServerStatus
+	// EngineNotes as in VPSStatus.
+	EngineNotes map[string]string `json:",omitempty"`
 }
 
 // OwnedVPSServerStatus is one running owned VPS as last read.

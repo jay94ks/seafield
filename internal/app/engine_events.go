@@ -23,5 +23,5 @@ func (r *Runtime) engineEventHandlers() []engine.EventsHandler {
 		}
 		return ""
 	})
-	return []engine.EventsHandler{r.engineStoppedEvents(), r.restartEvents(), r.engineWaitEvents(), r.diagnosticEvents(), r.engineLogHandler(), r.upstreamDNSEvents(), bus.handler()}
+	return []engine.EventsHandler{r.engineStoppedEvents(), r.restartEvents(), r.engineWaitEvents(), r.diagnosticEvents(), r.engineLogHandler(), r.upstreamDNSEvents(), r.identityEvents(), r.oomEvents(), bus.handler()}
 }

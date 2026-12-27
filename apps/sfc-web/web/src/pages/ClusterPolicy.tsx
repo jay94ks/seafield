@@ -7,7 +7,7 @@
 // 규칙 프리셋(캔버스 FirewallPresets ①②④): 추가 창 맨 위 프리셋 줄, 규칙 표의 이름표, 맨 아래 프리셋 관리 카드.
 import { useState, type ReactNode } from 'react';
 import { Link } from 'react-router-dom';
-import type { DClusterFirewall, DFirewall, DFirewallRule } from '../api/dto';
+import type { DClusterFirewall, DFirewallRule } from '../api/dto';
 import { CLUSTER_FIREWALL_PATH, clusterFirewall, nodeFirewall, nodesOverview } from '../api/endpoints';
 import { AddrList } from '../components/AddressPicker';
 import { Dialog } from '../components/Dialog';
@@ -22,13 +22,14 @@ import { useToV2 } from '../layout/Scope';
 import { FW_PRESETS, presetFromMine, MAX_COMMENT, MAX_SOURCES, PROTO_TEXT, needsPorts, presetRulesText, presetTag, presetUses, ruleErrors, ruleKey, ruleText, type FwPreset, type FwPresetRule } from '../lib/firewallRules';
 import { useNodeAddrs } from '../lib/pickSources';
 import { usePoll } from '../lib/usePoll';
+import { firewallRowsLive, type FirewallRow } from '../lib/firewallRows';
 import { ProtoField, lockedRows, sourceChecks } from './NodeFirewall';
 import { applyPresetRule, nextMemo, PresetBatch, PresetChips, useMyPresets } from '../components/FwPresets';
 import { PresetDialog } from '../components/FwPresetEdit';
 import type { MyPreset } from '../api/firewallPresets';
 import { tr } from '../i18n';
 import { NodeName, nodeName } from '../lib/nodeNames';
-import { bookLive, BOOK, serversLive } from '../lib/liveTopics';
+import { bookLive, BOOK } from '../lib/liveTopics';
 
 /** 정책 탭 (캔버스 Map: 바깥 연결 · 외부 이름 확인 · 방화벽 기본값) */
 export function PolicyTabs() {
@@ -50,18 +51,18 @@ export function PolicyTabs() {
 
 // ── 방화벽 기본값 (UI-C3) ──
 
-type NodeRow = { id: string; fw?: DFirewall; error?: boolean };
+type NodeRow = FirewallRow;
+const readFirewallRow = (id: string, s: AbortSignal): Promise<NodeRow> => nodeFirewall(id, s).then((r) => ({ id, fw: r.firewall }), () => ({ id, error: true }));
+async function readFirewallRows(s: AbortSignal): Promise<NodeRow[]> {
+  const o = await nodesOverview(s);
+  return Promise.all(o.nodes.filter((n) => !n.retired).map((n) => readFirewallRow(n.id, s)));
+}
 type Dlg = { kind: 'add' } | { kind: 'edit'; rule: DFirewallRule } | { kind: 'delete'; rule: DFirewallRule } | { kind: 'policy' };
 const POLICY_TEXT: Record<'return' | 'drop', string> = { return: tr('원래 규칙으로 넘김'), drop: tr('막기') };
 
 export function ClusterFirewallPage() {
   const q = usePoll((s) => clusterFirewall(s), [], 0, bookLive(BOOK.firewall));
-  const nq = usePoll(
-    async (s): Promise<NodeRow[]> => {
-      const o = await nodesOverview(s);
-      return Promise.all(o.nodes.filter((n) => !n.retired).map(async (n) => nodeFirewall(n.id, s).then((r) => ({ id: n.id, fw: r.firewall }), () => ({ id: n.id, error: true }))));
-    },
-    [], 0, serversLive);
+  const nq = usePoll(readFirewallRows, [], 0, firewallRowsLive(readFirewallRows, readFirewallRow));
   const [dlg, setDlg] = useState<Dlg>();
   const reload = () => void Promise.all([q.refresh(), nq.refresh()]);
   const full = !!q.data && q.data.rules.length >= (q.data.maxRules ?? 256);

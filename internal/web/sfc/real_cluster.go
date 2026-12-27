@@ -5,6 +5,7 @@ package sfc
 import (
 	"context"
 	"github.com/jay94ks/seafield/internal/nodedirs"
+	"github.com/jay94ks/seafield/internal/nodeengine"
 	"github.com/jay94ks/seafield/internal/userauth/api"
 
 	"github.com/jay94ks/seafield/internal/access"
@@ -26,7 +27,12 @@ func realCall[T any](ctx context.Context, c *realConn, m string, f func(userauth
 		return zero, err
 	}
 	defer done()
-	v, err := f(c.c, s)
+	u, free, err := c.lane(ctx, m)
+	if err != nil {
+		return zero, err
+	}
+	defer free()
+	v, err := f(u, s)
 	if err != nil {
 		return zero, realError(m, err)
 	}
@@ -126,6 +132,26 @@ func (c *realConn) NodeDirs(ctx context.Context, node, path, after string) (Node
 	return NodeDirsPage{}, fail(m, CodeUnavailable, "")
 }
 
+func (c *realConn) NodeEngine(ctx context.Context, node string, disk bool) (NodeEngineReport, error) {
+	const m = "node-engine"
+	reply, err := realCall(ctx, c, m, func(u userauth.Client, s access.Session) (nodeengine.Reply, error) {
+		return u.NodeEngine(ctx, c.peer, s, api.NodeEngineQuery{Node: node, Disk: disk})
+	})
+	if err != nil {
+		return NodeEngineReport{}, err
+	}
+	if reply.Code != "" {
+		return NodeEngineReport{}, fail(m, CodeUnavailable, "")
+	}
+	return reply.Report, nil
+}
+
+func (c *realConn) NodeEngineChange(ctx context.Context, change nodeengine.Change) (nodeengine.ChangeResult, error) {
+	return realCall(ctx, c, "node-engine-change", func(u userauth.Client, s access.Session) (nodeengine.ChangeResult, error) {
+		return u.NodeEngineChange(ctx, c.peer, s, change)
+	})
+}
+
 func (c *realConn) MeshLinks(ctx context.Context, tenant, node, after string) (MeshLinksPage, error) {
 	return realCall(ctx, c, "mesh-links", func(u userauth.Client, s access.Session) (MeshLinksPage, error) {
 		return u.MeshLinks(ctx, c.peer, s, api.NodeObservationQuery{Tenant: tenant, Node: node, After: after})
@@ -201,7 +227,12 @@ func (c *realConn) ServerVersion(ctx context.Context) (ServerVersion, error) {
 		return ServerVersion{}, err
 	}
 	defer done()
-	v, err := c.c.ServerVersion(ctx, c.peer)
+	u, free, err := c.lane(ctx, m)
+	if err != nil {
+		return ServerVersion{}, err
+	}
+	defer free()
+	v, err := u.ServerVersion(ctx, c.peer)
 	return v, realError(m, err)
 }
 

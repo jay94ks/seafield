@@ -159,7 +159,7 @@ func NewAcceptedDelivery(b Blueprint, i Inventory, catalog access.Catalog) (Deli
 func newDelivery(b Blueprint, i Inventory, catalog access.Catalog, principal string, p DeliveryDeclaration) (Delivery, error) {
 	e, active := i.Execution()
 	policy := &p
-	if b.CheckAppInput() != nil && b.CheckStandaloneInput() != nil || !i.scope(b) || !active || e.Blueprint().Digest() != b.Digest() || !policy.Enabled || catalog.Authorize(principal, b.d.Tenant, access.ManageCD, "") != nil {
+	if b.CheckAppInput() != nil && b.CheckStandaloneInput() != nil || !i.scope(b) || !active || e.PlanID() != b.Digest() || !policy.Enabled || catalog.Authorize(principal, b.d.Tenant, access.ManageCD, "") != nil {
 		return Delivery{}, ErrInputs
 	}
 	raw, err := marshalApp(b.d.Input)
@@ -198,7 +198,7 @@ func (d Delivery) FollowInventory(expected uint64, i Inventory) (Delivery, error
 	if bytes.Equal(goal(i.d), goal(d.d.Inventory)) {
 		return d, nil
 	}
-	if e, active := i.Execution(); active && (d.d.Running == nil || e.d.Operation != d.d.Running.Operation || e.d.Submitter != d.d.Running.Submitter || e.d.Epoch != d.d.Running.Epoch || e.Blueprint().Digest() != (Blueprint{d.d.Running.Candidate.Plan}).Digest()) {
+	if e, active := i.Execution(); active && (d.d.Running == nil || e.d.Operation != d.d.Running.Operation || e.d.Submitter != d.d.Running.Submitter || e.d.Epoch != d.d.Running.Epoch || e.PlanID() != (Blueprint{d.d.Running.Candidate.Plan}).Digest()) {
 		return d, ErrInputs
 	}
 	n, err := d.clone()
@@ -279,6 +279,7 @@ func (d Delivery) CandidateBlueprint() (Blueprint, bool) {
 }
 
 func marshalApp(input Compose) ([]byte, error) {
+	input = storedRequests(input)
 	raw, err := yaml.Marshal(input)
 	if err != nil {
 		return nil, err
@@ -302,4 +303,35 @@ func marshalApp(input Compose) ([]byte, error) {
 		}
 	}
 	return yaml.Marshal(&tree)
+}
+
+// Detached is d without its Inventory, for a holder that keeps the app's
+// Inventory itself.
+func (d Delivery) Detached() ([]byte, error) {
+	record := d.d
+	record.Inventory = inventoryRecord{}
+	return json.Marshal(record)
+}
+
+// AttachDelivery is a Detached delivery put back on the app's Inventory i,
+// at a later revision than it had.
+func AttachDelivery(raw []byte, i Inventory) (Delivery, error) {
+	var record deliveryRecord
+	if json.Unmarshal(raw, &record) != nil {
+		return Delivery{}, ErrInputs
+	}
+	encoded, err := i.Encode()
+	if err != nil {
+		return Delivery{}, err
+	}
+	if i, err = DecodeInventory(encoded); err != nil {
+		return Delivery{}, err
+	}
+	record.Inventory = i.d
+	record.Revision++
+	d := Delivery{record}
+	if d.validate() != nil {
+		return Delivery{}, ErrInputs
+	}
+	return d, nil
 }

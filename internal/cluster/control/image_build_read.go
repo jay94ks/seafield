@@ -129,6 +129,7 @@ func (p Policy) ImageBuildPage(s state.State, session access.Session, at int64, 
 	if err != nil {
 		return out, err
 	}
+	b = withoutEarlierBuilds(b, tenant, p.earlierTenantSince(c, session, at, tenant))
 	if q.Part == "caches" {
 		return p.imageBuildCacheInventoryPage(s, c, b, session, at, tenant, q, after)
 	}

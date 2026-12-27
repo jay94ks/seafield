@@ -17,6 +17,7 @@ import (
 
 	"github.com/jay94ks/seafield/internal/buildinfo"
 	"github.com/jay94ks/seafield/internal/cluster/control"
+	"github.com/jay94ks/seafield/internal/cluster/state"
 	"github.com/jay94ks/seafield/internal/ingress"
 	"github.com/jay94ks/seafield/internal/logsub"
 	"github.com/jay94ks/seafield/internal/sfcp"
@@ -98,6 +99,24 @@ type liveBackends struct {
 	// the gateway is no longer a member.
 	gone map[liveSentKey]liveSent
 	rev  map[string]liveRevision
+	// checked is when each gateway's held set was last compared with ours
+	// (backend-sync probe), and resynced when a snapshot last went out.
+	checked  map[[32]byte]time.Time
+	resynced map[[32]byte]time.Time
+	// snapshotting are the gateways a snapshot is being sent to right now.
+	snapshotting map[[32]byte]bool
+	// staged are the snapshot pages this node, as a gateway, has received
+	// and not yet applied.
+	staged syncStaging
+	// held is how many reports each gateway last said it took from a
+	// snapshot, so only a change is logged.
+	held map[[32]byte]int
+	// gw serializes, per gateway, a report's delivery (from taking its Seq to
+	// recording it as sent) against a snapshot (from reading what is expected
+	// to its last page): a snapshot never misses a report in flight or stamps
+	// an older spec with a newer Seq. One entry per member node.
+	gw      map[[32]byte]*sync.Mutex
+	dropped droppedRows
 }
 
 type liveSentKey struct {
@@ -107,6 +126,10 @@ type liveSentKey struct {
 }
 
 type liveSent struct {
+	// spec and gone are what was reported: a snapshot rebuilds the reports
+	// from them.
+	spec   ingress.BackendSpec
+	gone   bool
 	digest [32]byte
 	since  time.Time // the gateway session the report went through
 	// failed is set while the last delivery did not arrive: the report is
@@ -177,21 +200,52 @@ func (r *Runtime) liveSpecAs(key, instance string, p control.ResourceProjection,
 		order := liveOrder(p, *svc)
 		r.livePool.SetOrder(key, svc.ID, order)
 		backends := r.livePool.Rank(key, svc.ID, order, r.holdHolderLost)
-		// Make before break: until an owner has reported (a gateway that just
-		// restarted, an owner that has not spoken yet), keep what the listener
-		// serves from now; switch when a report arrives or the owners are lost.
-		if hasKept && len(backends) == 0 && !r.livePool.Reported(key, svc.ID, order) && !slices.ContainsFunc(order, func(o ingress.Ordered) bool { return r.holdHolderLost(o.Owner) }) {
-			for _, k := range kept.Services {
-				if k.ID == svc.ID {
-					backends = k.Backends
-				}
-			}
+		if hasKept {
+			reported := func(of []ingress.Ordered) bool { return r.livePool.Reported(key, svc.ID, of) }
+			backends = withUnreported(backends, svc.ID, order, kept, reported, r.holdHolderLost)
 		}
 		svc.Backends = backends
 		r.noteEmptyService(key, instance, svc.ID, order, len(backends), hasKept)
 	}
 	spec.BindingRevision = r.liveBackends.revision(instance, spec.Services, kept.BindingRevision, kept.Services, hasKept)
 	return spec
+}
+
+// withUnreported adds to backends, the reported ones of service, what the
+// listener serves from now (kept) for as long as an owner has not spoken (a
+// gateway that just restarted, an owner that has not reported yet): a listener
+// switches when a report arrives or the owner is lost. Each task waits for its
+// own owner, so the first owner's report does not take the others' backends
+// away. The result is in the order of the tasks.
+func withUnreported(backends []ingress.BackendSpec, service string, order []ingress.Ordered, kept ingress.Spec, reported func([]ingress.Ordered) bool, lost func([32]byte) bool) []ingress.BackendSpec {
+	silent := func(of []ingress.Ordered) bool {
+		return !reported(of) && !slices.ContainsFunc(of, func(o ingress.Ordered) bool { return lost(o.Owner) })
+	}
+	at := slices.IndexFunc(kept.Services, func(s ingress.Service) bool { return s.ID == service })
+	if at < 0 {
+		return backends
+	}
+	held := kept.Services[at].Backends
+	if len(backends) == 0 && silent(order) {
+		return held
+	}
+	rank := map[string]int{}
+	for n, o := range order {
+		if _, seen := rank[o.Task]; seen {
+			continue
+		}
+		rank[o.Task] = n
+		if !silent(slices.DeleteFunc(slices.Clone(order), func(other ingress.Ordered) bool { return other.Task != o.Task })) {
+			continue
+		}
+		for _, b := range held {
+			if b.Task == o.Task {
+				backends = append(backends, b)
+			}
+		}
+	}
+	slices.SortStableFunc(backends, func(a, b ingress.BackendSpec) int { return cmp.Compare(rank[a.Task], rank[b.Task]) })
+	return backends
 }
 
 // noteEmptyService logs, once per change of reason, why a listener serves a
@@ -298,16 +352,27 @@ func ownedBackends(p control.ResourceProjection, self [32]byte) []ownedBackend {
 // reportLiveBackends sends the backends of the tasks this node owns to the
 // gateways of the ingresses that follow them, when they changed or the
 // gateway's session is new (it lost its pool).
-func (r *Runtime) reportLiveBackends(p control.ResourceProjection) {
+func (r *Runtime) reportLiveBackends(s state.State, p control.ResourceProjection) {
 	if !r.liveBackendsActive() {
 		return
 	}
 	self := r.commandIdentity().Public
 	seen := map[liveSentKey]bool{}
 	placed := r.grants.table.Load()
-	for _, o := range ownedBackends(p, self) {
+	held := r.pauseHeld(s)
+	for _, o := range append(ownedBackends(p, self), r.heldBackends(s, p, self)...) {
 		k := liveSentKey{o.Gateway, o.Key, o.Service, o.Backend.Task, o.Backend.Generation}
 		seen[k] = true
+		// A wave a node pause holds back drains nothing: what it would
+		// stop keeps serving.
+		if o.Backend.Draining && held(o.Tenant, o.App) {
+			o.Backend.Draining = false
+		}
+		// The node pause takes its own backends off the gateways: they are
+		// reported gone while it waits for their requests.
+		if r.pausedTask(o.Backend.Task) {
+			o.Backend.Suspended = true
+		}
 		report := o.Backend
 		if o.ViaGrant {
 			// The goal's owner is a gateway-only node: no address, the grant.
@@ -338,6 +403,22 @@ func (r *Runtime) reportLiveBackends(p control.ResourceProjection) {
 		r.sendGone(k, liveSent{})
 	}
 	r.retryGone(seen)
+	r.verifyGateways()
+}
+
+// gateway is the delivery/snapshot lock of one gateway.
+func (l *liveBackends) gateway(g [32]byte) *sync.Mutex {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.gw == nil {
+		l.gw = map[[32]byte]*sync.Mutex{}
+	}
+	m := l.gw[g]
+	if m == nil {
+		m = &sync.Mutex{}
+		l.gw[g] = m
+	}
+	return m
 }
 
 // liveReportBackend is the backend as its owner reports it: the projection's
@@ -357,6 +438,9 @@ func (r *Runtime) sendLiveBackend(k liveSentKey, b ingress.BackendSpec, gone boo
 		Gone bool
 	}{b, gone})
 	digest := sha256.Sum256(raw)
+	lock := r.liveBackends.gateway(k.gateway)
+	lock.Lock()
+	defer lock.Unlock()
 	var since time.Time
 	if t, connected := r.Mesh.ConnectedSince(sfcp.Identity(k.gateway)); connected {
 		since = t
@@ -372,7 +456,7 @@ func (r *Runtime) sendLiveBackend(k liveSentKey, b ingress.BackendSpec, gone boo
 	}
 	r.liveBackends.mu.Unlock()
 	err := r.deliverBackend(k, b, gone)
-	entry := liveSent{digest: digest, since: since}
+	entry := liveSent{spec: b, gone: gone, digest: digest, since: since}
 	r.liveBackends.mu.Lock()
 	if err != nil {
 		entry.failed, entry.backoff = true, reportRetryFirst
@@ -381,7 +465,7 @@ func (r *Runtime) sendLiveBackend(k liveSentKey, b ingress.BackendSpec, gone boo
 		}
 		entry.retryAt = time.Now().Add(entry.backoff)
 		time.AfterFunc(entry.backoff, r.wakeModules)
-		logsub.Changed(logsub.Ingress, liveReportLogKey(k), "backend report of %s task %s generation %d to gateway %x did not arrive (sent again with backoff): %v", k.key, k.task, k.generation, k.gateway[:4], err)
+		logsub.Changed(logsub.Ingress, liveReportLogKey(k), "backend report of %s task %s generation %d to gateway %x is not settled (sent again with backoff): %v", k.key, k.task, k.generation, k.gateway[:4], err)
 	} else if had && old.failed {
 		logsub.ClearChanged(logsub.Ingress, liveReportLogKey(k))
 		logsub.Infof(logsub.Ingress, "backend report of %s task %s generation %d to gateway %x arrived after earlier failures", k.key, k.task, k.generation, k.gateway[:4])
@@ -392,7 +476,15 @@ func (r *Runtime) sendLiveBackend(k liveSentKey, b ingress.BackendSpec, gone boo
 
 // sendGone delivers a gone report; a failure is kept to be sent again.
 func (r *Runtime) sendGone(k liveSentKey, old liveSent) {
+	lock := r.liveBackends.gateway(k.gateway)
+	lock.Lock()
+	defer lock.Unlock()
 	err := r.deliverBackend(k, ingress.BackendSpec{}, true)
+	// A gone report the gateway parks is delivered: its order does not name
+	// the task (any more), and it serves only what its order lists.
+	if errors.Is(err, errReportParked) {
+		err = nil
+	}
 	r.liveBackends.mu.Lock()
 	defer r.liveBackends.mu.Unlock()
 	if err == nil {
@@ -449,11 +541,12 @@ func liveReportLogKey(k liveSentKey) string {
 func (r *Runtime) deliverBackend(k liveSentKey, b ingress.BackendSpec, gone bool) error {
 	epoch, seq := r.liveBackends.next()
 	report := ingress.BackendReport{Key: k.key, Service: k.service, Task: k.task, Generation: k.generation, Owner: r.commandIdentity().Public, Epoch: epoch, Seq: seq, Backend: b, Gone: gone}
+	if r.afterSeq != nil {
+		r.afterSeq(k)
+	}
 	if k.gateway == report.Owner {
-		if !r.livePool.Accept(report) {
-			return errors.New("this node's own pool refused the report")
-		}
-		return nil
+		v, why := r.livePool.Offer(report)
+		return verdictError(syncResult{Verdict: v, Reason: why})
 	}
 	raw, err := json.Marshal(report)
 	if err != nil {
@@ -471,6 +564,11 @@ func (r *Runtime) deliverBackend(k liveSentKey, b ingress.BackendSpec, gone bool
 	session, err := r.Mesh.Dial(ctx, peer)
 	if err != nil {
 		return fmt.Errorf("dial: %w", err)
+	}
+	if canSync(session) {
+		// The answered channel: the gateway says what its pool did with the
+		// report, so a parked or refused one comes back and is sent again.
+		return r.syncBackend(ctx, session, report)
 	}
 	if err := session.Report(ctx, sfcp.KindBackendReport, raw); err != nil {
 		return fmt.Errorf("the gateway refused or lost the report: %w", err)

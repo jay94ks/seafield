@@ -20,7 +20,7 @@ func put(t *testing.T, tr Tree, s string, name string) string {
 	t.Helper()
 	a := addr(t, s)
 	id := SlotID(a, false, "")
-	tr.Slots[id] = Slot{ID: id, Address: a, Kind: SlotBalance, Entries: []Entry{{ID: name, Target: Target{Kind: TargetApp, Name: name}}}}
+	tr.Slots[id] = Slot{ID: id, Address: a, Owner: Owner{Kind: OwnerCluster}, Kind: SlotBalance, Entries: []Entry{{ID: name, Target: Target{Kind: TargetApp, Name: name}}}}
 	return id
 }
 
@@ -52,7 +52,7 @@ func TestMatchExample(t *testing.T) {
 		{"shop.example.com", 443, "/api/v1/x", "api-v1"},
 		{"shop.example.com", 80, "/.well-known/acme-challenge/tok", "acme"},
 		{"shop.example.com", 443, "/apix", "web"},
-		{"shop.example.com", 443, "/api", ""},
+		{"shop.example.com", 443, "/api", "web"},
 		{"other.example.com", 443, "/", ""},
 	}
 	for _, c := range cases {

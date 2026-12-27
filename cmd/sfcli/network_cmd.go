@@ -46,6 +46,7 @@ func networkCommand(g *globals) *cli.Command {
 			networkUsersCommand(g),
 			networkSystemCommand(g),
 			networkBridgeCommand(g),
+			networkTransitPermitCommand(g),
 		},
 	}
 }
@@ -830,7 +831,7 @@ func readClosure(c *cli.Context, g *globals, s *session, m *netMember) (*tenancy
 func applyNetwork(c *cli.Context, g *globals, s *session, opID, tenant, name string, want *networkSpec, mode netMode) (cli.State, string, error) {
 	waiting := ""
 	for {
-		// The wait can outlive the 5-minute CLI session (a member that waits
+		// The wait can outlive the 30-minute CLI session (a member that waits
 		// for apps to stop, or for a node that is slow to close): renew it a
 		// minute before it expires, as follow.go does, so the reads below and
 		// the next step keep a valid login.

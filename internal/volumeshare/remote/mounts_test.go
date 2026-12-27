@@ -247,3 +247,44 @@ func TestMountsJournal(t *testing.T) {
 		t.Fatal("after forget", err)
 	}
 }
+
+func TestStatusNamesTheLastAttachError(t *testing.T) {
+	var fail error = stageError{stageHome, errors.New("dial udp 10.0.0.7:9000: unreachable")}
+	m := New(func(context.Context, Spec) (Attached, error) {
+		if fail != nil {
+			return Attached{}, fail
+		}
+		return Attached{Dir: "d", Detach: func() error { return nil }}, nil
+	})
+	s := testSpec("task", true)
+	if _, err := m.Hold(context.Background(), s); err == nil {
+		t.Fatal("held")
+	}
+	if held, mounted, last := m.Status(s.Scope); held != 1 || mounted != 0 || last != stageHome+"; see that server's log" {
+		t.Fatal(held, mounted, last)
+	}
+	fail = nil
+	if _, err := m.Hold(context.Background(), s); err != nil {
+		t.Fatal(err)
+	}
+	if held, mounted, last := m.Status(s.Scope); held != 1 || mounted != 1 || last != "" {
+		t.Fatal(held, mounted, last)
+	}
+	if err := m.Release(s.Name()); err != nil {
+		t.Fatal(err)
+	}
+	if held, _, _ := m.Status(s.Scope); held != 0 {
+		t.Fatal(held)
+	}
+}
+
+func TestAttachReasonHidesTheCause(t *testing.T) {
+	for err, want := range map[error]string{
+		errors.New("mkdir /var/lib/sfc/x: denied"):       "the mount could not be attached; see that server's log",
+		stageError{stageLocal, context.DeadlineExceeded}: stageLocal + " (no answer in time); see that server's log",
+	} {
+		if got := attachReason(err); got != want {
+			t.Fatal(got)
+		}
+	}
+}

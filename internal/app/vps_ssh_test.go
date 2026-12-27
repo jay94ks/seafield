@@ -72,22 +72,39 @@ func TestVPSSSHInstallAndJoin(t *testing.T) {
 		JoinID: "vps-x", ApprovalRevision: 2, MinimumIndex: 1}
 	inv.Signature = ed25519.Sign(sourceKey, membership.InvitationBytes(*inv))
 	sh = &fakeShell{}
-	if err := vpsSSHJoin(context.Background(), sh, "edge-1", inv); err != nil {
+	if _, err := vpsSSHJoin(context.Background(), sh, "edge-1", inv); err != nil {
 		t.Fatal(err)
 	}
-	all := strings.Join(sh.stdin, "\n")
+	// node.yaml is written, and the engine started, before the join.
+	setup, joined := -1, -1
+	for i, c := range sh.commands {
+		if strings.Contains(c, "systemctl start sfed") {
+			setup = i
+		}
+		if strings.Contains(c, "join --cluster") {
+			joined = i
+		}
+	}
+	if setup < 0 || setup > joined {
+		t.Fatal("order", setup, joined)
+	}
+	why, err := vpsSSHJoin(context.Background(), &fakeShell{out: map[string]string{"systemctl start sfed": "sfc-no-engine=runc is missing\n"}}, "edge-1", inv)
+	if err != nil || why != "the engine did not start on the server: runc is missing" {
+		t.Fatal(why, err)
+	}
+	all := strings.Join(append(sh.stdin, sh.commands...), "\n")
 	if !strings.Contains(all, "dial: false") || !strings.Contains(all, `listen: "203.0.113.9:7443"`) || !strings.Contains(all, `bind: "0.0.0.0:7443"`) || !strings.Contains(all, "ExecStart=/usr/local/bin/sfcd") {
 		t.Fatal("files", all)
 	}
 	// Only failing to start the service fails the step; it carries the
 	// server's input firewall rules (read only).
 	failing := &fakeShell{fail: "join --cluster", out: map[string]string{"nft list": "-P INPUT ACCEPT\n-A INPUT -p udp --dport 7443 -j DROP\n"}}
-	if err := vpsSSHJoin(context.Background(), failing, "edge-1", inv); err == nil || !strings.Contains(err.Error(), "server input firewall: -P INPUT ACCEPT | -A INPUT -p udp --dport 7443 -j DROP") {
+	if _, err := vpsSSHJoin(context.Background(), failing, "edge-1", inv); err == nil || !strings.Contains(err.Error(), "server input firewall: -P INPUT ACCEPT | -A INPUT -p udp --dport 7443 -j DROP") {
 		t.Fatal("firewall note", err)
 	}
 	// A join that did not finish is not a failure: sfcd was started and
 	// resumes it with no deadline (vps1 2026-12-10).
-	if err := vpsSSHJoin(context.Background(), &fakeShell{out: map[string]string{"join --cluster": "sfc-join-exit=4\n== join exit 4\n"}}, "edge-1", inv); err != nil {
+	if _, err := vpsSSHJoin(context.Background(), &fakeShell{out: map[string]string{"join --cluster": "sfc-join-exit=4\n== join exit 4\n"}}, "edge-1", inv); err != nil {
 		t.Fatal("unfinished join failed the step", err)
 	}
 	last := ""
@@ -102,7 +119,7 @@ func TestVPSSSHInstallAndJoin(t *testing.T) {
 	// The service is enabled and started whatever the join said: the join
 	// command never ends the script.
 	join, after, ok := strings.Cut(last, "|| rc=$?;")
-	if !ok || strings.Contains(join, "exit") || !strings.Contains(after, "systemctl daemon-reload; systemctl enable --now sfcd; echo sfc-join-exit=$rc;") || strings.Contains(after, "; exit") {
+	if !ok || strings.Contains(join, "exit") || !strings.Contains(after, vpsEnable+"; echo sfc-join-exit=$rc;") || strings.Contains(after, "; exit") {
 		t.Fatal("sfcd must start regardless of the join", last)
 	}
 	// Its output stays on the server for 'sfcli vps logs'.

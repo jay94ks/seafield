@@ -16,7 +16,11 @@ type artifactParseKey struct {
 	kind   string
 }
 
-type artifactParseEntry struct{ body, model []byte }
+type artifactParseEntry struct {
+	body, model []byte
+	// given is what the model's JSON does not carry (givenRequests).
+	given map[string]bool
+}
 
 // Only the pure interpretation of already checked, immutable source bytes is
 // memoized. Current catalog/authority, candidate/plan, signature and native
@@ -36,11 +40,11 @@ func (c *artifactParseCache) compose(a deliveryArtifact, kind string) (Compose, 
 	key := artifactParseKey{a.Digest, kind}
 	c.mu.Lock()
 	if old, ok := c.entries[key]; ok && bytes.Equal(old.body, a.Body) {
-		raw := old.model
+		raw, given := old.model, old.given
 		c.mu.Unlock()
 		var model Compose
 		err := json.Unmarshal(raw, &model)
-		return model, err
+		return withGivenRequests(model, given), err
 	}
 	// A bounded cold parse is synchronous and coalesced. Do not hold this lock
 	// during any authority check, external I/O or mutable candidate operation.
@@ -58,7 +62,7 @@ func (c *artifactParseCache) compose(a deliveryArtifact, kind string) (Compose, 
 				if old, exists := c.entries[key]; exists {
 					c.bytes -= len(old.body) + len(old.model)
 				}
-				c.entries[key] = artifactParseEntry{bytes.Clone(a.Body), raw}
+				c.entries[key] = artifactParseEntry{bytes.Clone(a.Body), raw, givenRequests(model)}
 				c.bytes += size
 			}
 		}

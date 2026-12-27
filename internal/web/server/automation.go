@@ -52,12 +52,53 @@ type automationView struct {
 	Fingerprint string `json:"fingerprint,omitempty"`
 	// BorrowPublicKey is registered as a second credential with
 	// BorrowOperations as its action list (add-credential Operations).
-	BorrowPublicKey   string                 `json:"borrowPublicKey,omitempty"`
-	BorrowFingerprint string                 `json:"borrowFingerprint,omitempty"`
-	BorrowOperations  []string               `json:"borrowOperations,omitempty"`
-	CreatedBy         string                 `json:"createdBy,omitempty"`
-	CreatedAt         string                 `json:"createdAt,omitempty"`
-	LastCheck         *store.AutomationCheck `json:"lastCheck,omitempty"`
+	BorrowPublicKey   string   `json:"borrowPublicKey,omitempty"`
+	BorrowFingerprint string   `json:"borrowFingerprint,omitempty"`
+	BorrowOperations  []string `json:"borrowOperations,omitempty"`
+	// Operations is the action list the ordinary key is registered with
+	// (add-credential Operations, automationOperations).
+	Operations []string `json:"operations,omitempty"`
+	// The registered ordinary key, on GET: Registered false while the
+	// account does not have it; Unrestricted a key without a list (it may
+	// do everything); Missing what its list leaves out.
+	Key       *automationKeyState    `json:"key,omitempty"`
+	CreatedBy string                 `json:"createdBy,omitempty"`
+	CreatedAt string                 `json:"createdAt,omitempty"`
+	LastCheck *store.AutomationCheck `json:"lastCheck,omitempty"`
+}
+
+type automationKeyState struct {
+	Registered   bool     `json:"registered"`
+	Unrestricted bool     `json:"unrestricted"`
+	Missing      []string `json:"missing,omitempty"`
+	SystemAdmin  bool     `json:"systemAdmin"`
+}
+
+// automationKeyOf reads how the automation key is registered, through the
+// caller's (administrator's) session; nil when sfcd does not say.
+func (s *Server) automationKeyOf(ctx context.Context, ws *webSession, v automationView) *automationKeyState {
+	var u sfc.User
+	err := ws.do(ctx, func(ctx context.Context, c sfc.Conn) error {
+		var err error
+		u, err = c.UserCredentials(ctx, v.Username)
+		return err
+	})
+	if err != nil {
+		return nil
+	}
+	out := &automationKeyState{SystemAdmin: u.SystemAdmin}
+	for _, cr := range u.Credentials {
+		if !cr.Enabled || hex.EncodeToString(cr.PublicKey[:]) != v.PublicKey {
+			continue
+		}
+		out.Registered, out.Unrestricted = true, cr.Operations == nil
+		for _, op := range automationOperations() {
+			if lacksOperation(cr.Operations, op) {
+				out.Missing = append(out.Missing, op)
+			}
+		}
+	}
+	return out
 }
 
 func keyFingerprint(pubHex string) string {
@@ -82,6 +123,7 @@ func (s *Server) automationView() automationView {
 		v.UserID = a.UserID
 		v.Configured, v.Username, v.PublicKey, v.Fingerprint = true, a.Username, a.PublicKey, keyFingerprint(a.PublicKey)
 		v.CreatedBy, v.CreatedAt, v.LastCheck = a.CreatedBy, rfc3339(a.CreatedAt), a.LastCheck
+		v.Operations = automationOperations()
 		if a.BorrowPublicKey != "" {
 			v.BorrowPublicKey, v.BorrowFingerprint, v.BorrowOperations = a.BorrowPublicKey, keyFingerprint(a.BorrowPublicKey), borrowOperations()
 		}
@@ -94,7 +136,13 @@ func (s *Server) handleGetAutomation(w http.ResponseWriter, r *http.Request, ws 
 	if !s.requireAdmin(w, r, ws) {
 		return
 	}
-	writeJSON(w, http.StatusOK, s.automationView())
+	v := s.automationView()
+	if v.Configured {
+		ctx, cancel := s.callCtx(r)
+		defer cancel()
+		v.Key = s.automationKeyOf(ctx, ws, v)
+	}
+	writeJSON(w, http.StatusOK, v)
 }
 
 // PUT /system/automation {username, rotate?} (system admin): name the
@@ -275,7 +323,11 @@ func (s *Server) automationLoginOnce(ctx context.Context) (*webSession, error) {
 	if a == nil {
 		return nil, errAutomationMissing
 	}
-	return s.keyLogin(ctx, a.Username, automationKey, a.PublicKey, "automation")
+	ws, err := s.keyLogin(ctx, a.Username, automationKey, a.PublicKey, "automation")
+	if err == nil {
+		ws.conn = s.guardAutomation(ctx, ws.conn)
+	}
+	return ws, err
 }
 
 // sealNewKey makes an Ed25519 key pair, seals its seed as name and returns

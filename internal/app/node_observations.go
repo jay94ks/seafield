@@ -10,7 +10,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"github.com/jay94ks/seafield/internal/logsub"
 	"io"
 	"math"
 	"math/rand"
@@ -19,6 +18,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jay94ks/seafield/internal/buildinfo"
 	"github.com/jay94ks/seafield/internal/cluster"
 	"github.com/jay94ks/seafield/internal/cluster/control"
 	"github.com/jay94ks/seafield/internal/cluster/membership"
@@ -26,6 +26,7 @@ import (
 	"github.com/jay94ks/seafield/internal/deployment"
 	"github.com/jay94ks/seafield/internal/eventbus"
 	"github.com/jay94ks/seafield/internal/identity"
+	"github.com/jay94ks/seafield/internal/logsub"
 	"github.com/jay94ks/seafield/internal/nodestorage"
 	"github.com/jay94ks/seafield/internal/observability"
 	"github.com/jay94ks/seafield/internal/sfcp"
@@ -131,6 +132,7 @@ func (r *Runtime) storeValidatedNodeObservation(report observability.Report, raw
 			r.publishNodeObservation(report, eventbus.KindNodeMeasured, "")
 		}
 	}
+	r.noteImageAnswers(prior, report)
 	if o := r.obsTopics; o != nil && report.Node == o.self {
 		o.published(report, raw, due)
 	}
@@ -181,6 +183,16 @@ func (r *Runtime) nodeObservations(ctx context.Context, v cluster.View) ([]obser
 	waiting := r.awaitObservations(ctx)
 	reports, err := r.storedNodeObservations(ctx, v)
 	return reports, waiting, err
+}
+
+// storedObservationsNow is storedNodeObservations for a query that must not
+// wait. It also keeps the subscription, so the next read has newer rows.
+func (r *Runtime) storedObservationsNow(ctx context.Context, v cluster.View) ([]observability.Report, error) {
+	if o := r.obsTopics; o != nil {
+		r.refreshObservationPeers(ctx)
+		o.want(false)()
+	}
+	return r.storedNodeObservations(ctx, v)
 }
 
 // storedNodeObservations reads the stored reports of current members.
@@ -293,7 +305,18 @@ func (r *Runtime) collectNodeObservations(ctx context.Context, v cluster.View) (
 		}
 		return err
 	}
+	// The engine is asked once a round, within its own short limit: one that
+	// never answers must not use up the round the other reports need.
+	var engineInfo client.SystemInfoResult
+	var engineErr error
+	if r.docker != nil {
+		ask, cancel := context.WithTimeout(ctx, engineInfoWait)
+		engineInfo, engineErr = r.docker.Info(ask)
+		cancel()
+		r.noteEngineAnswer(base.Node, engineErr)
+	}
 	host, counter, hostErr := observability.ReadHost(r.observationCPU)
+	host.Features = reportedFeatures(r.Engine().ClusterFeatures())
 	host.RuntimeEnabled = r.docker != nil
 	if keep := shortCPUWindow(hostErr, r.observationCPUAt, time.Now()); keep {
 		host.CPUUsed, host.CPUSteal = r.observationCPUUsed, r.observationCPUSteal
@@ -317,16 +340,34 @@ func (r *Runtime) collectNodeObservations(ctx context.Context, v cluster.View) (
 		}
 	}
 	r.mu.RUnlock()
+	// With the engine not answering, app steps fail because of the server.
+	if u := host.Unready; u != nil && engineErr != nil && len(u.Steps) > 0 && len(u.Causes) > 0 {
+		u.Causes = append([]observability.Cause{{Step: u.Steps[0], Code: codeEngineUnavailable}}, u.Causes[:min(len(u.Causes), observability.MaxCauses-1)]...)
+	}
 	if r.tunnel != nil {
 		host.TunnelWaits = r.tunnel.Waits()
 	}
 	host.Build = r.buildCapability()
+	if r.Engine().ClusterFeatures().Has(buildinfo.AppVolumeWaitV1) {
+		host.VolumeWaits = r.volumeWaits(ctx)
+	}
+	if r.Engine().ClusterFeatures().Has(buildinfo.AppStartTriesV1) {
+		host.StartTries = startTryReport(r.startTryRows(), r.startTimes())
+	}
+	r.webDaemonInReport(&host)
+	if status, err := r.pauseStatus(); err == nil {
+		host.Pause = pauseProgress(r.Engine().ClusterFeatures().Has(buildinfo.AppPauseWaitV1), status)
+	}
+	host.Fetches = r.imageWaves.reports()
 	if r.workload != nil {
 		host.RootTenants = slices.Clone(r.rootPolicy.Root)
 	}
 	host.ForwardBlocks = r.forwardBlocks.read(ctx)
+	if r.Mesh != nil {
+		host.Transit = r.Mesh.TransitSummary()
+	}
 	if r.installation != nil {
-		host.ClusterApps = clusterAppReports(ctx, r.installation.config.ClusterApps.Enabled(), readClusterAppRelease, r.clusterAppLiveState)
+		host.ClusterApps = clusterAppReports(ctx, r.installation.config.ClusterApps.Enabled(), r.clusterAppRelease, r.clusterAppLiveState)
 	}
 	if hostErr != nil && host.CPUCapacity == 0 {
 		host.ModuleReady = false
@@ -341,11 +382,8 @@ func (r *Runtime) collectNodeObservations(ctx context.Context, v cluster.View) (
 	}
 	// Root and Docker data-root are the only nonregistered filesystem paths.
 	paths := map[string]string{"system": "/"}
-	if r.docker != nil {
-		info, infoErr := r.docker.Info(ctx)
-		if infoErr == nil && info.Info.DockerRootDir != "" {
-			paths["container-runtime"] = info.Info.DockerRootDir
-		}
+	if engineErr == nil && engineInfo.Info.DockerRootDir != "" {
+		paths["container-runtime"] = engineInfo.Info.DockerRootDir
 	}
 	for source, path := range paths {
 		disk, e := observability.InspectDisk(ctx, base.Node, path)
@@ -436,7 +474,7 @@ func (r *Runtime) collectNodeObservations(ctx context.Context, v cluster.View) (
 			return nil, err
 		}
 	}
-	usage, err := r.collectTenantUsage(ctx, v, base.Node)
+	usage, err := r.collectTenantUsage(ctx, v, base.Node, r.docker != nil && engineErr == nil)
 	if err != nil {
 		return out, err
 	}
@@ -474,7 +512,13 @@ func (r *Runtime) collectNodeObservations(ctx context.Context, v cluster.View) (
 			continue
 		}
 		if report.Node == base.Node && report.Task != nil && report.Index <= v.State.Index() && observability.Fresh(report.At, uint64(time.Now().UnixMilli())) {
-			raw, err := json.Marshal(report)
+			// The stored bytes as they are: encoding the report again would
+			// drop fields this build does not know and break its signature.
+			raw, err := r.reports.Get("node-observation/" + report.Node + "/" + report.Source())
+			if errors.Is(err, storage.ErrMissing) {
+				// Removed since the rows were listed.
+				continue
+			}
 			if err != nil {
 				return out, err
 			}
@@ -701,7 +745,25 @@ func (r *Runtime) managedObservationLoop() {
 
 // Container metrics reuse the existing Docker stats summarizer. Counts are
 // authenticated owner inspections; inability to inspect is explicitly partial.
-func (r *Runtime) collectTenantUsage(ctx context.Context, v cluster.View, node string) ([]observability.Usage, error) {
+// noteEngineAnswer logs when the engine stops answering and when it answers
+// again, not every round in between. r.observationMu is held.
+func (r *Runtime) noteEngineAnswer(node string, err error) {
+	switch silent := err != nil; {
+	case silent && !r.engineSilent:
+		logsub.Warnf(logsub.Members, "node observation waiting: node=%s container engine did not answer: %v", node, err)
+		r.engineSilent = true
+	case !silent && r.engineSilent:
+		logsub.Warnf(logsub.Members, "node observation resumed: node=%s container engine answers", node)
+		r.engineSilent = false
+	}
+}
+
+// engineInfoWait bounds the engine question of one observation round.
+const engineInfoWait = 3 * time.Second
+
+// collectTenantUsage measures each tenant's containers; with no engine to
+// ask, the rows say they are unmeasured.
+func (r *Runtime) collectTenantUsage(ctx context.Context, v cluster.View, node string, engineAnswers bool) ([]observability.Usage, error) {
 	resources, err := r.controlPolicy.Resources(v.State)
 	if err != nil {
 		return nil, err
@@ -710,10 +772,10 @@ func (r *Runtime) collectTenantUsage(ctx context.Context, v cluster.View, node s
 	for _, limit := range resources.Quotas.Limits() {
 		if limit.Node == node && limit.Tenant != "" {
 			zeroCPU, zeroMemory := uint64(0), uint64(0)
-			usage[limit.Tenant] = observability.Usage{Tenant: limit.Tenant, Complete: r.docker != nil, CPUUsed: &zeroCPU, MemoryUsed: &zeroMemory}
+			usage[limit.Tenant] = observability.Usage{Tenant: limit.Tenant, Complete: engineAnswers, CPUUsed: &zeroCPU, MemoryUsed: &zeroMemory}
 		}
 	}
-	if r.docker == nil {
+	if !engineAnswers {
 		out := []observability.Usage{}
 		for _, u := range usage {
 			u.CPUUsed, u.MemoryUsed = nil, nil
@@ -863,4 +925,15 @@ func rootPathOnNode(declared string) string {
 		return p
 	}
 	return declared
+}
+
+// reportedFeatures is the feature list of this node's report. Builds up to
+// 0.1.2.60 refuse a report that names more than buildinfo.MaxFirstFeatures, so
+// buildinfo.Late is named only when every server has AppOneShotWaveV1, which
+// those builds lack.
+func reportedFeatures(cluster buildinfo.Features) []string {
+	if cluster.Has(buildinfo.AppOneShotWaveV1) {
+		return buildinfo.Own.Names()
+	}
+	return buildinfo.Own.Without(buildinfo.Late).Names()
 }

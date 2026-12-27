@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"sort"
+	"strings"
 
 	"github.com/jay94ks/seafield/internal/cli"
 	"github.com/jay94ks/seafield/internal/cluster/control"
@@ -138,7 +140,13 @@ func ingressDomainAssignCommand(g *globals) *cli.Command {
 			if err != nil {
 				return err
 			}
-			return g.sendIngressDomain(c, s, id, revision, tree.Op{Op: tree.OpDelegate, Address: args[0], Value: raw}, impact)
+			op := tree.Op{Op: tree.OpDelegate, Address: args[0], Value: raw}
+			cur, err := g.readIngressTree(c, s, control.IngressClusterScope)
+			if err != nil {
+				return err
+			}
+			impact += stoppingSlotsNote(cur.View.Tree, op)
+			return g.sendIngressDomain(c, s, id, revision, op, impact)
 		}),
 	}
 }
@@ -256,4 +264,27 @@ func (g *globals) sendIngressDomain(c *cli.Context, s *session, id cli.IDFlag, r
 		return err
 	}
 	return g.sendIngressTree(c, s, id, control.IngressTreeChangeAction, control.IngressTreeChange{Scope: scope, Ops: []tree.Op{op}}, expected, impact)
+}
+
+// stoppingSlotsNote lists the slots that lose their permit when op is
+// applied to the tree (a domain handed to another owner takes the place
+// from the slots under it); the apps keep running, only the slot stops.
+// Empty when none stops or the tree cannot take the op (the plan reports it).
+func stoppingSlotsNote(t tree.Tree, op tree.Op) string {
+	r, err := tree.Apply(t, tree.Actor{Owner: tree.Owner{Kind: tree.OwnerCluster}, Admin: true}, []tree.Op{op}, 0)
+	if err != nil {
+		return ""
+	}
+	before, after := tree.Build(t).Unpermitted(), tree.Build(r.Tree).Unpermitted()
+	var stop []string
+	for id := range after {
+		if _, was := before[id]; !was {
+			stop = append(stop, ingressSlotLabel(t.Slots[id]))
+		}
+	}
+	if len(stop) == 0 {
+		return ""
+	}
+	sort.Strings(stop)
+	return fmt.Sprintf(" %d slot(s) lose their permit and stop serving (the apps keep running): %s.", len(stop), strings.Join(stop, ", "))
 }

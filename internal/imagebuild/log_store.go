@@ -257,7 +257,7 @@ func readNativeLogs(db Transactions, spec JobSpec, offset, maxBytes uint32, tail
 		if tx.Bucket(nativeBucket) == nil {
 			return ErrNativeMissing
 		}
-		if _, err := readNativeRecord(tx, spec, engine.Owner(spec.Cluster, spec.Scope.Root.Key)); err != nil {
+		if _, err := readNativeRecord(tx, spec, engine.Owner(spec.Cluster, spec.Root().Key)); err != nil {
 			return err
 		}
 		b := tx.Bucket(nativeBucket)
@@ -310,17 +310,18 @@ func (n *NativeJobs) PruneLogs(spec JobSpec, closure JobClosure) error {
 	if !closure.Valid(spec) || !bytes.Equal(JobClosureBytes(*r.Completion), JobClosureBytes(closure)) || !bytes.Equal(r.Completion.Signature, closure.Signature) {
 		return ErrConflict
 	}
-	return n.db.Update(func(tx *bolt.Tx) error {
-		b := tx.Bucket(nativeBucket)
-		prefix := []byte(fmt.Sprintf("log-data/%s/", nativeKey(spec)))
-		cursor := b.Cursor()
-		for key, _ := cursor.Seek(prefix); bytes.HasPrefix(key, prefix); key, _ = cursor.Next() {
-			if err := cursor.Delete(); err != nil {
-				return err
-			}
+	return n.db.Update(func(tx *bolt.Tx) error { return deleteLogs(tx.Bucket(nativeBucket), spec) })
+}
+
+func deleteLogs(b *bolt.Bucket, spec JobSpec) error {
+	prefix := []byte(fmt.Sprintf("log-data/%s/", nativeKey(spec)))
+	cursor := b.Cursor()
+	for key, _ := cursor.Seek(prefix); bytes.HasPrefix(key, prefix); key, _ = cursor.Next() {
+		if err := cursor.Delete(); err != nil {
+			return err
 		}
-		return b.Delete(logStateKey(spec))
-	})
+	}
+	return b.Delete(logStateKey(spec))
 }
 
 func (n *NativeJobs) MarkLogGap(spec JobSpec) error {

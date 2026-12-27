@@ -175,7 +175,7 @@ func (n *NativeJobs) FinishWorkspace(ctx context.Context, spec JobSpec) ([32]byt
 	if (r.Workspace.Ready || r.Workspace.Cache.valid()) && (cache.Owner != p.Job || cache.Directory != r.Workspace.Cache) {
 		return [32]byte{}, ErrStorage
 	}
-	root, st, err := openNativeRoot(spec.Scope.Root.Path)
+	root, st, err := openNativeRoot(spec.Root().Path)
 	if err != nil {
 		return [32]byte{}, ErrStorage
 	}

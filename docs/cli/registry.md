@@ -10,12 +10,14 @@
 | `sfcli registry show NAME` | 한 registry의 설정, 상태, 쓰는 공간 |
 | `sfcli registry create NAME --volume VOL --authority HOST[:PORT] [--node NODE] [--address IP:PORT] [--max-size 50GiB]` | 고정 Volume 위에 registry를 만들고 바로 켠다. 기본 노드는 Volume의 노드, 기본 크기는 Volume 크기 |
 | `sfcli registry start NAME` · `stop NAME` | 켜거나 끄고, 끝날 때까지(serving·stopped) 기다린다. 이미지는 그대로 남는다 |
-| `sfcli registry delete NAME` | 꺼진 registry를 지운다. Volume과 그 안의 데이터는 남는다 |
+| `sfcli registry delete NAME` | 꺼진 registry를 지운다. Volume과 그 안의 데이터는 남는다. 같은 이름은 `registry create`로 다시 쓴다(아래) |
 | `sfcli registry gc NAME` | 어떤 이미지도 쓰지 않는 layer의 공간을 비운다 |
 | `sfcli registry prune NAME [--older-than 720h] [--keep N] [--untagged] [--repository R] [--exclude-tag T] [--protect DIGEST] [--external] [--gc] [--dry-run]` | 조건에 맞는 오래된 이미지를 보여 주고, 물어본 뒤 지운다. 앱이 쓰는 이미지는 남긴다 |
 | `sfcli registry login NAME --repository R [--push] \| --catalog` | `docker login`에 넣을 짧은 수명의 비밀번호를 표준 출력에 쓴다 |
 | `sfcli registry export NAME --out FILE [--repository R ...] [--tag T ...]` | registry의 태그 붙은 이미지(또는 고른 저장소·태그)를 OCI image layout tar 하나로 저장한다 |
 | `sfcli registry import NAME --file FILE [--repository R] [--dry-run]` | tar의 이미지를 같은 저장소·태그·digest로 registry에 올린다 |
+
+지운 registry의 이름은 모든 서버에 `deleted-name-reuse` 기능이 있으면 다시 쓸 수 있다. 새 registry는 지운 것의 이미지를 쓰지 않는다. 그 이미지는 볼륨의 데이터 폴더(`registry` 또는 `registry-<번호>`)에 남고 아무것도 지우지 않는다. build 정책이나 인그레스의 registry 노드가 그 이름을 가리키는 동안에는 다시 만들 수 없다. 테넌트가 `builtin/<이름>` 출처를 꺼 두었으면 새 registry에도 꺼진 채로 남는다. 이전 registry만 담긴 볼륨 backup을 복원한 볼륨에서는 시작하지 않고 `REGISTRY_DATA_EARLIER`를 보인다.
 
 - TLS 인증서는 클러스터 [인증서 보관함](../reference/certificate-store.md)에서 `--authority`의 호스트로 찾는다. 그 호스트가 등록된 도메인(`sfcli domain`, IP authority면 그 IP 항목) 안에 있고 연결된 인증서가 있어야 registry가 켜진다. 인증서를 새로 올리면 켜진 registry가 다음 확인 때 새 연결부터 바꿔 쓰고, 호스트에 인증서가 없어지면(도메인 제거, `certificate disable`) registry를 멈춘다. `registry show`의 인증서 ID는 노드가 지금 쓴다고 보고한 인증서다.
 - registry는 요청을 64개까지 함께 받으므로, 그 노드의 한도(`sfcli node quota set --consumers`)와 테넌트의 그 노드 몫(`sfcli tenant quota set --consumers`)이 모두 64 이상이어야 켜진다. 모자라면 `registry create`가 어느 한도인지와 고치는 명령을 말하고 거절한다. 이미 만든 registry가 `starting`에 머물면 `registry show`의 `waiting`이 같은 이유를 보여 준다.
@@ -66,6 +68,8 @@ sfcli registry import shop-registry --file shop-images.tar --dry-run
 권한은 그 registry의 pull(export)과 push(import) 권한이다(`registry login`과 같다).
 
 `login`은 비밀번호를 터미널에 그대로 찍지 않는다. 파이프나 파일로만 받는다. 사용자 이름은 로그인한 사용자다. `--push`에는 registry 관리 권한이 필요하다.
+
+registry 하나의 업로드·blob 기록은 16384개까지고 blob 하나에 기록 둘이 남으므로, 살아 있는 blob은 약 8000개가 상한이다. 차면 push가 거절되고(`sfcli image push`는 그 까닭을 보인다), 필요 없는 태그를 지운 뒤 `sfcli registry gc NAME`을 돌리면 자리가 난다. 24시간 넘게 진척이 없는 끊긴 업로드는 `gc`가 버린다.
 
 ## 외부 출처
 

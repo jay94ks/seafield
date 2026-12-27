@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"github.com/jay94ks/seafield/internal/access"
+	"github.com/jay94ks/seafield/internal/buildinfo"
 	"github.com/jay94ks/seafield/internal/cluster/lifecycle"
 	"github.com/jay94ks/seafield/internal/cluster/state"
 	"github.com/jay94ks/seafield/internal/containerops"
@@ -33,6 +34,8 @@ type StandalonePolicyReport struct {
 	DisconnectedAt                    int64 `json:",omitempty"`
 	Signature                         []byte
 	ResourceOwner                     *[32]byte `json:",omitempty"`
+	// Again is set in a cluster with buildinfo.AppStandaloneAgainV1.
+	Again bool `json:",omitempty"`
 }
 
 func (StandalonePolicyReport) reportType() string { return "standalone-policy" }
@@ -57,6 +60,9 @@ func (q StandalonePolicyReport) Command() (state.Command, error) {
 		return state.Command{}, err
 	}
 	c := state.Command{Kind: state.ModuleReport, Actor: "node/" + hex.EncodeToString(q.Reporter[:]), Epoch: q.Epoch, Key: AppsKey, Expected: q.RootRevision, Value: string(raw)}
+	if q.Again {
+		c.Features, _ = buildinfo.NewFeatures(buildinfo.AppStandaloneAgainV1)
+	}
 	c.RequestID = state.ReportRequestID(c)
 	_, err = state.EncodeCommand(c)
 	return c, err
@@ -140,6 +146,7 @@ func (p Policy) reduceStandalonePolicy(s state.State, cmd state.Command) (map[st
 		allowed := q.Reason == "ttl" && q.At >= m.ExpiresAt || q.Reason == "disconnected" && m.Connections == 0 && m.DisconnectedAt > 0 && q.At-m.DisconnectedAt >= m.GraceSeconds
 		if q.Reason == "exited" {
 			for _, c := range e.Inventory.Claims() {
+				c = e.observed(c, q.Again)
 				if c.Step.Kind == "task" && c.Step.Owner == q.resourceOwner() && c.Observation != nil && c.Observation.Exit != nil && !c.Observation.Released && q.At >= 0 && c.Observation.Live(uint64(q.At)) {
 					allowed = true
 				}
@@ -214,9 +221,12 @@ type StandaloneWork struct {
 	Target        *containerops.Target
 	Exited        bool
 	ExitCode      int
+	// ExitedAt is the exit's time (Unix ns) when Exited.
+	ExitedAt int64 `json:",omitempty"`
 }
 
-func (a Apps) StandaloneWork(owner [32]byte) []StandaloneWork {
+// again is whether the cluster has buildinfo.AppStandaloneAgainV1.
+func (a Apps) StandaloneWork(owner [32]byte, again bool) []StandaloneWork {
 	var out []StandaloneWork
 	for _, e := range a.entries {
 		if e.Standalone == nil || e.Down != nil || e.Standalone.Cleanup != nil || !standaloneOwner(e, owner) {
@@ -230,6 +240,8 @@ func (a Apps) StandaloneWork(owner [32]byte) []StandaloneWork {
 		m.LastExtension = nil
 		w := StandaloneWork{Tenant: e.Inventory.Scope().Tenant, App: e.Inventory.Scope().App, Metadata: m, Registration: appRegistrationDigest(e.Origin), Authorization: appRegistrationDigest(standalonePolicyOrigin(e))}
 		for _, c := range e.Inventory.Claims() {
+			// The newest report may belong to a later deploy that kept the Task.
+			c = e.observed(c, again)
 			if c.Step.Kind != "task" || c.Step.Owner != owner || c.Removed || c.Observation == nil {
 				continue
 			}
@@ -244,6 +256,7 @@ func (a Apps) StandaloneWork(owner [32]byte) []StandaloneWork {
 				if c.Observation.Exit != nil {
 					w.Exited = true
 					w.ExitCode = c.Observation.Exit.Code
+					w.ExitedAt = c.Observation.Exit.FinishedAt
 				}
 			}
 		}
@@ -350,20 +363,23 @@ func standaloneRestartAllowed(m StandaloneMetadata, q StandalonePolicyReport) bo
 }
 
 func (p Policy) beginStandalonePolicyRestart(s state.State, a Apps, e appEntry, q StandalonePolicyReport) (map[string][]byte, state.Code) {
-	e = pruneStandalonePolicyRestarts(e)
+	e = pruneStandalonePolicyRestarts(e, q.Again)
 	if pendingTaskRestarts(e) {
 		return state.Refuse("a task restart is pending")
 	}
 	var room bool
-	if e, room = makeTaskRestartRoom(e); !room {
-		return state.Refuse("the task restarts are full")
+	// With Again a failed try is replaced first, below.
+	if !q.Again {
+		if e, room = makeTaskRestartRoom(e, false); !room {
+			return state.Refuse("the task restarts are full")
+		}
 	}
 	c, err := p.Catalog(s)
 	if err != nil || c.OperationAllowed(standalonePolicyOrigin(e).Session, standalonePolicyOrigin(e).Change.Action) != nil || c.AuthorizeAccepted(standalonePolicyOrigin(e).Session, p.Cluster, standalonePolicyOrigin(e).At, q.Tenant, access.Deploy, e.Standalone.Node) != nil {
 		return nil, state.Forbidden
 	}
 	var selected *containerops.Target
-	for _, w := range a.StandaloneWork(q.resourceOwner()) {
+	for _, w := range a.StandaloneWork(q.resourceOwner(), q.Again) {
 		if w.Tenant == q.Tenant && w.App == q.App {
 			selected = w.Target
 		}
@@ -373,12 +389,31 @@ func (p Policy) beginStandalonePolicyRestart(s state.State, a Apps, e appEntry, 
 	}
 	t := *selected
 	claim, ok := a.Claim(q.Tenant, q.App, deployment.ObjectRef{Key: t.Instance, Generation: t.Generation, Revision: t.Revision})
+	claim = e.observed(claim, q.Again)
 	if !ok || claim.Observation == nil || claim.Observation.Exit == nil || claim.Observation.Released || claim.Observation.OwnerBoot == "" || !claim.Observation.Live(uint64(q.At)) || q.Reason == "" && e.Standalone.Restart == "on-failure" && claim.Observation.Exit.Code == 0 {
 		return state.Refuse("the task has not exited, or its exit does not call for a restart")
 	}
-	for _, old := range e.TaskRestarts {
-		if old.Policy != nil && old.Plan.Container.Instance == t.Instance && old.Plan.Container.StartedAt == t.StartedAt {
+	retry := -1
+	for i, old := range e.TaskRestarts {
+		if old.Policy == nil || old.Plan.Container.Instance != t.Instance || old.Plan.Container.StartedAt != t.StartedAt {
+			continue
+		}
+		// A canceled start, which did not start the container, is planned
+		// again after a delay.
+		if !q.Again || old.Control == nil || old.Control.Phase != checker.ControlCanceled || uint64(q.At) < old.At+AppStartDelay(old.Tries) {
 			return state.Refuse("the task was already restarted for that exit")
+		}
+		retry = i
+	}
+	var tries uint8
+	if q.Again {
+		if retry >= 0 {
+			// The new try replaces the failed one.
+			tries = min(e.TaskRestarts[retry].Tries, 254) + 1
+			e.TaskRestarts = slices.Delete(slices.Clone(e.TaskRestarts), retry, retry+1)
+		}
+		if e, room = makeTaskRestartRoom(e, true); !room {
+			return state.Refuse("the task restarts are full")
 		}
 	}
 	var goal deployment.GoalCommand
@@ -396,7 +431,7 @@ func (p Policy) beginStandalonePolicyRestart(s state.State, a Apps, e appEntry, 
 	}
 	plan := TaskRestartPlan{Schema: 1, Tenant: q.Tenant, App: q.App, InventoryRevision: e.Inventory.Revision(), StandaloneRevision: e.Standalone.Revision, Action: checker.StartContainer, Registration: q.Registration, Container: t, OwnerBoot: claim.Observation.OwnerBoot, StopGraceSeconds: grace, PreserveNative: true, PreserveWritableLayer: true, PreserveLogs: true}
 	plan.Target = taskRestartTarget(plan)
-	row := TaskRestartRecord{Origin: standalonePolicyOrigin(e), Policy: &q, Plan: plan, Revision: 1, At: uint64(q.At)}
+	row := TaskRestartRecord{Origin: standalonePolicyOrigin(e), Policy: &q, Plan: plan, Revision: 1, At: uint64(q.At), Tries: tries}
 	if _, err = row.InitialControl(); err != nil {
 		return nil, state.Invalid
 	}
@@ -428,19 +463,20 @@ func standaloneActor(c access.Catalog, e appEntry, user string) bool {
 
 // Only completed automatic controls whose evidence no claim still references
 // can leave the bounded mirror. User operation/status records remain retained.
-func pruneStandalonePolicyRestarts(e appEntry) appEntry {
+func pruneStandalonePolicyRestarts(e appEntry, kept bool) appEntry {
 	needed := map[string]bool{}
 	current := map[string]int64{}
 	for _, claim := range e.Inventory.Claims() {
-		if claim.Observation == nil {
-			continue
-		}
-		o := claim.Observation
-		if o.Restart != nil && o.Restart.User != nil {
-			needed[o.Restart.User.Operation] = true
-		}
-		if !claim.Removed && o.StartedAt > current[claim.Step.Key] {
-			current[claim.Step.Key] = o.StartedAt
+		for _, o := range []*deployment.Observation{claim.Observation, e.observed(claim, kept).Observation} {
+			if o == nil {
+				continue
+			}
+			if o.Restart != nil && o.Restart.User != nil {
+				needed[o.Restart.User.Operation] = true
+			}
+			if !claim.Removed && o.StartedAt > current[claim.Step.Key] {
+				current[claim.Step.Key] = o.StartedAt
+			}
 		}
 	}
 	e.TaskRestarts = slices.DeleteFunc(slices.Clone(e.TaskRestarts), func(r TaskRestartRecord) bool {

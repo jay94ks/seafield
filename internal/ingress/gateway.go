@@ -24,6 +24,7 @@ import (
 	"github.com/jay94ks/seafield/internal/errorpage"
 	"github.com/jay94ks/seafield/internal/fdstore"
 	"github.com/jay94ks/seafield/internal/logsub"
+	"github.com/jay94ks/seafield/internal/rolebudget"
 )
 
 type GatewayConfiguration struct {
@@ -322,6 +323,8 @@ func (g *sharedGateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if errorpage.ServeAsset(w, r) {
 		return
 	}
+	slow, w, r := g.manager.watchSlow(w, r)
+	defer slow.end()
 	g.manager.waitTreeReady(r.Context())
 	if g.serveTree(w, r, name) {
 		return
@@ -346,6 +349,9 @@ type gatewayRequest struct {
 	// Failure, when set, receives the instance's own failure kind before
 	// it answers (event.Failure), for the tree's error rules.
 	Failure *string
+	// Turned reports what the tree has since done to the slot and entry that
+	// chose this route.
+	Turned func() int
 }
 
 func (g *sharedGateway) startLocked() error {
@@ -516,7 +522,8 @@ func (l *gatewayListener) Accept() (net.Conn, error) {
 			c.Close()
 			continue
 		}
-		return &gatewayConn{Conn: c, gateway: l.gateway}, nil
+		tuneClient(c)
+		return &gatewayConn{Conn: c, gateway: l.gateway, id: l.gateway.manager.connectionSequence.Add(1), opened: time.Now()}, nil
 	}
 }
 
@@ -528,6 +535,11 @@ type gatewayConn struct {
 	owners  map[*instance]bool
 	once    sync.Once
 	closed  bool
+	// charged is the role budget each owner of this connection took a unit of.
+	charged map[*instance]*rolebudget.Budget
+	// id and opened name the client connection in the slow request log.
+	id     uint64
+	opened time.Time
 }
 
 func (c *gatewayConn) assign(owner *instance, limit int) bool {
@@ -543,11 +555,33 @@ func (c *gatewayConn) assign(owner *instance, limit int) bool {
 		owner.connections.Add(-1)
 		return false
 	}
+	rb, err := owner.manager.chargeConnection()
+	if err != nil {
+		owner.connections.Add(-1)
+		return false
+	}
+	if rb != nil {
+		if c.charged == nil {
+			c.charged = map[*instance]*rolebudget.Budget{}
+		}
+		c.charged[owner] = rb
+	}
 	if c.owners == nil {
 		c.owners = map[*instance]bool{}
 	}
 	c.owners[owner] = true
 	return true
+}
+
+// leave stops counting the connection against owner's connection limit.
+func (c *gatewayConn) leave(owner *instance) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.closed && c.owners[owner] {
+		delete(c.owners, owner)
+		owner.connections.Add(-1)
+		c.uncharge(owner)
+	}
 }
 func (c *gatewayConn) Close() error {
 	err := c.Conn.Close()
@@ -568,8 +602,17 @@ func (c *gatewayConn) release() {
 		}
 		for owner := range c.owners {
 			owner.connections.Add(-1)
+			c.uncharge(owner)
 		}
 	})
+}
+
+// uncharge gives owner's unit of the node budget back. c.mu is held.
+func (c *gatewayConn) uncharge(owner *instance) {
+	if rb := c.charged[owner]; rb != nil {
+		rb.Release(rolebudget.Ingress, rolebudget.Cost{Conns: 1})
+		delete(c.charged, owner)
+	}
 }
 
 func quicOwnerContext(ctx context.Context, c *quic.Conn, owner *instance, limit int) context.Context {
@@ -657,7 +700,7 @@ func (g *sharedGateway) quicContext(ctx context.Context, c *quic.Conn) context.C
 		c.CloseWithError(0, "unknown ingress authority")
 		return ctx
 	}
-	owned := &gatewayConn{}
+	owned := &gatewayConn{id: g.manager.connectionSequence.Add(1), opened: time.Now()}
 	context.AfterFunc(c.Context(), owned.release)
 	return context.WithValue(ctx, gatewayConnectionKey{}, owned)
 }

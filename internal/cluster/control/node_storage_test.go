@@ -22,6 +22,7 @@ import (
 // This fixture tests the actual shared reducer, signatures and checkpoint
 // invariants. Directory observations are simulated, not native filesystem proof.
 type nodeStorageFixture struct {
+	last                 state.Result // of the latest apply
 	t                    testing.TB
 	p                    Policy
 	s                    state.State
@@ -35,10 +36,16 @@ type nodeStorageFixture struct {
 
 func newNodeStorageFixture(t testing.TB) *nodeStorageFixture {
 	t.Helper()
+	return newNodeStorageFixtureOn(t, "node-a")
+}
+
+// newNodeStorageFixtureOn is the fixture on a server with the given id.
+func newNodeStorageFixtureOn(t testing.TB, node string) *nodeStorageFixture {
+	t.Helper()
 	key := func(n byte) ed25519.PrivateKey { return ed25519.NewKeyFromSeed(bytes.Repeat([]byte{n}, 32)) }
 	f := &nodeStorageFixture{t: t, node: key(101), admin: key(102), manager: key(103), sessions: map[string]access.Session{}}
 	n, a := [32]byte(f.node.Public().(ed25519.PublicKey)), [32]byte(f.admin.Public().(ed25519.PublicKey))
-	f.p = Policy{Cluster: [32]byte{104}, BootstrapKey: a, TrustRoot: n, Genesis: config.Peer{ID: "node-a", Name: "node-a", Key: hex.EncodeToString(n[:]), Endpoint: "127.0.0.1:8010", Voter: true}}
+	f.p = Policy{Cluster: [32]byte{104}, BootstrapKey: a, TrustRoot: n, Genesis: config.Peer{ID: node, Name: "node-a", Key: hex.EncodeToString(n[:]), Endpoint: "127.0.0.1:8010", Voter: true}}
 	c, _ := access.New(a)
 	var err error
 	c, err = c.Enroll(a, access.User{ID: "admin", Username: "admin", Enabled: true, SystemAdmin: true, Credentials: []access.Credential{{ID: "key", Method: access.PrivateKey, PublicKey: a, Enabled: true}}})
@@ -50,7 +57,7 @@ func newNodeStorageFixture(t testing.TB) *nodeStorageFixture {
 		t.Fatal(err)
 	}
 	tenant, _ := c.Tenant("tenant")
-	c, err = c.SetNodes("admin", "tenant", tenant.Revision, []string{"node-a"})
+	c, err = c.SetNodes("admin", "tenant", tenant.Revision, []string{node})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -115,7 +122,7 @@ func (f *nodeStorageFixture) apply(actor, action string, expected uint64, payloa
 	if err != nil || r.Code != want {
 		f.t.Fatal(action, r.Code, want, err)
 	}
-	f.s = n
+	f.s, f.last = n, r
 	return cmd
 }
 

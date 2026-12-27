@@ -163,6 +163,7 @@ export const ACTION_TITLE: Record<string, string> = {
   'put-build-zip-part': tr('빌드 소스 조각 올리기'),
   'abort-build-zip-upload': tr('빌드 소스 올리기 그만두기'),
   'upload-build-zip': tr('빌드 소스 묶음 확정'),
+  'publish-build-zip': tr('빌드 소스 묶음 확정'),
   // 비밀값
   'vault-init': tr('보관함 처음 만들기'),
   'vault-create': tr('비밀값 자리 만들기'),

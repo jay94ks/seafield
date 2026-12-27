@@ -28,19 +28,31 @@ func (r *Runtime) retirementProgress(ctx context.Context, v cluster.View, app co
 	report := r.newAppProgress(v, app, action, key, nil)
 	report.Operation = retirement.ID
 	report.Retire = &detail
+	report.AbandonedFence = action == "retire-addresses" && detail.Phase == "abandon" && r.Engine().ClusterFeatures().Has(buildinfo.AppAbandonedFenceV1)
+	report.RetiredBackends = r.Engine().ClusterFeatures().Has(buildinfo.AppRetiredBackendReportV1)
+	report.LateReport = action == "retire-finish" && r.Engine().ClusterFeatures().Has(buildinfo.AppSurgeLateReportV1)
 	return r.sendAppProgress(ctx, report)
 }
 func projectionClaimRef(claim deployment.Claim) (workload.InputRef, error) {
-	var goal deployment.GoalCommand
-	if claim.Step.Kind != "inputs" || json.Unmarshal([]byte(claim.Command.Value), &goal) != nil || !strings.HasPrefix(claim.Native, "projection/") {
+	ref, err := projectionClaimTarget(claim)
+	if err != nil || !strings.HasPrefix(claim.Native, "projection/") {
 		return workload.InputRef{}, deployment.ErrInputs
 	}
 	raw, err := hex.DecodeString(strings.TrimPrefix(claim.Native, "projection/"))
 	if err != nil || len(raw) != 32 {
 		return workload.InputRef{}, deployment.ErrInputs
 	}
-	ref := workload.InputRef{Key: claim.Step.Key}
 	copy(ref.Binding[:], raw)
+	return ref, nil
+}
+
+// projectionClaimTarget is the key and generation of an inputs claim.
+func projectionClaimTarget(claim deployment.Claim) (workload.InputRef, error) {
+	var goal deployment.GoalCommand
+	if claim.Step.Kind != "inputs" || json.Unmarshal([]byte(claim.Command.Value), &goal) != nil {
+		return workload.InputRef{}, deployment.ErrInputs
+	}
+	ref := workload.InputRef{Key: claim.Step.Key}
 	for _, dependency := range goal.Dependencies {
 		if strings.HasPrefix(dependency.Key, "workload/task/") {
 			if ref.Generation != 0 {
@@ -53,6 +65,26 @@ func projectionClaimRef(claim deployment.Claim) (workload.InputRef, error) {
 		return ref, deployment.ErrInputs
 	}
 	return ref, nil
+}
+
+// claimProjection is the reference of an inputs claim on this server, and
+// false when this server holds nothing for it. A claim of a generation a
+// takeover left behind names no native, so the server's own scope names the
+// binding.
+func (r *Runtime) claimProjection(claim deployment.Claim) (workload.InputRef, bool, error) {
+	if claim.Native != "" {
+		ref, err := projectionClaimRef(claim)
+		return ref, err == nil, err
+	}
+	target, err := projectionClaimTarget(claim)
+	if err != nil {
+		return workload.InputRef{}, false, err
+	}
+	store, err := r.appProjectionStore()
+	if err != nil {
+		return workload.InputRef{}, false, err
+	}
+	return store.Retained(target.Key, target.Generation)
 }
 
 // appKey names one app.
@@ -75,16 +107,22 @@ func (r *Runtime) reconcileAppRetirements(ctx context.Context, v cluster.View, a
 	var recordErrs []error
 	held := heldApps{}
 	for _, app := range apps.Records() {
-		changed, err := func() (bool, error) {
+		skip := map[string]bool{}
+		at := ""
+		pass := func() (bool, error) {
+			at = ""
 			i, ok := apps.Inventory(app.Tenant, app.App)
 			if !ok {
 				return false, deployment.ErrInputs
 			}
 			for _, claim := range i.ReadClaims() {
 				if claim.Removed && claim.Step.Kind == "inputs" && claim.Step.Owner == r.Identity.Public {
-					ref, err := projectionClaimRef(claim)
+					ref, held, err := r.claimProjection(claim)
 					if err != nil {
 						return false, err
+					}
+					if !held {
+						continue
 					}
 					store, err := r.appProjectionStore()
 					if err != nil {
@@ -113,9 +151,23 @@ func (r *Runtime) reconcileAppRetirements(ctx context.Context, v cluster.View, a
 			// node cleanup let them go: the owner can no longer sign Gone.
 			cleaned := r.controlPolicy.CleanedKey(v.State)
 			abandonedHere := func(c deployment.Claim) bool {
-				return c.Step.Owner != ([32]byte{}) && c.Step.Owner != r.Identity.Public && cleaned(c.Step.Owner) && r.Engine().IsLeader()
+				return c.Step.Owner != ([32]byte{}) && c.Step.Owner != r.Identity.Public && (cleaned(c.Step.Owner) || c.Lost != nil) && r.Engine().IsLeader()
 			}
+			orphans := apps.OrphanAddresses(v.State, app.Tenant, app.App)
 			for _, target := range retirement.Targets {
+				at = target.Original.Step.Key
+				if skip[at] {
+					allClosed = false
+					continue
+				}
+				// A Task's retirement waits until the addresses its older
+				// generations left behind are released: its reports are
+				// refused while one is there (releaseOrphanAddresses).
+				if left, found := orphanOf(orphans, at); found && target.Original.Step.Kind == "task" {
+					allClosed = false
+					wait(at, "the address %s of generation %d is not released yet", left.Address, left.Generation)
+					continue
+				}
 				if target.Closed {
 					if c := target.Original; c.Step.Kind == "task" {
 						allocations, err := apps.NetworkRetirementAllocations(app.Tenant, app.App, c.Step.Key)
@@ -125,6 +177,14 @@ func (r *Runtime) reconcileAppRetirements(ctx context.Context, v cluster.View, a
 						if len(allocations) != 0 {
 							allClosed = false
 							if abandonedHere(c) && target.Abandoned != 0 {
+								reason, err := r.abandonedReleaseWaits(v, apps, allocations)
+								if err != nil {
+									return false, err
+								}
+								if reason != "" {
+									wait(c.Step.Key, "%s", reason)
+									continue
+								}
 								return true, r.retirementProgress(ctx, v, app, retirement, "retire-addresses", c.Step.Key, control.AppRetirementProgress{Phase: "abandon"})
 							}
 							if c.Step.Owner == r.Identity.Public {
@@ -147,6 +207,19 @@ func (r *Runtime) reconcileAppRetirements(ctx context.Context, v cluster.View, a
 				allClosed = false
 				c := target.Original
 				metadata := c.Step.Kind == "delivery" && c.Step.Owner == ([32]byte{}) && r.Engine().IsLeader()
+				// A replacement neither begins on a paused server's behalf nor
+				// goes on there; an app taken down is not held.
+				if retirement.KeepExecution && !retirement.Down {
+					members, err := r.controlPolicy.Members(v.State)
+					if err != nil {
+						return false, err
+					}
+					if node := i.HeldRetirementNode(c.Step.Node, func(n string) bool { return members.Pause(n).Enabled }); node != "" {
+						allClosed = false
+						wait(c.Step.Key, "%s", control.PausedReason(members, node))
+						continue
+					}
+				}
 				stood := abandonedHere(c)
 				abandoned := stood && !c.Step.Retain
 				if !metadata && !stood && c.Step.Owner != r.Identity.Public {
@@ -257,6 +330,17 @@ func (r *Runtime) reconcileAppRetirements(ctx context.Context, v cluster.View, a
 						}
 					}
 					if m.Dispatchable() {
+						if phase == "drain" && i.ClosingLine(c.Step.Key) {
+							why, err := r.lineTeardownWait(v, app.Tenant, app.App)
+							if err != nil {
+								return false, err
+							}
+							if why != "" {
+								wait(c.Step.Key, "%s", why)
+								break
+							}
+							wait(c.Step.Key, "")
+						}
 						if phase == "drain" && c.Step.Kind == "task" && !abandoned {
 							// Prepare before stopping (Z3): the image this deploy
 							// plans for the Task is on this server first.
@@ -293,7 +377,7 @@ func (r *Runtime) reconcileAppRetirements(ctx context.Context, v cluster.View, a
 							return true, err
 						}
 						if reply.Committed == nil {
-							return true, errors.New("original retirement command outcome unknown")
+							return true, errOutcomeUnknown
 						}
 						return true, nil
 					}
@@ -310,12 +394,14 @@ func (r *Runtime) reconcileAppRetirements(ctx context.Context, v cluster.View, a
 						return false, err
 					}
 					if found.Found && found.Result != nil {
+						r.commandAnswered(m.Command, stepName(app, c.Step.Key))
 						return true, r.retirementProgress(ctx, v, app, retirement, "retire-collect", c.Step.Key, detail)
 					}
 					if m.Journal.Pending.Phase == reconcile.Dispatched {
 						return true, r.retirementProgress(ctx, v, app, retirement, "retire-unknown", c.Step.Key, detail)
 					}
 					wait(c.Step.Key, "%s is %s with no result yet", phase, retirePhaseName(m.Journal.Pending.Phase))
+					r.sendCommandAgain(ctx, v.State, m.Command, stepName(app, c.Step.Key))
 					break
 				}
 				if target.Drain == nil || target.Drain.Result == nil || target.Drain.Result.Code != state.Applied || target.Proof != nil || target.Abandoned != 0 && !abandoned {
@@ -383,7 +469,7 @@ func (r *Runtime) reconcileAppRetirements(ctx context.Context, v cluster.View, a
 						return true, r.sendAppProgress(ctx, report)
 					}
 				} else if c.Step.Kind == "inputs" {
-					ref, err := projectionClaimRef(c)
+					ref, held, err := r.claimProjection(c)
 					if err != nil {
 						return false, err
 					}
@@ -391,9 +477,11 @@ func (r *Runtime) reconcileAppRetirements(ctx context.Context, v cluster.View, a
 					if err != nil {
 						return false, err
 					}
-					gone, err := store.Gone(ref)
-					if err != nil {
-						return false, err
+					gone := !held
+					if held {
+						if gone, err = store.Gone(ref); err != nil {
+							return false, err
+						}
 					}
 					if !gone {
 						if err = store.Drain(ctx, ref, target.Drain.Result.Revision); err != nil {
@@ -463,15 +551,23 @@ func (r *Runtime) reconcileAppRetirements(ctx context.Context, v cluster.View, a
 				goneDetail.Gone = signature
 				return true, r.retirementProgress(ctx, v, app, retirement, "retire-gone", c.Step.Key, goneDetail)
 			}
+			at = ""
 			if allClosed && !r.Engine().IsLeader() {
 				wait("", "all targets closed; the leader finishes the retirement")
+			}
+			// A down or removal also ends only once a takeover's left-behind
+			// addresses are released (releaseOrphanAddresses).
+			if allClosed && r.Engine().ClusterFeatures().Has(buildinfo.AppTakeoverAddressesV1) && len(apps.OrphanAddresses(v.State, app.Tenant, app.App)) != 0 {
+				wait("", "all targets closed; an address a takeover left behind is not released yet")
+				allClosed = false
 			}
 			if allClosed && r.Engine().IsLeader() {
 				return true, r.retirementProgress(ctx, v, app, retirement, "retire-finish", "", control.AppRetirementProgress{})
 			}
 
 			return false, nil
-		}()
+		}
+		done, err := retireTargets(ctx, skip, &at, pass)
 		if err != nil {
 			// A report the leader refused, or whose outcome is unknown, moved
 			// nothing this pass can build on: the app is held like any other
@@ -481,9 +577,11 @@ func (r *Runtime) reconcileAppRetirements(ctx context.Context, v cluster.View, a
 			// the node on each retry.
 			recordErrs = append(recordErrs, fmt.Errorf("retirement %s/%s: %w", app.Tenant, app.App, err))
 			held[appKey{app.Tenant, app.App}] = struct{}{}
-			continue
+			if !done {
+				continue
+			}
 		}
-		if changed {
+		if done {
 			return true, held, errors.Join(recordErrs...)
 		}
 	}

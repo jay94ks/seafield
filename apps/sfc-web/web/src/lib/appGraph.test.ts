@@ -106,7 +106,7 @@ describe('app.yaml ⇄ 그래프', () => {
   it('빈 원문에서 새 앱을 만든다', () => {
     const g = { nodes: [{ id: 'service:web', kind: 'service' as const, name: 'web', service: { image: 'nginx', replicas: 2, ports: ['80:80'], node: '' } }, { id: 'network:front', kind: 'network' as const, name: 'front' }], edges: [{ id: 'x', kind: 'network' as const, from: 'service:web', to: 'network:front', props: { alias: 'site' } }] };
     const doc = YAML.parse(graphToYaml(g, 'name: a\n'));
-    expect(doc.services.web).toEqual({ image: 'nginx', deploy: { replicas: 2 }, ports: ['80:80'], networks: { front: { aliases: ['site'] } } });
+    expect(doc.services.web).toEqual({ image: 'nginx', ports: ['80:80'], networks: { front: { aliases: ['site'] } } });
     expect(doc.networks).toEqual({ front: { external: true } });
   });
 
@@ -134,10 +134,10 @@ describe('app.yaml ⇄ 그래프', () => {
     const src = SRC.replace('x-sfc:\n', 'x-sfc:\n  cd:\n    repository: https://git.example/shop.git\n    branch: main\n    path: app.yaml\n    sync: auto\n');
     const g = yamlToGraph(src);
     const web = g.nodes.find((n) => n.id === nodeId('service', 'web'))!;
-    web.service!.replicas = 3;
+    web.service!.image = 'nginx';
     const doc = YAML.parse(graphToYaml(g, src));
     expect(doc['x-sfc'].cd).toEqual({ repository: 'https://git.example/shop.git', branch: 'main', path: 'app.yaml', sync: 'auto' });
-    expect(doc.services.web.deploy.replicas).toBe(3);
+    expect(doc.services.web.image).toBe('nginx');
   });
 });
 

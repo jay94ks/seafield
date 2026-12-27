@@ -41,7 +41,8 @@ type realBuildState struct {
 	specs   map[string]realSpec    // tenant/context
 	seals   map[string]realSeal    // tenant/context/number
 	prunes  map[string][]realPrune // tenant
-	uploads map[string]*realUpload // tenant/upload (fake_build_zip_real.go)
+	uploads map[string]*zipSend    // tenant/upload (fake_zip_send.go)
+	chunked map[string]*realUpload // tenant/upload (fake_build_zip_real.go)
 }
 
 type realPolicy struct {
@@ -67,7 +68,7 @@ type realPrune struct {
 func (r *realBuildState) ready() {
 	if r.policy == nil {
 		*r = realBuildState{policy: map[string]realPolicy{}, specs: map[string]realSpec{}, seals: map[string]realSeal{}, prunes: map[string][]realPrune{},
-			uploads: map[string]*realUpload{}}
+			uploads: map[string]*zipSend{}, chunked: map[string]*realUpload{}}
 	}
 }
 

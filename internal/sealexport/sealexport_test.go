@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jay94ks/seafield/internal/exportbundle"
 	"github.com/jay94ks/seafield/internal/exportseal"
 )
 
@@ -28,6 +29,21 @@ func testAAD(kind, oldID string, recipient [32]byte) []byte {
 type fakeSource struct {
 	values map[string][]byte
 	given  [][]byte
+	// contentKey is what ContentKey hands out (a copy each time).
+	contentKey []byte
+	keyErr     error
+	keysGiven  [][]byte
+}
+
+var testCluster = [32]byte{7}
+
+func (f *fakeSource) ContentKey() ([]byte, [32]byte, error) {
+	if f.keyErr != nil {
+		return nil, [32]byte{}, f.keyErr
+	}
+	k := bytes.Clone(f.contentKey)
+	f.keysGiven = append(f.keysGiven, k)
+	return k, testCluster, nil
 }
 
 func (f *fakeSource) Open(kind, oldID string) ([]byte, uint64, error) {
@@ -41,7 +57,7 @@ func (f *fakeSource) Open(kind, oldID string) ([]byte, uint64, error) {
 }
 
 func newSource() *fakeSource {
-	return &fakeSource{values: map[string][]byte{
+	return &fakeSource{contentKey: []byte("0123456789abcdef0123456789abcdef"), values: map[string][]byte{
 		"secrets/db":   []byte("hunter2-password"),
 		"certs/0a1b":   []byte("-----BEGIN PRIVATE KEY-----KEYBYTES"),
 		"secrets/more": []byte("value-3"),
@@ -75,7 +91,7 @@ func TestSealRoundTripInRequestOrder(t *testing.T) {
 		t.Fatalf("revisions not carried: %+v", boxes)
 	}
 	for i, want := range []string{"-----BEGIN PRIVATE KEY-----KEYBYTES", "hunter2-password"} {
-		got, err := exportseal.Open(private, q.Items[i].AAD, boxes[i].Box)
+		got, err := exportseal.Open(private, exportbundle.WithTag(q.Items[i].AAD, boxes[i].Tag), boxes[i].Box)
 		if err != nil || string(got) != want {
 			t.Fatalf("box %d did not open to its value: %v", i, err)
 		}
@@ -98,7 +114,7 @@ func TestAnotherRecipientCannotOpen(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := exportseal.Open(other, q.Items[0].AAD, boxes[0].Box); err == nil {
+	if _, err := exportseal.Open(other, exportbundle.WithTag(q.Items[0].AAD, boxes[0].Tag), boxes[0].Box); err == nil {
 		t.Fatal("a different key opened the box")
 	}
 }
@@ -187,5 +203,112 @@ func TestCheckAcceptsCredentialKindOnly(t *testing.T) {
 	}
 	if err := request(t, public, [2]string{"user-passwords", ref}).Check(); err == nil {
 		t.Fatal("an unknown kind accepted")
+	}
+}
+
+// The tag is the value's identity across exports: the same value gives the same
+// tag although every box is new, another item with the same value gives another
+// tag, and a changed value gives another one.
+func TestContentTagsAreStableAndBoundToTheItem(t *testing.T) {
+	public, _, err := exportseal.GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := newSource()
+	src.values["secrets/twin"] = bytes.Clone(src.values["secrets/db"])
+	q := request(t, public, [2]string{"secrets", "db"}, [2]string{"secrets", "twin"}, [2]string{"certs", "0a1b"})
+	first, err := Seal(q, src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := Seal(q, src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range first {
+		if first[i].Tag != second[i].Tag || len(first[i].Tag) != exportbundle.TagSize {
+			t.Fatalf("item %d: tags %q / %q", i, first[i].Tag, second[i].Tag)
+		}
+		if bytes.Equal(first[i].Box, second[i].Box) {
+			t.Fatalf("item %d: two boxes are equal; every box must be new", i)
+		}
+	}
+	if first[0].Tag == first[1].Tag {
+		t.Fatal("the same password under two items gave one tag")
+	}
+	want := exportbundle.ContentTag(src.contentKey, testCluster, "secrets", "db", "value", []byte("hunter2-password"))
+	if first[0].Tag != want {
+		t.Fatalf("tag %s, want %s", first[0].Tag, want)
+	}
+	src.values["secrets/db"] = []byte("hunter3-password")
+	changed, err := Seal(q, src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if changed[0].Tag == first[0].Tag || changed[1].Tag != first[1].Tag || changed[2].Tag != first[2].Tag {
+		t.Fatal("one changed value must change exactly its own tag")
+	}
+}
+
+// The box is bound to its tag: it opens under the tag it was sealed with and
+// under nothing else, and a box of one item does not open as another's.
+func TestABoxOpensOnlyUnderItsOwnTagAndItem(t *testing.T) {
+	public, private, err := exportseal.GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := newSource()
+	q := request(t, public, [2]string{"secrets", "db"}, [2]string{"secrets", "more"})
+	boxes, err := Seal(q, src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := exportseal.Open(private, q.Items[0].AAD, boxes[0].Box); err == nil {
+		t.Fatal("a box opened without its tag")
+	}
+	if _, err := exportseal.Open(private, exportbundle.WithTag(q.Items[0].AAD, boxes[1].Tag), boxes[0].Box); err == nil {
+		t.Fatal("a box opened under another item's tag")
+	}
+	if _, err := exportseal.Open(private, exportbundle.WithTag(q.Items[1].AAD, boxes[0].Tag), boxes[0].Box); err == nil {
+		t.Fatal("a box opened as another item")
+	}
+	if _, err := exportseal.Open(private, exportbundle.WithTag(q.Items[0].AAD, boxes[0].Tag), boxes[0].Box); err != nil {
+		t.Fatal("a box did not open under its own tag")
+	}
+}
+
+// The key is wiped when the call ends, and neither it nor a value shows in what
+// the call returns.
+func TestTheContentKeyIsWipedAndNeverReturned(t *testing.T) {
+	public, _, err := exportseal.GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := newSource()
+	q := request(t, public, [2]string{"secrets", "db"})
+	boxes, err := Seal(q, src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(src.keysGiven) != 1 || !bytes.Equal(src.keysGiven[0], make([]byte, len(src.contentKey))) {
+		t.Fatalf("the key given to the call was not wiped: %q", src.keysGiven)
+	}
+	for _, b := range boxes {
+		out := []byte(fmt.Sprintf("%+v", b))
+		if bytes.Contains(out, src.contentKey) || bytes.Contains(out, []byte("hunter2-password")) || bytes.Contains(b.Box, []byte("hunter2-password")) {
+			t.Fatal("the key or the value is in the answer")
+		}
+	}
+}
+
+// No key, no call: the request is refused as a whole and nothing is opened.
+func TestNoContentKeyRefusesTheWholeCall(t *testing.T) {
+	public, _, _ := exportseal.GenerateKey()
+	src := newSource()
+	src.keyErr = errors.New("no master")
+	_, err := Seal(request(t, public, [2]string{"secrets", "db"}), src)
+	var r Refusal
+	if !errors.As(err, &r) || len(src.given) != 0 {
+		t.Fatalf("err = %v, opened %d values", err, len(src.given))
 	}
 }

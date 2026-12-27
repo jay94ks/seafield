@@ -172,7 +172,12 @@ func TestStandaloneManagementCASRejectsStaleIntentFutureCoordinatesAndCurrentRev
 // These are declared adapter facts; no Docker or transport pass is claimed.
 func standaloneNativeCASFixture(t *testing.T) (*backupCoreFixture, string, string) {
 	t.Helper()
-	f, scope := standaloneCoreFixture(t, "temp")
+	return standaloneNativeFixture(t, "temp")
+}
+
+func standaloneNativeFixture(t *testing.T, lifetime string) (*backupCoreFixture, string, string) {
+	t.Helper()
+	f, scope := standaloneCoreFixture(t, lifetime)
 	managedDNSTaskCoreSubmit(t, f, scope, deployment.ResourceKey("network-ref", "tenant", scope, "lan/node-a"), true, state.Applied)
 	applyDNSCoreReport(t, f, managedDNSCoreReport(t, f, f.node), state.Applied)
 	task := deployment.ResourceKey("task", "tenant", scope, "debug")
@@ -231,7 +236,7 @@ func uploadStandaloneCASPlan(t *testing.T, f *backupCoreFixture, scope, name, up
 		f.apply(fmt.Sprintf("%s-part-%d", upload, index), "put-app-part", uint64(index+1), AppUploadPart{Tenant: "tenant", ID: upload, Index: index, Data: encoded[start:min(len(encoded), start+deployment.ArtifactPartBytes)]}, state.Applied)
 	}
 	target := entry.standaloneTarget()
-	return AppBegin{Standalone: &StandaloneDefinition{Name: name, Lifetime: "temp", Mode: "shell"}, Target: &target, Tenant: "tenant", App: scope, Deployment: "deploy", Upload: upload, Operation: upload}
+	return AppBegin{Standalone: &StandaloneDefinition{Name: name, Lifetime: entry.Standalone.Lifetime, Mode: "shell"}, Target: &target, Tenant: "tenant", App: scope, Deployment: "deploy", Upload: upload, Operation: upload}
 }
 
 func TestStandaloneUpCASUsesSameTargetForKeepAndRejectsCompetingDefinition(t *testing.T) {
@@ -345,7 +350,7 @@ func TestStandaloneControlCASPreservesExactNativeAcrossConnectionReports(t *test
 		t.Run(action, func(t *testing.T) {
 			f, scope, task := standaloneNativeCASFixture(t)
 			selection := containerops.Selection{Standalone: "debug"}
-			plan, err := f.p.PlanTaskControl(f.s, f.session, 11, "tenant", selection, action)
+			plan, err := f.p.PlanTaskControl(f.s, f.session, 11, "tenant", selection, action, true)
 			if err != nil || !plan.Valid() || plan.ManagementTarget == nil {
 				t.Fatal("new standalone control plan", err)
 			}
@@ -359,10 +364,10 @@ func TestStandaloneControlCASPreservesExactNativeAcrossConnectionReports(t *test
 			_, strict := signedStandaloneCAS(t, f, action, "legacy-control", plan.StandaloneRevision, f.s.Object(AppsKey).Revision, legacy, false)
 			standaloneCASConnections(t, f, scope, 12)
 			standaloneCASNativeObservation(t, f, scope, task, 13)
-			if _, err := f.p.PlanTaskControl(f.s, f.session, op.At, "tenant", selection, action); err == nil {
+			if _, err := f.p.PlanTaskControl(f.s, f.session, op.At, "tenant", selection, action, true); err == nil {
 				t.Fatal("ordinary planning accepted an observation from after its query time")
 			}
-			fresh, err := f.p.PlanTaskControl(f.s, f.session, 14, "tenant", selection, action)
+			fresh, err := f.p.PlanTaskControl(f.s, f.session, 14, "tenant", selection, action, true)
 			if err != nil || fresh.Target != plan.Target || fresh.StandaloneRevision <= plan.StandaloneRevision {
 				t.Fatal("connection report changed the new control hash", err)
 			}
@@ -390,7 +395,7 @@ func TestStandaloneControlCASRejectsForeignManagementNativeAndFutureOrdinals(t *
 	for _, mode := range []string{"management", "native", "started", "boot", "future-metadata", "future-root", "pin-intent", "credential", "stale-observation"} {
 		t.Run(mode, func(t *testing.T) {
 			f, scope, _ := standaloneNativeCASFixture(t)
-			plan, err := f.p.PlanTaskControl(f.s, f.session, 11, "tenant", containerops.Selection{Standalone: "debug"}, "standalone-restart")
+			plan, err := f.p.PlanTaskControl(f.s, f.session, 11, "tenant", containerops.Selection{Standalone: "debug"}, "standalone-restart", true)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -447,7 +452,7 @@ func TestStandaloneControlCASRejectsForeignManagementNativeAndFutureOrdinals(t *
 
 func TestStandaloneLegacyControlKeepsHistoricalPlanHashAndReceipt(t *testing.T) {
 	f, scope, _ := standaloneNativeCASFixture(t)
-	plan, err := f.p.PlanTaskControl(f.s, f.session, 11, "tenant", containerops.Selection{Standalone: "debug"}, "standalone-stop")
+	plan, err := f.p.PlanTaskControl(f.s, f.session, 11, "tenant", containerops.Selection{Standalone: "debug"}, "standalone-stop", true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -499,7 +504,7 @@ func TestStandaloneTargetTracksAcceptedControlsAndNotTheirProgress(t *testing.T)
 			_, staleRemove := signedStandaloneCAS(t, f, "standalone-remove", "before-control", entry.Standalone.Revision, f.s.Object(AppsKey).Revision, StandaloneChange{Tenant: "tenant", Name: "debug", Operation: "stale-remove", Target: &before}, true)
 			selection := containerops.Selection{Standalone: "debug"}
 			if kind == "restart" {
-				plan, err := f.p.PlanTaskControl(f.s, f.session, 11, "tenant", selection, "standalone-restart")
+				plan, err := f.p.PlanTaskControl(f.s, f.session, 11, "tenant", selection, "standalone-restart", true)
 				if err != nil {
 					t.Fatal(err)
 				}

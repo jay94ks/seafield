@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jay94ks/seafield/internal/deployment"
 	"github.com/jay94ks/seafield/internal/engine"
 	"github.com/jay94ks/seafield/internal/eventlog"
 	"github.com/jay94ks/seafield/internal/reconcile"
@@ -44,8 +45,8 @@ func (r *Runtime) ownedDockerEvent(ctx context.Context, message events.Message) 
 	var out dockerEventOwner
 	labels := message.Actor.Attributes
 	key := labels["org.sfc.key"]
-	parts := strings.Split(key, "/")
-	if r.workload == nil || r.docker == nil || len(parts) != 5 || parts[0] != "workload" || parts[1] != "task" || labels["org.sfc.owner"] != r.docker.Owner || labels["org.sfc.kind"] != "container" || message.Actor.ID == "" || len(message.Actor.ID) > 256 {
+	_, _, _, keyErr := deployment.TaskFromKey(key)
+	if r.workload == nil || r.docker == nil || keyErr != nil || labels["org.sfc.owner"] != r.docker.Owner || labels["org.sfc.kind"] != "container" || message.Actor.ID == "" || len(message.Actor.ID) > 256 {
 		return out, sfcEventForeign
 	}
 	if raw, err := r.reports.GetBounded(dockerOwnerKey(message.Actor.ID), 4096); err == nil {
@@ -173,12 +174,19 @@ func (r *Runtime) applyDockerEvent(ctx context.Context, message events.Message, 
 		raw, _ := json.Marshal(owner)
 		updates[dockerOwnerKey(message.Actor.ID)] = raw
 	}
+	// A stop of the node pause (node_pause.go) is not an end to report.
+	if kind == "task-exited" && r.pausedNative(message.Actor.ID) {
+		kind = ""
+	}
 	if kind == "" {
 		return r.events.UpdateRelated(updates, now)
 	}
 	t := owner.Target
 	if (kind == "task-exited" || kind == "task-restarted") && detail.Reason != "oom" && detail.Reason != "node-restart" {
 		r.dockerEventActionReason(ctx, t, &detail, nano)
+	}
+	if kind == "task-exited" && detail.Code == "" && r.betweenStartTries(t.Native, nano) {
+		detail.Code = eventCodeStartTry
 	}
 	event := eventlog.Event{Kind: kind, Scope: "app", At: uint64(nano / int64(time.Millisecond)), Target: t, Detail: detail}
 	if event.At <= now && now-event.At > eventlog.RetentionMillis {

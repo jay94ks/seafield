@@ -6,23 +6,20 @@
 // 삭제·GC·정리 op의 applied는 수락일 뿐이고, 실제 진행은 registry-maintenance/web-<opId>로 본다.
 // 태그 추가·레이어 보기(UI-89)·업로드(UI-88)는 ImageTools(웹 데몬이 내장 저장소 API를 직접 씀).
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
+import { loadImageCatalog, type Group } from '../lib/imageCatalog';
 import { useV1Path } from '../layout/Scope';
 import { ApiError, api, newOpId } from '../api/client';
 import {
-  externalRegistries,
   imageUsage,
   maintenanceStatus,
   prunePreview,
   pruneResults,
-  registries,
-  registryImagesAll,
   registryPath,
   toOp,
   type ImageUse,
   type PrunePage,
   type RegistryImage,
-  type RegistryImagePage,
 } from '../api/endpoints';
 import type { DMaintenanceStatus, DOp, DPruneConditions } from '../api/dto';
 import type { OpView, RegistryView } from '../api/types';
@@ -48,13 +45,6 @@ export { usedText, usesOf };
 const NEED = tr('이 테넌트의 관리 권한이 필요합니다');
 
 // ── 목록 캐시: 머리글 버튼과 표가 같이 쓴다 ─────────────────
-interface Group {
-  /** 외부 저장소는 주소를 endpoint로 한 RegistryView 모양 */
-  reg: RegistryView;
-  external: boolean;
-  page?: RegistryImagePage;
-  error?: unknown;
-}
 interface Catalog {
   q: Loaded<Group[]>;
   /** 읽는 노드가 없어 목록을 못 읽는 외부 저장소(필터에 흐리게) */
@@ -74,7 +64,6 @@ type Mut = ReturnType<typeof useMutation>;
 /** 결과를 모르는 작업(보내기 오류·unknown·pending·running)은 새 작업 ID로 다시 내지 않는다 */
 const uncertain = (m: Mut) => m.error !== undefined || (!!m.op && ['unknown', 'pending', 'running'].includes(m.op.state));
 const ended = (m: Mut) => !!m.op && (m.op.state === 'failed' || m.op.state === 'rejected');
-const extView = (id: string, authority: string): RegistryView => ({ id, name: id, endpoint: authority, repositories: 0, active: true, revision: 0, enabled: true });
 
 export function ImageCatalog({ children }: { children: ReactNode }) {
   const { tenant } = useTenantRole();
@@ -89,21 +78,9 @@ export function ImageCatalog({ children }: { children: ReactNode }) {
       if (!tenant || !on) return [];
       const refresh = refreshNext.current;
       refreshNext.current = false;
-      const [regs, exts] = await Promise.all([registries(tenant, s), externalRegistries(tenant, s).catch(() => ({ items: [] }))]);
-      // 외부 저장소는 읽는 노드가 연결된 켜진 정의만 목록을 읽을 수 있다
-      setUnread(exts.items.filter((r) => !r.deleted && (!r.enabled || !r.reader || r.reader.draining)).map((r) => r.authority));
-      const list: Omit<Group, 'page' | 'error'>[] = [
-        ...regs.items.filter((r) => !r.deleted).map((reg) => ({ reg, external: false })),
-        ...exts.items.filter((r) => !r.deleted && r.enabled && r.reader && !r.reader.draining).map((r) => ({ reg: extView(r.id, r.authority), external: true })),
-      ];
-      return Promise.all(
-        list.map((g) =>
-          registryImagesAll(tenant, g.reg.id, { external: g.external, refresh }, s).then(
-            (page): Group => ({ ...g, page }),
-            (error): Group => ({ ...g, error }),
-          ),
-        ),
-      );
+      const c = await loadImageCatalog(tenant, refresh, s);
+      setUnread(c.unread);
+      return c.groups;
     },
     [tenant, on],
     10 * 60_000,
@@ -201,6 +178,7 @@ function MaintBadge({ s }: { s?: DMaintenanceStatus }) {
 // ── 머리글 버튼 (정리 ▾ · 목록 새로 받기 · 빌드 · 이미지 업로드) ──
 export function ImageListActions() {
   const { tenant, canDeploy } = useTenantRole();
+  const navigate = useNavigate();
   const { q, reload, refreshing } = useCatalog();
   const [dlg, setDlg] = useState<'' | 'gc' | 'prune'>('');
   const manageable = (q.data ?? []).filter((g) => g.reg.enabled && g.page && !g.page.code);
@@ -215,7 +193,8 @@ export function ImageListActions() {
     },
     {
       label: tr('⌫ 빌드 캐시 비우기…'),
-      disabledReason: tr('빌드가 들어오면 켜집니다'),
+      hint: tr('빌드 캐시 화면에서 골라 비웁니다'),
+      onSelect: () => navigate('/images/builds/cache'),
     },
     {
       label: tr('♻ 저장소 공간 회수 (GC)…'),
@@ -354,7 +333,9 @@ export function ImageListTab() {
     [groups],
   );
   const [find, setFind] = useState('');
-  const [regs, setRegs] = useState<Set<string> | null>(null); // null = 모두
+  const [params] = useSearchParams();
+  // ?registry=<id>: 외부 저장소 탭의 '이 저장소의 이미지 보기'
+  const [regs, setRegs] = useState<Set<string> | null>(() => (params.get('registry') ? new Set([params.get('registry')!]) : null)); // null = 모두
   const [conds, setConds] = useState<Cond[]>([]);
   const [sort, setSort] = useState<{ key: string; dir: 1 | -1 }>({
     key: 'at',

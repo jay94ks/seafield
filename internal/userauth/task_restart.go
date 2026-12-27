@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/jay94ks/seafield/internal/access"
+	"github.com/jay94ks/seafield/internal/buildinfo"
 	"github.com/jay94ks/seafield/internal/cluster"
 	"github.com/jay94ks/seafield/internal/cluster/control"
 	"github.com/jay94ks/seafield/internal/containerops"
@@ -27,7 +28,7 @@ var (
 		if action == "" {
 			action = "restart-task"
 		}
-		plan, err := s.Policy.PlanTaskControl(view.State, session, time.Now().Unix(), q.Tenant, q.Selection, action)
+		plan, err := s.Policy.PlanTaskControl(view.State, session, time.Now().Unix(), q.Tenant, q.Selection, action, s.Engine.ClusterFeatures().Has(buildinfo.AppKeptTaskStartV1))
 		if errors.Is(err, access.ErrDenied) {
 			return api.TaskRestartPlanReply{}, "denied"
 		}
@@ -39,7 +40,7 @@ var (
 	})
 
 	// TaskRestartStatusMethod needs Read in the tenant.
-	_ = define(api.TaskRestartStatusMethod, false, func(_ context.Context, s Service, view cluster.View, session access.Session, q api.TaskRestartStatusQuery) (control.TaskRestartStatus, string) {
+	_ = define(api.TaskRestartStatusMethod, false, func(ctx context.Context, s Service, view cluster.View, session access.Session, q api.TaskRestartStatusQuery) (control.TaskRestartStatus, string) {
 		apps, err := s.Policy.ReadApps(view.State)
 		if err != nil {
 			return control.TaskRestartStatus{}, "unavailable"
@@ -54,6 +55,9 @@ var (
 		status := apps.TaskRestartStatus(q.Tenant, scope, q.Operation)
 		if status == nil {
 			return control.TaskRestartStatus{}, "unavailable"
+		}
+		if status.Control == nil || !status.Control.Terminal() {
+			status.Waiting = s.restartWaiting(ctx, view, q.Tenant, scope, status.Plan.Container.Instance)
 		}
 		return *status, "ok"
 	})

@@ -43,4 +43,12 @@ func TestTypedVolumeQueriesActualWire(t *testing.T) {
 	if _, err := f.client.VolumeUsage(f.ctx, f.peers[0], f.session, "tenant", control.VolumeSelector{App: "app", ID: "data"}); !errors.As(err, &refused) || refused.Code != "unavailable" {
 		t.Fatal("volume usage without an observer", err)
 	}
+	// A name without an app is a tenant volume: usage takes the request
+	// as it takes an app volume, and a method for app volumes refuses it.
+	if _, err := f.client.VolumeUsage(f.ctx, f.peers[0], f.session, "tenant", control.VolumeSelector{ID: "data"}); !errors.As(err, &refused) || refused.Code != "unavailable" {
+		t.Fatal("tenant volume usage", err)
+	}
+	if _, err := f.client.VolumeBackupSource(f.ctx, f.peers[0], f.session, "tenant", control.VolumeSelector{ID: "data"}); err == nil {
+		t.Fatal("backup source of a tenant volume")
+	}
 }

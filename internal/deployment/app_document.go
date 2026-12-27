@@ -141,6 +141,14 @@ func validBlueprintDocument(b Blueprint) bool {
 func matchesBlueprintInput(input Compose, b Blueprint, defaultNode *string) bool {
 	// The document names servers; the plan froze the ids it read for them.
 	input = input.resolveNodes(b.d.NodeNames)
+	// The plan marks the lines that wrote `requests`; a text does not carry the
+	// mark. A plan that keeps no file was compiled from a text the cluster
+	// wrote, whose marks are the plan's alone.
+	if b.d.Document == nil {
+		input = plannedRequests(input, b.d.Input)
+	} else if hasWrittenRequests(b.d.Input) {
+		input = withWrittenRequests(input, true)
+	}
 	// Compile fills explicit CLI scope into an otherwise valid source.
 	if input.Name == "" {
 		input.Name = b.d.App

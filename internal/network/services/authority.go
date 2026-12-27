@@ -83,6 +83,20 @@ func (a Authority) LastProposalAt() int64     { return a.at }
 func (a Authority) Cluster() [32]byte         { return a.cluster }
 func (a Authority) AddressBook() network.Book { return a.book }
 
+// SetAside is network.Book.SetAside on the authority's book.
+func (a Authority) SetAside(endpoint string, generation uint64) (Authority, error) {
+	book, err := a.book.SetAside(endpoint, generation)
+	if err != nil {
+		return a, ErrLease
+	}
+	q, err := a.clone()
+	if err != nil {
+		return a, err
+	}
+	q.book = book
+	return q, nil
+}
+
 func (a Authority) WithCommittedStaticAllocation(v network.Allocation, networkID string) (Authority, error) {
 	if strings.HasPrefix(v.Endpoint, "dhcp/") {
 		return a, ErrLease

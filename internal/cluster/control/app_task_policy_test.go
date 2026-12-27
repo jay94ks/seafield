@@ -5,6 +5,7 @@ package control
 import (
 	"crypto/ed25519"
 	"testing"
+	"time"
 
 	"github.com/jay94ks/seafield/internal/cluster/state"
 	"github.com/jay94ks/seafield/internal/deployment"
@@ -27,7 +28,7 @@ func exitedAppTaskFixture(t *testing.T) (*backupCoreFixture, deployment.Observat
 	if err != nil {
 		t.Fatal(err)
 	}
-	work := apps.AppTaskWork(o.Owner)
+	work := apps.AppTaskWork(o.Owner, true)
 	if len(work) != 1 || !work[0].Exited || work[0].Target.NativeID != o.Native {
 		t.Fatal("app task work", work)
 	}
@@ -106,9 +107,154 @@ func TestAppTaskPolicyRefusesARunningTask(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	work := apps.AppTaskWork(o.Owner)
+	work := apps.AppTaskWork(o.Owner, true)
 	if len(work) != 1 || work[0].Exited {
 		t.Fatal("app task work", work)
 	}
 	applyRestartCore(t, f, appTaskPolicyCommand(t, f, work[0], 20), state.TaskIdentityChanged)
+}
+
+// Under app-task-start a canceled start of a stop is planned again after 10 s,
+// then 20 s, replacing the failed row. All of it is in the Raft row, so another
+// leader decides the same.
+func TestAppTaskStartThatFailedIsPlannedAgain(t *testing.T) {
+	f, o, w := exitedAppTaskFixture(t)
+	report := func(at int64, started bool) state.Command {
+		q := AppTaskPolicyReport{Schema: 1, Kind: "app-task-policy", Action: "restart", Reason: "engine-stopped", Tenant: w.Tenant, App: w.App, Cluster: f.p.Cluster, Reporter: w.Target.Owner, Registration: w.Registration, Target: w.Target, RootRevision: f.s.Object(AppsKey).Revision, Expected: f.s.Object(AppsKey).Revision, Epoch: f.s.ModuleEpoch(), At: at, TaskStart: started}
+		q.Signature = ed25519.Sign(f.node, AppTaskPolicyBytes(q))
+		cmd, err := q.Command()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return cmd
+	}
+	row := func() TaskRestartRecord {
+		apps, err := f.p.ReadApps(f.s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out []TaskRestartRecord
+		for _, e := range apps.entries {
+			out = append(out, e.TaskRestarts...)
+		}
+		if len(out) != 1 {
+			t.Fatal("rows", len(out))
+		}
+		return out[0]
+	}
+	cancel := func(at uint64) {
+		r := row()
+		control, err := r.InitialControl()
+		if err != nil {
+			t.Fatal(err)
+		}
+		control.Phase = checker.ControlCanceled
+		q := TaskRestartReport{Schema: 1, Kind: "task-restart", Cluster: f.p.Cluster, Reporter: o.Owner, Tenant: w.Tenant, App: w.App, Operation: r.Operation(), Expected: r.Revision, RootRevision: f.s.Object(AppsKey).Revision, Epoch: f.s.ModuleEpoch(), At: at, Control: control, Failure: "start refused"}
+		q.Signature = ed25519.Sign(f.node, TaskRestartReportBytes(q))
+		cmd, err := q.Command()
+		if err != nil {
+			t.Fatal(err)
+		}
+		applyRestartCore(t, f, cmd, state.Applied)
+	}
+	applyRestartCore(t, f, report(20, true), state.Applied)
+	applyRestartCore(t, f, report(21, true), state.TaskRestartPending) // still running
+	cancel(30)
+	applyRestartCore(t, f, report(39, true), state.TaskRestartPending)
+	applyRestartCore(t, f, report(100, false), state.TaskRestartPending) // without the feature
+	applyRestartCore(t, f, report(40, true), state.Applied)
+	if r := row(); r.Tries != 1 || r.Failure != "start refused" || r.Control != nil {
+		t.Fatal("the second try", r.Tries, r.Failure, r.Control)
+	}
+	cancel(50)
+	applyRestartCore(t, f, report(69, true), state.TaskRestartPending)
+	applyRestartCore(t, f, report(70, true), state.Applied)
+	if AppStartDelay(0) != 10 || AppStartDelay(4) != 160 || AppStartDelay(5) != 300 || AppStartDelay(255) != 300 {
+		t.Fatal("delays")
+	}
+}
+
+// The container the report started ends again: the report of that start adds
+// the next Start row, with no feature named (the second of the three tries).
+func TestAppTaskPolicyStartsTheNextExitOfTheSameContainer(t *testing.T) {
+	f, o, w := exitedAppTaskFixture(t)
+	applyRestartCore(t, f, appTaskPolicyCommand(t, f, w, 20), state.Applied)
+	apps, err := f.p.ReadApps(f.s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	row := apps.TaskRestarts(o.Owner)[0]
+	done, err := row.InitialControl()
+	if err != nil {
+		t.Fatal(err)
+	}
+	done.Phase = checker.ControlCompleted
+	report := TaskRestartReport{Schema: 1, Kind: "task-restart", Cluster: f.p.Cluster, Reporter: o.Owner, Tenant: w.Tenant, App: w.App, Operation: row.Operation(), Expected: row.Revision, RootRevision: f.s.Object(AppsKey).Revision, Epoch: f.s.ModuleEpoch(), At: 21, Control: done}
+	report.Signature = ed25519.Sign(f.node, TaskRestartReportBytes(report))
+	cmd, err := report.Command()
+	if err != nil {
+		t.Fatal(err)
+	}
+	applyRestartCore(t, f, cmd, state.Applied)
+	next := o
+	next.Sequence++
+	next.StartedAt = o.Exit.FinishedAt + int64(time.Second)
+	next.Exit = &engine.ContainerExit{Code: 1, StartedAt: next.StartedAt, FinishedAt: next.StartedAt + int64(time.Second)}
+	next.At = max(o.At+1, uint64(next.Exit.FinishedAt/int64(time.Second)))
+	exit := *o.Exit
+	next.Restart = &deployment.TaskRestart{User: &deployment.UserRestart{Operation: row.Operation(), Request: row.RequestDigest()}, Control: done, PreviousExit: &exit}
+	next.Signature = ed25519.Sign(f.node, deployment.ObservationBytes(next))
+	observeRestartedTask(t, f, &next)
+	apps, err = f.p.ReadApps(f.s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	work := apps.AppTaskWork(o.Owner, true)
+	if len(work) != 1 || !work[0].Exited || work[0].ExitCode != 1 || work[0].Target.StartedAt == w.Target.StartedAt {
+		t.Fatal("app task work", work)
+	}
+	second := appTaskPolicyCommand(t, f, work[0], int64(next.At)+1)
+	if !second.Features.Empty() {
+		t.Fatal("the second try names a feature")
+	}
+	applyRestartCore(t, f, second, state.Applied)
+}
+
+// observeRestartedTask is the owner's observe of a restarted app Task in a
+// cluster with app-task-start.
+func observeRestartedTask(t *testing.T, f *backupCoreFixture, o *deployment.Observation) {
+	t.Helper()
+	apps, _ := f.p.Apps(f.s)
+	i, _ := apps.Inventory("tenant", "source-app")
+	execution, _ := apps.Execution("tenant", "source-app")
+	r := AppProgress{Schema: 1, Cluster: f.p.Cluster, Reporter: [32]byte(f.node.Public().(ed25519.PublicKey)), Tenant: "tenant", App: "source-app", Operation: execution.ActiveOperation(), Key: o.Key, Action: "observe", Observation: o, Expected: i.Revision(), At: o.At, Epoch: f.s.ModuleEpoch(), RootRevision: f.s.Object(AppsKey).Revision, RequestID: "restarted-observe", TaskStart: true}
+	if StageReport(r.Action) {
+		r.Stage = f.p.StageDigest(f.s, r.Tenant, r.App, r.Key)
+	}
+	r.Signature = ed25519.Sign(f.node, AppProgressBytes(r))
+	cmd, err := r.Command()
+	if err != nil {
+		t.Fatal(err)
+	}
+	applyRestartCore(t, f, cmd, state.Applied)
+}
+
+// A container that ended on its own is started again only for a service with
+// wait_for, by a report that names the feature.
+func TestAppTaskPolicyRefusesAnEndedTaskWithoutWaitFor(t *testing.T) {
+	f, _, w := exitedAppTaskFixture(t)
+	cmd := appTaskPolicyCommand(t, f, w, 20)
+	q, err := f.p.appTaskPolicyReport(f.s, cmd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	q.Reason = AppTaskEnded
+	q.Signature = ed25519.Sign(f.node, AppTaskPolicyBytes(q))
+	if cmd, err = q.Command(); err != nil {
+		t.Fatal(err)
+	}
+	if cmd.Features.Empty() {
+		t.Fatal("report does not name app-wait-for")
+	}
+	applyRestartCore(t, f, cmd, state.TaskNotDesiredRunning)
 }

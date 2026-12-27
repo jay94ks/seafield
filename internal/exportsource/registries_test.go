@@ -40,8 +40,27 @@ func TestHostedRegistriesNeedTheirVolumeExported(t *testing.T) {
 	if d := string(recs[0].Data); !strings.Contains(d, `"Type":"hosted"`) || !strings.Contains(d, `"Authority":"reg.example.com"`) {
 		t.Fatalf("data = %s", d)
 	}
+	if strings.Contains(string(recs[0].Data), "Life") {
+		t.Fatal("a first registry writes a Life", string(recs[0].Data))
+	}
+	// A registry created over a deleted one says which data folder holds its
+	// images.
+	recs, err = HostedRegistries([]HostedRegistry{{Spec: spec, Revision: 6, Life: 5}}, map[string]bool{key: true})
+	if err != nil || len(recs) != 1 || !strings.Contains(string(recs[0].Data), `"Life":5`) {
+		t.Fatalf("recs=%+v err=%v", recs, err)
+	}
 	_, err = HostedRegistries([]HostedRegistry{{Spec: spec, Revision: 4}}, map[string]bool{})
 	if err == nil || !strings.Contains(err.Error(), "shop/r1") || !strings.Contains(err.Error(), key) {
 		t.Fatalf("a registry whose volume is not exported must be refused by name: %v", err)
+	}
+}
+
+func TestTenantSourcesOffSkipsTenantsThatSwitchedNothingOff(t *testing.T) {
+	recs, err := TenantSourcesOff(map[string][]string{"shop": {"x", "builtin"}, "idle": nil}, map[string]uint64{"shop": 3})
+	if err != nil || len(recs) != 1 || recs[0].OldID != "sources-off/shop" || recs[0].OldRevision != 3 {
+		t.Fatalf("%+v %v", recs, err)
+	}
+	if string(recs[0].Data) != `{"Type":"sources-off","Tenant":"shop","Disabled":["builtin","x"]}` {
+		t.Fatalf("%s", recs[0].Data)
 	}
 }

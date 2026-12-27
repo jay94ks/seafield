@@ -34,6 +34,22 @@ import (
 const dnsCurrentWait = 5 * time.Second
 
 func (r *Runtime) currentAppDNS(ctx context.Context, tenant, id string) (services.DNSOwnerPolicy, error) {
+	return r.readAppDNS(ctx, tenant, id, &r.dnsPolicies, r.controlPolicy.AppDNSMaterial)
+}
+
+// servingAppDNS is currentAppDNS for answering a query (AppDNSServingMaterial).
+func (r *Runtime) servingAppDNS(ctx context.Context, tenant, id string) (services.DNSOwnerPolicy, error) {
+	return r.readAppDNS(ctx, tenant, id, &r.dnsServing, func(s state.State, owner [32]byte, tenant, id string, originals ...[32]byte) (services.DNSOwnerPolicy, control.AppDNSOwner, error) {
+		p, row, err := r.controlPolicy.AppDNSServingMaterial(s, owner, tenant, id, originals...)
+		if err != nil {
+			// The state was read: this is a refusal, not a failed read.
+			err = errors.Join(services.ErrDNSRefused, err)
+		}
+		return p, row, err
+	})
+}
+
+func (r *Runtime) readAppDNS(ctx context.Context, tenant, id string, cache *dnsPolicyCache, material func(state.State, [32]byte, string, string, ...[32]byte) (services.DNSOwnerPolicy, control.AppDNSOwner, error)) (services.DNSOwnerPolicy, error) {
 	ctx, cancel := context.WithTimeout(ctx, dnsCurrentWait)
 	defer cancel()
 	engine := r.Engine()
@@ -42,8 +58,8 @@ func (r *Runtime) currentAppDNS(ctx context.Context, tenant, id string) (service
 		return services.DNSOwnerPolicy{}, err
 	}
 	view := dnsPolicyView{engine: engine, cluster: r.controlPolicy.Cluster, owner: r.Identity.Public, index: v.State.Index(), epoch: v.State.ModuleEpoch(), raftIndex: v.RaftIndex, term: v.Term, local: v.Local}
-	policy, err := r.dnsPolicies.current(ctx, view, dnsPolicyName{tenant, id}, func() (services.DNSOwnerPolicy, error) {
-		p, row, err := r.controlPolicy.AppDNSMaterial(v.State, r.commandIdentity().Public, tenant, id, r.Identity.Public)
+	policy, err := cache.current(ctx, view, dnsPolicyName{tenant, id}, func() (services.DNSOwnerPolicy, error) {
+		p, row, err := material(v.State, r.commandIdentity().Public, tenant, id, r.Identity.Public)
 		if err != nil {
 			return p, err
 		}
@@ -62,7 +78,7 @@ func (r *Runtime) currentAppDNS(ctx context.Context, tenant, id string) (service
 	// Freshness changes with wall time even when the committed state index
 	// does not. Do not cache serving eligibility with the fixed DNS policy.
 	now := uint64(time.Now().Unix())
-	policy.Unavailable, err = r.dnsPolicies.unavailable(ctx, view, dnsPolicyName{tenant, id}, now, func() ([]services.DNSAddressReference, error) {
+	policy.Unavailable, err = cache.unavailable(ctx, view, dnsPolicyName{tenant, id}, now, func() ([]services.DNSAddressReference, error) {
 		return r.controlPolicy.AppDNSUnavailable(v.State, policy.Config, now)
 	})
 	return policy, err
@@ -128,7 +144,7 @@ const (
 )
 
 func (r *Runtime) newAppDNSOwner() (*services.DNSOwner, error) {
-	return services.OpenDNSOwner(r.dnsPath, services.DNSOwnerOptions{Cluster: r.controlPolicy.Cluster, Key: r.Identity.Private, Network: r.network, Workload: r.workload, Workloads: r.physicalWorkloads, MaxViews: dnsOwnerMaxViews, MaxQueries: dnsOwnerMaxQueries, MaxConnections: dnsOwnerMaxConnections, IdleTimeout: 30 * time.Second, Current: r.currentAppDNS, Permit: r.appDNSPermit, Answered: r.egressDomains.Observe, ShortNames: func() bool {
+	return services.OpenDNSOwner(r.dnsPath, services.DNSOwnerOptions{Cluster: r.controlPolicy.Cluster, Key: r.Identity.Private, Network: r.network, Workload: r.workload, Workloads: r.physicalWorkloads, MaxViews: dnsOwnerMaxViews, MaxQueries: dnsOwnerMaxQueries, MaxConnections: dnsOwnerMaxConnections, IdleTimeout: 30 * time.Second, Current: r.currentAppDNS, Serving: r.servingAppDNS, Permit: r.appDNSPermit, Answered: r.egressDomains.Observe, ShortNames: func() bool {
 		return r.dnsShortNames.get(time.Now(), 5*time.Second, func() bool { return r.Engine().ClusterFeatures().Has(buildinfo.MemberDNSShortNameV1) })
 	}})
 }
@@ -220,13 +236,18 @@ func (r *Runtime) observeAppDNS(ctx context.Context, key string, v cluster.View)
 	return r.managedObservation(o)
 }
 
-func (r *Runtime) reconcileAppDNS(ctx context.Context, v cluster.View, apps control.Apps) (bool, error) {
+// reconcileAppDNS drives this node's DNS rows: the managed network views
+// (networkDNSLoop) when managed, else the app-declared DNS of the managed pass.
+func (r *Runtime) reconcileAppDNS(ctx context.Context, v cluster.View, apps control.Apps, managed bool) (bool, error) {
 	authority, rows, known := apps.NetworkDNS(r.Identity.Public)
 	if !known || len(rows) == 0 {
 		return false, nil
 	}
 	var recordErrs []error
 	for _, row := range rows {
+		if (row.Managed != nil) != managed {
+			continue
+		}
 		changed, err := func() (bool, error) {
 			if row.Managed != nil {
 				ref, exists := authority.ReferenceConsumer(row.Reference)
@@ -337,14 +358,14 @@ func (r *Runtime) reconcileAppDNS(ctx context.Context, v cluster.View, apps cont
 			if err != nil {
 				return false, err
 			}
-			o.Pins = uint64(observed.Settings.Users)
 			o.Signature = ed25519.Sign(r.Identity.Private, deployment.ObservationBytes(o))
 			return true, r.appProgress(ctx, v, ownerApp, "observe", row.Source.Key, &o)
 		}()
 		if err != nil {
 			recordErrs = append(recordErrs, fmt.Errorf("dns %s/%s: %w", row.Config.Tenant, row.Config.ID, err))
 		}
-		if changed {
+		// A refused report holds its own row only.
+		if changed && err == nil {
 			return true, errors.Join(recordErrs...)
 		}
 	}
@@ -406,12 +427,12 @@ func (r *Runtime) appTaskDNSReady(ctx context.Context, s state.State, apps contr
 		object := s.Object(dependency.Key)
 		dnsGoal, err := deployment.DecodeGoalResources(r.controlPolicy.Cluster, dependency.Key, object)
 		if err != nil || !object.Present || object.Generation != dependency.Generation || object.Revision != dependency.Revision || !members.OwnsResource(r.commandIdentity().Public, dnsGoal.Goal.Owner) {
-			return deployment.ErrInputs
+			return fmt.Errorf("dependency %s: present %t generation %d revision %d, goal wants %d and %d, goal read %v, owned by this server %t: %w", dependency.Key, object.Present, object.Generation, object.Revision, dependency.Generation, dependency.Revision, err, err == nil && members.OwnsResource(r.commandIdentity().Public, dnsGoal.Goal.Owner), deployment.ErrInputs)
 		}
 		nativeOwner, local := r.nativeOwner(dnsGoal.Goal.Owner)
 		_, rows, known := apps.NetworkDNS(dnsGoal.Goal.Owner)
 		if !known || !local || nativeOwner.dnsOwner() == nil {
-			return deployment.ErrInputs
+			return fmt.Errorf("dependency %s: DNS rows known %t, owner is local %t: %w", dependency.Key, known, local, deployment.ErrInputs)
 		}
 		found := false
 		for _, row := range rows {
@@ -420,12 +441,12 @@ func (r *Runtime) appTaskDNSReady(ctx context.Context, s state.State, apps contr
 			}
 			status, err := nativeOwner.dnsOwner().Inspect(ctx, row.Config.Tenant, row.Config.ID)
 			if err != nil || !row.Config.Enabled || !status.Ready || status.Settings.Applied != row.Config.Source || status.Settings.Observed != row.Config.Source {
-				return deployment.ErrInputs
+				return fmt.Errorf("dependency %s: server enabled %t ready %t, applied %v observed %v, committed %v, inspect %v: %w", dependency.Key, row.Config.Enabled, status.Ready, status.Settings.Applied, status.Settings.Observed, row.Config.Source, err, deployment.ErrInputs)
 			}
 			found = true
 		}
 		if !found {
-			return deployment.ErrInputs
+			return fmt.Errorf("dependency %s: no DNS row for generation %d: %w", dependency.Key, dependency.Generation, deployment.ErrInputs)
 		}
 	}
 	object := s.Object(key)
@@ -439,11 +460,11 @@ func (r *Runtime) appTaskDNSReady(ctx context.Context, s state.State, apps contr
 		members, memberErr := r.controlPolicy.Members(s)
 		nativeOwner, local := r.nativeOwner(reference.Local.Owner)
 		if !known || !held || memberErr != nil || !members.OwnsResource(r.commandIdentity().Public, reference.Local.Owner) || !local || nativeOwner.dnsOwner() == nil {
-			return deployment.ErrInputs
+			return fmt.Errorf("DNS name %x: rows known %t, reference held %t, reference owner local %t, members read %v: %w", row.Reference, known, held, local, memberErr, deployment.ErrInputs)
 		}
 		status, err := nativeOwner.dnsOwner().Inspect(ctx, row.Config.Tenant, row.Config.ID)
 		if err != nil || !status.Ready || status.Stopped || status.Failed || status.Settings.Desired != row.Config.Source || status.Settings.Applied != row.Config.Source || status.Settings.Observed != row.Config.Source {
-			return deployment.ErrInputs
+			return fmt.Errorf("DNS name %x: server ready %t stopped %t failed %t, desired %v applied %v observed %v, committed %v, inspect %v: %w", row.Reference, status.Ready, status.Stopped, status.Failed, status.Settings.Desired, status.Settings.Applied, status.Settings.Observed, row.Config.Source, err, deployment.ErrInputs)
 		}
 	}
 	return nil

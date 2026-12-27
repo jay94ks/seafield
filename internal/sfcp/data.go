@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"errors"
+	"time"
 
 	"github.com/quic-go/quic-go"
 )
@@ -144,6 +145,12 @@ func (s *Session) SendPacket(ctx context.Context, frame Frame) error {
 	if !s.Supports(Packet, frame.Kind) {
 		return ErrUnsupported
 	}
+	if err := s.transitSendGate(Packet, frame); err != nil {
+		return err
+	}
+	if s.via != "" {
+		s.usedAt.Store(time.Now().UnixNano())
+	}
 	b, err := encodePacket(frame)
 	if err != nil {
 		return err
@@ -167,6 +174,10 @@ func (t *Transport) receivePackets(s *Session) {
 		b, err := s.conn.ReceiveDatagram(s.conn.Context())
 		if err != nil {
 			return
+		}
+		if len(b) > 7 && Purpose(b[6]) == Transit {
+			t.transitDatagram(s, b)
+			continue
 		}
 		f, err := decodePacket(b, s.peer.Key)
 		if err != nil {

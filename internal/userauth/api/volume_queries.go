@@ -44,7 +44,9 @@ type VolumeQuery struct {
 	Volume control.VolumeSelector
 }
 
-func (q VolumeQuery) Valid() bool { return lifecycle.ValidID(q.Tenant) && q.Volume.Valid() }
+// Valid takes a tenant volume too; a method that serves only app volumes
+// refuses it in its own policy read.
+func (q VolumeQuery) Valid() bool { return lifecycle.ValidID(q.Tenant) && q.Volume.Named() }
 
 // VolumeUsageReply is the owner's measured usage of one volume, checked
 // against the committed index it was read at.
@@ -102,6 +104,42 @@ var VolumeArchivesMethod = Method[VolumePageQuery, VolumeArchivesPage]{Name: "vo
 // VolumeUsageMethod asks the owner to measure one volume and answers only
 // when the volume is unchanged at a newer leader read.
 var VolumeUsageMethod = Method[VolumeQuery, VolumeUsageReply]{Name: "volume-usage"}
+
+// Mount states of one server in a VolumeMountsReply.
+const (
+	// VolumeMounted: every consumer there has its mount.
+	VolumeMounted = "attached"
+	// VolumeNotMounted: a consumer there has no mount now.
+	VolumeNotMounted = "detached"
+	// VolumeMountNoAnswer: the server could not be reached.
+	VolumeMountNoAnswer = "no-answer"
+	// VolumeMountUnknown: the server answered without telling.
+	VolumeMountUnknown = "unknown"
+)
+
+// VolumeMount is one server that uses a shared Volume from away.
+type VolumeMount struct {
+	Node string
+	// Consumers is how many tasks on Node use the Volume; Writable says
+	// whether one of them writes.
+	Consumers int
+	Writable  bool
+	State     string
+	// Error says why the server's last attach failed, when it is not
+	// mounted; the raw error stays in that server's log.
+	Error string `json:",omitempty"`
+}
+
+// VolumeMountsReply lists the servers that use one Volume from away, by name.
+type VolumeMountsReply struct {
+	Scope volumes.Scope
+	Nodes []VolumeMount
+	Index uint64
+}
+
+// VolumeMountsMethod asks every server that uses one Volume from away whether
+// it has it mounted.
+var VolumeMountsMethod = Method[VolumeQuery, VolumeMountsReply]{Name: "volume-mounts"}
 
 // VolumeBackupSourceMethod asks the owner for a backup preflight and
 // answers only when the volume's revision is unchanged at a newer read.

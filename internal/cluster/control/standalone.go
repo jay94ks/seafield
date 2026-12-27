@@ -165,9 +165,10 @@ func (p Policy) StandalonePage(s state.State, session access.Session, at int64, 
 	if err != nil {
 		return nil, "", err
 	}
+	since := p.earlierTenantSince(c, session, at, tenant)
 	var keys []string
 	for key, e := range a.entries {
-		if e.Standalone != nil && e.Inventory.Scope().Tenant == tenant && e.Standalone.Name > after && (name == "" || name == e.Standalone.Name) {
+		if e.Standalone != nil && e.Origin.At >= since && e.Inventory.Scope().Tenant == tenant && e.Standalone.Name > after && (name == "" || name == e.Standalone.Name) {
 			keys = append(keys, key)
 		}
 	}

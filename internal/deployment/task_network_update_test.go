@@ -12,7 +12,7 @@ import (
 func networkDeps(names ...string) []Dependency {
 	var out []Dependency
 	for _, name := range names {
-		out = append(out, Dependency{Key: ResourceKey("bridge", "tenant", "app", name+"/node-a"), Condition: Applied})
+		out = append(out, Dependency{Key: ResourceKey("bridge", "tenant", "app", name+"/"+srvA), Condition: Applied})
 	}
 	return out
 }
@@ -37,9 +37,9 @@ func TestTaskNetworkRuntimeUpdateAcceptsOnlyExtraNetworkAttachAndDetach(t *testi
 		t.Fatal("attaching an extra network requires replacement")
 	}
 	withDNS := networkDeps("a-front", "b-back")
-	withDNS = append(withDNS, Dependency{Key: ResourceKey("dns", "tenant", "app", "b-back/node-a"), Condition: Committed})
+	withDNS = append(withDNS, Dependency{Key: ResourceKey("dns", "tenant", "app", "b-back/"+srvA), Condition: Committed})
 	target := attach(two, withDNS)
-	target.Activation = []Dependency{{Key: ResourceKey("dns", "tenant", "app", "b-back/node-a"), Condition: Applied}}
+	target.Activation = []Dependency{{Key: ResourceKey("dns", "tenant", "app", "b-back/"+srvA), Condition: Applied}}
 	if !TaskNetworkRuntimeUpdate(claim, target) {
 		t.Fatal("the attached network's DNS step blocked an in-place attach")
 	}
@@ -61,7 +61,7 @@ func TestTaskNetworkRuntimeUpdateAcceptsOnlyExtraNetworkAttachAndDetach(t *testi
 		"init":                 {ComposeService{Image: image, Networks: two.Networks, Init: true}, networkDeps("a-front", "b-back")},
 		"volume":               {ComposeService{Image: image, Networks: two.Networks, Volumes: Mounts{{Type: "volume", Source: "data", Target: "/data"}}}, networkDeps("a-front", "b-back")},
 		"other dependency":     {two, append(networkDeps("a-front", "b-back"), Dependency{Key: ResourceKey("volume", "tenant", "app", "data"), Condition: Applied})},
-		"foreign network step": {two, append(networkDeps("a-front", "b-back"), Dependency{Key: ResourceKey("bridge", "tenant", "app", "c-other/node-a"), Condition: Applied})},
+		"foreign network step": {two, append(networkDeps("a-front", "b-back"), Dependency{Key: ResourceKey("bridge", "tenant", "app", "c-other/"+srvA), Condition: Applied})},
 	} {
 		if TaskNetworkRuntimeUpdate(claim, attach(next.s, next.deps)) {
 			t.Fatal("change treated as an in-place network update", name)
@@ -70,7 +70,7 @@ func TestTaskNetworkRuntimeUpdateAcceptsOnlyExtraNetworkAttachAndDetach(t *testi
 	for name, change := range map[string]func(*Claim, *Step){
 		"removed":   func(c *Claim, _ *Step) { c.Removed = true },
 		"unapplied": func(c *Claim, _ *Step) { c.Result.Code = state.Forbidden },
-		"node":      func(_ *Claim, s *Step) { s.Node = "node-b" },
+		"node":      func(_ *Claim, s *Step) { s.Node = srvB },
 		"identity":  func(_ *Claim, s *Step) { s.Identity = []string{"x"} },
 		"command":   func(c *Claim, _ *Step) { c.Command.Value = "{" },
 	} {

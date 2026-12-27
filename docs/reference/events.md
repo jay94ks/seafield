@@ -65,6 +65,7 @@ ID/cursor/시간은 설명용 값이다. 실제 `ID`는 source key·stream·순�
 | Kind | 원 근거 |
 |---|---|
 | `task-restarted`, `task-exited` | 원 Task/labels와 일치하는 Docker SDK start/restart/die. die의 실제 exitCode, 별도 oom 관측. 같은 재시작의 start/restart를 중복 발행하지 않음 |
+| `task-start-gave-up` | 엔진이 멈춘(엔진 정지·노드 재부팅) 컨테이너를 세 번까지 시작했는데도 0이 아닌 코드로 멈춰 있어 자동 대응에 넘김. Detail의 `ExitCode`와 `Reason`(`tries=N`), `Code`는 `START_TRIES_EXHAUSTED`. 모든 노드에 `app-start-tries`가 있을 때만 남긴다(그 전에 넘긴 것은 24시간 안이면 켜질 때 남긴다). 첫 시작과 넘김 사이의 `task-exited`는 `Code`가 `START_TRY`다 |
 | `probe-failed` | 원 checker run 또는 Docker unhealthy 전이. script 출력·오류 원문은 제외 |
 | `node-resource-low` | 기존 owner 서명 관측에서 디스크 available<10% 또는 메모리 used≥90%로 진입한 전이. 반복 정상 poll마다 발행하지 않음 |
 | `tunnel-down`, `node-unreachable` | 기존 Mesh down 관측과 PairID. node-unreachable은 같은 down 관측이10초 이상 유지된 경우 |
@@ -75,6 +76,7 @@ ID/cursor/시간은 설명용 값이다. 실제 `ID`는 source key·stream·순�
 | `cd-drift-detected`, `cd-paused`, `cd-resumed`, `cd-rolled-back` | 현재 CD 계획의 OutOfSync 진입, pause 상태 변경, 보존된 과거 성공 입력으로 돌아간 완료 버전 |
 | `raft-compact-started`, `raft-compact-completed` | 원 유지보수 job의 노드별 running/terminal. completed의 State/Code를 읽어 실패·skipped를 구분 |
 | `node-cache-cleaned`, `tunnel-reconnected` | 원 job의 항목별 결과. State/Code가 실패이면 성공 효과로 해석하지 않음 |
+| `vps-create-timeout-changed` | VPS 만들기 대기 설정의 변경 수락. `Scope`는 `cluster`, `Reason`은 `vps create timeout 45m`(기본으로 되돌리면 `default`), 바꾼 사람의 사유는 `OperatorReason` |
 | `task-restart-requested`, `node-cordoned`, `node-uncordoned` | 해당 사용자 관리 변경의 수락. restart-requested는 실제 restart 완료가 아님 |
 | `event-source-gap` | Docker stream 중단·신원/보존 누락, committed outbox/snapshot 누락, SDK 관측 유실 등. 완전한 이력 대신 명시 누락 처리 |
 | `cert-expiring`, `cert-expired`, `ingress-certificate-missing` | 현재 host/route 인증서의 만료 임박·만료·공급 실패. 개인키 없이 지문/host 범위와 필요한 잔여 초를 관측 |

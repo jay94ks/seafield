@@ -71,6 +71,7 @@ func (r *Runtime) openHistoricalOwners(effective, original config.Node, record b
 		r.nativeOwnerMu.Lock()
 		r.nativeOwners = append(r.nativeOwners, owner)
 		r.nativeOwnerMu.Unlock()
+		r.identityOpened(owner.workload)
 	}
 	// Current tasks consume the ORIGINAL native journal/gate through a local
 	// adapter, while all transport and control commands keep the current key.

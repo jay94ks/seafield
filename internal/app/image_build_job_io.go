@@ -53,8 +53,11 @@ func (r *Runtime) resumeImageBuildPublication(ctx context.Context, spec imagebui
 }
 
 func (r *Runtime) imageBuildJobWork(ctx context.Context, spec imagebuild.JobSpec) (control.ImageBuildJobWork, error) {
-	if spec.Cluster != r.controlPolicy.Cluster || spec.Scope.Root.Key != r.Identity.Public || r.ctx.Err() != nil {
+	if spec.Cluster != r.controlPolicy.Cluster || spec.Root().Key != r.Identity.Public || r.ctx.Err() != nil {
 		return control.ImageBuildJobWork{}, sfcp.ErrAdmission
+	}
+	if spec.Folder != nil {
+		return r.folderJobWork(ctx, spec)
 	}
 	q := control.ImageBuildJobWorkQuery{Tenant: spec.Tenant, ID: spec.ID, At: time.Now().Unix()}
 	raw, _ := json.Marshal(q)

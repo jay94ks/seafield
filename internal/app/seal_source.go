@@ -4,11 +4,16 @@ package app
 
 import (
 	"context"
+	"crypto/hkdf"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 
 	"github.com/jay94ks/seafield/internal/certstore"
+	"github.com/jay94ks/seafield/internal/cluster"
+	"github.com/jay94ks/seafield/internal/cluster/membership"
 	"github.com/jay94ks/seafield/internal/credentials"
 	"github.com/jay94ks/seafield/internal/logsub"
 	"github.com/jay94ks/seafield/internal/sealexport"
@@ -42,30 +47,9 @@ func (s sealSource) Open(kind, oldID string) ([]byte, uint64, error) {
 	r := s.r
 	r.life.RLock()
 	defer r.life.RUnlock()
-	if r.closed || r.reports == nil {
-		return nil, 0, errSealItem
-	}
-	view, err := r.physicalOwners()[0].currentView(s.ctx)
-	if err != nil || view.Local {
-		sealWhy(kind, oldID, "no current cluster view")
-		return nil, 0, errSealItem
-	}
-	members, err := r.controlPolicy.Members(view.State)
-	if err != nil || !members.VoterKey(r.commandIdentity().Public) {
-		sealWhy(kind, oldID, "this node is not a voter")
-		return nil, 0, errSealItem
-	}
-	if !r.controlPolicy.Exportable(view.State) {
-		// The last gate, whichever call reached it: this voter's own committed
-		// view says the cluster is not exportable.
-		logsub.Changed(logsub.Vault, "seal-export/voter-exportable", "seal-export: %s %q cannot be opened: the cluster's exportable setting is off", kind, oldID)
-		return nil, 0, errSealItem
-	}
-	logsub.ClearChanged(logsub.Vault, "seal-export/voter-exportable")
-	master, err := r.certificateMaster()
+	view, members, master, err := s.gate(kind, oldID)
 	if err != nil {
-		sealWhy(kind, oldID, "the master key is not readable")
-		return nil, 0, errSealItem
+		return nil, 0, err
 	}
 	defer clear(master)
 	switch kind {
@@ -170,10 +154,80 @@ func (s sealSource) Open(kind, oldID string) ([]byte, uint64, error) {
 	return nil, 0, errSealItem
 }
 
+// gate is what every read of this source needs: a running node, a current
+// committed view, this node a voter, the cluster exportable, and the master key
+// readable. The caller holds r.life and clears master.
+func (s sealSource) gate(kind, oldID string) (cluster.View, membership.Directory, []byte, error) {
+	r := s.r
+	if r.closed || r.reports == nil {
+		return cluster.View{}, membership.Directory{}, nil, errSealItem
+	}
+	view, err := r.physicalOwners()[0].currentView(s.ctx)
+	if err != nil || view.Local {
+		sealWhy(kind, oldID, "no current cluster view")
+		return cluster.View{}, membership.Directory{}, nil, errSealItem
+	}
+	members, err := r.controlPolicy.Members(view.State)
+	if err != nil || !members.VoterKey(r.commandIdentity().Public) {
+		sealWhy(kind, oldID, "this node is not a voter")
+		return cluster.View{}, membership.Directory{}, nil, errSealItem
+	}
+	if !r.controlPolicy.Exportable(view.State) {
+		// The last gate, whichever call reached it: this voter's own committed
+		// view says the cluster is not exportable.
+		logsub.Changed(logsub.Vault, "seal-export/voter-exportable", "seal-export: %s cannot be opened: the cluster's exportable setting is off", sealName(kind, oldID))
+		return cluster.View{}, membership.Directory{}, nil, errSealItem
+	}
+	logsub.ClearChanged(logsub.Vault, "seal-export/voter-exportable")
+	master, err := r.certificateMaster()
+	if err != nil {
+		sealWhy(kind, oldID, "the master key is not readable")
+		return cluster.View{}, membership.Directory{}, nil, errSealItem
+	}
+	return view, members, master, nil
+}
+
+// contentKeyName is how a refusal names the content key in the log.
+const contentKeyName = "content key"
+
+// contentKeyLabel names the key of the content tags; the key is derived from the
+// master key, so the master key itself is never used as a MAC key.
+const contentKeyLabel = "seafield export content tag key v1"
+
+// ContentKey is the key of this call's content tags: HKDF of the master key
+// with the old cluster's ID as salt. It leaves this node only as tags, which
+// are one-way. The caller wipes it.
+func (s sealSource) ContentKey() ([]byte, [32]byte, error) {
+	r := s.r
+	r.life.RLock()
+	defer r.life.RUnlock()
+	_, _, master, err := s.gate(contentKeyName, "")
+	if err != nil {
+		return nil, [32]byte{}, err
+	}
+	defer clear(master)
+	id := r.controlPolicy.Cluster
+	key, err := hkdf.Key(sha256.New, master, id[:], contentKeyLabel, 32)
+	if err != nil {
+		sealWhy(contentKeyName, "", "the content key cannot be derived")
+		return nil, [32]byte{}, errSealItem
+	}
+	return key, id, nil
+}
+
 var errSealItem = errors.New("seal-export: the item cannot be opened")
 
 // sealWhy logs the specific reason an item could not be opened: the kind and
 // old ID and a reason class, never a value.
 func sealWhy(kind, oldID, why string) {
-	logsub.Warnf(logsub.Vault, "seal-export: %s %q cannot be opened: %s", kind, oldID, why)
+	logsub.Warnf(logsub.Vault, "seal-export: %s cannot be opened: %s", sealName(kind, oldID), why)
+}
+
+// sealName names what a refusal is about: an item of a kind, or (no ID) the
+// content key.
+func sealName(kind, oldID string) string {
+	if oldID == "" {
+		return kind
+	}
+	return fmt.Sprintf("%s %q", kind, oldID)
 }

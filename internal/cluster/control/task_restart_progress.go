@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"github.com/jay94ks/seafield/internal/access"
+	"github.com/jay94ks/seafield/internal/buildinfo"
 	"github.com/jay94ks/seafield/internal/cluster/lifecycle"
 	"github.com/jay94ks/seafield/internal/cluster/state"
 	"github.com/jay94ks/seafield/internal/deployment"
@@ -54,6 +55,7 @@ func (p Policy) TaskRestartPermit(s state.State, caller [32]byte, q TaskRestartP
 	}
 	t := row.Plan.Container
 	claim, ok := a.Claim(q.Tenant, q.App, deployment.ObjectRef{Key: t.Instance, Generation: t.Generation, Revision: t.Revision})
+	claim = entry.observed(claim, row.Policy != nil && row.Policy.Again)
 	if !ok || claim.Removed || claim.Observation == nil || claim.Observation.Released || claim.Observation.Owner != t.Owner || !p.ownsResource(s, caller, claim.Observation.Owner) || claim.Observation.Native != t.NativeID {
 		return out, nil
 	}
@@ -87,7 +89,10 @@ type TaskRestartReport struct {
 	Tenant, App, Operation            string
 	Expected, RootRevision, Epoch, At uint64
 	Control                           checker.ContainerControl
-	Signature                         []byte
+	// Failure is why a canceled start of an app Task did not start its
+	// container (buildinfo.AppTaskStartV1).
+	Failure   string `json:",omitempty"`
+	Signature []byte
 }
 
 func (TaskRestartReport) reportType() string { return "task-restart" }
@@ -105,13 +110,16 @@ func (r TaskRestartReport) Command() (state.Command, error) {
 		return state.Command{}, err
 	}
 	cmd := state.Command{Kind: state.ModuleReport, Actor: "node/" + hex.EncodeToString(r.Reporter[:]), Epoch: r.Epoch, Key: AppsKey, Expected: r.RootRevision, Value: string(raw)}
+	if r.Failure != "" {
+		cmd.Features, _ = buildinfo.NewFeatures(buildinfo.AppTaskStartV1)
+	}
 	cmd.RequestID = state.ReportRequestID(cmd)
 	_, err = state.EncodeCommand(cmd)
 	return cmd, err
 }
 func (p Policy) taskRestartReport(s state.State, cmd state.Command) (TaskRestartReport, error) {
 	var r TaskRestartReport
-	if cmd.Kind != state.ModuleReport || cmd.Key != AppsKey || canonical([]byte(cmd.Value), &r) != nil || r.Schema != 1 || r.Kind != "task-restart" || r.Cluster != p.Cluster || r.Epoch != s.ModuleEpoch() || r.Expected == 0 || r.At == 0 || r.At > math.MaxInt64 || !lifecycle.ValidID(r.Tenant) || !lifecycle.ValidID(r.App) || !lifecycle.ValidID(r.Operation) || r.Control.Validate() != nil || !ed25519.Verify(ed25519.PublicKey(r.Reporter[:]), TaskRestartReportBytes(r), r.Signature) {
+	if cmd.Kind != state.ModuleReport || cmd.Key != AppsKey || canonical([]byte(cmd.Value), &r) != nil || r.Schema != 1 || r.Kind != "task-restart" || r.Cluster != p.Cluster || r.Epoch != s.ModuleEpoch() || r.Expected == 0 || r.At == 0 || r.At > math.MaxInt64 || !lifecycle.ValidID(r.Tenant) || !lifecycle.ValidID(r.App) || !lifecycle.ValidID(r.Operation) || r.Control.Validate() != nil || !validStartFailure(r.Failure) || !ed25519.Verify(ed25519.PublicKey(r.Reporter[:]), TaskRestartReportBytes(r), r.Signature) {
 		return r, ErrCatalog
 	}
 	original, err := r.Command()
@@ -153,6 +161,12 @@ func (p Policy) reduceTaskRestart(s state.State, cmd state.Command) (map[string]
 		}
 		if before == r.Control && row.Control != nil {
 			return state.Refuse("the restart control is already recorded")
+		}
+		if r.Failure != "" && (row.AppPolicy == nil || r.Control.Phase != checker.ControlCanceled) {
+			return state.Refuse("only a canceled start of an app task has a failure")
+		}
+		if row.AppPolicy != nil && r.Control.Terminal() {
+			row.Failure = r.Failure
 		}
 		row.Control = &r.Control
 		row.Revision++

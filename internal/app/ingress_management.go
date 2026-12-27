@@ -10,6 +10,7 @@ import (
 	"github.com/jay94ks/seafield/internal/certstore"
 	"github.com/jay94ks/seafield/internal/cluster"
 	"github.com/jay94ks/seafield/internal/cluster/control"
+	"github.com/jay94ks/seafield/internal/cluster/state"
 	"github.com/jay94ks/seafield/internal/deployment"
 	"github.com/jay94ks/seafield/internal/identity"
 	"github.com/jay94ks/seafield/internal/ingress"
@@ -131,14 +132,62 @@ func (r *Runtime) observeIngressOwner(ctx context.Context, read control.IngressR
 	if read.Query.Part != "blocks" {
 		page.Nodes = summary.Nodes
 	}
+	if err := r.fillIngressNodes(view.State, &page, summary.SummaryRefs, read.Query.Offset); err != nil {
+		return page, err
+	}
+
+	if read.Query.Part == "blocks" {
+		for i := range page.Blocks {
+			if r.ingress == nil {
+				continue
+			}
+			for _, actual := range r.ingress.BlockApplications() {
+				if actual.ID == page.Blocks[i].Block.ID && actual.Node == r.Engine().ObservedNodeID() {
+					page.Blocks[i].Applications = append(page.Blocks[i].Applications, actual)
+				}
+			}
+		}
+	}
+	for at := range page.Mappings {
+		row := &page.Mappings[at]
+		if row.Owner != r.Identity.Public || row.Node != r.Engine().ObservedNodeID() {
+			return control.IngressPage{}, sfcp.ErrAdmission
+		}
+		r.observeIngressRow(row, read.Query.Part == "metrics" || read.Query.Part == "errors")
+		if read.Query.Part == "limits" && row.Runtime != nil {
+			row.Limits, _ = r.ingress.RouteLimitViews(row.Key)
+		}
+	}
+	for i := range page.Mappings {
+		pageIngressMapping(&page.Mappings[i], read.Query)
+	}
+	latest, err := r.currentView(ctx)
+	if err != nil || latest.Local {
+		return control.IngressPage{}, sfcp.ErrAdmission
+	}
+	current, err := r.controlPolicy.IngressPage(latest.State, read.Session, time.Now().Unix(), read.Query)
+	if err != nil || !page.SameSelection(current) {
+		return control.IngressPage{}, sfcp.ErrAdmission
+	}
+	raw, _ := json.Marshal(page)
+	if len(raw) > 112<<10 {
+		return control.IngressPage{}, fmt.Errorf("ingress page exceeds response budget")
+	}
+	return page, nil
+}
+
+// fillIngressNodes adds what this server knows about page.Nodes: whether the
+// module runs, its gateways and their listener bindings from offset, and the
+// connections of the mappings refs names.
+func (r *Runtime) fillIngressNodes(committed state.State, page *control.IngressPage, refs []control.IngressSummaryRef, offset uint32) error {
 	enabled := r.ingress != nil
 	for i := range page.Nodes {
 		sum := &page.Nodes[i]
 		sum.Enabled = &enabled
 		if page.System && r.ingress != nil {
-			book, e := r.controlPolicy.IngressManagement(view.State)
+			book, e := r.controlPolicy.IngressManagement(committed)
 			if e != nil {
-				return page, e
+				return e
 			}
 			actual, applied, cause := r.ingress.GatewayConfiguration()
 			configuration := control.NodeGatewaysView{Node: sum.Node, Source: "file", Configuration: actual, AppliedRevision: applied, Error: cause}
@@ -149,8 +198,8 @@ func (r *Runtime) observeIngressOwner(ctx context.Context, read control.IngressR
 		}
 		if r.ingress != nil {
 			visible := map[string]bool{}
-			for _, ref := range summary.SummaryRefs {
-				goal := view.State.Object(ref.Key)
+			for _, ref := range refs {
+				goal := committed.Object(ref.Key)
 				if !goal.Present {
 					continue
 				}
@@ -173,7 +222,7 @@ func (r *Runtime) observeIngressOwner(ctx context.Context, read control.IngressR
 				add := func(host *ingress.SharedHostObservation) {
 					index := entry.BindingsTotal
 					entry.BindingsTotal++
-					if index < int(read.Query.Offset) || index >= int(read.Query.Offset)+4 {
+					if index < int(offset) || index >= int(offset)+4 {
 						return
 					}
 					row := g
@@ -194,9 +243,9 @@ func (r *Runtime) observeIngressOwner(ctx context.Context, read control.IngressR
 						add(&host)
 					}
 				}
-				entry.Offset = read.Query.Offset
-				if int(read.Query.Offset)+4 < entry.BindingsTotal {
-					entry.Next = read.Query.Offset + 4
+				entry.Offset = offset
+				if int(offset)+4 < entry.BindingsTotal {
+					entry.Next = offset + 4
 				}
 				byGateway[g.Gateway] = entry
 			}
@@ -208,7 +257,7 @@ func (r *Runtime) observeIngressOwner(ctx context.Context, read control.IngressR
 				}
 			}
 		}
-		for _, ref := range summary.SummaryRefs {
+		for _, ref := range refs {
 			if ref.Node != sum.Node {
 				continue
 			}
@@ -226,70 +275,42 @@ func (r *Runtime) observeIngressOwner(ctx context.Context, read control.IngressR
 		}
 	}
 
-	if read.Query.Part == "blocks" {
-		for i := range page.Blocks {
-			if r.ingress == nil {
-				continue
-			}
-			for _, actual := range r.ingress.BlockApplications() {
-				if actual.ID == page.Blocks[i].Block.ID && actual.Node == r.Engine().ObservedNodeID() {
-					page.Blocks[i].Applications = append(page.Blocks[i].Applications, actual)
-				}
-			}
-		}
-	}
-	for at := range page.Mappings {
-		row := &page.Mappings[at]
-		if row.Owner != r.Identity.Public || row.Node != r.Engine().ObservedNodeID() {
-			return control.IngressPage{}, sfcp.ErrAdmission
-		}
-		if r.ingress == nil {
-			row.Error = "MODULE_DISABLED"
-			continue
-		}
-		snapshot, found := r.ingress.Snapshot(row.Key, uint64(time.Now().UnixMilli()))
-		if !found {
-			row.Error = "NOT_OBSERVED"
-			continue
-		}
-		if snapshot.Generation != row.Generation {
-			row.Error = "GENERATION_PENDING"
-			continue
-		}
-		visibleBlocks := map[string]bool{}
-		for _, b := range row.Blocks {
-			visibleBlocks[b.Block.ID] = true
-		}
-		visibleApplications := snapshot.Blocks[:0]
-		for _, b := range snapshot.Blocks {
-			if visibleBlocks[b.ID] {
-				visibleApplications = append(visibleApplications, b)
-			}
-		}
-		snapshot.Blocks = visibleApplications
-		row.Runtime = &snapshot
-		row.Ready, row.Draining, row.Error, row.ObservedAt = snapshot.Ready, snapshot.Draining, snapshot.Error, snapshot.ObservedAt
-		if read.Query.Part != "metrics" && read.Query.Part != "errors" {
-			row.Runtime.Metrics = ingress.Metrics{}
-		}
-	}
-	for i := range page.Mappings {
-		pageIngressMapping(&page.Mappings[i], read.Query)
-	}
-	latest, err := r.currentView(ctx)
-	if err != nil || latest.Local {
-		return control.IngressPage{}, sfcp.ErrAdmission
-	}
-	current, err := r.controlPolicy.IngressPage(latest.State, read.Session, time.Now().Unix(), read.Query)
-	if err != nil || !page.SameSelection(current) {
-		return control.IngressPage{}, sfcp.ErrAdmission
-	}
-	raw, _ := json.Marshal(page)
-	if len(raw) > 112<<10 {
-		return control.IngressPage{}, fmt.Errorf("ingress page exceeds response budget")
-	}
-	return page, nil
+	return nil
 }
+
+// observeIngressRow adds this server's live state of one of its mappings.
+func (r *Runtime) observeIngressRow(row *control.IngressMapping, metrics bool) {
+	if r.ingress == nil {
+		row.Error = "MODULE_DISABLED"
+		return
+	}
+	snapshot, found := r.ingress.Snapshot(row.Key, uint64(time.Now().UnixMilli()))
+	if !found {
+		row.Error = "NOT_OBSERVED"
+		return
+	}
+	if snapshot.Generation != row.Generation {
+		row.Error = "GENERATION_PENDING"
+		return
+	}
+	visibleBlocks := map[string]bool{}
+	for _, b := range row.Blocks {
+		visibleBlocks[b.Block.ID] = true
+	}
+	visibleApplications := snapshot.Blocks[:0]
+	for _, b := range snapshot.Blocks {
+		if visibleBlocks[b.ID] {
+			visibleApplications = append(visibleApplications, b)
+		}
+	}
+	snapshot.Blocks = visibleApplications
+	row.Runtime = &snapshot
+	row.Ready, row.Draining, row.Error, row.ObservedAt = snapshot.Ready, snapshot.Draining, snapshot.Error, snapshot.ObservedAt
+	if !metrics {
+		row.Runtime.Metrics = ingress.Metrics{}
+	}
+}
+
 func (r *Runtime) readIngresses(ctx context.Context, read control.IngressRead) (control.IngressPage, error) {
 	view, err := r.currentView(ctx)
 	if err != nil || view.Local {
@@ -405,6 +426,11 @@ func (r *Runtime) readIngresses(ctx context.Context, read control.IngressRead) (
 }
 
 func pageIngressMapping(row *control.IngressMapping, q control.IngressQuery) {
+	pageIngressRows(row, q, 4)
+}
+
+// pageIngressRows is pageIngressMapping with rows items of each list.
+func pageIngressRows(row *control.IngressMapping, q control.IngressQuery, rows int) {
 	start := int(q.Offset)
 	row.Offset = q.Offset
 	row.ListenersTotal, row.RoutesTotal = len(row.Spec.Listeners), len(row.Spec.Routes)
@@ -417,8 +443,8 @@ func pageIngressMapping(row *control.IngressMapping, q control.IngressQuery) {
 	if row.Runtime != nil {
 		row.CertificatesTotal = len(row.Runtime.Certificates)
 	}
-	limit := max(row.ListenersTotal, row.RoutesTotal, row.BackendsTotal, row.BlocksTotal, row.CertificatesTotal)
-	end := start + 4
+	limit := max(row.ListenersTotal, row.RoutesTotal, row.BackendsTotal, row.BlocksTotal, row.CertificatesTotal, len(row.Limits))
+	end := start + rows
 	if end < limit {
 		row.Next = uint32(end)
 	}
@@ -442,6 +468,7 @@ func pageIngressMapping(row *control.IngressMapping, q control.IngressQuery) {
 		}
 	}
 	row.Spec.Services = services
+	row.Limits = slices.Clone(row.Limits[min(start, len(row.Limits)):min(end, len(row.Limits))])
 	row.Blocks = slices.Clone(row.Blocks[min(start, len(row.Blocks)):min(end, len(row.Blocks))])
 	if row.Runtime == nil {
 		return

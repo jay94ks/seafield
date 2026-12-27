@@ -69,40 +69,56 @@ func (r *Runtime) reconcileNetworkLeaves(ctx context.Context, v cluster.View) er
 	if err != nil {
 		return err
 	}
-	for _, m := range members {
+	// One report a pass. A member that cannot be looked at, or whose leave
+	// was refused, does not hold the members after it.
+	id := func(i int) (string, string) {
+		return members[i].Tenant + "/" + members[i].ID, fmt.Sprint(members[i].Revision)
+	}
+	var failures error
+	for _, i := range r.networkLeaves.order.order(len(members), id) {
+		m := members[i]
 		owner, err := r.closureOwner(m)
 		if err != nil {
-			return err
+			failures = errors.Join(failures, fmt.Errorf("network %s/%s: %w", m.Tenant, m.ID, err))
+			continue
 		}
 		closure, err := owner.managedNetworkClosure(ctx, v, projection, m)
 		if err != nil {
-			return fmt.Errorf("network %s/%s: %w", m.Tenant, m.ID, err)
+			failures = errors.Join(failures, fmt.Errorf("network %s/%s: %w", m.Tenant, m.ID, err))
+			continue
 		}
 		if closure == nil {
 			continue // something still uses it
 		}
-		return r.publishNetworkLeave(ctx, v, m, *closure)
+		key, mark := id(i)
+		refused, err := r.publishNetworkLeave(ctx, v, m, *closure)
+		if err == nil && refused {
+			r.networkLeaves.order.sent(key, mark, errNetworkLeaveRefused)
+		} else {
+			r.networkLeaves.order.sent(key, mark, err)
+		}
+		return errors.Join(failures, err)
 	}
-	return nil
+	return failures
 }
 
-func (r *Runtime) publishNetworkLeave(ctx context.Context, v cluster.View, m tenancy.Network, closure tenancy.NetworkClosure) error {
+func (r *Runtime) publishNetworkLeave(ctx context.Context, v cluster.View, m tenancy.Network, closure tenancy.NetworkClosure) (refused bool, err error) {
 	report := control.NetworkLeaveReport{Schema: 1, Kind: "network-leave", Cluster: r.controlPolicy.Cluster, Reporter: r.Identity.Public,
 		Expected: m.Revision, Epoch: v.State.ModuleEpoch(), RootRevision: v.State.Object(control.ResourcesKey).Revision, Closure: closure}
 	report.Signature = ed25519.Sign(r.Identity.Private, control.NetworkLeaveReportBytes(report))
 	raw, _ := json.Marshal(report)
 	reply, err := r.appCall(ctx, "network-leave-report", raw)
 	if err != nil {
-		return err
+		return false, err
 	}
 	switch {
 	case reply.Committed == nil:
-		return fmt.Errorf("%w: network %s/%s: no committed result (reply %s %s)", errNetworkLeaveRefused, m.Tenant, m.Logical, reply.Code, reply.Message)
+		return false, fmt.Errorf("%w: network %s/%s: no committed result (reply %s %s)", errNetworkLeaveRefused, m.Tenant, m.Logical, reply.Code, reply.Message)
 	case reply.Committed.Result.Code == state.ConditionFailed:
 		// Usually the view moved meanwhile and the next pass reads again
 		// (for the last member: its DNS is still on). Said once.
 		r.networkLeaves.refused(m)
-		return nil
+		return true, nil
 	case reply.Committed.Result.Code != state.Applied:
 		// Say which result: Forbidden is the report's own check at apply,
 		// Invalid an unreadable policy or root, Expired a report behind the
@@ -115,10 +131,10 @@ func (r *Runtime) publishNetworkLeave(ctx context.Context, v cluster.View, m ten
 			// same report sent before.
 			why = r.explainModuleCommand(v.State, cmd)
 		}
-		return fmt.Errorf("%w: network %s/%s result %d %s at index %d, here now %q at index %d (member revision %d, root revision %d, epoch %d)", errNetworkLeaveRefused, m.Tenant, m.Logical, res.Code, res.Reason, res.Index, why, v.State.Index(), report.Expected, report.RootRevision, report.Epoch)
+		return false, fmt.Errorf("%w: network %s/%s result %d %s at index %d, here now %q at index %d (member revision %d, root revision %d, epoch %d)", errNetworkLeaveRefused, m.Tenant, m.Logical, res.Code, res.Reason, res.Index, why, v.State.Index(), report.Expected, report.RootRevision, report.Epoch)
 	}
 	logsub.Infof(logsub.Network, "network %s/%s: this server left (drained, nothing uses it)", m.Tenant, m.Logical)
-	return nil
+	return false, nil
 }
 
 // waiting logs why a drained member cannot leave yet, once per member
@@ -140,6 +156,7 @@ type networkLeaveProblem struct {
 	mu       sync.Mutex
 	last     string
 	lastWait string
+	order    reportOrder
 }
 
 func (p *networkLeaveProblem) refused(m tenancy.Network) {

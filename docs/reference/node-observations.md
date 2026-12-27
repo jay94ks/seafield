@@ -31,6 +31,8 @@ node-summary·디스크·Mesh·tenant 사용량은8행씩 반환한다. 관측·
 
 Nodes의 각 행은 `{Node,State,Ready,Stale,Waiting?,ObservedAt,ObservationMaxAge,Usage?,Admin?}`다. `Waiting`은 그 노드가 이번 조회의 기다림(최대 2초) 안에 답하지 않았다는 뜻이고, 행은 그 전에 저장된 값이다(화면은 "대기 중"). `raft-status`의 Nodes 행에도 같은 `Waiting`이 있다. 상태는 unknown/pending/ready/unready 또는 현재 격리·복원·제거 단계다. `AdmitsWork`는 그 노드가 작업(앱·빌드)을 받는지다. 작업을 받지 않는 노드도 보고가 신선하고 맞추기가 성공하면 State는 ready이고, Ready만 false다. State가 unready면 `Reason?`이 고정 코드로 이유를 준다: `MODULE_PASS_FAILED`(맞추기 단계나 그 단계가 쓰는 사건 기록이 실패), `HOST_READ_FAILED`(호스트 CPU·메모리를 못 읽음), `UNKNOWN`(그 노드가 이유를 보내지 않는 이전 버전). 클러스터 관리자에게는 `FailedSteps?`(실패한 맞추기 단계 이름, 예 `node-storage`, `registries`, `event-log`)와 `FailingSince?`(실패가 이어진 시작 시각, Unix ms)도 준다. 오류 원문은 비밀이 섞일 수 있어 응답에 넣지 않고 그 노드의 sfcd 로그에만 남는다. 보고가 없거나 오래되면 Ready를 만들지 않는다. Ready와 `CanAcceptChanges`는 특정 앱의 배치·자원 예약·실행 허가가 아니다. `CanAcceptChanges`는 이번 조회가 fresh quorum 경로를 통과했는지를 나타내는 거친 상태다.
 
+앱 단계만 실패하는 노드는 `ready`다. `MODULE_PASS_FAILED`의 `Causes`가 모두 앱(`App`)의 것이고, 실패한 `Steps`마다 원인이 있으며, `Causes`가 16개 미만일 때다. 시스템 관리자의 행에는 `Reason:APP_STEP_FAILED`와 `FailedSteps`·`FailingSince`·`FailureCauses`를 싣고, 테넌트 조회에는 사유를 싣지 않는다. 노드는 다음을 앱 없는 원인으로 넣어 `unready`로 남는다: `ALL_APPS_FAILED`(한 pass에서 그 노드의 앱 둘 이상이 모두 실패), `ENGINE_UNAVAILABLE`(컨테이너 엔진이 답하지 않음), 같은 단계의 앱 아닌 실패.
+
 tenant 행은 자기 `Usage`만 포함한다. `{Tenant,Node,CPUUsed?,MemoryUsed?,Containers?,Problems?,ReservedCPU,ReservedMemory,QuotaCPU,QuotaMemory,QuotaRevision,ObservedAt,Stale,Complete}`를 반환한다. CPUUsed는 nanocores, 메모리는 바이트다. 예약량·한도는 현재 공유 정책에서 읽고 실제 사용량과 구분한다. Container/Problems는 앱 Task의 실제 owner 검사를 거친 수치다. 일부를 검사하지 못하면 Complete=false이며 확실한 전체 수량/사용량으로 표시하지 않는다.
 
 system 행의 `Admin`은 주소·역할·버전, 호스트 CPU/메모리, 중복을 제거한 디스크 합계, 합의 관측과 그 시각/낡음 여부, tenant별 사용량 첫8행을 포함한다. `TenantsNext`는 같은 Node의 node-tenant-usage에 전달한다. tenant 응답에는 Admin·다른 tenant 수량·주소·역할·버전·서명 원문이 없다.
@@ -64,7 +66,7 @@ system 행의 `Admin`은 주소·역할·버전, 호스트 CPU/메모리, 중복
 
 Links 행은 `{ID,NodeA,NodeB,State,ObservedAt,ObservationMaxAge,Stale,Ends?}`다. ID는 정렬한 두 논리 node 이름의 `node-a/node-b` 형식이며 후속 tunnel-down 이벤트와 같은 식별자다. 투표 node를 포함한 현재 구성의 node 쌍과 가입 대기 쌍을 투영한다. pending은 가입 대기 또는 아직 연결 관측이 없다는 뜻이다.
 
-관리자에게는 각 끝점의 `{ObservedBy,Observation,ObservedAt,Stale}`를 별도로 돌려준다. Observation은 `{ID,Peer,State,RTTMillis?,LossPct?,Measurement,LastHandshakeAt,LastChangeAt,Samples,Outages?,Dialer?,Via?}`다. Dialer는 그 쌍의 트래픽을 싣는 SFCP 세션을 연 쪽, Via는 그 세션이 다른 구성원의 경유 세션을 지날 때 그 구성원 이름이다. Via는 연결이 직접이면 비어 있고, 경유 세션이 생기는 0.1.1 전에는 늘 비어 있다. quic-go의 실제 SmoothedRTT와 PacketsLost/PacketsSent를 사용하며 Measurement=`quic-connection-cumulative`다. 연결이 바뀌면 카운터도 바뀐다. IP ping 결과나 일정 구간 패킷 손실 추정치로 꾸미지 않는다. RTT·송신 표본이 없으면 해당 값은 unknown이다.
+관리자에게는 각 끝점의 `{ObservedBy,Observation,ObservedAt,Stale}`를 별도로 돌려준다. Host의 `Transit`은 이 노드의 경유 상태 한 줄이다: 정책(허가 장부)이 없으면 `transit off: no permit book`, 있으면 `transit on`. 직접 연결이 실패하면 이 노드는 상대에 닿는다고 보고한 중계를 골라 경유 세션을 열고(이유는 바뀔 때만 한 줄 로그), 직접 경로를 간격을 늘려 가며 다시 시도해 되돌아온다. 도달 표는 메모리에만 있고 Raft에 쓰지 않는다. Observation은 `{ID,Peer,State,RTTMillis?,LossPct?,Measurement,LastHandshakeAt,LastChangeAt,Samples,Outages?,Dialer?,Via?,Transit?}`다. Dialer는 그 쌍의 트래픽을 싣는 SFCP 세션을 연 쪽, Via는 그 세션이 다른 구성원의 경유 세션을 지날 때 그 구성원 이름이다. Via는 연결이 직접이면 비어 있다. Transit은 이 노드가 그 상대로 경유 세션을 열 수 없을 때의 이유(고정 문장: 정책 없음, 중계와 직접 세션 없음, 중계가 다른 중계를 거침, 중계가 transit을 알리지 않음, 바깥 경로 MTU를 찾는 중, 바깥 DATAGRAM 한도가 1244바이트 미만이라 안쪽 QUIC을 시작할 수 없음, 중계 정책이 쌍을 허용하지 않음 등)이고, 쓸 수 있거나 시도한 적이 없으면 비어 있다. 로그에는 같은 이유가 바뀔 때만 한 줄 남는다. quic-go의 실제 SmoothedRTT와 PacketsLost/PacketsSent를 사용하며 Measurement=`quic-connection-cumulative`다. 연결이 바뀌면 카운터도 바뀐다. IP ping 결과나 일정 구간 패킷 손실 추정치로 꾸미지 않는다. RTT·송신 표본이 없으면 해당 값은 unknown이다.
 
 양쪽이 다르면 down→degraded→up 순으로 나쁜 쪽을 대표 상태로 삼고 각 끝점을 유지한다. 한쪽만 있거나 표본이 오래됐으면 up으로 대표하지 않는다. Outages는 최근8개 실제 연결 단절 구간 `{StartedAt,EndedAt}`이며 종료 미관측은 EndedAt=0이다. tenant에는 자기 허용 node 사이의 대표 상태와 시각만 반환하고 RTT·손실·다른 쪽 상세는 반환하지 않는다.
 
@@ -95,5 +97,7 @@ sfcli cluster status
 CLI가 페이지를 이어 읽는다. 시스템 전체 조회는 `--all`을 명시한다. 명령 설명은 [sfcli node](../cli/node.md)와 [sfcli cluster](../cli/cluster.md)에 있다.
 
 노드 측 원 관측은 Observation purpose kind1/2로 전달한다. signed `node-observation` record 하나는 host/disk/tenant usage/link/local consensus 중 하나만 담고 최대60KiB다. 현재 멤버의 TLS 신원과 record key/node를 대조해 observations.db에 저장한 뒤 ACK한다. 이 ACK는 로컬 관측 저장을 의미하며 관리 상태의 Raft 확정이나 실행 grant가 아니다.
+
+비운 노드의 host 표본에는 `Pause:{Revision,Done,Stopped,Total}`가 붙는다(클러스터에 `app-pause-wait`가 있을 때만). 멈춘 것의 이름과 이유는 싣지 않는다. 그것은 `node-pause-status`로 읽고, 받은 노드는 비운 노드에 노드 사이 읽기 `node-pause-observe`(소유 노드가 답하는 읽기, 다른 노드 읽기와 같은 SFCP 경로)로 묻는다.
 
 host 표본의 `Features`는 그 노드 빌드의 기능 이름 목록이다(major별 기능 표, `internal/buildinfo/features.go`). 기본값(0.1.0)이면 비어 있다. 관리자 노드 요약(`node-summary`의 `Admin.Host.Features`)으로 읽는다. 클러스터 교집합은 모든 노드의 목록을 겹친 것이고, 오래된(Stale) 노드는 마지막 보고의 목록으로, 보고가 한 번도 없는 노드는 빈 목록으로 센다. sfcd 안의 `Transport.ClusterFeatures`와 같은 규칙이다.

@@ -29,6 +29,10 @@ func incidentFixture(t *testing.T) (*fixture, *sfc.Fake, *atomic.Int64) {
 	return f, fake, &clock
 }
 
+// eventsOnly: the fixture cluster has failing containers and a full disk; a
+// test about what events do takes the present state as looked at already.
+func eventsOnly(f *fixture) { f.srv.startTriesRead, f.srv.incidentsWereOff = true, false }
+
 func findIncident(t *testing.T, f *fixture, signal string) map[string]any {
 	t.Helper()
 	_, out := f.do("GET", "/api/v1/incidents?limit=200", nil)
@@ -145,6 +149,7 @@ func TestIncidentPolicy(t *testing.T) {
 
 func TestIncidentWatcherRules(t *testing.T) {
 	f, fake, clock := incidentFixture(t)
+	eventsOnly(f)
 	ctx := context.Background()
 	fakeLogin(t, f, "admin")
 	makeAutomation(t, f, "sfc-autofix", "a1b2c3d4-0000-4000-8000-0000000000c1", true, true)
@@ -159,6 +164,7 @@ func TestIncidentWatcherRules(t *testing.T) {
 	if code, out := f.do("PUT", "/api/v1/incidents/policy", put); code != 200 {
 		t.Fatalf("policy: %d %v", code, out)
 	}
+	eventsOnly(f) // not the look that switching on makes
 
 	// php-shop's web task restarts three times in ten minutes.
 	now := clock.Load()
@@ -349,6 +355,7 @@ func cdRollbackSetup(t *testing.T, f *fixture, fake *sfc.Fake, clock *atomic.Int
 		"approvers": map[string]any{"label": "관리자", "deadlineMinutes": 30}, "quiet": []string{}, "newAppDefault": "suggest"}); code != 200 {
 		t.Fatalf("policy: %d %v", code, out)
 	}
+	eventsOnly(f)
 	if watchFirst {
 		f.srv.watchOnce(ctx)
 		clock.Add(11 * 60)

@@ -28,7 +28,7 @@ func TestTaskRestartRoomDropsOldestFinished(t *testing.T) {
 	for i := 1; i < maxTaskRestarts; i++ {
 		e.TaskRestarts = append(e.TaskRestarts, userRestartRow(fmt.Sprintf("done-%d", i), checker.ControlCompleted))
 	}
-	next, ok := makeTaskRestartRoom(e)
+	next, ok := makeTaskRestartRoom(e, true)
 	if !ok || len(next.TaskRestarts) != maxTaskRestarts-1 {
 		t.Fatalf("room = %v with %d rows", ok, len(next.TaskRestarts))
 	}
@@ -41,7 +41,7 @@ func TestTaskRestartRoomDropsOldestFinished(t *testing.T) {
 	for i := range e.TaskRestarts {
 		e.TaskRestarts[i].Control = nil
 	}
-	if _, ok := makeTaskRestartRoom(e); ok {
+	if _, ok := makeTaskRestartRoom(e, true); ok {
 		t.Fatal("a list full of restarts still running made room")
 	}
 }

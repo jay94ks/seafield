@@ -34,7 +34,7 @@ func TestLiveReportThatDidNotArriveIsSentAgain(t *testing.T) {
 		t.Fatalf("a report to an unknown gateway was recorded as sent: %+v", first)
 	}
 	r.sendLiveBackend(k, b, false)
-	if r.liveBackends.sent[k] != first {
+	if again := r.liveBackends.sent[k]; again.failed != first.failed || again.backoff != first.backoff || !again.retryAt.Equal(first.retryAt) || again.digest != first.digest {
 		t.Fatal("retried before its backoff passed")
 	}
 	r.liveBackends.mu.Lock()

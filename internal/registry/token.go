@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/jay94ks/seafield/internal/access"
+	"github.com/jay94ks/seafield/internal/buildpermit"
 	"github.com/jay94ks/seafield/internal/deployment"
 	"github.com/jay94ks/seafield/internal/schema"
 )
@@ -27,6 +28,9 @@ type Subject struct {
 	// external-compat contract (2)). Every use checks the account and that
 	// credential, at this Revision, again.
 	Compat *CompatSubject `json:",omitempty"`
+	// Folder: a folder build, on the permit its user signed. The builder
+	// node issues it; the permit is judged again at every use.
+	Folder *buildpermit.Signed `json:",omitempty"`
 }
 
 // CompatSubject names the account and compat password a token came from.
@@ -109,6 +113,9 @@ func (g Grant) valid() bool {
 			return false
 		}
 	}
+	if folder := g.Subject.Folder; folder != nil {
+		return g.validFolder(*folder)
+	}
 	if compat := g.Subject.Compat; compat != nil {
 		return g.Subject.Session == nil && g.Subject.Task == nil && g.Subject.Build == nil && scopeName(compat.User) && scopeName(compat.Credential) && compat.Revision != 0
 	}
@@ -140,6 +147,23 @@ func (g Grant) valid() bool {
 		return false
 	}
 	return slices.Equal(g.Actions, []string{"pull"}) && g.Repository == image.Repository || slices.Equal(g.Actions, []string{"login"}) && g.Repository == ""
+}
+
+// validFolder limits a folder build to the push of its permit's repository
+// and to pulls, whose repositories the registry judges against the permit and
+// the tenant's builder image.
+func (g Grant) validFolder(folder buildpermit.Signed) bool {
+	permit := folder.Permit
+	if g.Subject.Session != nil || g.Subject.Task != nil || g.Subject.Build != nil || g.Subject.Compat != nil || !folder.Valid() || permit.Tenant != g.Tenant || permit.Cluster != g.Cluster {
+		return false
+	}
+	switch {
+	case slices.Equal(g.Actions, []string{"login"}):
+		return g.Repository == ""
+	case g.Repository == permit.Repository:
+		return !slices.Contains(g.Actions, "catalog")
+	}
+	return slices.Equal(g.Actions, []string{"pull"})
 }
 
 func issueGrant(g Grant, private ed25519.PrivateKey, domain string) (string, error) {

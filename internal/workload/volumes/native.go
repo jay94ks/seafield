@@ -213,6 +213,25 @@ func (d nativeDriver) Recover(ctx context.Context, key string, op reconcile.Oper
 	if op.Kind == reconcile.Remove {
 		return d.Execute(ctx, key, op)
 	}
+	// Apply: the Engine is asked by name and by our labels. A volume that is
+	// ours is carried on (its directory is made ready only while empty); a
+	// foreign one is refused with the reason (inspect); none means the create
+	// did not happen or its result is gone, and a volume that does not exist
+	// holds no data, so the same create goes again. Without this an Apply
+	// whose create failed once stayed unknown for ever.
+	_, id, err := d.parameters(key, op)
+	if err != nil {
+		return reconcile.EffectUnknown, err
+	}
+	_, err = d.engine.VolumeInspect(ctx, id.Name)
+	if cerrdefs.IsNotFound(err) {
+		if err = ctx.Err(); err != nil {
+			return reconcile.EffectUnknown, err
+		}
+		if _, err = d.engine.VolumeCreate(ctx, client.VolumeCreateOptions{Name: id.Name, Driver: "local", Labels: id.Labels}); err != nil {
+			return reconcile.EffectUnknown, err
+		}
+	}
 	return d.inspect(ctx, key, op, true)
 }
 

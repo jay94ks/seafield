@@ -105,6 +105,12 @@ func TestAppHistoryCASConsumesCommittedFloorAndPreservesOriginalAnchor(t *testin
 	if _, err := a.rotateHistory(5, c, "admin", s, q); err == nil {
 		t.Fatal("invented uncommitted epoch")
 	}
+	if _, why := a.historyRotation(5, c, "admin", s, q); why != HistoryEpoch {
+		t.Fatal("status before the ledger was renewed:", why)
+	}
+	if _, why := a.historyRotation(5, c, "unknown", s, q); why != HistoryDenied {
+		t.Fatal("status of a user without the right:", why)
+	}
 	// Commit a real A1 floor in the pure state machine; authentication/Raft/DB
 	// are exercised by the CLI integration, not inferred from this fixture.
 	cmd := state.Command{Kind: state.ModuleWindow, Actor: "user/admin", Epoch: 1, RequestID: "window", Key: StorageKey, Value: "fixture"}
@@ -129,6 +135,9 @@ func TestAppHistoryCASConsumesCommittedFloorAndPreservesOriginalAnchor(t *testin
 	next, err := a.rotateHistory(5, c, "admin", s, q)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if _, why := next.historyRotation(next.entries[appKey("tenant", "app")].Inventory.Revision(), c, "admin", s, q); why != HistoryCollected {
+		t.Fatal("status after collecting:", why)
 	}
 	entry := next.entries[appKey("tenant", "app")]
 	if len(original.Versions) != 1 || len(entry.Versions) != 0 || entry.LastVersion != 7 {

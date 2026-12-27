@@ -29,7 +29,7 @@ func imageBuildWait(work control.ImageBuildJobWork, spec imagebuild.JobSpec) err
 	case "WAITING_FOR_SLOT":
 		reason = fmt.Sprintf("the tenant already runs its %d concurrent builds", spec.Policy.Concurrency)
 	case "WAITING_FOR_BUDGET":
-		reason = fmt.Sprintf("the node-wide or tenant quota on %s has no room for the build's CPU and memory (or the tenant has no quota there)", spec.Scope.Root.Node)
+		reason = fmt.Sprintf("the node-wide or tenant quota on %s has no room for the build's CPU and memory (or the tenant has no quota there)", spec.Root().Node)
 	case "NOT_READY":
 		reason = fmt.Sprintf("the job was created at %s, ahead of this server's clock %s; check the clocks", time.Unix(int64(spec.CreatedAt), 0).UTC().Format(time.RFC3339), time.Now().UTC().Format(time.RFC3339))
 	case "":
@@ -76,6 +76,13 @@ func (r *Runtime) stageImageBuildContext(ctx context.Context, spec imagebuild.Jo
 	work, err := r.imageBuildJobWork(ctx, spec)
 	if err != nil || !work.Allowed {
 		return sfcp.ErrAdmission
+	}
+	if spec.Folder != nil {
+		sink, err := r.folderSinkOf(spec)
+		if err != nil {
+			return err
+		}
+		return r.imageBuild.native.StageFolder(ctx, spec, sink.transfer.FolderReceive)
 	}
 	pin, err := r.nodeRoots.OpenRecordedPin(spec.Scope.Root, buildArtifactConsumer(spec.Scope))
 	if pin.Directory != nil {
@@ -263,13 +270,17 @@ func (r *Runtime) consumeImageBuildJob(ctx context.Context, spec imagebuild.JobS
 			if !work.Allowed {
 				return imageBuildWait(work, spec)
 			}
-			view, err := r.currentView(jobctx)
-			if err != nil || view.Local {
-				return sfcp.ErrAdmission
-			}
-			sources, err := r.controlPolicy.ImageBuildBeginSources(view.State, r.Identity.Public, control.ImageBuildJobWorkQuery{Tenant: spec.Tenant, ID: spec.ID, At: time.Now().Unix()}, inputs, builder, local)
-			if err != nil {
-				return err
+			var sources []control.ImageBuildSourceBinding
+			// A folder build keeps no record of the source grants it used.
+			if spec.Folder == nil {
+				view, err := r.currentView(jobctx)
+				if err != nil || view.Local {
+					return sfcp.ErrAdmission
+				}
+				sources, err = r.controlPolicy.ImageBuildBeginSources(view.State, r.Identity.Public, control.ImageBuildJobWorkQuery{Tenant: spec.Tenant, ID: spec.ID, At: time.Now().Unix()}, inputs, builder, local)
+				if err != nil {
+					return err
+				}
 			}
 			if err := r.publishImageBuildJob(jobctx, work, control.ImageBuildJobReport{Action: "begin", Inputs: inputs, Builder: builder, BuilderLocal: local, Sources: sources}); err != nil {
 				return err

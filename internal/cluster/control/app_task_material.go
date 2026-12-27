@@ -34,7 +34,8 @@ func (p Policy) AppTaskMaterial(s state.State, task deployment.ObjectRef) (deplo
 	if b.Needs().HasSources() {
 		m.Projection = &workload.InputRef{Key: deployment.ResourceKey("inputs", goal.Tenant, goal.App, taskID), Generation: task.Generation, Binding: b.Digest()}
 	}
-	v, err := p.Volumes(s)
+	// Read only; the rows handed out below are copies.
+	v, err := p.readOnlyVolumes(s)
 	if err != nil {
 		return m, err
 	}
@@ -46,7 +47,7 @@ func (p Policy) AppTaskMaterial(s state.State, task deployment.ObjectRef) (deplo
 		if ref, fixed := b.Needs().FixedVolumes[pin.Key]; fixed && !ref.Matches(row.Native) || !fixed && row.State.Fixed() {
 			return m, ErrCatalog
 		}
-		m.Volumes = append(m.Volumes, row.Native)
+		m.Volumes = append(m.Volumes, cloneNative(row.Native))
 	}
 	if _, err = p.readOnlyProjection(s); err != nil {
 		return m, err

@@ -37,8 +37,7 @@ func (r *Runtime) checkerEventReason(target eventlog.Target, detail *eventlog.De
 	if r.reports == nil || target.Service == "" || nano <= 0 {
 		return
 	}
-	prefix := checkerObservationPrefix + target.Tenant + "/" + target.App + "/service/" + target.Service + "/"
-	rows, err := r.reports.ScanBounded(prefix, maxCheckerObservationSlots, maxCheckerObservationTotal)
+	rows, err := r.checkerRows(target.Tenant + "/" + target.App + "/service/" + target.Service + "/")
 	if err != nil {
 		return
 	}
@@ -78,6 +77,7 @@ type checkerObservation struct {
 	Executions  []workload.ProbeExecReceipt `json:",omitempty"`
 	RemoteCalls []checkerRemoteReceipt      `json:",omitempty"`
 	Diagnostic  *checkerRunDiagnostic       `json:",omitempty"`
+	row         *checkerRowAt               // set where a stored row was read
 }
 
 func checkerObservationKey(d checker.Definition) string {
@@ -143,8 +143,31 @@ func (r *Runtime) saveCheckerObservation(p checkerObservation) error {
 	if err := p.validate(r.controlPolicy.Cluster, r.Identity.Public); err != nil {
 		return err
 	}
-	key := checkerObservationKey(p.Checkpoint.Definition)
-	if err := r.retainCheckerRecent(&p, key); err != nil {
+	if p.row != nil && p.row.gone {
+		return nil
+	}
+	key := checkerRowKey(p.Checkpoint.Definition, p.Task.Key)
+	source, moved := key, ""
+	if shared := checkerObservationKey(p.Checkpoint.Definition); p.row != nil && p.row.key == shared && key != shared {
+		// A replica's row under the shared key is finished there and then
+		// moves, in one write, to the replica's own key.
+		_, exists := r.checkers.observationSizes[key]
+		switch {
+		case p.unsettled():
+			key, source = shared, shared
+		case exists:
+			if err := r.reports.Write(map[string][]byte{shared: nil}); err != nil {
+				r.checkers.recovered = false
+				return err
+			}
+			delete(r.checkers.observationSizes, shared)
+			p.row.gone = true
+			return nil
+		default:
+			source, moved = shared, shared
+		}
+	}
+	if err := r.retainCheckerRecent(&p, source); err != nil {
 		return err
 	}
 	raw, err := json.Marshal(p)
@@ -155,20 +178,23 @@ func (r *Runtime) saveCheckerObservation(p checkerObservation) error {
 	for _, size := range r.checkers.observationSizes {
 		total += size
 	}
-	before, exists := r.checkers.observationSizes[key]
+	before, exists := r.checkers.observationSizes[source]
 	if !exists && len(r.checkers.observationSizes) >= maxCheckerObservationSlots || total-before+len(raw)+len(key) > maxCheckerObservationTotal {
 		return checker.ErrContract
 	}
 	writes := map[string][]byte{key: raw}
+	if moved != "" {
+		writes[moved] = nil
+	}
 	if r.events != nil && len(p.Recent) > 0 && p.Checkpoint.Last != nil {
 		last := p.Recent[len(p.Recent)-1]
 		if last.Status == "fail" && last.RunID == p.Checkpoint.Last.Run.Request.RunID {
 			request := p.Checkpoint.Definition.Request
-			parts := strings.Split(p.Task.Key, "/")
-			if len(parts) != 5 {
+			_, _, instance, err := deployment.TaskFromKey(p.Task.Key)
+			if err != nil {
 				return checker.ErrContract
 			}
-			event := eventlog.Event{Kind: "probe-failed", Scope: "app", At: uint64(last.At.UnixMilli()), Target: eventlog.Target{Tenant: request.Tenant, App: request.App, Service: parts[4], Task: p.Task.Key, Native: last.NativeID, Node: r.Engine().ObservedNodeID(), Generation: p.Task.Generation, Revision: p.Task.Revision}, Detail: eventlog.Detail{Code: "CHECK_FAILED", Checker: last.Checker, RunID: last.RunID, ConsecutiveFailures: p.Checkpoint.Failures, State: "fail", Reason: "health"}}
+			event := eventlog.Event{Kind: "probe-failed", Scope: "app", At: uint64(last.At.UnixMilli()), Target: eventlog.Target{Tenant: request.Tenant, App: request.App, Service: instance.Service, Task: p.Task.Key, Native: last.NativeID, Node: r.Engine().ObservedNodeID(), Generation: p.Task.Generation, Revision: p.Task.Revision}, Detail: eventlog.Detail{Code: "CHECK_FAILED", Checker: last.Checker, RunID: last.RunID, ConsecutiveFailures: p.Checkpoint.Failures, State: "fail", Reason: "health"}}
 			now := uint64(time.Now().UnixMilli())
 			if !access.NotAheadMillis(event.At, now) || event.At < now && now-event.At > eventlog.RetentionMillis {
 				event = eventlog.Event{Kind: "event-source-gap", Scope: "node", At: now, Target: eventlog.Target{Node: r.Engine().ObservedNodeID()}, Detail: eventlog.Detail{Code: "CHECK_EVENT_TIME_UNAVAILABLE"}}
@@ -183,6 +209,12 @@ func (r *Runtime) saveCheckerObservation(p checkerObservation) error {
 	if err != nil {
 		r.checkers.recovered = false
 		return err
+	}
+	if moved != "" {
+		delete(r.checkers.observationSizes, moved)
+	}
+	if p.row != nil {
+		p.row.key = key
 	}
 	r.checkers.observationSizes[key] = len(raw) + len(key)
 	if p.Control != nil && !p.Control.Terminal() {
@@ -212,7 +244,7 @@ func (r *Runtime) recoverCheckerObservationsLocked(ctx context.Context) error {
 	if err := r.reports.Sync(); err != nil {
 		return err
 	}
-	rows, err := r.reports.ScanBounded(checkerObservationPrefix, maxCheckerObservationSlots, maxCheckerObservationTotal)
+	rows, err := r.checkerRows("")
 	if err != nil {
 		return err
 	}
@@ -224,14 +256,21 @@ func (r *Runtime) recoverCheckerObservationsLocked(ctx context.Context) error {
 	r.checkers.observationSizes = make(map[string]int, len(rows))
 	for key, raw := range rows {
 		p, err := schema.Decode[checkerObservation](raw)
-		if err != nil || len(raw) > maxCheckerObservationBytes || p.validate(r.controlPolicy.Cluster, r.Identity.Public) != nil || checkerObservationKey(p.Checkpoint.Definition) != key {
+		if err != nil || len(raw) > maxCheckerObservationBytes || p.validate(r.controlPolicy.Cluster, r.Identity.Public) != nil || !p.keptAt(key) {
 			return checker.ErrContract
 		}
 		r.checkers.observationSizes[key] = len(key) + len(raw)
 	}
 	pendingControls := false
-	for _, raw := range rows {
+	for key, raw := range rows {
 		p, _ := schema.Decode[checkerObservation](raw)
+		p.row = &checkerRowAt{key: key}
+		if !p.unsettled() && key != checkerRowKey(p.Checkpoint.Definition, p.Task.Key) {
+			if err = r.saveCheckerObservation(p); err != nil {
+				return err
+			}
+			continue
+		}
 		active := p.Checkpoint.Active
 		if active == nil {
 			if p.Control != nil && !p.Control.Terminal() {
@@ -351,8 +390,7 @@ func (r *Runtime) observeAppCheckers(ctx context.Context, view cluster.View, bin
 		if err != nil {
 			return status, err
 		}
-		key := checkerObservationKey(definition)
-		raw, err := r.reports.GetBounded(key, maxCheckerObservationBytes)
+		key, raw, err := r.checkerRow(definition, task.Key)
 		var point checkerObservation
 		var machine checker.Machine
 		changed := false
@@ -364,6 +402,7 @@ func (r *Runtime) observeAppCheckers(ctx context.Context, view cluster.View, bin
 			changed = true
 		} else if err == nil {
 			point, err = schema.Decode[checkerObservation](raw)
+			point.row = &checkerRowAt{key: key}
 			if err == nil {
 				err = point.validate(r.controlPolicy.Cluster, r.Identity.Public)
 			}

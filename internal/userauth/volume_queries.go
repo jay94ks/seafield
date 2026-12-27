@@ -51,6 +51,17 @@ func (c Client) VolumeUsageRoute(ctx context.Context, target sfcp.Peer, session 
 	return reply, route, nil
 }
 
+func (c Client) VolumeMounts(ctx context.Context, target sfcp.Peer, session access.Session, tenant string, selector control.VolumeSelector) (api.VolumeMountsReply, error) {
+	reply, err := call(ctx, c, target, session, api.VolumeMountsMethod, api.VolumeQuery{Tenant: tenant, Volume: selector})
+	if err != nil {
+		return api.VolumeMountsReply{}, err
+	}
+	if reply.Scope.Cluster != c.Cluster || reply.Scope.Tenant != tenant || reply.Scope.App != selector.App || reply.Scope.ID != selector.ID {
+		return api.VolumeMountsReply{}, sfcp.ErrAdmission
+	}
+	return reply, nil
+}
+
 func (c Client) VolumeBackupSource(ctx context.Context, target sfcp.Peer, session access.Session, tenant string, q control.VolumeSelector) (api.VolumeBackupSourceReply, error) {
 	reply, err := call(ctx, c, target, session, api.VolumeBackupSourceMethod, api.VolumeQuery{Tenant: tenant, Volume: q})
 	if err != nil {
@@ -124,9 +135,17 @@ var (
 	// reports cannot be read.
 	_ = define(api.VolumesMethod, true, func(ctx context.Context, s Service, view cluster.View, session access.Session, q api.VolumePageQuery) (api.VolumesPage, string) {
 		page, code := volumeRows(s, view, session, q, control.Volumes.Page)
+		if code == "ok" {
+			shares, err := s.Policy.VolumeShares(view.State)
+			if err != nil {
+				return api.VolumesPage{}, "unavailable"
+			}
+			shares.AttachShares(page.Items)
+		}
 		if code == "ok" && s.NodeObservations != nil && len(page.Items) != 0 {
 			if reports, _, err := s.NodeObservations(ctx, view); err == nil {
 				control.AttachVolumeUsage(page.Items, reports, uint64(time.Now().UnixMilli()))
+				control.AttachVolumeWaits(page.Items, reports, uint64(time.Now().UnixMilli()))
 			}
 		}
 		return page, code
@@ -158,7 +177,7 @@ var (
 		if s.VolumeObserver == nil {
 			return api.VolumeUsageReply{}, "unavailable"
 		}
-		ready, err := s.Policy.VolumeNative(view.State, session, time.Now().Unix(), q.Tenant, q.Volume)
+		ready, err := s.Policy.VolumeUsageTarget(view.State, session, time.Now().Unix(), q.Tenant, q.Volume)
 		if err != nil {
 			volumeRefusal(ctx, err, q.Tenant, q.Volume)
 			return api.VolumeUsageReply{}, "denied"
@@ -175,14 +194,40 @@ var (
 		if err != nil {
 			return api.VolumeUsageReply{}, "unavailable"
 		}
-		current, err := policy.VolumeNative(latest.State, session, time.Now().Unix(), q.Tenant, q.Volume)
+		current, err := policy.VolumeUsageTarget(latest.State, session, time.Now().Unix(), q.Tenant, q.Volume)
 		a, _ := json.Marshal(ready)
 		b, _ := json.Marshal(current)
 		if err != nil || !bytes.Equal(a, b) {
 			volumeChanged(ctx, err, q.Tenant, q.Volume)
 			return api.VolumeUsageReply{}, "denied"
 		}
+		if q.Volume.App == "" {
+			// A registered volume sits on a disk of the node. Its tenant
+			// reads the bytes of the volume, not the size of that disk.
+			value.FilesystemBytes, value.FilesystemAvailableBytes = 0, 0
+		}
 		return api.VolumeUsageReply{Usage: value, Index: latest.State.Index(), RootRevision: latest.State.Object(control.VolumesKey).Revision}, "ok"
+	})
+
+	// VolumeMountsMethod asks the servers that use one volume from away
+	// whether they have it mounted.
+	_ = define(api.VolumeMountsMethod, true, func(ctx context.Context, s Service, view cluster.View, session access.Session, q api.VolumeQuery) (api.VolumeMountsReply, string) {
+		if _, ok := s.authorizeVolumeRead(view, session, q.Tenant); !ok {
+			return api.VolumeMountsReply{}, "denied"
+		}
+		if s.VolumeMountObserver == nil {
+			return api.VolumeMountsReply{}, "unavailable"
+		}
+		scope, consumers, err := s.Policy.VolumeRemoteUsers(view.State, session, time.Now().Unix(), q.Tenant, q.Volume)
+		if err != nil {
+			volumeRefusal(ctx, err, q.Tenant, q.Volume)
+			return api.VolumeMountsReply{}, "denied"
+		}
+		nodes := []api.VolumeMount{}
+		if len(consumers) != 0 {
+			nodes = s.VolumeMountObserver(ctx, scope, consumers)
+		}
+		return api.VolumeMountsReply{Scope: scope, Nodes: nodes, Index: view.State.Index()}, "ok"
 	})
 
 	// VolumeBackupSourceMethod asks the owner for a backup preflight and

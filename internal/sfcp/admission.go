@@ -28,6 +28,7 @@ const (
 	AdmitPurposeDenied  = "purpose-denied"    // the peer's current policy does not allow this purpose
 	AdmitFeatureMissing = "feature-missing"   // the common feature set lacks what this purpose needs
 	AdmitUnknownPeer    = "unknown-peer"      // the key is not a member or approved joiner for this purpose
+	AdmitTransit        = "transit-class"     // a transit session does not carry this purpose or network under its permit
 	AdmitLocalOnly      = "local-only"        // the unix socket does not carry this purpose
 	AdmitHandshakeAgain = "handshake-again"   // a second handshake on an authenticated session
 	AdmitBadProof       = "bad-proof"         // the handshake proof, binding or approval failed
@@ -115,7 +116,7 @@ func (g *Gate) Admit(f Frame, p Policy, earlyData, datagram bool) error {
 	if !known {
 		return refuseAdmission(AdmitUnknownPurpose)
 	}
-	if earlyData || datagram != (f.Purpose == Packet) {
+	if earlyData || datagram != isDatagram(f.Purpose) {
 		return refuseAdmission(AdmitWrongChannel)
 	}
 	if f.Purpose == Handshake {
@@ -140,4 +141,10 @@ func (g *Gate) AdmitOn(stream Purpose, f Frame, p Policy, earlyData, datagram bo
 		return refuseAdmission(AdmitWrongChannel)
 	}
 	return g.Admit(f, p, earlyData, datagram)
+}
+
+// isDatagram reports whether p travels as QUIC DATAGRAMs only.
+func isDatagram(p Purpose) bool {
+	s, ok := purposes[p]
+	return ok && s.shape == ShapeDatagram
 }

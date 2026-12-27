@@ -6,6 +6,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"github.com/jay94ks/seafield/internal/buildinfo"
 	"github.com/jay94ks/seafield/internal/cluster"
 	"github.com/jay94ks/seafield/internal/cluster/control"
 	"github.com/jay94ks/seafield/internal/cluster/state"
@@ -80,7 +81,8 @@ func (r *Runtime) advanceStandalonePolicies(ctx context.Context, v cluster.View,
 	r.standaloneMu.Lock()
 	defer r.standaloneMu.Unlock()
 	now := time.Now().Unix()
-	work := apps.StandaloneWork(r.Identity.Public)
+	again := r.Engine().ClusterFeatures().Has(buildinfo.AppStandaloneAgainV1)
+	work := apps.StandaloneWork(r.Identity.Public, again)
 	sortStandalonePolicyWork(work, now)
 	for _, w := range work {
 		m := w.Metadata
@@ -88,6 +90,13 @@ func (r *Runtime) advanceStandalonePolicies(ctx context.Context, v cluster.View,
 		count := 0
 		if w.Target != nil {
 			count = r.standaloneConnections[w.Target.Instance]
+		}
+		// A fixed one without a restart policy is tried three times after the
+		// engine stopped it (start_tries.go); one with a policy keeps that.
+		tryStart := false
+		paused := w.Target != nil && r.pausedNative(w.Target.NativeID)
+		if m.Lifetime == "fixed" && m.Desired == "running" && m.Restart == "no" && w.Target != nil && !(w.Exited && apps.TaskStarted(r.Identity.Public, *w.Target)) && !apps.TaskRestartPending(r.Identity.Public, w.Target.Instance) {
+			tryStart = r.stepStartTry(r.startSeenOf(apps, *w.Target, w.Registration, w.Exited, w.ExitCode, w.ExitedAt))
 		}
 		if m.Lifetime == "temp" {
 			if now >= m.ExpiresAt {
@@ -99,11 +108,13 @@ func (r *Runtime) advanceStandalonePolicies(ctx context.Context, v cluster.View,
 			} else if standaloneConnectionsChanged(m, count, r.standaloneDisconnectedAt(w)) {
 				action = "connections"
 			}
-		} else if m.Desired == "running" && w.Exited && (m.Restart == "always" || m.Restart == "on-failure" && w.ExitCode != 0) && w.Target != nil && !apps.TaskRestartPending(r.Identity.Public, w.Target.Instance) {
+		} else if m.Desired == "running" && w.Exited && !paused && (m.Restart == "always" || m.Restart == "on-failure" && w.ExitCode != 0) && w.Target != nil && !apps.TaskRestartPending(r.Identity.Public, w.Target.Instance) {
 			// The reducer rechecks the original accepted grant and rejects duplicate
 			// instance controls. Current root/Volume fences are checked before Start.
 			action = "restart"
-		} else if m.Lifetime == "fixed" && m.Desired == "running" && w.Exited && w.Target != nil && r.stoppedByEngine(w.Target.NativeID) && !apps.TaskRestartPending(r.Identity.Public, w.Target.Instance) {
+		} else if tryStart {
+			action, reason = "restart", "engine-stopped"
+		} else if m.Lifetime == "fixed" && m.Desired == "running" && m.Restart != "no" && w.Exited && w.Target != nil && r.stoppedByEngine(w.Target.NativeID) && !apps.TaskRestartPending(r.Identity.Public, w.Target.Instance) {
 			// It was running when the engine stopped: start it again by its
 			// last state, whatever its restart policy (engine_stopped.go).
 			action, reason = "restart", "engine-stopped"
@@ -127,6 +138,7 @@ func (r *Runtime) advanceStandalonePolicies(ctx context.Context, v cluster.View,
 			original := r.Identity.Public
 			q.ResourceOwner = &original
 		}
+		q.Again = again
 		q.Signature = r.sign(control.StandalonePolicyBytes(q))
 		if !r.controlPolicy.CheckStandalonePolicy(v.State, q) {
 			continue
@@ -140,6 +152,9 @@ func (r *Runtime) advanceStandalonePolicies(ctx context.Context, v cluster.View,
 			return false, reconcile.ErrPending
 		}
 		if reply.Committed.Result.Code == state.Applied {
+			if tryStart {
+				r.logStartTry(w.Target.Instance, w.Target.NativeID)
+			}
 			return true, nil
 		}
 	}

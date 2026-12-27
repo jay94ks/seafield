@@ -33,22 +33,8 @@ type GitContext struct {
 }
 
 func (c ContextSpec) Validate() error {
-	if !lifecycle.ValidID(c.Tenant) || !lifecycle.ValidID(c.ID) || c.Root.Validate() != nil || !ContextPath(c.Dockerfile) || c.Kind != "upload" && c.Kind != "git" && c.Kind != "draft" || (c.Kind == "git") != (c.Git != nil) || len(c.Arguments) > 128 || len(c.Secrets) > 32 || len(c.Tags) == 0 || len(c.Tags) > 16 || len(c.Platforms) == 0 || len(c.Platforms) > 16 || len(c.Repository) > 255 || c.Repository == "" {
+	if !lifecycle.ValidID(c.Tenant) || !lifecycle.ValidID(c.ID) || c.Root.Validate() != nil || c.Kind != "upload" && c.Kind != "git" && c.Kind != "draft" || (c.Kind == "git") != (c.Git != nil) || len(c.Secrets) > 32 || len(c.Platforms) == 0 || !c.ValidImage() {
 		return ErrInvalid
-	}
-	name, err := reference.ParseNormalizedNamed("build.invalid/" + c.Repository)
-	if err != nil || name.String() != "build.invalid/"+c.Repository || !reference.IsNameOnly(name) {
-		return ErrInvalid
-	}
-	budget := 0
-	for key, value := range c.Arguments {
-		if key == "" || key == "BUILDKIT_SYNTAX" || len(key) > 128 || strings.Contains(key, "=") || strings.IndexFunc(key+value, unicode.IsControl) >= 0 {
-			return ErrInvalid
-		}
-		budget += len(key) + len(value)
-		if budget > 16<<10 {
-			return ErrInvalid
-		}
 	}
 	seen := map[string]bool{}
 	for _, s := range c.Secrets {
@@ -57,26 +43,6 @@ func (c ContextSpec) Validate() error {
 		}
 		seen[s.ID] = true
 	}
-	seen = map[string]bool{}
-	for _, tag := range c.Tags {
-		// These are the only tag substitutions, resolved from the accepted
-		// immutable version/commit, never from arbitrary command output.
-		sample := strings.ReplaceAll(strings.ReplaceAll(tag, "{version}", "1"), "{commit}", strings.Repeat("a", 40))
-		if seen[tag] {
-			return ErrInvalid
-		}
-		if _, err := reference.WithTag(name, sample); err != nil {
-			return ErrInvalid
-		}
-		seen[tag] = true
-	}
-	seen = map[string]bool{}
-	for _, platform := range c.Platforms {
-		if !ValidPlatform(platform) || seen[platform] {
-			return ErrInvalid
-		}
-		seen[platform] = true
-	}
 	if g := c.Git; g != nil {
 		u, err := url.Parse(g.Repository)
 		if err != nil || len(g.Repository) > 2048 || u.Scheme != "https" || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || g.Ref == "" || len(g.Ref) > 256 || strings.IndexFunc(g.Ref, unicode.IsControl) >= 0 || g.Path != "." && !ContextPath(g.Path) || g.CredentialProfile != "" && !lifecycle.ValidID(g.CredentialProfile) {
@@ -84,6 +50,50 @@ func (c ContextSpec) Validate() error {
 		}
 	}
 	return nil
+}
+
+// ValidImage checks what a build produces and reads besides its files: the
+// Dockerfile path, arguments, repository, tags and platforms (none means the
+// build policy's).
+func (c ContextSpec) ValidImage() bool {
+	if !ContextPath(c.Dockerfile) || len(c.Arguments) > 128 || len(c.Tags) == 0 || len(c.Tags) > 16 || len(c.Platforms) > 16 || len(c.Repository) > 255 || c.Repository == "" {
+		return false
+	}
+	name, err := reference.ParseNormalizedNamed("build.invalid/" + c.Repository)
+	if err != nil || name.String() != "build.invalid/"+c.Repository || !reference.IsNameOnly(name) {
+		return false
+	}
+	budget := 0
+	for key, value := range c.Arguments {
+		if key == "" || key == "BUILDKIT_SYNTAX" || len(key) > 128 || strings.Contains(key, "=") || strings.IndexFunc(key+value, unicode.IsControl) >= 0 {
+			return false
+		}
+		budget += len(key) + len(value)
+		if budget > 16<<10 {
+			return false
+		}
+	}
+	seen := map[string]bool{}
+	for _, tag := range c.Tags {
+		// These are the only tag substitutions, resolved from the accepted
+		// immutable version/commit, never from arbitrary command output.
+		sample := strings.ReplaceAll(strings.ReplaceAll(tag, "{version}", "1"), "{commit}", strings.Repeat("a", 40))
+		if seen[tag] {
+			return false
+		}
+		if _, err := reference.WithTag(name, sample); err != nil {
+			return false
+		}
+		seen[tag] = true
+	}
+	seen = map[string]bool{}
+	for _, platform := range c.Platforms {
+		if !ValidPlatform(platform) || seen[platform] {
+			return false
+		}
+		seen[platform] = true
+	}
+	return true
 }
 func (c ContextSpec) Under(p Policy) bool {
 	return c.Validate() == nil && c.Tenant == p.Tenant && slices.ContainsFunc(p.Nodes, func(n NodeRoot) bool { return n.Node == c.Root.Node && n.Root == c.Root }) && allPlatforms(c.Platforms, p.Platforms)

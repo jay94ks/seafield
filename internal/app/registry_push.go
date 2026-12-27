@@ -31,6 +31,15 @@ func (r *Runtime) openRegistryPush(ctx context.Context, session access.Session, 
 		return nil, sfcp.ErrAdmission
 	}
 	spec := entry.Spec
+	// The registry's token endpoint takes the account's login name, not its ID.
+	catalog, err := r.controlPolicy.Catalog(view.State)
+	if err != nil {
+		return nil, err
+	}
+	username, ok := registryLoginName(catalog, session)
+	if !ok {
+		return nil, sfcp.ErrAdmission
+	}
 	renew := func() ([]byte, error) {
 		credential, err := login(ctx)
 		if err != nil {
@@ -38,11 +47,18 @@ func (r *Runtime) openRegistryPush(ctx context.Context, session access.Session, 
 		}
 		return credential.Credential, nil
 	}
-	client, err := registryclient.NewRenewingAt(spec.Authority, r.managedRegistryAddress(ctx, spec), []byte(session.User), r.managedRegistryCertificates(ctx, spec), renew)
+	client, err := registryclient.NewRenewingAt(spec.Authority, r.managedRegistryAddress(ctx, spec), []byte(username), r.managedRegistryCertificates(ctx, spec), renew)
 	if err != nil {
 		return nil, err
 	}
 	return &registryPusher{client: client, repository: target.Repository, login: login}, nil
+}
+
+// registryLoginName is the name a session's account logs in to a registry
+// with, the one registryAuthorization compares.
+func registryLoginName(c access.Catalog, session access.Session) (string, bool) {
+	user, ok := c.User(session.User)
+	return user.Username, ok && user.Username != ""
 }
 
 type registryPusher struct {
@@ -70,6 +86,20 @@ func (p *registryPusher) PutBlob(ctx context.Context, digest string, size int64,
 		return err
 	}
 	return p.client.PutBlob(ctx, p.repository, digest, size, body)
+}
+
+func (p *registryPusher) OpenUpload(ctx context.Context, id string, size int64) (string, int64, error) {
+	if err := p.refresh(ctx); err != nil {
+		return "", 0, err
+	}
+	return p.client.OpenUpload(ctx, p.repository, id, size)
+}
+
+func (p *registryPusher) FinishUpload(ctx context.Context, id, digest string, offset, size int64, body io.Reader) error {
+	if err := p.refresh(ctx); err != nil {
+		return err
+	}
+	return p.client.FinishUpload(ctx, p.repository, id, digest, offset, size, body)
 }
 
 func (p *registryPusher) PutManifest(ctx context.Context, ref, mediaType string, body []byte) (string, error) {

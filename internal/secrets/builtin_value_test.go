@@ -119,3 +119,40 @@ func TestBuiltinStoreHoldsOneValuePerWrite(t *testing.T) {
 		t.Fatal("plain value on disk", err)
 	}
 }
+
+// A tree dropped with its realm starts again above its floor. A secret of an
+// old name then has the same value revision, and a node that was away during
+// the deletion still holds the old value: the new write is another index entry
+// and another digest, so the old value is never taken for it.
+func TestBuiltinStoreKeepsAnEarlierRealmsValueApart(t *testing.T) {
+	f, w := builtinWrite(t)
+	s, err := OpenBuiltinStore(filepath.Join(t.TempDir(), "builtin.db"), 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	master := bytes.Repeat([]byte{9}, 32)
+	old, _ := SealBuiltinValue(master, f.t.cluster, f.t.tenant, w, public(f.na), map[string][]byte{"TOKEN": []byte("old")})
+	if err := s.Put(BuiltinWriteKey(f.t.cluster, f.t.tenant, w), old); err != nil {
+		t.Fatal(err)
+	}
+	next := w
+	next.Request.Epoch++
+	value, _ := SealBuiltinValue(master, f.t.cluster, f.t.tenant, next, public(f.na), map[string][]byte{"TOKEN": []byte("new")})
+	if _, err := s.ForWrite(BuiltinWriteKey(f.t.cluster, f.t.tenant, next)); !errors.Is(err, storage.ErrMissing) {
+		t.Fatal("the new write reads as already written", err)
+	}
+	if value.Revision != old.Revision || value.Digest() == old.Digest() || old.Binds(f.t.cluster, f.t.tenant, next) {
+		t.Fatal("the old value can stand for the new one")
+	}
+	if err := s.Put(BuiltinWriteKey(f.t.cluster, f.t.tenant, next), value); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.Get(value.Digest())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plain, err := OpenBuiltinValue(master, got); err != nil || string(plain["TOKEN"]) != "new" {
+		t.Fatal(plain, err)
+	}
+}

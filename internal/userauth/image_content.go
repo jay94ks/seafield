@@ -16,6 +16,7 @@ import (
 
 	"github.com/jay94ks/seafield/internal/access"
 	"github.com/jay94ks/seafield/internal/cluster/control"
+	"github.com/jay94ks/seafield/internal/logsub"
 	"github.com/jay94ks/seafield/internal/registryclient"
 	"github.com/jay94ks/seafield/internal/schema"
 	"github.com/jay94ks/seafield/internal/sfcp"
@@ -126,8 +127,12 @@ func (s Service) handleImageContent(base context.Context, conn *sfcp.Session, st
 	}
 	admit, done := context.WithTimeout(base, 5*time.Second)
 	defer done()
-	view, err := s.Engine.Read(admit, true)
-	if err != nil || view.Local || s.Enabled != nil && !s.Enabled(view.State) {
+	view, err := s.authenticationView(admit)
+	if err != nil {
+		logsub.Warnf(logsub.Vault, "image content of tenant %s refused: the cluster state cannot be read: %v", q.Tenant, err)
+		return respond("unavailable")
+	}
+	if s.Enabled != nil && !s.Enabled(view.State) {
 		return respond("unavailable")
 	}
 	policy, err := s.Policy.Current(view.State)

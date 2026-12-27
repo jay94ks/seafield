@@ -45,7 +45,7 @@ func permitDecodeWrites(t *testing.T, s state.State, key string, writes map[stri
 
 func TestPermitAppsDecodeRetainsCurrentChecksAndOwnedViews(t *testing.T) {
 	f, owner, q := permitDecodeFixture(t)
-	permitAppsDecoded.Store(nil)
+	resetPermitAppsDecodes()
 	first, err := f.p.AppBindingPermit(f.s, owner, q)
 	if err != nil {
 		t.Fatal(err)
@@ -121,7 +121,7 @@ func TestPermitAppsDecodeRetainsCurrentChecksAndOwnedViews(t *testing.T) {
 
 func TestPermitAppsDecodeVerifiesActualCheckpointAndPolicy(t *testing.T) {
 	f, owner, q := permitDecodeFixture(t)
-	permitAppsDecoded.Store(nil)
+	resetPermitAppsDecodes()
 	if _, err := f.p.AppBindingPermit(f.s, owner, q); err != nil {
 		t.Fatal(err)
 	}
@@ -185,7 +185,7 @@ func TestPermitAppsDecodeVerifiesActualCheckpointAndPolicy(t *testing.T) {
 
 func TestPermitAppsDecodeConcurrentReads(t *testing.T) {
 	f, owner, q := permitDecodeFixture(t)
-	permitAppsDecoded.Store(nil)
+	resetPermitAppsDecodes()
 	var wg sync.WaitGroup
 	errs := make(chan error, 8)
 	for range 8 {

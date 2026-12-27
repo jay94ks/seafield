@@ -16,11 +16,14 @@ import (
 type Tree struct {
 	Points map[string]Point `json:",omitempty"`
 	Slots  map[string]Slot  `json:",omitempty"`
+	// Maintenance holds the apps another target stands in for, by
+	// tenant/app.
+	Maintenance map[string]Maintenance `json:",omitempty"`
 }
 
 // Clone copies the maps (records are values).
 func (t Tree) Clone() Tree {
-	return Tree{Points: maps.Clone(t.Points), Slots: maps.Clone(t.Slots)}
+	return Tree{Points: maps.Clone(t.Points), Slots: maps.Clone(t.Slots), Maintenance: maps.Clone(t.Maintenance)}
 }
 
 // Point kinds.

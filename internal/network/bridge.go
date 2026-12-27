@@ -62,7 +62,17 @@ type BridgeDriver struct {
 }
 
 func (d *BridgeDriver) Recover(ctx context.Context, key string, op reconcile.Operation) (reconcile.Outcome, error) {
-	return d.Inspect(ctx, key, op)
+	outcome, err := d.Inspect(ctx, key, op)
+	if op.Kind != reconcile.Apply || err != nil || outcome != reconcile.EffectUnknown {
+		return outcome, err
+	}
+	// Inspect found no network of this name for an Apply. The create that was
+	// sent before cannot still make one: its engine hook is answered not-owner
+	// once its Execute is over (and after a restart nothing is expected), so a
+	// late create is refused. The same create goes again through Execute, which
+	// asks the hooks anew and settles by what the engine reached. Without this
+	// an Apply whose create failed once stayed unknown for ever.
+	return d.Execute(ctx, key, op)
 }
 
 func bridgeOptions(s BridgeSpec, id engine.Identity) client.NetworkCreateOptions {

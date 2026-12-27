@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/json"
+	"maps"
 	"slices"
 	"strings"
 
@@ -41,6 +42,9 @@ type retirementRecord struct {
 	Down                 bool
 	Keys                 []string
 	Targets              []retirementTarget
+	// Surge: the retirement closes a surge's original and new generation
+	// one after the other (FeatureSurgeDown).
+	Surge bool `json:",omitempty"`
 }
 
 // RetirementView is an owned view of the same Inventory journal. It adds no
@@ -131,6 +135,22 @@ func lifetimeDependencies(s Step) []Dependency {
 	}
 	return out
 }
+
+// startOnly reports whether dependency d orders only the start of its
+// dependent: the producer ran once and exited before the dependent started, so
+// replacing it alone leaves the dependent running.
+func startOnly(d Dependency) bool { return d.Condition == Completed }
+
+// FeatureRunOnceEdges is the PlanningContext feature of a begin-app entry that
+// uses buildinfo.AppOneShotEdgeV1. A plan records the verdict
+// (RunOnceEdges); without it a completed edge is a lifetime edge.
+const FeatureRunOnceEdges = "app-oneshot-edge"
+
+// runOnceEdges is that verdict for the plan being made or the one that runs.
+func (a Inventory) runOnceEdges() bool {
+	return a.planRunOnce || a.d.Active != nil && a.d.Active.Plan.RunOnceEdges
+}
+
 func (a Inventory) pendingSubmission() bool {
 	e, ok := a.Execution()
 	if !ok {
@@ -149,48 +169,95 @@ func (a Inventory) target(key string) int {
 	}
 	return slices.IndexFunc(a.d.Retirement.Targets, func(t retirementTarget) bool { return t.Original.Step.Key == key })
 }
-func (a Inventory) canRetire(key string) bool {
-	if a.d.Retirement == nil || a.pendingSubmission() {
-		return false
+func (a Inventory) canRetire(key string) bool { return a.retireBlock(key) == "" }
+
+// retireBlock says why the original of key may not be retired yet, or "".
+func (a Inventory) retireBlock(key string) string {
+	if a.d.Retirement == nil {
+		return "no retirement is running"
+	}
+	if a.pendingSubmission() {
+		return "a submitted step of the deploy has no result yet"
 	}
 	if at := a.target(key); at >= 0 && a.d.Retirement.KeepExecution {
 		target := a.d.Retirement.Targets[at]
 		if target.Superseded && target.Original.Step.Kind == "task" && !target.Closed && !a.ingressDrainReady(target.Original) {
-			return false
+			return blockDrain
 		}
 		// Once this immutable Drain has been durably dispatched its unknown
 		// result/proof/delete must remain collectible even as views advance.
 		if target.Original.Step.Kind == "task" && target.Drain != nil && target.Drain.Journal.Pending != nil && target.Drain.Journal.Pending.Phase == reconcile.Prepared && !a.ingressDrainReady(target.Original) {
-			return false
+			return blockDrain
 		}
 	}
 	for _, c := range a.d.Claims {
-		if c.Removed {
+		if c.Removed || c.Lost != nil || a.d.Retirement.KeepExecution && a.addedBySurge(c.Step.Key) {
 			continue
 		}
 		for _, d := range lifetimeDependencies(c.Step) {
 			if d.Key == key {
+				if !a.d.Retirement.Down && a.runOnceEdges() && startOnly(d) && a.target(c.Step.Key) < 0 {
+					continue
+				}
 				j := a.target(c.Step.Key)
 				if j < 0 || !a.d.Retirement.Targets[j].Closed {
-					return false
+					return c.Step.Key + " depends on it and is not retired yet"
 				}
 			}
 		}
 	}
-	return true
+	return ""
+}
+
+const blockDrain = "the listeners have not reported that they drained it"
+
+// RetirementWait names what holds the running retirement: "" when an open
+// original can move, else a listener drain before any order between originals.
+func (a Inventory) RetirementWait() string {
+	if a.d.Retirement == nil {
+		return ""
+	}
+	drain, first := "", ""
+	for _, t := range a.d.Retirement.Targets {
+		if t.Closed || t.Abandoned != 0 {
+			continue
+		}
+		key := t.Original.Step.Key
+		why := a.retireBlock(key)
+		switch {
+		case why == "":
+			return ""
+		case why == blockDrain && drain == "":
+			drain = key + ": " + why
+		case first == "":
+			first = key + ": " + why
+		}
+	}
+	if drain != "" {
+		return drain
+	}
+	return first
 }
 
 func (a Inventory) ingressDrainReady(task Claim) bool {
 	e, active := a.Execution()
 	ref := ObjectRef{Key: task.Step.Key, Generation: task.Result.Generation, Revision: task.Result.Revision}
 	for _, claim := range a.d.Claims {
-		if claim.Removed || claim.Step.Kind != "ingress" || !slices.Contains(claim.Step.Identity, task.Step.Key) {
+		if claim.Removed || claim.Lost != nil || claim.Step.Kind != "ingress" || !slices.Contains(claim.Step.Identity, task.Step.Key) {
 			continue
 		}
 		if at := a.target(claim.Step.Key); at >= 0 && a.d.Retirement.Targets[at].Closed {
 			continue
 		}
 		stage, exists := e.Stage(claim.Step.Key)
+		if kept, waiting := stage.ListenerSource(); waiting {
+			stage = kept
+		} else if committed, held := stage.HeldSource(); held {
+			// The listener is replaced in a later wave and still the
+			// committed one. It has a report only where the rollout records
+			// HeldListenerDrain or the listener has LeftRoutes.
+			stage = committed
+		}
 		if !active || !exists || stage.Result == nil || stage.Result.Generation != claim.Result.Generation || stage.Result.Revision != claim.Result.Revision || stage.Command == nil || stage.Command.Value != claim.Command.Value || stage.Observation == nil || !slices.Contains(stage.Observation.IngressDrained, ref) {
 			return false
 		}
@@ -212,6 +279,9 @@ func (a Inventory) syncRetirement() (Inventory, error) {
 		return a, nil
 	}
 	r := a.d.Retirement
+	if r.Surge {
+		a.supersedeStale()
+	}
 	for _, c := range a.d.Claims {
 		if c.Removed || a.target(c.Step.Key) >= 0 || !r.Down && !slices.Contains(r.Keys, c.Step.Key) {
 			continue
@@ -276,7 +346,7 @@ func (a Inventory) retirementSelection(keys []string, down bool) (map[string]boo
 	for changed := true; changed; {
 		changed = false
 		for _, claim := range a.d.Claims {
-			if claim.Removed {
+			if claim.Removed || !down && a.addedBySurge(claim.Step.Key) {
 				continue
 			}
 			if selected[claim.Step.Key] && claim.Step.Kind == "task" {
@@ -290,7 +360,7 @@ func (a Inventory) retirementSelection(keys []string, down bool) (map[string]boo
 				}
 			}
 			for _, d := range lifetimeDependencies(claim.Step) {
-				if selected[d.Key] && !selected[claim.Step.Key] {
+				if selected[d.Key] && !selected[claim.Step.Key] && (down || !a.runOnceEdges() || !startOnly(d)) {
 					selected[claim.Step.Key] = true
 					changed = true
 				}
@@ -371,6 +441,7 @@ func (a Inventory) retireAuthorized(expected uint64, c access.Catalog, actor, id
 		}
 	}
 	r := retirementRecord{ID: id, Actor: actor, Submitter: submitter, Epoch: epoch, Revision: n.d.Revision, Down: down, KeepExecution: keepExecution}
+	r.Surge = !keepExecution && a.surgeDown && a.surgeRunning()
 	for key := range selected {
 		r.Keys = append(r.Keys, key)
 	}
@@ -574,7 +645,7 @@ func (a Inventory) Abandon(expected uint64, key string, cleanup uint64) (Invento
 		i := n.claim(key)
 		n.d.Claims[i].Removed = true
 		n.d.Claims[i].Removal = &RemovalProof{ID: n.d.Retirement.ID, Revision: n.d.Retirement.Revision, Superseded: true, Abandoned: cleanup}
-		return n, nil
+		return n.promoteSurged(key)
 	}
 	if t.Drain == nil || t.Drain.Result == nil || t.Drain.Result.Code != state.Applied {
 		return a, ErrInputs
@@ -620,6 +691,17 @@ func (a Inventory) Retained(expected uint64, key string, o *RetainReceipt) (Inve
 	return n, nil
 }
 func (a Inventory) FinishRetirement(expected uint64) (Inventory, error) {
+	return a.finishRetirement(expected, false)
+}
+
+// FinishRetirementAfterReport is FinishRetirement that also finishes a surge
+// wave whose new generation already took over the claim of its closed
+// original: a report of the new generation after the original's Gone claims it.
+func (a Inventory) FinishRetirementAfterReport(expected uint64) (Inventory, error) {
+	return a.finishRetirement(expected, true)
+}
+
+func (a Inventory) finishRetirement(expected uint64, claimed bool) (Inventory, error) {
 	if expected != a.d.Revision || a.d.Retirement == nil || a.pendingSubmission() {
 		return a, ErrInputs
 	}
@@ -628,13 +710,19 @@ func (a Inventory) FinishRetirement(expected uint64) (Inventory, error) {
 			return a, ErrInputs
 		}
 	}
+	// The execution holds the record of an abandoned generation: finishing
+	// drops it, and with it the only way to let the container go.
+	if open := a.OpenAbandoned(); len(open) != 0 {
+		key := slices.Sorted(maps.Keys(open))[0]
+		return a, refuseTakeover("ABANDONED_STILL_CLOSING", open[key].Step.Node, "the app cannot be retired while an abandoned container is still closing")
+	}
 	n, err := a.clone()
 	if err != nil {
 		return a, err
 	}
 	if e, ok := n.Execution(); ok {
 		if n.d.Retirement.KeepExecution {
-			updated, err := n.finishReplacementRetirement(e)
+			updated, err := n.finishReplacementRetirement(e, claimed)
 			if err != nil {
 				return a, err
 			}
@@ -646,7 +734,9 @@ func (a Inventory) FinishRetirement(expected uint64) (Inventory, error) {
 	}
 	n.d.Retirement = nil
 	n.d.Stopping = false
-	return n, nil
+	// A report naming a Task that left the plan is valid only while its
+	// retirement runs.
+	return n.TrimRetiredBackends()
 }
 
 type RetainReceipt struct {

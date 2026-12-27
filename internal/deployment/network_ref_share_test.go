@@ -95,7 +95,7 @@ func TestNetworkRefOtherMemberChangeKeepsTasks(t *testing.T) {
 // network-ref-own-share-v1 compares the owner's Routes.
 func TestNetworkRefRoutesOnlyChangeStillPassesCheckRetained(t *testing.T) {
 	_, _, ctx, source := externalFixture(t)
-	ref, err := resolveNetworkReference(ctx, "tenant", "node-a", "shared-lan", NetworkBinding{"shared-lan", source})
+	ref, err := resolveNetworkReference(ctx, "tenant", srvA, "shared-lan", NetworkBinding{"shared-lan", source})
 	if err != nil {
 		t.Fatal(err)
 	}

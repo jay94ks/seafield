@@ -62,25 +62,30 @@ type ACMEStep struct {
 
 // ACMEOrder is one issue or renewal run.
 type ACMEOrder struct {
-	ID          string     `json:"id"`
-	Cert        string     `json:"cert"`
-	At          time.Time  `json:"at"`
-	By          string     `json:"by"` // username, or "자동 갱신"
-	UserID      string     `json:"userId,omitempty"`
-	Auto        bool       `json:"auto"`
-	State       string     `json:"state"` // running, done, failed
-	ErrorCode   string     `json:"errorCode,omitempty"`
-	Steps       []ACMEStep `json:"steps"`
-	KeyType     string     `json:"keyType,omitempty"`
-	Fingerprint string     `json:"fingerprint,omitempty"`
-	OrphanTXT   []string   `json:"orphanTxt,omitempty"` // TXT records left behind
+	ID        string     `json:"id"`
+	Cert      string     `json:"cert"`
+	At        time.Time  `json:"at"`
+	By        string     `json:"by"` // username, or "자동 갱신"
+	UserID    string     `json:"userId,omitempty"`
+	Auto      bool       `json:"auto"`
+	State     string     `json:"state"` // running, done, failed
+	ErrorCode string     `json:"errorCode,omitempty"`
+	Steps     []ACMEStep `json:"steps"`
+	KeyType   string     `json:"keyType,omitempty"`
+	// Names (sorted, lower case) and CA (the account's vendor ID) are what
+	// the run asked for, kept for counting issuances after the definition
+	// changes or goes.
+	Names       []string `json:"names,omitempty"`
+	CA          string   `json:"ca,omitempty"`
+	Fingerprint string   `json:"fingerprint,omitempty"`
+	OrphanTXT   []string `json:"orphanTxt,omitempty"` // TXT records left behind
 	// StoreOp is the web op (acme-<order>) holding the signed put-certificate.
 	StoreOp   string    `json:"storeOp,omitempty"`
 	UpdatedAt time.Time `json:"updatedAt"`
 }
 
 func putRow(s *Store, b []byte, k []byte, v any) error {
-	return s.db.Update(func(tx *bolt.Tx) error { return putJSON(tx.Bucket(b), k, v) })
+	return s.update(func(tx *bolt.Tx) error { return putJSON(tx.Bucket(b), k, v) })
 }
 
 func getRow(s *Store, b []byte, k []byte, v any) error {
@@ -94,7 +99,7 @@ type acmeCertRow struct {
 
 // CreateACMECert adds a definition; ErrConflict if the name exists.
 func (s *Store) CreateACMECert(c *ACMECert) error {
-	err := s.db.Update(func(tx *bolt.Tx) error {
+	err := s.update(func(tx *bolt.Tx) error {
 		b := tx.Bucket(bucketACMECerts)
 		if b.Get([]byte(c.Name)) != nil {
 			return ErrConflict
@@ -142,7 +147,7 @@ func (s *Store) ListACMECerts() ([]*ACMECert, error) {
 
 // DeleteACMECert removes a definition (its order history stays).
 func (s *Store) DeleteACMECert(name string) error {
-	err := s.db.Update(func(tx *bolt.Tx) error {
+	err := s.update(func(tx *bolt.Tx) error {
 		b := tx.Bucket(bucketACMECerts)
 		if b.Get([]byte(name)) == nil {
 			return ErrNotFound
@@ -184,6 +189,24 @@ func (s *Store) ListACMEOrders(cert string, limit int) ([]*ACMEOrder, error) {
 	for i := len(all) - 1; i >= 0 && (limit <= 0 || len(out) < limit); i-- {
 		out = append(out, all[i])
 	}
+	return out, err
+}
+
+// ACMEOrdersSince lists the orders of every certificate started at or after t.
+func (s *Store) ACMEOrdersSince(t time.Time) ([]*ACMEOrder, error) {
+	var out []*ACMEOrder
+	err := s.db.View(func(tx *bolt.Tx) error {
+		return tx.Bucket(bucketACMEOrders).ForEach(func(_, v []byte) error {
+			var o ACMEOrder
+			if err := jsonUnmarshal(v, &o); err != nil {
+				return err
+			}
+			if !o.At.Before(t) {
+				out = append(out, &o)
+			}
+			return nil
+		})
+	})
 	return out, err
 }
 

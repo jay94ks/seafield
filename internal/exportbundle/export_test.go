@@ -66,7 +66,9 @@ type fakeSealer struct {
 	maxReq int
 	src    *fakeSource
 	tamper func([]SealedBox) []SealedBox
-	rev    map[string]uint64 // revision at seal time, by kind/oldID
+	// retag changes the tag the sealer answers with (call number, real tag).
+	retag func(call int, tag string) string
+	rev   map[string]uint64 // revision at seal time, by kind/oldID
 }
 
 func (f *fakeSealer) Seal(_ context.Context, recipient [32]byte, reqs []SealRequest) ([]SealedBox, error) {
@@ -80,11 +82,16 @@ func (f *fakeSealer) Seal(_ context.Context, recipient [32]byte, reqs []SealRequ
 	}
 	var out []SealedBox
 	for _, r := range reqs {
-		box, err := exportseal.Seal(recipient, r.AAD, []byte(f.values[r.Kind+"/"+r.OldID]))
+		value := []byte(f.values[r.Kind+"/"+r.OldID])
+		tag := ContentTag([]byte("test export key"), [32]byte{1}, r.Kind, r.OldID, "value", value)
+		box, err := exportseal.Seal(recipient, WithTag(r.AAD, tag), value)
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, SealedBox{r.Kind, r.OldID, f.rev[r.Kind+"/"+r.OldID], box})
+		if f.retag != nil {
+			tag = f.retag(f.calls, tag)
+		}
+		out = append(out, SealedBox{Kind: r.Kind, OldID: r.OldID, OldRevision: f.rev[r.Kind+"/"+r.OldID], Box: box, Tag: tag})
 	}
 	if f.tamper != nil && len(out) > 1 { // only the two-value batch (secrets)
 		out = f.tamper(out)

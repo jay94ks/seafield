@@ -46,6 +46,8 @@ x-sfc:
 
 `repository`, `branch`, `path`는 꼭 써야 한다(없거나 값이 틀리면 `INVALID_CD`). 모르는 키가 있으면 `INVALID_FIELD`로 거부한다. 가져오기 제한(30초, 4MiB)과 대기열 한도는 지금 정할 수 있는 값이 하나뿐이라 블록에 두지 않는다.
 
+`sync.prune: true`면 CD 동기화와 `app deploy`가 파일에서 빠진 서비스를 지운다(볼륨과 데이터는 남는다). CD를 켠 앱은 이 값만 따른다. `app diff`도 이 값으로 보여 주고, `sync.prune`이 꺼진 파일에 `app diff|deploy --prune`을 주면 아무것도 올리지 않고 거절한다(`PRUNE_SET_BY_GIT_POLICY`).
+
 CD는 `sfcli app deploy`로 켜고 바꾼다.
 
 - CD가 없는 앱에 `x-sfc.cd`가 있는 파일을 배포하면 그 파일이 첫 실행이 되고, 그 뒤로 Git 브랜치를 따라간다.

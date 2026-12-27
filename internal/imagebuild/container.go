@@ -33,7 +33,7 @@ func nativeWorkspaceNames(p NativePlan) [3]string {
 }
 func nativeWorkspacePaths(spec JobSpec, p NativePlan) [3]string {
 	names := nativeWorkspaceNames(p)
-	root := rootOnNode(spec.Scope.Root.Path)
+	root := rootOnNode(spec.Root().Path)
 	return [3]string{filepath.Join(root, names[0]), filepath.Join(root, names[1]), filepath.Join(root, names[2])}
 }
 
@@ -45,7 +45,7 @@ func nativeWorkspacePaths(spec JobSpec, p NativePlan) [3]string {
 const nativeDeadlineCommand = `left=$(($1 - $(/bin/busybox date +%s))); [ "$left" -gt 0 ] || exit 124; shift; exec /bin/busybox timeout -s TERM -k 10 "$left" "$@"`
 
 func PlanNative(spec JobSpec, owner string) (NativePlan, error) {
-	if spec.Validate() != nil || owner != engine.Owner(spec.Cluster, spec.Scope.Root.Key) {
+	if spec.Validate() != nil || owner != engine.Owner(spec.Cluster, spec.Root().Key) {
 		return NativePlan{}, ErrInvalid
 	}
 	api := engine.Client{Owner: owner}
@@ -65,17 +65,23 @@ func PlanNative(spec JobSpec, owner string) (NativePlan, error) {
 // CacheIdentity is shared by native ownership and read projections. It does
 // not include the job ID: successive jobs reuse exactly this cache scope.
 func CacheIdentity(spec JobSpec) [32]byte {
+	if spec.Folder != nil {
+		return digestJSON("sfc-imagebuild-folder-cache-scope-1", struct {
+			Tenant, Repository, Dockerfile, Builder string
+			Root                                    [32]byte
+		}{spec.Tenant, spec.Context.Repository, spec.Folder.Dockerfile, spec.Policy.BuilderImage, spec.Folder.Root.Digest()})
+	}
 	return digestJSON("sfc-imagebuild-cache-scope-1", struct {
 		Tenant, Context, Builder string
 		Root                     [32]byte
-	}{spec.Tenant, spec.Context.ID, spec.Policy.BuilderImage, spec.Scope.Root.Digest()})
+	}{spec.Tenant, spec.Context.ID, spec.Policy.BuilderImage, spec.Root().Digest()})
 }
 
 func BuildArguments(spec JobSpec) ([]string, error) {
 	if spec.Validate() != nil {
 		return nil, ErrInvalid
 	}
-	args := []string{"build", "--frontend", "dockerfile.v0", "--local", "context=/input/context", "--local", "dockerfile=/input/context", "--opt", "filename=" + spec.Scope.Dockerfile, "--opt", "platform=" + strings.Join(spec.Context.Platforms, ","), "--source-policy-file", "/input/source-policy.json", "--progress", "plain", "--metadata-file", "/output/metadata.json", "--output", "type=oci,dest=/output/image,tar=false"}
+	args := []string{"build", "--frontend", "dockerfile.v0", "--local", "context=/input/context", "--local", "dockerfile=/input/context", "--opt", "filename=" + spec.Dockerfile(), "--opt", "platform=" + strings.Join(spec.Context.Platforms, ","), "--source-policy-file", "/input/source-policy.json", "--progress", "plain", "--metadata-file", "/output/metadata.json", "--output", "type=oci,dest=/output/image,tar=false"}
 	keys := make([]string, 0, len(spec.Context.Arguments))
 	for key := range spec.Context.Arguments {
 		keys = append(keys, key)
@@ -103,7 +109,7 @@ func (p NativePlan) createOptions(spec JobSpec, sdk bool) (client.ContainerCreat
 }
 
 func (p NativePlan) createOptionsWithTLS(spec JobSpec, sdk, tls bool) (client.ContainerCreateOptions, error) {
-	want, err := PlanNative(spec, engine.Owner(spec.Cluster, spec.Scope.Root.Key))
+	want, err := PlanNative(spec, engine.Owner(spec.Cluster, spec.Root().Key))
 	if err != nil || p.Job != want.Job || p.Container.Name != want.Container.Name || p.Cache != want.Cache || !maps.Equal(p.Container.Labels, want.Container.Labels) {
 		return client.ContainerCreateOptions{}, ErrInvalid
 	}

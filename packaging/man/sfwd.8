@@ -1,0 +1,35 @@
+.\" SPDX-License-Identifier: Apache-2.0
+.TH SFWD 8 "" "Seafield Cluster" "System Administration"
+.SH NAME
+sfwd \- Seafield Cluster web daemon
+.SH SYNOPSIS
+.B sfwd
+.br
+.B sfwd backup create \-\-out
+.I file
+.br
+.B sfwd backup restore
+.I file
+.SH DESCRIPTION
+.B sfwd
+serves the web UI and API of a Seafield Cluster. It runs as the systemd
+service sfwd.service, which
+.BR sfcd (8)
+starts on the server that runs the web when node.yaml sets
+.B cluster_apps.web.run
+to
+.BR daemon .
+.PP
+.B backup create
+writes the web data file, sealed with this server's web seal key, whether or
+not the daemon runs. Sealed secrets are not part of it.
+.B backup restore
+stages such a file; the daemon takes it on its next start and keeps the file
+it replaces.
+.SH FILES
+.TP
+.I /var/lib/sfwd
+web data
+.TP
+.I /run/sfc/web/sfwd.env
+settings written by sfcd

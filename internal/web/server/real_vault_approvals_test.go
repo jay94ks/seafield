@@ -23,6 +23,18 @@ import (
 // node-0 is the approval issuer. alice is logged in; it returns the password.
 func realProtectedShop(t *testing.T, f *fixture, c *clusterfixture.Cluster, op func() string) string {
 	t.Helper()
+	realOpenShop(t, f, c, op)
+	const password = "open-sesame-41c2"
+	if code, out := f.do("POST", "/api/v1/t/shop/vault/password", map[string]any{"opId": op(), "path": "shop-db", "password": password, "profile": "auth"}); opState(t, code, out) != "applied" {
+		t.Fatalf("group password: %d %v", code, out)
+	}
+	return password
+}
+
+// realOpenShop is realProtectedShop without the Group's password: a deploy
+// that uses the Group needs no approval.
+func realOpenShop(t *testing.T, f *fixture, c *clusterfixture.Cluster, op func() string) {
+	t.Helper()
 	realShop(t, c)
 	alice, err := identity.Ephemeral()
 	if err != nil {
@@ -46,12 +58,9 @@ func realProtectedShop(t *testing.T, f *fixture, c *clusterfixture.Cluster, op f
 			t.Fatalf("%s %v: %d %v", path, body, code, out)
 		}
 	}
-	const password = "open-sesame-41c2"
 	step("", map[string]any{"opId": op(), "parent": "shop", "id": "shop-db", "kind": "group"})
 	step("", map[string]any{"opId": op(), "parent": "shop-db", "id": "mysql", "kind": "secret", "profile": "values", "object": "shop/mysql", "keys": []string{"DB_PASSWORD"}})
 	step("/value", map[string]any{"opId": op(), "path": "shop-db/mysql", "values": map[string]string{"DB_PASSWORD": "db-value-77aa"}})
-	step("/password", map[string]any{"opId": op(), "path": "shop-db", "password": password, "profile": "auth"})
-	return password
 }
 
 // realSecretApp is an app on node-1 whose web service takes DB_PASSWORD
@@ -62,7 +71,7 @@ func realSecretApp(t *testing.T, c *clusterfixture.Cluster) string {
 	var cfg dockerspec.DockerOCIImage
 	cfg.Config.User, cfg.Config.Cmd = "10001:10001", []string{"/web"}
 	c.Nodes[1].Engine.Publish(cfg, image)
-	return "name: web\nservices:\n web:\n  image: " + image + "\n  cpus: 0.1\n  mem_limit: 16m\n  networks: {app: {}}\n  x-sfc:\n   node: node-1\n   secrets: {from: [group/shop-db], env: [{source: db, name: DB_PASSWORD}]}\nsecrets:\n db:\n  x-sfc: {key: DB_PASSWORD}\nnetworks:\n app: {external: true, name: lan}\n"
+	return "name: web\nservices:\n web:\n  image: " + image + "\n  cpus: 0.1\n  mem_limit: 16m\n  networks: {app: {}}\n  x-sfc:\n   node: " + srv1 + "\n   secrets: {from: [group/shop-db], env: [{source: db, name: DB_PASSWORD}]}\nsecrets:\n db:\n  x-sfc: {key: DB_PASSWORD}\nnetworks:\n app: {external: true, name: lan}\n"
 }
 
 // A deploy that uses a Group with a password waits for its approval; the

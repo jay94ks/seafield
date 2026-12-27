@@ -75,7 +75,8 @@ build: ui
 	$(foreach b,$(BINS),$(GO) build -trimpath -ldflags "-s -w $$flags" -o bin/$(b) ./cmd/$(b) &&) true
 
 test:
-	go test -p 2 ./...
+	go test -p 2 $$(go list ./... | grep -v '/tests/clusterfixture$$')
+	go test -timeout 20m ./tests/clusterfixture
 	cd $(WEB) && npm ci && npm test
 
 lint:

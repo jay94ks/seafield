@@ -158,6 +158,7 @@ type serviceExtensionYAML struct {
 	Readiness *Readiness          `yaml:"ready,omitempty"`
 	Secrets   *serviceSecretsYAML `yaml:"secrets,omitempty"`
 	Lifecycle *ServiceLifecycle   `yaml:"lifecycle,omitempty"`
+	WaitFor   []WaitFor           `yaml:"wait_for,omitempty"`
 	Logs      *LogsDeclaration    `yaml:"logs,omitempty"`
 }
 
@@ -166,7 +167,7 @@ func (x *ServiceExtension) UnmarshalYAML(n *yaml.Node) error {
 	if err := strictNode(n, &v); err != nil {
 		return err
 	}
-	out := ServiceExtension{Nodes: v.Nodes, PerNode: v.PerNode, Node: v.Node, Readiness: v.Readiness, Lifecycle: v.Lifecycle, Logs: v.Logs}
+	out := ServiceExtension{Nodes: v.Nodes, PerNode: v.PerNode, Node: v.Node, Readiness: v.Readiness, Lifecycle: v.Lifecycle, WaitFor: v.WaitFor, Logs: v.Logs}
 	if s := v.Secrets; s != nil {
 		out.Sources, out.SecretEnv, out.Socket = s.From, s.Env, s.Socket
 	}
@@ -175,7 +176,7 @@ func (x *ServiceExtension) UnmarshalYAML(n *yaml.Node) error {
 }
 
 func (x ServiceExtension) MarshalYAML() (any, error) {
-	v := serviceExtensionYAML{Nodes: x.Nodes, PerNode: x.PerNode, Node: x.Node, Readiness: x.Readiness, Lifecycle: x.Lifecycle, Logs: x.Logs}
+	v := serviceExtensionYAML{Nodes: x.Nodes, PerNode: x.PerNode, Node: x.Node, Readiness: x.Readiness, Lifecycle: x.Lifecycle, WaitFor: x.WaitFor, Logs: x.Logs}
 	if len(x.Sources) != 0 || len(x.SecretEnv) != 0 || len(x.Socket) != 0 {
 		v.Secrets = &serviceSecretsYAML{From: x.Sources, Env: x.SecretEnv, Socket: x.Socket}
 	}

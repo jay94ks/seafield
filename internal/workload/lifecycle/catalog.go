@@ -257,6 +257,56 @@ func (c Catalog) SetPolicy(users access.Catalog, actor string, expected uint64, 
 	return n, nil
 }
 
+// DisablePolicy appends a disabled version after tenant's current policy, for
+// a later tenant of the same name; false when there is nothing to disable. The
+// version holds the smallest settings a policy may have, none of the current
+// ones. The
+// oldest version no use refers to makes room in a full history.
+func (c Catalog) DisablePolicy(tenant string) (Catalog, bool, error) {
+	old, configured := c.Policy(tenant, 0)
+	blank := blankPolicy(tenant, old.Revision+1)
+	cleared := blank
+	cleared.Revision = old.Revision
+	if !configured || samePolicy(old, cleared) {
+		return c, false, nil
+	}
+	n, err := c.advance()
+	if err != nil {
+		return c, false, err
+	}
+	versions := n.d.Policies[tenant]
+	if len(versions) >= 128 {
+		used := map[uint64]bool{}
+		for _, u := range n.d.Uses {
+			if u.Tenant == tenant {
+				used[u.PolicyRevision] = true
+			}
+		}
+		if i := slices.IndexFunc(versions, func(p TenantPolicy) bool { return !used[p.Revision] }); i >= 0 {
+			versions = slices.Delete(versions, i, i+1)
+		} else {
+			return c, false, ErrPolicyHistoryFull
+		}
+	}
+	n.d.Policies[tenant] = append(versions, blank)
+	if n.Validate() != nil {
+		return c, false, ErrContract
+	}
+	return n, true, nil
+}
+
+// blankPolicy is a disabled policy that carries no tenant's choices.
+func blankPolicy(tenant string, revision uint64) TenantPolicy {
+	return TenantPolicy{Tenant: tenant, Revision: revision, SourceBytes: 1,
+		Execution: ExecutionPolicy{MaxConcurrent: 1, TimeoutMS: 1, MemoryBytes: 16 << 20, OutputBytes: 1, ProbeBytes: 1, Capabilities: []string{"file"}}}
+}
+
+func samePolicy(a, b TenantPolicy) bool {
+	aa, _ := json.Marshal(a)
+	bb, _ := json.Marshal(b)
+	return bytes.Equal(aa, bb)
+}
+
 func validUse(u Use) bool {
 	return name(u.Tenant) && name(u.ID) && name(u.Principal) && name(u.Node) && u.Owner != ([32]byte{}) && u.Parent != ([32]byte{}) && u.Kind == "app-binding" && u.Selection().Validate() == nil
 }

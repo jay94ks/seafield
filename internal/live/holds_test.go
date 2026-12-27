@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"strconv"
 	"sync"
 	"testing"
 )
@@ -160,7 +161,7 @@ func TestLostHolderIsFreedAndMergeKeepsTheNewest(t *testing.T) {
 	ctx := context.Background()
 	table, voters := cluster(3)
 	lost := map[[32]byte]bool{}
-	l := &Leader{Table: table, Voters: voters, Term: 1, Lost: func(h [32]byte) bool { return lost[h] }}
+	l := &Leader{Table: table, Voters: voters, Term: 1, Lost: func(h Hold) bool { return lost[h.Holder] }}
 	if err := l.Prepare(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -236,5 +237,92 @@ func TestPromiseSurvivesRestart(t *testing.T) {
 	var floor Table
 	if err := floor.PersistPromises(filepath.Join(t.TempDir(), "p"), 9); err != nil || floor.Promise(8) {
 		t.Fatal("raft term is the floor")
+	}
+}
+
+// Take gives the same holder a newer entry and no other holder a held one
+// that is not lost.
+func TestTake(t *testing.T) {
+	l := &Leader{Table: &Table{}, Voters: &fakeVoters{}, Term: 1, Lost: func(Hold) bool { return false }}
+	if err := l.Prepare(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	first, err := l.Take(t.Context(), "web/writer", key(1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	again, err := l.Take(t.Context(), "web/writer", key(1))
+	if err != nil || !newer(again, first) {
+		t.Fatal(first, again, err)
+	}
+	if got, err := l.Take(t.Context(), "web/writer", key(2)); err != ErrHeld || got != again {
+		t.Fatal(got, err)
+	}
+}
+
+// A server that changed its key still holds what its old key took, and a late
+// release of an earlier number frees nothing.
+func TestSameHolderAndReleaseNumber(t *testing.T) {
+	l := &Leader{Table: &Table{}, Voters: &fakeVoters{}, Term: 1,
+		Lost: func(Hold) bool { return false },
+		Same: func(a, b [32]byte) bool { return a == key(1) && b == key(9) }}
+	if err := l.Prepare(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	first, err := l.Take(t.Context(), "web/writer", key(1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := l.Take(t.Context(), "web/writer", key(2)); err != ErrHeld {
+		t.Fatal(err)
+	}
+	next, err := l.Take(t.Context(), "web/writer", key(9))
+	if err != nil || !newer(next, first) {
+		t.Fatal(next, err)
+	}
+	if err := l.ReleaseNumber(t.Context(), "web/writer", key(9), first.Term, first.Seq); err != nil {
+		t.Fatal(err)
+	}
+	if h, _ := l.Table.Get("web/writer"); h != next {
+		t.Fatal("a late release freed the new hold", h)
+	}
+	if err := l.ReleaseNumber(t.Context(), "web/writer", key(9), next.Term, next.Seq); err != nil {
+		t.Fatal(err)
+	}
+	if h, _ := l.Table.Get("web/writer"); !h.Free() {
+		t.Fatal(h)
+	}
+}
+
+// A kept entry outlives a restart of every voter: another holder is still
+// refused and the holder keeps its number.
+func TestKeptOverRestarts(t *testing.T) {
+	dir := t.TempDir()
+	table := func(n int) *Table {
+		tb := &Table{}
+		if err := tb.Keep(filepath.Join(dir, strconv.Itoa(n)), "web/"); err != nil {
+			t.Fatal(err)
+		}
+		return tb
+	}
+	voters := &fakeVoters{n: 3, others: []*fakeVoter{{table: table(1)}, {table: table(2)}}}
+	l := &Leader{Table: table(0), Voters: voters, Term: 1}
+	if err := l.Prepare(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	held, err := l.Take(t.Context(), "web/writer", key(1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := l.Grant(t.Context(), "vol/1", key(1), 1); err != nil {
+		t.Fatal(err)
+	}
+	voters.others[0].table, voters.others[1].table = table(1), table(2)
+	next := &Leader{Table: table(0), Voters: voters, Term: 2}
+	if err := next.Prepare(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := next.Take(t.Context(), "web/writer", key(2)); err != ErrHeld || got != held {
+		t.Fatal(got, err)
 	}
 }

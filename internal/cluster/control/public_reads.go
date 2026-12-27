@@ -261,6 +261,9 @@ func (p Policy) PublicRead(s state.State, session access.Session, at int64, meth
 		if method == "vault-approvals" {
 			for _, row := range vault.Approvals.PublicApprovals(tree, q.App) {
 				r := row
+				if r.ApprovedAt < p.earlierTenantSince(catalog, session, at, tenant) {
+					continue
+				}
 				if name, ok := apps.StandaloneName(r.Tenant, r.App); ok {
 					r.Standalone = name
 					r.App = ""

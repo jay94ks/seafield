@@ -132,6 +132,8 @@ type EventsConsumer struct {
 	// cursor.Last is the newest seq handed to the lanes.
 	cursor EventsCursor
 	stale  map[string]bool
+	// gaps counts the batches that said events were dropped.
+	gaps uint64
 	// gen changes when a new subscription replays the feed; a worker that
 	// finishes a record of an older generation does not move its lane.
 	gen uint64
@@ -199,6 +201,14 @@ func (c *EventsConsumer) Received() uint64 {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.cursor.Last
+}
+
+// Gaps is how often the engine reported dropped events since this consumer
+// was made.
+func (c *EventsConsumer) Gaps() uint64 {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.gaps
 }
 
 // After is the value to subscribe from: the newest seq every lane finished.
@@ -294,6 +304,9 @@ func (c *EventsConsumer) Subscribed(ctx context.Context, s EventsSubscribed) err
 func (c *EventsConsumer) Apply(ctx context.Context, b EventsBatch) error {
 	c.mu.Lock()
 	c.ctx = ctx
+	if b.Gap != nil {
+		c.gaps++
+	}
 	if b.Boot != c.cursor.Boot || b.Gap != nil {
 		c.markStaleLocked(nil)
 		c.cursor.Boot = b.Boot

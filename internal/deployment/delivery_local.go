@@ -107,6 +107,7 @@ func mergeLocalServices(input Compose, local *LocalServicesDocument, scope AppSc
 	if err != nil || json.Unmarshal(raw, &merged) != nil {
 		return Compose{}, ErrInputs
 	}
+	merged = withGivenRequests(merged, givenRequests(input))
 	if merged.Services == nil {
 		merged.Services = map[string]ComposeService{}
 	}

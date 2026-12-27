@@ -61,7 +61,8 @@ func (r GCReceipt) Valid() bool {
 }
 
 // GarbageCollect is an explicit original native operation, not implicit app
-// teardown. It joins requests, refuses unfinished uploads/open readers, retains
+// teardown. It joins requests, cancels abandoned uploads, refuses unfinished
+// ones and open readers, retains
 // unpublished push objects and rechecks shared image references before intent.
 func (s *Store) GarbageCollect(ctx context.Context, q GCRequest, guard func(context.Context, []string) error) (GCReceipt, error) {
 	if !q.Valid() || guard == nil {
@@ -125,6 +126,12 @@ func (s *Store) beginGC(ctx context.Context, q GCRequest, guard func(context.Con
 	}
 	if b.readers != 0 {
 		return GCReceipt{}, ErrReaders
+	}
+	if err := b.cancelAbandonedUploads(ctx, time.Now()); err != nil {
+		return GCReceipt{}, err
+	}
+	if err := b.pruneRecords(); err != nil {
+		return GCReceipt{}, err
 	}
 	for _, upload := range b.uploads {
 		if upload.Phase != "complete" && upload.Phase != "canceled" {

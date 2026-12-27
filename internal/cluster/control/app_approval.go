@@ -154,6 +154,7 @@ func (p Policy) appApprovalBlueprintFor(s state.State, session access.Session, a
 				// The selector already matched the exact stored candidate above.
 				// Refresh only its planning bases: health observations can change
 				// plan IDs without changing any source bytes or Secret uses.
+				carryForCandidate(&ctx, entry)
 				fresh, err := entry.Delivery.RebaseCandidate(entry.Delivery.Revision(), c, ctx)
 				if err != nil {
 					return b, access.ErrDenied

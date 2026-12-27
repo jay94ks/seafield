@@ -23,6 +23,23 @@ type Limits struct {
 	QueueLength int `yaml:"queueLength,omitempty"`
 	// QueueWait is the longest one request waits. 0 is DefaultQueueWait.
 	QueueWait time.Duration `yaml:"queueWait,omitempty"`
+	// RealtimeMemoryMiB is the memory the node's open realtime connections
+	// (event streams and upgraded connections) may take, apart from every
+	// other limit; each is counted as 128 KiB. 0 is DefaultRealtimeMemoryMiB.
+	RealtimeMemoryMiB int `yaml:"realtimeMemoryMiB,omitempty"`
+	// RealtimeDiskMiB is the sum of the files that hold what realtime
+	// receivers have not taken, and RealtimeConnectionDiskKiB one
+	// connection's file, both directions together. 0 is 512 MiB and 1024 KiB.
+	RealtimeDiskMiB           int `yaml:"realtimeDiskMiB,omitempty"`
+	RealtimeConnectionDiskKiB int `yaml:"realtimeConnectionDiskKiB,omitempty"`
+	// OrdinaryStreams is the most streams that carry the data of backend
+	// connections between this node and another; 0 is 8.
+	OrdinaryStreams int `yaml:"ordinaryStreams,omitempty"`
+	// RealtimeStreams is the same for the connections that stay open; 0 is 2.
+	RealtimeStreams int `yaml:"realtimeStreams,omitempty"`
+	// MultiPath also sends the data of backend connections through a relay
+	// when the direct path is full; both nodes need it on.
+	MultiPath bool `yaml:"multiPath,omitempty"`
 }
 
 const (
@@ -30,6 +47,15 @@ const (
 	DefaultQueueWait   = 3 * time.Second
 	maxQueueLength     = 4096
 	maxQueueWait       = time.Minute
+
+	DefaultRealtimeMemoryMiB = 64
+	maxRealtimeMemoryMiB     = 4096
+	realtimeConnectionKiB    = 128
+
+	DefaultRealtimeDiskMiB           = 512
+	DefaultRealtimeConnectionDiskKiB = 1024
+	maxRealtimeDiskMiB               = 1 << 16
+	maxRealtimeConnectionDiskKiB     = 1 << 16
 )
 
 // Validate refuses a value outside what the ingress can keep.
@@ -43,6 +69,16 @@ func (l Limits) Validate() error {
 		return fmt.Errorf("ingress limits: queueLength %d is outside -1..%d", l.QueueLength, maxQueueLength)
 	case l.QueueWait < 0 || l.QueueWait > maxQueueWait:
 		return fmt.Errorf("ingress limits: queueWait %s is outside 0..%s", l.QueueWait, maxQueueWait)
+	case l.RealtimeMemoryMiB < 0 || l.RealtimeMemoryMiB > maxRealtimeMemoryMiB:
+		return fmt.Errorf("ingress limits: realtimeMemoryMiB %d is outside 0..%d", l.RealtimeMemoryMiB, maxRealtimeMemoryMiB)
+	case l.RealtimeDiskMiB < 0 || l.RealtimeDiskMiB > maxRealtimeDiskMiB:
+		return fmt.Errorf("ingress limits: realtimeDiskMiB %d is outside 0..%d", l.RealtimeDiskMiB, maxRealtimeDiskMiB)
+	case l.RealtimeConnectionDiskKiB < 0 || l.RealtimeConnectionDiskKiB > maxRealtimeConnectionDiskKiB:
+		return fmt.Errorf("ingress limits: realtimeConnectionDiskKiB %d is outside 0..%d", l.RealtimeConnectionDiskKiB, maxRealtimeConnectionDiskKiB)
+	case l.OrdinaryStreams < 0 || l.OrdinaryStreams > 16:
+		return fmt.Errorf("ingress limits: ordinaryStreams %d is outside 0..16", l.OrdinaryStreams)
+	case l.RealtimeStreams < 0 || l.RealtimeStreams > 8:
+		return fmt.Errorf("ingress limits: realtimeStreams %d is outside 0..8", l.RealtimeStreams)
 	}
 	return nil
 }
@@ -129,9 +165,11 @@ func (q *slotQueue) freed() {
 // waitSlot waits for a free slot until free() holds (it checks under the
 // instance lock and keeps it held when it returns true). It reports why it
 // gave up: "queue-full" (too many waiting), "queue-timeout", or "canceled"
-// (the client left).
-func (i *instance) waitSlot(ctx context.Context, free func() bool) (ok bool, why string) {
+// (the client left). waited is what the request already waited in this queue:
+// one request waits no longer than the queue's wait in all.
+func (i *instance) waitSlot(ctx context.Context, waited time.Duration, free func() bool) (ok bool, why string) {
 	length, wait := i.manager.queueLimits()
+	wait -= waited
 	if int(i.queue.waiting.Add(1)) > length {
 		i.queue.waiting.Add(-1)
 		return false, "queue-full"

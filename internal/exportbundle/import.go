@@ -22,8 +22,16 @@ type Adoption struct {
 	OldRevision uint64
 	Digest      string
 	BundleID    string
-	Data        []byte
-	Sealed      []byte
+	// Sealed is the box of a schema-1 bundle; ImportCluster, ImportEpoch and
+	// Boxes are those of a schema-2 bundle (one box per voter of the new cluster).
+	Sealed        []byte
+	ImportCluster [32]byte
+	ImportEpoch   uint64
+	Data          []byte
+	Boxes         []Box
+	// Tag is the item's content tag (Item.Tag); the digest covers it instead of
+	// the boxes, and a box opens only under it (AAD).
+	Tag string
 }
 
 // Target is the new cluster, as the importer sees it. The sfcli implementation
@@ -137,7 +145,7 @@ func Import(ctx context.Context, t Target, b Bundle) ([]Step, error) {
 		}
 		k := [2]string{s.Kind, s.OldID}
 		it := b.Items[index[k]]
-		a := Adoption{Kind: it.Kind, OldID: it.OldID, OldRevision: it.OldRevision, Digest: digest[k], BundleID: b.ID, Data: compact(it.Data), Sealed: it.Sealed}
+		a := Adoption{Kind: it.Kind, OldID: it.OldID, OldRevision: it.OldRevision, Digest: digest[k], BundleID: b.ID, ImportCluster: b.ImportCluster, ImportEpoch: b.ImportEpoch, Data: compact(it.Data), Sealed: it.Sealed, Boxes: it.Boxes, Tag: it.Tag}
 		id, err := t.Adopt(ctx, a)
 		if err != nil {
 			return steps, fmt.Errorf("%w: %s/%s: %v", ErrImport, it.Kind, it.OldID, err)
@@ -155,5 +163,5 @@ func Import(ctx context.Context, t Target, b Bundle) ([]Step, error) {
 // fields: the one function the new cluster uses to check a digest, so it never
 // trusts the client's. It is the manifest entry digest of the same item.
 func AdoptionDigest(a Adoption) string {
-	return itemDigest(Item{Kind: a.Kind, OldID: a.OldID, OldRevision: a.OldRevision, Data: a.Data, Sealed: a.Sealed})
+	return itemDigest(Item{Kind: a.Kind, OldID: a.OldID, OldRevision: a.OldRevision, Data: a.Data, Sealed: a.Sealed, Boxes: a.Boxes, Tag: a.Tag}, a.ImportEpoch != 0)
 }

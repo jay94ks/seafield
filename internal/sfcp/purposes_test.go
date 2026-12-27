@@ -8,7 +8,7 @@ import "testing"
 // without its frame rules, sender rules and limits fails here, not at run
 // time.
 func TestPurposeTableComplete(t *testing.T) {
-	defined := []Purpose{VolumeFS, Topic, NodeKey, IngressConnect, RegistryPush, NodeDirs}
+	defined := []Purpose{VolumeFS, Transit, Topic, NodeKey, IngressConnect, RegistryPush, NodeDirs, BackendSync, FolderBuild, NodeEngine}
 	for p := Handshake; p <= ChangeWatch; p++ {
 		defined = append(defined, p)
 	}
@@ -25,11 +25,11 @@ func TestPurposeTableComplete(t *testing.T) {
 				t.Fatalf("purpose %s kind %d sender rule", s.name, kind)
 			}
 		}
-		streams := p != Handshake && p != Packet
+		streams := p != Handshake && !isDatagram(p)
 		if streams != (s.limit > 0 || s.unlimited) || s.perPeer > s.limit || s.unlimited && s.limit != 0 {
 			t.Fatalf("purpose %s limits %d/%d", s.name, s.limit, s.perPeer)
 		}
-		if s.local && (p == Handshake || p == Packet) {
+		if s.local && (p == Handshake || isDatagram(p)) {
 			t.Fatalf("purpose %s cannot be local", s.name)
 		}
 	}
@@ -71,7 +71,7 @@ func TestPerPeerStreamShare(t *testing.T) {
 
 // The table's stream limits are the ones Transport used before S1.
 func TestPurposeLimitsUnchanged(t *testing.T) {
-	want := map[Purpose]int{NodeShell: 64, Management: 16, Raft: 32, Snapshot: 2, Observation: 8, PathControl: 8, User: 16, Membership: 8, SecretInput: 8, SecretFetch: 4, VolumeTransfer: 1, CheckerArtifact: 2, CheckerProbe: 2, ContainerSession: 8, CertificateMaterial: 2, VolumeFile: 2, ClusterBackup: 1, VaultValue: 4, ImageContent: 2, ChangeWatch: 32, VolumeFS: 64, NodeKey: 8, IngressConnect: 2048, RegistryPush: 2, NodeDirs: 8}
+	want := map[Purpose]int{NodeShell: 64, Management: 16, Raft: 32, Snapshot: 2, Observation: 8, PathControl: 8, User: 16, Membership: 8, SecretInput: 8, SecretFetch: 4, VolumeTransfer: 1, CheckerArtifact: 2, CheckerProbe: 2, ContainerSession: 8, CertificateMaterial: 2, VolumeFile: 2, ClusterBackup: 1, VaultValue: 4, ImageContent: 2, ChangeWatch: 32, VolumeFS: 64, NodeKey: 8, IngressConnect: 2048, RegistryPush: 2, NodeDirs: 8, BackendSync: 64, FolderBuild: 4, NodeEngine: 8}
 	got := newPurposeLimits()
 	if len(got) != len(want) {
 		t.Fatalf("limits = %d purposes, want %d", len(got), len(want))

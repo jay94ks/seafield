@@ -59,7 +59,7 @@ func (s *Store) GetSettings() (*Settings, error) {
 // PutSettings replaces the settings.
 func (s *Store) PutSettings(v *Settings) (err error) {
 	defer func() { s.changed(err, Change{Kind: "settings", ID: "web"}) }()
-	return s.db.Update(func(tx *bolt.Tx) error {
+	return s.update(func(tx *bolt.Tx) error {
 		return putJSON(tx.Bucket(bucketSettings), keyWebSettings, v)
 	})
 }
@@ -68,16 +68,19 @@ func (s *Store) PutSettings(v *Settings) (err error) {
 // where, with before and after values. Secrets appear only as the fact that
 // they changed. Entries cannot be deleted; they expire after the retention.
 type AuditEntry struct {
-	ID       string          `json:"id"`
-	At       time.Time       `json:"at"`
-	User     string          `json:"user"`
-	Username string          `json:"username"`
-	Tenant   string          `json:"tenant,omitempty"` // "" for system-wide settings
-	Area     string          `json:"area"`             // web-settings, seal, dns, acme, notify, archived, ...
-	Action   string          `json:"action"`
-	Target   string          `json:"target,omitempty"`
-	Before   json.RawMessage `json:"before,omitempty"`
-	After    json.RawMessage `json:"after,omitempty"`
+	ID       string    `json:"id"`
+	At       time.Time `json:"at"`
+	User     string    `json:"user"`
+	Username string    `json:"username"`
+	Tenant   string    `json:"tenant,omitempty"` // "" for system-wide settings
+	// Earlier marks, in a listing, an entry of an earlier tenant of the
+	// name. It is not stored.
+	Earlier bool            `json:"earlierTenant,omitempty"`
+	Area    string          `json:"area"` // web-settings, seal, dns, acme, notify, archived, ...
+	Action  string          `json:"action"`
+	Target  string          `json:"target,omitempty"`
+	Before  json.RawMessage `json:"before,omitempty"`
+	After   json.RawMessage `json:"after,omitempty"`
 }
 
 func auditKey(at time.Time, id string) []byte {
@@ -126,15 +129,17 @@ func (s *Store) ListAudit(before time.Time, limit int, keep func(*AuditEntry) bo
 
 // PruneAudit deletes entries older than cutoff.
 func (s *Store) PruneAudit(cutoff time.Time) (int, error) {
-	return pruneTimeOrdered(s, bucketAudit, nil, cutoff)
+	// Without the gate: a server that is not the writer appends logins here
+	// too.
+	return pruneTimeOrdered(func(fn func(*bolt.Tx) error) error { return s.db.Update(fn) }, bucketAudit, nil, cutoff)
 }
 
 // pruneTimeOrdered deletes keys of b (optionally under pfx) whose next part
 // is a %020d nanosecond time before cutoff.
-func pruneTimeOrdered(s *Store, bucket, pfx []byte, cutoff time.Time) (int, error) {
+func pruneTimeOrdered(update func(func(*bolt.Tx) error) error, bucket, pfx []byte, cutoff time.Time) (int, error) {
 	limit := []byte(fmt.Sprintf("%020d", cutoff.UnixNano()))
 	n := 0
-	err := s.db.Update(func(tx *bolt.Tx) error {
+	err := update(func(tx *bolt.Tx) error {
 		b := tx.Bucket(bucket)
 		c := b.Cursor()
 		var dead [][]byte
@@ -203,7 +208,7 @@ func notifyKey(user string, at time.Time, id string) []byte {
 // PutNotification stores a notification.
 func (s *Store) PutNotification(n *Notification) (err error) {
 	defer func() { s.changed(err, Change{Kind: "notification", User: n.User, ID: n.ID}) }()
-	return s.db.Update(func(tx *bolt.Tx) error {
+	return s.update(func(tx *bolt.Tx) error {
 		return putJSON(tx.Bucket(bucketNotify), notifyKey(n.User, n.CreatedAt, n.ID), n)
 	})
 }
@@ -285,7 +290,7 @@ func (s *Store) MarkNotificationsRead(user, id string, at time.Time) (err error)
 // a delete button deletes right away).
 func (s *Store) DeleteNotifications(user, id string) (n int, err error) {
 	defer func() { s.changed(err, Change{Kind: "notification", User: user, ID: id}) }()
-	err = s.db.Update(func(tx *bolt.Tx) error {
+	err = s.update(func(tx *bolt.Tx) error {
 		b := tx.Bucket(bucketNotify)
 		c := b.Cursor()
 		p := prefix(user)
@@ -330,7 +335,7 @@ const MaxUnreadNotifications = 1000
 // per user, oldest first.
 func (s *Store) PruneNotifications(cutoff time.Time) (int, error) {
 	n := 0
-	err := s.db.Update(func(tx *bolt.Tx) error {
+	err := s.update(func(tx *bolt.Tx) error {
 		b := tx.Bucket(bucketNotify)
 		var dead [][]byte
 		unread := map[string][][]byte{} // user → keys, oldest first (key order)
@@ -388,7 +393,7 @@ func (s *Store) GetNotifyPrefs(user string) (*NotifyPrefs, error) {
 // PutNotifyPrefs stores a user's notification settings.
 func (s *Store) PutNotifyPrefs(user string, p *NotifyPrefs) (err error) {
 	defer func() { s.changed(err, Change{Kind: "web-record", User: user, ID: "notify-prefs"}) }()
-	return s.db.Update(func(tx *bolt.Tx) error {
+	return s.update(func(tx *bolt.Tx) error {
 		return putJSON(tx.Bucket(bucketNotifyPrefs), []byte(user), p)
 	})
 }
@@ -504,7 +509,7 @@ func (s *Store) GetAutoBackup() (*AutoBackup, error) {
 
 // PutAutoBackup replaces the auto-backup row.
 func (s *Store) PutAutoBackup(v *AutoBackup) error {
-	return s.db.Update(func(tx *bolt.Tx) error {
+	return s.update(func(tx *bolt.Tx) error {
 		return putJSON(tx.Bucket(bucketSettings), keyAutoBackup, v)
 	})
 }
@@ -558,7 +563,7 @@ func (s *Store) GetAutomation() (*Automation, error) {
 
 // PutAutomation replaces the automation account row; nil removes it.
 func (s *Store) PutAutomation(v *Automation) error {
-	return s.db.Update(func(tx *bolt.Tx) error {
+	return s.update(func(tx *bolt.Tx) error {
 		if v == nil {
 			return tx.Bucket(bucketSettings).Delete(keyAutomation)
 		}
@@ -595,7 +600,7 @@ func (s *Store) GetClusterName() (ClusterName, error) {
 // expected (ErrConflict otherwise) and returns the stored row.
 func (s *Store) PutClusterName(name string, expected uint64, by string, at time.Time) (out ClusterName, err error) {
 	defer func() { s.changed(err, Change{Kind: "cluster-name", Everyone: true}) }()
-	err = s.db.Update(func(tx *bolt.Tx) error {
+	err = s.update(func(tx *bolt.Tx) error {
 		b := tx.Bucket(bucketSettings)
 		var cur ClusterName
 		if err := getJSON(b, keyClusterName, &cur); err != nil && err != ErrNotFound {
@@ -608,4 +613,18 @@ func (s *Store) PutClusterName(name string, expected uint64, by string, at time.
 		return putJSON(b, keyClusterName, out)
 	})
 	return out, err
+}
+
+// CopyFile writes a consistent copy of the DB file at path that no other
+// process has open for writing.
+func CopyFile(path string, w io.Writer) error {
+	db, err := bolt.Open(path, 0o600, &bolt.Options{ReadOnly: true, Timeout: time.Second})
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	return db.View(func(tx *bolt.Tx) error {
+		_, err := tx.WriteTo(w)
+		return err
+	})
 }

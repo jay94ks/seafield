@@ -23,6 +23,9 @@ type AppInputFetch struct {
 	Move             *VolumeMoveSelection           `json:",omitempty"`
 	ExternalRegistry *ExternalRegistryReadSelection `json:",omitempty"`
 	ImageBuild       *ImageBuildSecretSelection     `json:",omitempty"`
+	// Restore asks under AppRestorePermit: the values a container of the
+	// consumer already has, lost with its reboot.
+	Restore bool `json:",omitempty"`
 }
 type AppInputFetchPermit struct {
 	Schema       uint8
@@ -103,7 +106,21 @@ func (p Policy) appInputFetchPermit(s state.State, provider [32]byte, q AppInput
 	}
 	var reads []AppInputRead
 	var bound deployment.Binding
-	if q.Move != nil {
+	if q.Restore {
+		if q.Move != nil {
+			return AppInputFetchPermit{}, access.ErrDenied
+		}
+		permit, err := p.AppRestorePermit(s, q.Consumer, q.Binding)
+		if err != nil || permit.ReadSet != q.ReadSet {
+			return AppInputFetchPermit{}, access.ErrDenied
+		}
+		if bound, err = deployment.DecodeBinding(permit.Binding); err != nil {
+			return AppInputFetchPermit{}, access.ErrDenied
+		}
+		if reads, err = p.AppRestoreReads(s, q.Consumer, q.Binding, permit); err != nil {
+			return AppInputFetchPermit{}, err
+		}
+	} else if q.Move != nil {
 		if q.Binding.Task.Key != "" || q.Binding.Task.Generation != 0 || q.Binding.Task.Revision != 0 || q.Binding.Digest != ([32]byte{}) {
 			return AppInputFetchPermit{}, access.ErrDenied
 		}

@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/jay94ks/seafield/internal/buildinfo"
 	"github.com/jay94ks/seafield/internal/cluster/state"
 	"github.com/jay94ks/seafield/internal/deployment"
 	"github.com/jay94ks/seafield/internal/network"
@@ -159,7 +160,7 @@ func (p Policy) projectResourcesWith(s state.State, base Resources, apps Apps, v
 		if g.Network != nil {
 			networks = append(networks, *g.Network)
 		}
-		if g.Reservation != nil {
+		if g.Reservation != nil && (apps.takeover[key] == 0 || apps.takeover[key] != objects[key].Generation) {
 			reservations = append(reservations, *g.Reservation)
 		}
 	}
@@ -314,7 +315,11 @@ func (p Policy) projectResourcesWith(s state.State, base Resources, apps Apps, v
 						return result, err
 					}
 					result.AddressSources[ip.String()] = deployment.ObjectRef{Key: key, Revision: o.Revision, Generation: o.Generation}
-					result.Addresses, err = projectStaticAddress(result.Addresses, result.NetworkAuthority, key+"/"+alias+"/"+strconv.Itoa(family), hex.EncodeToString(packetOwner[:]), networkID, o.Generation, ip)
+					endpoint := key + "/" + alias + "/" + strconv.Itoa(family)
+					if result.Addresses, err = setAsideAbandoned(result.Addresses, result.NetworkAuthority, apps, g.Goal.Tenant, g.Goal.App, key, endpoint, o.Generation); err != nil {
+						return result, err
+					}
+					result.Addresses, err = projectStaticAddress(result.Addresses, result.NetworkAuthority, endpoint, hex.EncodeToString(packetOwner[:]), networkID, o.Generation, ip)
 					if err != nil {
 						return result, err
 					}
@@ -378,6 +383,11 @@ func (p Policy) projectResourcesWith(s state.State, base Resources, apps Apps, v
 	}
 	result.ManagedDNSConsumers = managedDNSConsumerDemand(result, apps, sources)
 	result.RunningOriginals = runningOriginals(objects, apps)
+	if takeoverUsed(s) || apps.takeover != nil {
+		if err = holdOriginalAddresses(&result, apps, apps.takeoverInputs || takeoverInputsUsed(s)); err != nil {
+			return result, err
+		}
+	}
 	if err = admitMoveConsumers(result); err != nil {
 		return result, err
 	}
@@ -389,6 +399,39 @@ func (p Policy) projectResourcesWith(s state.State, base Resources, apps Apps, v
 		}
 	}
 	return result, nil
+}
+
+// setAsideAbandoned makes room for generation of endpoint when a takeover's
+// new generation needs a third address: the abandoned one keeps its address
+// until it is released (network.Book.SetAside).
+func setAsideAbandoned(book network.Book, authority *services.Authority, apps Apps, tenant, app, key, endpoint string, generation uint64) (network.Book, error) {
+	e, ok := apps.Execution(tenant, app)
+	if !ok {
+		return book, nil
+	}
+	left, ok := e.AbandonedAside(key)
+	if !ok || left == generation {
+		return book, nil
+	}
+	if _, held := book.AllocationOf(endpoint, left); !held {
+		return book, nil
+	}
+	if _, has := book.AllocationOf(endpoint, generation); has || book.Room(endpoint) {
+		return book, nil
+	}
+	next, err := book.SetAside(endpoint, left)
+	if err != nil {
+		return book, err
+	}
+	if authority != nil {
+		candidate, err := authority.SetAside(endpoint, left)
+		if err != nil {
+			return book, err
+		}
+		*authority = candidate
+		return candidate.AddressBook(), nil
+	}
+	return next, nil
 }
 
 func projectStaticAddress(book network.Book, authority *services.Authority, endpoint, owner, networkID string, generation uint64, address netip.Addr) (network.Book, error) {
@@ -440,4 +483,66 @@ func supersededReservations(objects map[string]state.Object, apps Apps) []tenanc
 		}
 	}
 	return out
+}
+
+// takeoverUsed reports whether an applied entry of s used
+// buildinfo.AppDeploymentTakeoverV1: from then on a plan keeps off the
+// addresses of a running original whose Task object holds a newer generation.
+// Entries before it keep the old verdict, on every node and on replay.
+func takeoverUsed(s state.State) bool {
+	used, ok := s.FeaturesUsed()
+	return ok && used.Has(buildinfo.AppDeploymentTakeoverV1)
+}
+
+// takeoverInputsUsed reports whether an applied entry of s used
+// buildinfo.AppTakeoverInputsV1. From the first entry that names it on
+// (Apps.takeoverInputs for that one), an abandoned generation that is no Task,
+// such as a private input, holds no address. Other entries keep the old
+// verdict, which refuses such a candidate.
+func takeoverInputsUsed(s state.State) bool {
+	used, ok := s.FeaturesUsed()
+	return ok && used.Has(buildinfo.AppTakeoverInputsV1)
+}
+
+// holdOriginalAddresses lists the addresses of the running originals, and of
+// abandoned generations not let go yet, as taken (revision zero: no plan may
+// borrow them).
+func holdOriginalAddresses(r *ResourceProjection, apps Apps, tasksOnly bool) error {
+	for key, original := range r.RunningOriginals {
+		if err := holdGoalAddresses(r, key, original.Generation, original.Value); err != nil {
+			return err
+		}
+	}
+	for _, k := range slices.Sorted(maps.Keys(apps.entries)) {
+		open := apps.entries[k].Inventory.OpenAbandoned()
+		for _, key := range slices.Sorted(maps.Keys(open)) {
+			if tasksOnly && !strings.HasPrefix(key, "workload/task/") {
+				continue
+			}
+			if err := holdGoalAddresses(r, key, open[key].Result.Generation, open[key].Command.Value); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func holdGoalAddresses(r *ResourceProjection, key string, generation uint64, goal string) error {
+	var g deployment.GoalCommand
+	var service deployment.ComposeService
+	if json.Unmarshal([]byte(goal), &g) != nil || json.Unmarshal(g.Config, &service) != nil {
+		return ErrCatalog
+	}
+	for _, a := range service.Networks {
+		for _, address := range []string{a.IPv4, a.IPv6} {
+			ip, err := netip.ParseAddr(address)
+			if err != nil {
+				continue
+			}
+			if _, current := r.AddressSources[ip.String()]; !current {
+				r.AddressSources[ip.String()] = deployment.ObjectRef{Key: key, Generation: generation}
+			}
+		}
+	}
+	return nil
 }

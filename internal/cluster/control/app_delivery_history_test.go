@@ -123,6 +123,9 @@ func TestCDHistoryConsumesCommittedFloorAndPreservesCurrentSelection(t *testing.
 			if _, err := a.rotateHistory(entry.Inventory.Revision(), catalog, "admin", f.s, q); err == nil {
 				t.Fatal("history invented its own sender epoch fence")
 			}
+			if _, why := a.historyRotation(entry.Inventory.Revision(), catalog, "admin", f.s, q); why != HistoryEpoch {
+				t.Fatal("status before the ledger was renewed:", why)
+			}
 			command := state.Command{Kind: state.ModuleWindow, Actor: "user/admin", Epoch: f.s.ModuleEpoch(), RequestID: "explicit-window", Key: StorageKey, Value: "fixture"}
 			var result state.Result
 			f.s, result, err = state.ApplyAdmitted(f.s, f.s.Index()+1, command, nil, func(state.State, state.Command) (map[string][]byte, state.Code) {

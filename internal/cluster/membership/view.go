@@ -10,8 +10,10 @@ import (
 // NodeView deliberately omits signed administrator/session origins. A page
 // exposes policy and original effect state without returning the whole log.
 type NodeView struct {
-	Identity       *IdentityRotationView `json:",omitempty"`
-	Scheduling     CordonView
+	Identity   *IdentityRotationView `json:",omitempty"`
+	Scheduling CordonView
+	// Pause is the node's pause mark; nil when it was never paused.
+	Pause          *PauseView `json:",omitempty"`
 	Node           lifecycle.Node
 	AdmitsWork     bool
 	SharedActivity *lifecycle.Activity `json:",omitempty"`
@@ -35,6 +37,9 @@ func (d Directory) NodeView(id string) (NodeView, bool) {
 		return NodeView{}, false
 	}
 	view := NodeView{Scheduling: d.Cordon(id), Node: n, AdmitsWork: d.WorkKey(n.Member.Key)}
+	if mark := d.Pause(id); mark.Revision != 0 {
+		view.Pause = &PauseView{Enabled: mark.Enabled, Hold: mark.Hold, Revision: mark.Revision, At: mark.At}
+	}
 	for _, row := range d.Rotations {
 		if row.Node == id {
 			view.Identity = &IdentityRotationView{Operation: row.Operation, Phase: row.Phase, Failure: row.Failure, AcceptedIndex: row.AcceptedIndex, ActivatedIndex: row.ActivatedIndex, InstalledIndex: row.InstalledIndex}

@@ -5,8 +5,10 @@
 package app
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/jay94ks/seafield/internal/workload/membudget"
@@ -27,5 +29,23 @@ func TestSliceBudgetWritten(t *testing.T) {
 		if got, _ := os.ReadFile(filepath.Join(dir, f)); string(got) != want {
 			t.Fatal(f, string(got))
 		}
+	}
+}
+
+// systemd keeps sfc-workloads.slice inside sfc.slice; the budget is written
+// there and logged when it changes.
+func TestSliceBudgetGoesToTheNestedSlice(t *testing.T) {
+	if slicePath != "/sys/fs/cgroup/sfc.slice/sfc-workloads.slice" {
+		t.Fatal(slicePath)
+	}
+	b := membudget.Budget{RAM: 100, Swap: 50}
+	if line := sliceBudgetNote(false, nil, b); line != "" {
+		t.Fatal("a node without containers logs", line)
+	}
+	if line := sliceBudgetNote(true, nil, b); !strings.Contains(line, "memory.high 100") || !strings.Contains(line, "memory.swap.high 50") {
+		t.Fatal(line)
+	}
+	if line := sliceBudgetNote(true, errors.New("denied"), b); !strings.Contains(line, "not applied") || !strings.Contains(line, "denied") {
+		t.Fatal(line)
 	}
 }

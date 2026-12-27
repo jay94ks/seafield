@@ -3,7 +3,7 @@
 #
 # layout.sh PART PREFIX DEST BUILD [WEB_BUNDLE]: install one package's files
 # under DEST as they land on a server with PREFIX (devel/design/install-packages.md 4).
-#   PART        sfcli | sfcd | sfc-web-image
+#   PART        sfcli | sfcd | sfc-web-image | sfwd
 #   PREFIX      /usr (deb, rpm) or /usr/local (archive)
 #   BUILD       build.sh's OUT (bin/, ENGINE_NOTICES); the source tree is the
 #               working directory (LICENSE, NOTICE, THIRD_PARTY_NOTICES in BUILD)
@@ -81,6 +81,19 @@ sfc-web-image)
 	# (package-contains-ancient-file); use the build's source date instead.
 	find "$root/lib/sfc/images" -exec touch -h -d "@${SOURCE_DATE_EPOCH:-$(date +%s)}" {} +
 	doc sfc-web-image LICENSE NOTICE "$build/THIRD_PARTY_NOTICES"
+	;;
+sfwd)
+	install -D -m 0755 "$build/bin/sfwd" "$root/bin/sfwd"
+	man sfwd.8 man8
+	if [ "$prefix" = /usr ]; then
+		units=$dest/usr/lib/systemd/system
+	else
+		units=$root/share/sfc/systemd
+	fi
+	install -d -m 0755 "$units"
+	sed "s|@BINDIR@|$prefix/bin|g" "$here/systemd/sfwd.service.in" >"$units/sfwd.service"
+	chmod 0644 "$units/sfwd.service"
+	doc sfwd LICENSE NOTICE "$build/THIRD_PARTY_NOTICES"
 	;;
 *)
 	echo "layout.sh: unknown part $part" >&2

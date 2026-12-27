@@ -28,9 +28,13 @@ type WhoamiReply struct {
 	ClockRevision uint64 `json:",omitempty"`
 	// Exportable and ExportRevision: the cluster's exportable setting and the
 	// revision it was read at (0 before the first change).
-	Exportable     bool                 `json:",omitempty"`
-	ExportRevision uint64               `json:",omitempty"`
-	Access         *access.AccessPolicy `json:",omitempty"`
+	Exportable     bool   `json:",omitempty"`
+	ExportRevision uint64 `json:",omitempty"`
+	// VPSCreateMinutes is the wait for a VPS create (the default when
+	// VPSRevision is 0).
+	VPSCreateMinutes uint32               `json:",omitempty"`
+	VPSRevision      uint64               `json:",omitempty"`
+	Access           *access.AccessPolicy `json:",omitempty"`
 	// LedgerRelease: every voter has state-ledger-release, so an operation
 	// may name settled requests to release from the actor's ledger.
 	LedgerRelease bool `json:",omitempty"`
@@ -51,6 +55,26 @@ type TenantsReply struct {
 	Tenants []TenantView
 }
 
+// TenantSummariesQuery pages tenant summaries by tenant ID.
+type TenantSummariesQuery struct{ After string }
+
+func (q TenantSummariesQuery) Valid() bool { return q.After == "" || lifecycle.ValidID(q.After) }
+
+// TenantSummary is one row of the tenant list: what the session may see with
+// `tenants`, and how many of each thing the tenant has.
+type TenantSummary struct {
+	ID                                      string
+	Phase                                   access.TenantPhase
+	Enabled                                 bool
+	Members, Nodes, Apps, Networks, Volumes int
+}
+
+// TenantSummariesReply is one page of at most 64 tenants.
+type TenantSummariesReply struct {
+	Items []TenantSummary
+	Next  string
+}
+
 // SelectTenantQuery names the tenant to work in.
 type SelectTenantQuery struct{ Tenant string }
 
@@ -68,5 +92,16 @@ type SelectTenantReply struct {
 var WhoamiMethod = Method[NoParams, WhoamiReply]{Name: "whoami"}
 
 var TenantsMethod = Method[NoParams, TenantsReply]{Name: "tenants"}
+
+var TenantSummariesMethod = Method[TenantSummariesQuery, TenantSummariesReply]{Name: "tenant-summaries"}
+
+// TenantSinceReply holds, for the tenants the session may read that were made
+// under a used name, the time (Unix seconds) each was made. Records of the
+// name older than it are the earlier tenant's.
+type TenantSinceReply struct {
+	Since map[string]int64 `json:",omitempty"`
+}
+
+var TenantSinceMethod = Method[NoParams, TenantSinceReply]{Name: "tenant-since"}
 
 var SelectTenantMethod = Method[SelectTenantQuery, SelectTenantReply]{Name: "select-tenant"}

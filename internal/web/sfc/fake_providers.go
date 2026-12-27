@@ -5,12 +5,14 @@ package sfc
 import (
 	"context"
 	"crypto/ecdsa"
+	"crypto/ed25519"
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/x509"
 	"errors"
 	"slices"
 
+	"github.com/jay94ks/seafield/internal/buildinfo"
 	"github.com/jay94ks/seafield/internal/cluster/control"
 	"github.com/jay94ks/seafield/internal/userauth"
 	"github.com/jay94ks/seafield/internal/userauth/api"
@@ -29,6 +31,8 @@ type fakeProviders struct {
 	sealed map[[32]byte]fakeProviderKey
 	keys   map[string]fakeProviderKey
 	lent   int
+	// lentFor counts carried loans by the person they went to.
+	lentFor map[string]int
 }
 
 type fakeProviderKey struct{ access, secret, account []byte }
@@ -85,13 +89,92 @@ func (c *fakeConn) BorrowProviderKey(ctx context.Context, q userauth.ProviderKey
 	if i < 0 || !ok || !slices.Contains(w.providers.accounts[i].Features, q.Feature) {
 		return userauth.ProviderKey{}, fail(m, CodeDenied, "")
 	}
+	return c.lendLocked(q, i, k), nil
+}
+
+func (c *fakeConn) lendLocked(q userauth.ProviderKeyRequest, i int, k fakeProviderKey) userauth.ProviderKey {
+	w := c.f.w
 	w.providers.lent++
+	public := w.providers.accounts[i]
+	public.Features = slices.Clone(public.Features)
 	out := userauth.ProviderKey{Account: q.Account, Feature: q.Feature, Revision: w.providers.rev, ExpiresAt: c.f.now().Add(userauth.ProviderKeyLifetime).Unix(),
-		AccessKey: slices.Clone(k.access), SecretKey: slices.Clone(k.secret)}
+		AccessKey: slices.Clone(k.access), SecretKey: slices.Clone(k.secret), Public: &public}
 	if q.Feature == control.ProviderACME {
 		out.AccountKey = slices.Clone(k.account)
 	}
-	return out, nil
+	return out
+}
+
+// ProviderKeysLentFor counts the keys BorrowProviderKeyFor lent, by the
+// person they were lent to (tests).
+func (f *Fake) ProviderKeysLentFor(user string) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.w.providers.lentFor[user]
+}
+
+func (c *fakeConn) ProviderKeyCarried(ctx context.Context) (bool, error) {
+	v, err := c.ServerVersion(ctx)
+	if err != nil {
+		return false, err
+	}
+	return hasFeature(v.ClusterFeatures, buildinfo.MemberProviderKeyCarrierV1), nil
+}
+
+// BorrowProviderKeyFor models sfcd's carried loan (§4.1): the carrier key
+// is an enabled private-key credential listing borrow-provider-key by name
+// and its signature verifies; the session's person, whose account does not
+// leave that action out, is a system
+// administrator, or with q.Tenant a member (dns-read) or manager
+// (dns-change) of it.
+func (c *fakeConn) BorrowProviderKeyFor(ctx context.Context, q userauth.ProviderKeyRequest, carrier userauth.ProviderKeySigner) (userauth.ProviderKey, error) {
+	const m = "provider-key"
+	user, err := c.lockSession(ctx, m)
+	if err != nil {
+		return userauth.ProviderKey{}, err
+	}
+	defer c.unlock()
+	at := c.f.now().Unix()
+	q.Carrier = &userauth.ProviderKeyCarrier{PublicKey: carrier.PublicKey(), At: at}
+	q.Carrier.Signature = carrier.Sign(userauth.ProviderKeyCarrierMessage([32]byte{}, *c.session, q, at))
+	if !q.Valid() {
+		return userauth.ProviderKey{}, fail(m, CodeInvalid, "request")
+	}
+	w := c.f.w
+	carried := false
+	for _, u := range w.users {
+		if !u.rec.Enabled || u.rec.Operations != nil && !slices.Contains(u.rec.Operations, control.BorrowProviderKeyOperation) {
+			continue
+		}
+		for _, cr := range u.rec.Credentials {
+			if cr.Enabled && cr.Method == MethodPrivateKey && cr.PublicKey == q.Carrier.PublicKey && cr.Operations != nil && slices.Contains(cr.Operations, control.BorrowProviderKeyOperation) {
+				carried = true
+			}
+		}
+	}
+	if !carried || !ed25519.Verify(q.Carrier.PublicKey[:], userauth.ProviderKeyCarrierMessage([32]byte{}, *c.session, q, at), q.Carrier.Signature) {
+		return userauth.ProviderKey{}, fail(m, CodeDenied, "")
+	}
+	if u := w.users[user]; u != nil && u.rec.Operations != nil && !slices.Contains(u.rec.Operations, control.BorrowProviderKeyOperation) {
+		return userauth.ProviderKey{}, fail(m, CodeDenied, "")
+	}
+	if q.Tenant == "" {
+		if !w.admin(user) {
+			return userauth.ProviderKey{}, fail(m, CodeDenied, "")
+		}
+	} else if r, ok := w.role(user, q.Tenant); !ok || q.Purpose != "dns-read" && r != RoleManager {
+		return userauth.ProviderKey{}, fail(m, CodeDenied, "")
+	}
+	i := slices.IndexFunc(w.providers.accounts, func(a control.ProviderPublicAccount) bool { return a.Name == q.Account })
+	k, ok := w.providers.keys[q.Account]
+	if i < 0 || !ok || !slices.Contains(w.providers.accounts[i].Features, q.Feature) {
+		return userauth.ProviderKey{}, fail(m, CodeDenied, "")
+	}
+	if w.providers.lentFor == nil {
+		w.providers.lentFor = map[string]int{}
+	}
+	w.providers.lentFor[user]++
+	return c.lendLocked(q, i, k), nil
 }
 
 func vpsFeatureOf(vendor string) string {

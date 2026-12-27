@@ -98,7 +98,7 @@ func (s *Store) GetAIConfig() (*AIConfig, error) {
 // the new one. The revision is bumped.
 func (s *Store) UpdateAIConfig(fn func(cur *AIConfig) (*AIConfig, error)) (out *AIConfig, err error) {
 	defer func() { s.changed(err, Change{Kind: "web-record", ID: "ai-settings"}) }()
-	err = s.db.Update(func(tx *bolt.Tx) error {
+	err = s.update(func(tx *bolt.Tx) error {
 		b := tx.Bucket(bucketAIConfig)
 		var cur *AIConfig
 		var v AIConfig
@@ -155,7 +155,7 @@ func (s *Store) GetAICatalog(provider string) (*AICatalog, error) {
 // PutAICatalog replaces a provider's catalog; nil removes it.
 func (s *Store) PutAICatalog(provider string, c *AICatalog) (err error) {
 	defer func() { s.changed(err, Change{Kind: "web-record", ID: "ai-settings"}) }()
-	return s.db.Update(func(tx *bolt.Tx) error {
+	return s.update(func(tx *bolt.Tx) error {
 		if c == nil {
 			return tx.Bucket(bucketAICatalog).Delete([]byte(provider))
 		}
@@ -194,7 +194,7 @@ func aiUsageKey(u AIUsage) []byte {
 // AddAIUsage adds one request's counts.
 func (s *Store) AddAIUsage(u AIUsage) (err error) {
 	defer func() { s.changed(err, Change{Kind: "web-record", ID: "ai-usage"}) }()
-	return s.db.Update(func(tx *bolt.Tx) error {
+	return s.update(func(tx *bolt.Tx) error {
 		b := tx.Bucket(bucketAIUsage)
 		k := aiUsageKey(u)
 		var cur aiUsageRow
@@ -256,7 +256,7 @@ func aiAuditKey(at time.Time, id string) []byte {
 // AppendAIAudit stores one row.
 func (s *Store) AppendAIAudit(e *AIAudit) (err error) {
 	defer func() { s.changed(err, Change{Kind: "web-record", ID: "ai-audit"}) }()
-	return s.db.Update(func(tx *bolt.Tx) error {
+	return s.update(func(tx *bolt.Tx) error {
 		return putJSON(tx.Bucket(bucketAIAudit), aiAuditKey(e.At, e.ID), e)
 	})
 }
@@ -305,7 +305,7 @@ func (e *AIAudit) key() []byte { return aiAuditKey(e.At, e.ID) }
 func (s *Store) DeleteAIAuditBefore(t time.Time) (int, error) {
 	n := 0
 	end := []byte(fmt.Sprintf("%020d", t.UnixNano()))
-	err := s.db.Update(func(tx *bolt.Tx) error {
+	err := s.update(func(tx *bolt.Tx) error {
 		b := tx.Bucket(bucketAIAudit)
 		var old [][]byte
 		c := b.Cursor()

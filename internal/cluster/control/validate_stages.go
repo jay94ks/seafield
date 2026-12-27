@@ -15,6 +15,7 @@ import (
 	"sync"
 	"sync/atomic"
 
+	"github.com/jay94ks/seafield/internal/buildinfo"
 	"github.com/jay94ks/seafield/internal/cluster/state"
 	"github.com/jay94ks/seafield/internal/nodestorage"
 	checker "github.com/jay94ks/seafield/internal/workload/lifecycle"
@@ -157,6 +158,7 @@ func (v *validation) Projection() (ResourceProjection, error) {
 		if err != nil {
 			return ResourceProjection{}, err
 		}
+		apps.takeoverInputs = v.command.Uses(buildinfo.From(buildinfo.AppTakeoverInputsV1))
 		return v.p.projectResourcesShared(v.after, resources, apps, volumes)
 	})
 }

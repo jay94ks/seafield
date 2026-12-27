@@ -103,10 +103,13 @@ export interface HomeView {
   previousLogin?: HomePreviousLogin | null;
   errors: { section: string; code: string; message?: string }[];
   asOf: string;
+  /** ?sections= 응답에만 있다: 읽은 칸 */
+  sections?: string[];
 }
 
-export const home = (signal?: AbortSignal) =>
-  api.get<HomeView>('/home', signal).then((h) => ({ ...h, tenants: h.tenants ?? [], errors: h.errors ?? [], alarms: h.alarms ? { ...h.alarms, items: h.alarms.items ?? [] } : null }));
+/** ask를 주면 그 칸만 읽는다(응답의 sections가 읽은 칸) */
+export const home = (signal?: AbortSignal, ask?: { sections: string[]; tenants: string[] }) =>
+  api.get<HomeView>(ask ? `/home?sections=${ask.sections.join(',')}${ask.tenants.map((t) => `&tenant=${encodeURIComponent(t)}`).join('')}` : '/home', signal).then((h) => ({ ...h, tenants: h.tenants ?? [], errors: h.errors ?? [], alarms: h.alarms ? { ...h.alarms, items: h.alarms.items ?? [] } : null }));
 
 /** 이 칸을 읽다 실패했는지(권한 없음은 errors에 남지 않는다) */
 export const sectionError = (h: HomeView, section: string) => h.errors.find((e) => e.section === section);

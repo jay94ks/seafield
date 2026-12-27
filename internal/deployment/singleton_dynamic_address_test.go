@@ -69,7 +69,7 @@ func TestSingletonDynamicAddressFrozenGoalSurvivesArtifactInputsAndTaskRecipe(t 
 		}
 		service, logical, err := b.TaskInput(name)
 		address, parseErr := netip.ParseAddr(service.Networks["app"].IPv4)
-		if err != nil || parseErr != nil || logical != name || service.Sfc.Instance != nil || service.Sfc.Node != "node-a" || addresses[address] {
+		if err != nil || parseErr != nil || logical != name || service.Sfc.Instance != nil || service.Sfc.Node != srvA || addresses[address] {
 			t.Fatal("singleton lost its frozen independent address or original key", name, service, err)
 		}
 		addresses[address] = true
@@ -121,9 +121,9 @@ func TestSingletonDynamicAddressFrozenGoalSurvivesArtifactInputsAndTaskRecipe(t 
 	}
 	for _, mutate := range []func(*TaskMaterial){
 		func(m *TaskMaterial) { m.Network.Generation++ },
-		func(m *TaskMaterial) { m.Network.Key = ResourceKey("bridge", "other", "php-mysql", "app/node-a") },
+		func(m *TaskMaterial) { m.Network.Key = ResourceKey("bridge", "other", "php-mysql", "app/"+srvA) },
 		func(m *TaskMaterial) { m.Bridge.Owner = engine.Owner(f.cluster, public(f.nb)) },
-		func(m *TaskMaterial) { m.Binding.d.Needs.Use.Node = "node-b" },
+		func(m *TaskMaterial) { m.Binding.d.Needs.Use.Node = srvB },
 	} {
 		bad := cloneTaskMaterial(material)
 		mutate(&bad)
@@ -148,13 +148,13 @@ func TestSingletonDynamicRelocationUsesDestinationPoolAndRetainsAddressIntent(t 
 	if err != nil {
 		t.Fatal(err)
 	}
-	next, err := original.RelocateNode(f.c, ctx, "node-a", "node-b", []string{"web"})
+	next, err := original.RelocateNode(f.c, ctx, srvA, srvB, []string{"web"})
 	if err != nil {
 		t.Fatal("planned address prevented declared dynamic relocation", err)
 	}
 	declared, _ := next.DeclaredService("web")
 	target, _, err := next.TaskInput("web")
-	if err != nil || declared.Networks["app"].IPv4 != "" || target.Sfc.Node != "node-b" || target.Networks["app"].IPv4 == from.Networks["app"].IPv4 {
+	if err != nil || declared.Networks["app"].IPv4 != "" || target.Sfc.Node != srvB || target.Networks["app"].IPv4 == from.Networks["app"].IPv4 {
 		t.Fatal("relocation reused a source-node address or fixed declaration", err)
 	}
 	material := singletonDynamicMaterial(t, f, next, ctx, "web", "web-target", 12)
@@ -171,7 +171,7 @@ func TestSingletonDynamicRelocationUsesDestinationPoolAndRetainsAddressIntent(t 
 	}
 	originalTask, _, _ := original.TaskInput("web")
 	originalDeclared, _ := original.DeclaredService("web")
-	if originalTask.Networks["app"].IPv4 != from.Networks["app"].IPv4 || originalDeclared.Sfc.Node != "node-a" || originalDeclared.Networks["app"].IPv4 != "" {
+	if originalTask.Networks["app"].IPv4 != from.Networks["app"].IPv4 || originalDeclared.Sfc.Node != srvA || originalDeclared.Networks["app"].IPv4 != "" {
 		t.Fatal("relocation mutated the original artifact")
 	}
 }
@@ -300,7 +300,7 @@ func TestSingletonStaticAddressPreservesLegacyTaskShape(t *testing.T) {
 	if err != nil || !bytes.Equal(raw, again) {
 		t.Fatal("static schema1 bytes changed on replay", err)
 	}
-	if _, err := b.RelocateNode(f.c, ctx, "node-a", "node-b", []string{"web"}); err == nil {
+	if _, err := b.RelocateNode(f.c, ctx, srvA, srvB, []string{"web"}); err == nil {
 		t.Fatal("dynamic support weakened explicit static relocation refusal")
 	}
 }

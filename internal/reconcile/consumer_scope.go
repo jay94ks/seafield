@@ -27,8 +27,8 @@ func (j *Journal) BindConsumerScope(key string, source Desired, scope ConsumerSc
 	if err != nil {
 		return err
 	}
-	e.mu.Lock()
-	defer e.mu.Unlock()
+	e.step.Lock()
+	defer e.step.Unlock()
 	if e.failed {
 		return ErrJournalUncertain
 	}

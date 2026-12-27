@@ -74,7 +74,7 @@ func newNativeFixtureWithSpec(t *testing.T, secrets bool, configure func(*JobSpe
 	if configure != nil {
 		configure(&spec)
 	}
-	p, err := PlanNative(spec, engine.Owner(spec.Cluster, spec.Scope.Root.Key))
+	p, err := PlanNative(spec, engine.Owner(spec.Cluster, spec.Root().Key))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -94,7 +94,7 @@ func newNativeFixtureWithSpec(t *testing.T, secrets bool, configure func(*JobSpe
 	srv := &http.Server{Handler: http.HandlerFunc(f.serve)}
 	go func() { _ = srv.Serve(listener) }()
 	t.Cleanup(func() { _ = srv.Close() })
-	f.docker, err = engine.Open(context.Background(), "unix://"+listener.Addr().String(), engine.Owner(spec.Cluster, spec.Scope.Root.Key))
+	f.docker, err = engine.Open(context.Background(), "unix://"+listener.Addr().String(), engine.Owner(spec.Cluster, spec.Root().Key))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -114,21 +114,24 @@ func newNativeFixtureWithSpec(t *testing.T, secrets bool, configure func(*JobSpe
 		if err := f.jobs.PlanRootHold(context.Background(), spec, use); err != nil {
 			t.Fatal(err)
 		}
-		if err := f.jobs.BindRootHold(spec, use, reconcile.Lease{Generation: spec.Scope.Root.Generation, Token: uint64(use)}); err != nil {
+		if err := f.jobs.BindRootHold(spec, use, reconcile.Lease{Generation: spec.Root().Generation, Token: uint64(use)}); err != nil {
 			t.Fatal(err)
 		}
 	}
-	root, err := os.Open(scope.Root.Path)
+	root, err := os.Open(spec.Root().Path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = root.Close() })
-	spool, err := OpenSpool(int(root.Fd()), scope.Root, f.db)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := spool.Close(); err != nil {
-		t.Fatal(err)
+	// Only an upload has a spool; a folder build finds the storage as it is.
+	if spec.Folder == nil {
+		spool, err := OpenSpool(int(root.Fd()), spec.Root(), f.db)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := spool.Close(); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if err := f.jobs.PrepareWorkspace(context.Background(), spec, int(root.Fd())); err != nil {
 		t.Fatal(err)
@@ -355,8 +358,8 @@ func TestNativeBuildLostCreateReplyAdoptsOnlyOriginalAndDoesNotRecreate(t *testi
 	f := newNativeFixture(t, false)
 	ctx := f.ctx()
 	f.edit(func() { f.lostCreate = true })
-	if err := f.jobs.Create(ctx, f.spec); err == nil || strings.Contains(err.Error(), "private native response") {
-		t.Fatal("lost/private Create outcome", err)
+	if err := f.jobs.Create(ctx, f.spec); !errors.Is(err, ErrEngine) || !strings.Contains(err.Error(), "to create the build container") || strings.Contains(ResultReason(err.Error()), "private native response") || strings.Contains(err.Error(), "private native response") {
+		t.Fatal("a lost create answer does not name the step, or shows the tenant the engine's answer:", err)
 	}
 	f.reopen()
 	f.edit(func() { f.exists = false })
@@ -489,8 +492,8 @@ func TestNativeBuildWaitMustMatchPositiveExitAndRemovalNeverResends(t *testing.T
 	}
 	f.edit(func() { f.authorityErr = errors.New("quorum unavailable") })
 	f.edit(func() { f.lostRemove = true })
-	if err := f.jobs.Remove(ctx, f.spec); err == nil || strings.Contains(err.Error(), "private native response") {
-		t.Fatal("lost/private removal", err)
+	if err := f.jobs.Remove(ctx, f.spec); !errors.Is(err, ErrEngine) || !strings.Contains(err.Error(), "to remove the build container") || strings.Contains(ResultReason(err.Error()), "private native response") || strings.Contains(err.Error(), "private native response") {
+		t.Fatal("a lost remove answer does not name the step, or shows the tenant the engine's answer:", err)
 	}
 	f.reopen()
 	if err := f.jobs.Remove(ctx, f.spec); !errors.Is(err, reconcile.ErrPending) {
@@ -564,4 +567,14 @@ func TestNativeBuildMissingRunningJournalAndCorruptionCannotInitializeReplacemen
 	if _, err := f.jobs.Record(f.spec); !errors.Is(err, ErrStorage) {
 		t.Fatal("noncanonical/corrupt journal adopted", err)
 	}
+}
+
+// A folder build on a storage that never held an upload makes its own
+// workspace folders.
+func TestFolderBuildPreparesItsWorkspaceOnAFreshStorage(t *testing.T) {
+	newNativeFixtureWithSpec(t, false, func(s *JobSpec) {
+		s.Folder = &FolderInput{Digest: [32]byte{1}, Entries: 1, Bytes: 1, Root: s.Scope.Root, Dockerfile: s.Context.Dockerfile, ExpandedLimit: s.Policy.WorkspaceBytes}
+		s.Scope, s.Seal, s.Version, s.Number, s.ContextRevision = UploadScope{}, SealReceipt{}, [32]byte{}, 0, 0
+		s.Context.ID, s.Context.Tags = "", []string{"latest"}
+	})
 }

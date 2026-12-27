@@ -3,6 +3,7 @@
 package control
 
 import (
+	"slices"
 	"time"
 
 	"github.com/jay94ks/seafield/internal/cluster/state"
@@ -10,7 +11,7 @@ import (
 	"github.com/jay94ks/seafield/internal/network/services"
 )
 
-func (p Policy) managedDNSMaterial(s state.State, apps Apps, owner [32]byte, row AppDNSOwner) (services.DNSOwnerPolicy, error) {
+func (p Policy) managedDNSMaterial(s state.State, apps Apps, owner [32]byte, row AppDNSOwner, serving bool) (services.DNSOwnerPolicy, error) {
 	if row.Managed == nil || apps.network == nil {
 		return services.DNSOwnerPolicy{}, ErrCatalog
 	}
@@ -32,6 +33,13 @@ func (p Policy) managedDNSMaterial(s state.State, apps Apps, owner [32]byte, row
 			published = true
 			break
 		}
+	}
+	// For a query, a view that is only behind is enough: the network as it is
+	// now must still serve this row.
+	if !published && serving {
+		published = slices.ContainsFunc(current.Owners, func(o AppDNSOwner) bool {
+			return o.Managed != nil && o.Managed.Node == row.Managed.Node && o.Managed.Bridge.Key == row.Managed.Bridge.Key && o.Source == row.Source && o.Config.Enabled && row.Config.Enabled
+		})
 	}
 	if !published {
 		return services.DNSOwnerPolicy{}, ErrCatalog
@@ -90,7 +98,7 @@ func (p Policy) managedDNSNativePermit(s state.State, caller [32]byte, r NativeR
 				continue
 			}
 			nativeOwner := ref.Local.Owner
-			material, err := p.managedDNSMaterial(s, apps, nativeOwner, row)
+			material, err := p.managedDNSMaterial(s, apps, nativeOwner, row, false)
 			if err != nil || !row.Config.Enabled {
 				return NativePermit{}, ErrCatalog
 			}

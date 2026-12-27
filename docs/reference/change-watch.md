@@ -47,6 +47,7 @@ sfcd가 적용한 클러스터 변경 가운데 **그 세션이 읽을 수 있�
 | `certificate` | `""` | 인증서 ID | `certificates` | ManageCluster |
 | `domain` | `""` | 도메인 이름 | `certificates` | ManageCluster |
 | `host-grant` | 테넌트 | `<테넌트>/<host>` (route host 승인·거절 결정) | `ingress-host-requests` | ManageCluster, 또는 그 테넌트 Read |
+| `transit-permit` | (없음) | `<중계 노드>` | `transit-permits` | ManageCluster |
 | `acme-responder` | `""` | `acme-responder` | `certificates` | ManageCluster |
 | `raft-compact` | `""` | 압축 작업의 operation | `raft-maintenance` | ManageCluster |
 | `build-cache` | 테넌트 | 정리 작업 operation, 자동 정리는 캐시 ID | `build-cache` | 그 테넌트 Read, 또는 ManageRegistry |

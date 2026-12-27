@@ -32,7 +32,7 @@ import (
 // The log is node-local (reports DB), never Raft.
 const engineStoppedKey = "engine-events/stopped"
 
-const maxEngineStopped = 256
+const maxEngineStopped = 1024
 
 const engineStoppedAttr = "seafield.stopped-by"
 
@@ -97,9 +97,7 @@ func (r *Runtime) noteEngineStopped(m events.Message) {
 	switch {
 	case stopped && !listed:
 		log.Native = append(slices.Clone(log.Native), id)
-		if len(log.Native) > maxEngineStopped {
-			log.Native = log.Native[len(log.Native)-maxEngineStopped:]
-		}
+		log.Native = boundStopped(log.Native)
 	case listed && (m.Action == events.ActionStart || m.Action == events.ActionDestroy):
 		log.Native = slices.DeleteFunc(slices.Clone(log.Native), func(n string) bool { return n == id })
 	default:
@@ -145,9 +143,7 @@ func (r *Runtime) takeEngineStopList() {
 			native = append(native, id)
 		}
 	}
-	if len(native) > maxEngineStopped {
-		native = native[len(native)-maxEngineStopped:]
-	}
+	native = boundStopped(native)
 	log.Native = native
 	err = r.saveEngineStoppedLocked(log)
 	r.engineStoppedMu.Unlock()
@@ -160,6 +156,32 @@ func (r *Runtime) takeEngineStopList() {
 	}
 	logsub.Infof(logsub.Engine, "engine-stopped containers: %d stopped by engine-stop", len(ids))
 	r.waits.Notify(wait.Engine, "container")
+}
+
+// markEngineStopped lists container native as one the engine stopped: the
+// pause (node_pause.go) hands back what it stopped this way.
+func (r *Runtime) markEngineStopped(native string) {
+	r.engineStoppedMu.Lock()
+	defer r.engineStoppedMu.Unlock()
+	log := r.loadEngineStoppedLocked()
+	if slices.Contains(log.Native, native) {
+		return
+	}
+	log.Native = append(slices.Clone(log.Native), native)
+	log.Native = boundStopped(log.Native)
+	if err := r.saveEngineStoppedLocked(log); err != nil {
+		logsub.Warnf(logsub.Engine, "engine-stopped containers: write: %v", err)
+	}
+}
+
+// boundStopped keeps the newest maxEngineStopped of the list.
+func boundStopped(native []string) []string {
+	over := len(native) - maxEngineStopped
+	if over <= 0 {
+		return native
+	}
+	logsub.Warnf(logsub.Engine, "engine-stopped containers: the list is full; %d oldest are dropped and will not be started again", over)
+	return native[over:]
 }
 
 // stoppedByEngine reports whether the engine said it stopped container

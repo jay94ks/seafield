@@ -31,3 +31,9 @@ sfcd는 세션 목록을 따로 두지 않는다. 각 노드의 [최근 로그�
 그 세션을 끊는다(`revoke-session`). 결과는 다른 변경과 같은 작업(op) 응답이다([작업](04-operation.md)). 지금 세션은 여기서 끊지 않고 `422`로 돌려보낸다. 지금 세션은 로그아웃으로 끝낸다.
 
 "다른 세션 모두 끊기"는 따로 없다. `current`가 아닌 행마다 이 요청을 보낸다. 세션은 몇 개 되지 않는다.
+
+## `GET /users/{u}/sessions`
+
+시스템 관리자가 다른 계정의 열린 세션을 읽는다. 응답은 `GET /me/sessions`와 같다. 끊기는 `POST /ops`의 `revoke-session`(payload `{"User":"<계정 ID>","Session":"<세션 ID>"}`, expected는 그 계정의 revision)이다.
+
+이 조회(`user-sessions`)를 모르는 sfcd가 답하면 `501`(`unsupported`)이다. 모든 노드를 올리면 쓸 수 있다.

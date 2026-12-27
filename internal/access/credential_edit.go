@@ -36,7 +36,8 @@ func (u User) WithPrivateKeyDisabled(id string) (User, error) {
 		}
 		u.Credentials[i].Enabled = false
 		u.Revision = 0
-		if !validUser(u) || !slices.ContainsFunc(u.Credentials, func(c Credential) bool { return c.Enabled }) {
+		// A VPN key never logs in, so it is not what is left of the account.
+		if !validUser(u) || !slices.ContainsFunc(u.Credentials, func(c Credential) bool { return c.Enabled && c.Method != VPNKey }) {
 			return User{}, ErrInvalid
 		}
 		return u, nil

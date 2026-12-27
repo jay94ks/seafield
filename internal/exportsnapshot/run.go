@@ -24,6 +24,11 @@ func Fingerprint(recipient [32]byte) string {
 type Options struct {
 	BundleID  string
 	Recipient [32]byte
+	// Recipients seals to the voters of the new cluster instead (a schema-2
+	// bundle, exportbundle.ParseRecipients checks the file and the fingerprint
+	// the operator read on the new cluster). Exactly one of Recipient and
+	// Recipients is set.
+	Recipients exportbundle.Recipients
 	// Fingerprint is the fingerprint the operator read on the new cluster and
 	// typed or confirmed here. Export refuses if it is not the recipient's.
 	Fingerprint string
@@ -65,7 +70,14 @@ func Run(ctx context.Context, src exportbundle.Source, sealer exportbundle.Seale
 			return rep, fmt.Errorf("%w: %v", ErrKindNotExportable, m)
 		}
 	}
-	if o.Fingerprint != Fingerprint(o.Recipient) {
+	if o.Recipients.Cluster != ([32]byte{}) {
+		if o.Recipient != ([32]byte{}) {
+			return rep, errors.New("exportsnapshot: both an import key and recipients are given")
+		}
+		if err := o.Recipients.Check(); err != nil {
+			return rep, err
+		}
+	} else if o.Fingerprint != Fingerprint(o.Recipient) {
 		return rep, ErrFingerprint
 	}
 	if !o.Check && o.Fresh == nil {
@@ -79,6 +91,14 @@ func Run(ctx context.Context, src exportbundle.Source, sealer exportbundle.Seale
 	rep.Counts = map[string]int{}
 	if n, ok := src.(interface{ Notes() []string }); ok {
 		rep.Notes = n.Notes()
+	}
+	if b, ok := src.(interface{ Books() ([]string, []string) }); ok {
+		notes, unclassified := b.Books()
+		rep.Notes = append(rep.Notes, notes...)
+		if len(unclassified) > 0 {
+			rep.Problems = append(rep.Problems, unclassified...)
+			return rep, fmt.Errorf("%w: %d book(s) with no disposition", ErrKindNotExportable, len(unclassified))
+		}
 	}
 	if o.Check {
 		var refused []error
@@ -94,7 +114,7 @@ func Run(ctx context.Context, src exportbundle.Source, sealer exportbundle.Seale
 		if len(refused) != 0 || sealer == nil || o.Fresh == nil {
 			return rep, errors.Join(refused...)
 		}
-		b, _, err := exportbundle.Export(ctx, src, sealer, o.BundleID, o.Recipient)
+		b, _, err := o.export(ctx, src, sealer)
 		if err != nil {
 			return rep, err
 		}
@@ -107,7 +127,7 @@ func Run(ctx context.Context, src exportbundle.Source, sealer exportbundle.Seale
 		}
 		return rep, nil
 	}
-	b, _, err := exportbundle.Export(ctx, src, sealer, o.BundleID, o.Recipient)
+	b, _, err := o.export(ctx, src, sealer)
 	if err != nil {
 		return rep, err
 	}
@@ -126,4 +146,12 @@ func Run(ctx context.Context, src exportbundle.Source, sealer exportbundle.Seale
 	}
 	rep.Written = true
 	return rep, nil
+}
+
+// export builds the bundle of the schema the options name.
+func (o Options) export(ctx context.Context, src exportbundle.Source, sealer exportbundle.Sealer) (exportbundle.Bundle, []exportbundle.Fact, error) {
+	if o.Recipients.Cluster != ([32]byte{}) {
+		return exportbundle.ExportBoxes(ctx, src, sealer, o.BundleID, o.Recipients)
+	}
+	return exportbundle.Export(ctx, src, sealer, o.BundleID, o.Recipient)
 }

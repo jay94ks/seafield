@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jay94ks/seafield/internal/buildinfo"
 	"github.com/jay94ks/seafield/internal/clusterapp"
 	"github.com/jay94ks/seafield/internal/observability"
 	"github.com/jay94ks/seafield/internal/reconcile"
@@ -93,6 +94,9 @@ var errClusterAppPort = errors.New("cluster app port could not be opened")
 // hand to its container (network.SetClusterApps).
 var errClusterAppAddress = errors.New("cluster app address could not be set")
 
+// errWebDaemon marks a failure to run sfwd or to hand it the web's data.
+var errWebDaemon = errors.New("web daemon")
+
 // clusterAppOutcome maps a reconcile pass's error to a fixed state and reason
 // ("" when it ended without a problem).
 func clusterAppOutcome(err error) (state, reason string) {
@@ -109,6 +113,8 @@ func clusterAppOutcome(err error) (state, reason string) {
 		return "failed", "image-load-failed"
 	case errors.Is(err, errClusterAppSealKey):
 		return "failed", "seal-key-unreadable"
+	case errors.Is(err, errWebDaemon):
+		return "failed", "web-daemon-failed"
 	case errors.Is(err, reconcile.ErrLease), errors.Is(err, reconcile.ErrPending):
 		// The system network's Bridge is not ready on this server yet; its
 		// own failure is in the sfcd log ("managed Bridge sources").
@@ -190,6 +196,16 @@ func readClusterAppRelease(name string) (clusterapp.Release, error) {
 	return clusterapp.ReadRelease(dir, image, trust)
 }
 
+// clusterAppRelease is what runs: the installed image's signed manifest, or
+// for the web run as a host daemon this build's own version (one release
+// ships both).
+func (r *Runtime) clusterAppRelease(name string) (clusterapp.Release, error) {
+	if name == clusterapp.Web && r.installation.config.ClusterApps.Web.Daemon() {
+		return clusterapp.Release{Version: buildinfo.Version()}, nil
+	}
+	return readClusterAppRelease(name)
+}
+
 // withClusterAppLive puts one app's live state on its report row.
 func withClusterAppLive(row observability.ClusterApp, v clusterAppLive) observability.ClusterApp {
 	row.Address, row.Restarts, row.RunningOn = v.Address, v.Restarts, v.RunningOn
@@ -217,6 +233,12 @@ func (r *Runtime) clusterAppLiveState(ctx context.Context, app string) (clusterA
 	}
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
+	if app == clusterapp.Web && r.installation != nil && r.installation.config.ClusterApps.Web.Daemon() {
+		if r.clusterApps.daemon.active(ctx) {
+			v.Docker = "running"
+		}
+		return v, true
+	}
 	st, ok, err := r.clusterApps.owner.Status(ctx, app)
 	switch {
 	case err != nil:

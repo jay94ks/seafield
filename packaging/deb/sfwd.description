@@ -1,0 +1,5 @@
+sfwd serves the web UI and API of a Seafield Cluster as a host daemon under
+its own user, without the container engine.
+
+Installing it changes nothing. sfcd starts it once /etc/sfc/node.yaml sets
+cluster_apps.web.run to daemon and sfcd is restarted.

@@ -210,6 +210,7 @@ func TestOpsAlertsCertificate(t *testing.T) {
 // quorum; told when it does not, and resolved once it settles.
 func TestOpsAlertsQuorumOneNodeView(t *testing.T) {
 	f, fake, clock := incidentFixture(t)
+	eventsOnly(f)
 	admin := adminID(t, f)
 	makeAutomation(t, f, "sfc-web", "a1b2c3d4-0000-4000-8000-0000000000e5", true, true)
 	// the fixture's voters answered at its own time

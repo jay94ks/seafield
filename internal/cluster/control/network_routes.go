@@ -156,7 +156,7 @@ func (p Policy) changeRoute(s state.State, c access.Catalog, r Resources, op Use
 	projection.RouteConsumers = routeConsumerDemand(authority)
 	for _, local := range []tenancy.Binding{route.Source, route.Destination} {
 		if err := admitIngressConsumers(projection, deployment.GoalResources{Goal: deployment.GoalCommand{Tenant: local.Tenant, Node: local.Node, Owner: local.Owner}}); err != nil {
-			return r.Networks, nil, err
+			return r.Networks, nil, ErrCatalog
 		}
 	}
 	writes, err := p.networkTransitionWrites(s, authority, next, "", "", false)

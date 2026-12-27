@@ -6,6 +6,8 @@ import (
 	"context"
 	"errors"
 	"flag"
+	"fmt"
+	"io"
 	"os"
 	"sync"
 	"time"
@@ -47,7 +49,7 @@ type session struct {
 // fresh renews s's session when it expires within a minute and returns the
 // login to send next. A command that runs longer than its session (a
 // follow, a wait, a registry transfer) calls it before each request, so it
-// outlives a 5-minute CLI session as a run of short commands would. A
+// outlives a 30-minute CLI session as a run of short commands would. A
 // refused renewal keeps the session; it works until it expires, and the
 // next request then says so.
 func (s *session) fresh(ctx context.Context) userauth.Stored {
@@ -115,6 +117,14 @@ func (g *globals) Record(s *session, kind, summary, id string) error {
 	return x.Add(cli.Op{ID: id, Kind: kind, Context: s.Context, Tenant: tenant, Summary: summary})
 }
 
+// newClient is the client of every command that signs operations. Home is what
+// lets an operation release settled ones from the 256-entry ledger
+// (userauth.ReleasableOperations); without it a login stops after 256.
+func newClient(home string, clusterID [32]byte, reason *control.OperationReason, diagnostic io.Writer) userauth.Client {
+	userauth.JournalNotice = func(line string) { fmt.Fprintln(diagnostic, "sfcli: journal:", line) }
+	return userauth.Client{Cluster: clusterID, OperationReason: reason, Home: home}
+}
+
 // open logs in with the selected context and saved user. The wallet
 // password is asked on the terminal; SFC_NONINTERACTIVE=1 makes that an error.
 func (g *globals) open(c *cli.Context) (*session, error) {
@@ -145,7 +155,7 @@ func (g *globals) open(c *cli.Context) (*session, error) {
 	cfg := selected.Client
 	clusterID, _ := config.ClusterKey(cfg.Cluster)
 	s := &session{Home: home, Context: selected.Context, tenant: selected.Target.Tenant}
-	s.Client = userauth.Client{Cluster: clusterID, OperationReason: reason}
+	s.Client = newClient(home, clusterID, reason, c.Err)
 	peerID := selected.Target.Peer
 	peers := map[sfcp.Identity]sfcp.Peer{}
 	for i, p := range cfg.Peers {

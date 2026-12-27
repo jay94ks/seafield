@@ -15,7 +15,7 @@ import (
 	"weak"
 
 	"github.com/jay94ks/seafield/internal/identity"
-	"github.com/quic-go/quic-go"
+	"github.com/jay94ks/seafield/internal/sfcp/forward"
 )
 
 // A gateway closes a backend connection without reading to its end (a health
@@ -31,7 +31,7 @@ func TestIngressConnectCloseKeepsNoStream(t *testing.T) {
 	})
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	var kept []weak.Pointer[quic.Stream]
+	var kept []weak.Pointer[forward.Conn]
 	for i := range 100 {
 		request := []byte(`{"x":"accept"}`)
 		if i%2 == 1 {
@@ -41,7 +41,13 @@ func TestIngressConnectCloseKeepsNoStream(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		kept = append(kept, weak.Make(stream.(connectStream).Stream))
+		if i%2 == 1 {
+			if stream != nil {
+				t.Fatal("a refused request gave a connection")
+			}
+			continue
+		}
+		kept = append(kept, weak.Make(stream.(forwardConn).Conn))
 		if i%2 == 0 {
 			if _, err := stream.Write([]byte("ping")); err != nil {
 				t.Fatal(err)
@@ -70,8 +76,7 @@ func TestIngressConnectCloseKeepsNoStream(t *testing.T) {
 
 // pipeBackend is the owner's side of a backend connection: it echoes what
 // it reads, upper-cased by one byte, so the test sees both directions.
-func pipeBackend(t *testing.T) io.ReadWriteCloser {
-	t.Helper()
+func pipeBackend(*testing.T) io.ReadWriteCloser {
 	a, b := net.Pipe()
 	go func() {
 		defer b.Close()
@@ -136,11 +141,9 @@ func TestIngressConnectRefusalReplyHasNoStreamAndAnErrorEndsWithoutReply(t *test
 	if err != nil || string(reply) != `{"Code":"not-placed"}` {
 		t.Fatalf("refusal: %v %q", err, reply)
 	}
-	// The server ends a refused stream; reading it ends right away.
-	if _, err = io.ReadAll(stream); err != nil {
-		t.Fatalf("refused stream: %v", err)
+	if stream != nil {
+		t.Fatal("a refused request gave a connection")
 	}
-	_ = stream.Close()
 	if s, _, err := session.OpenIngressConnect(ctx, []byte(`{"x":"abort"}`)); err == nil || s != nil {
 		t.Fatalf("error without reply: %v", err)
 	}
@@ -218,5 +221,291 @@ func TestIngressConnectNeverReachesTheHandlerWithoutAdmission(t *testing.T) {
 	}
 	if called.Load() != 1 {
 		t.Fatalf("the handler ran for a request that failed admission (%d calls)", called.Load())
+	}
+}
+
+// The time limits of opening a backend connection end with the opening: a
+// long response (an event stream, a big download) outlives both the
+// gateway's dial timeout and the owner's limit for reading the request.
+func TestIngressConnectOutlivesItsOpening(t *testing.T) {
+	limit := streamRequestTimeout
+	streamRequestTimeout = 400 * time.Millisecond
+	t.Cleanup(func() { streamRequestTimeout = limit })
+	session, _ := checkerProbeWirePair(t, func(server *Transport) error {
+		return server.OnIngressConnect(func(_ context.Context, _ *Session, _ []byte) (io.ReadWriteCloser, []byte, error) {
+			return pipeBackend(t), []byte(`{"Code":""}`), nil
+		})
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 400*time.Millisecond)
+	stream, _, err := session.OpenIngressConnect(ctx, []byte(`{"x":"accept"}`))
+	cancel()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stream.Close()
+	for i := range 4 {
+		time.Sleep(250 * time.Millisecond)
+		if _, err := stream.Write([]byte("tick")); err != nil {
+			t.Fatalf("write %d: %v", i, err)
+		}
+		if _, err := io.ReadFull(stream, make([]byte, 4)); err != nil {
+			t.Fatalf("read %d: %v", i, err)
+		}
+	}
+}
+
+// Backend connections held open for long leave room for the other requests
+// between the two nodes, which share the session.
+func TestHeldIngressConnectsLeaveRoomForOtherRequests(t *testing.T) {
+	session, _ := checkerProbeWirePair(t, func(server *Transport) error {
+		return server.OnIngressConnect(func(_ context.Context, _ *Session, _ []byte) (io.ReadWriteCloser, []byte, error) {
+			return pipeBackend(t), []byte(`{"Code":""}`), nil
+		})
+	})
+	for i := range 200 {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		stream, _, err := session.OpenIngressConnect(ctx, []byte(`{"x":"accept"}`))
+		cancel()
+		if err != nil {
+			t.Fatalf("connection %d: %v", i, err)
+		}
+		defer stream.Close()
+	}
+}
+
+// The connection window holds a starting stream window for every stream the
+// session allows, from the start.
+func TestConnectionWindowCoversEveryStream(t *testing.T) {
+	c := quicConfig()
+	share := int64(purposes[IngressConnect].perPeer)
+	if c.MaxIncomingStreams != share+otherStreams || otherStreams < 64 {
+		t.Fatalf("limit %d for a share of %d", c.MaxIncomingStreams, share)
+	}
+	all := uint64(c.MaxIncomingStreams) * c.InitialStreamReceiveWindow
+	if c.InitialConnectionReceiveWindow < all || c.MaxConnectionReceiveWindow < all {
+		t.Fatalf("stream window %d..%d, connection window %d..%d, all streams %d", c.InitialStreamReceiveWindow, c.MaxStreamReceiveWindow, c.InitialConnectionReceiveWindow, c.MaxConnectionReceiveWindow, all)
+	}
+}
+
+// A node's memory bound caps what unread data may take at an eighth of it.
+func TestMemoryBoundCapsUnreadData(t *testing.T) {
+	for bound, want := range map[uint64]int64{512 << 20: 64 << 20, 64 << 20: minForwardMemory} {
+		n := &Transport{}
+		n.SetMemoryBound(bound)
+		b := n.forwarding.memory()
+		if got := b.Limit(); got != want {
+			t.Fatalf("bound %d: %d, want %d", bound, got, want)
+		}
+	}
+}
+
+// A lost path is not opened again at once, and is opened again after a while.
+func TestIngressPathIsReopenedAfterAWhile(t *testing.T) {
+	session, _ := checkerProbeWirePair(t, func(server *Transport) error {
+		return server.OnIngressConnect(func(context.Context, *Session, []byte) (io.ReadWriteCloser, []byte, error) {
+			return pipeBackend(t), []byte(`{}`), nil
+		})
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	open := func() error {
+		stream, _, err := session.OpenIngressConnect(ctx, []byte(`{}`))
+		if err == nil {
+			_ = stream.Close()
+		}
+		return err
+	}
+	if err := open(); err != nil {
+		t.Fatal(err)
+	}
+	_ = session.dialedPath().path.Close()
+	if err := open(); !errors.Is(err, errPathLost) {
+		t.Fatal(err)
+	}
+	time.Sleep(pathRetry)
+	if err := open(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A connection that turns out to stay open goes to the realtime streams, with
+// no byte lost on the way, and there are no more of those than the limit.
+func TestRealtimeConnectionsUseTheirOwnStreams(t *testing.T) {
+	session, _ := checkerProbeWirePair(t, func(server *Transport) error {
+		return server.OnIngressConnect(func(context.Context, *Session, []byte) (io.ReadWriteCloser, []byte, error) {
+			return pipeBackend(t), []byte(`{}`), nil
+		})
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	want := bytes.Repeat([]byte("realtime"), 8<<10)
+	exchange := func(stream Stream) {
+		t.Helper()
+		sent := make(chan error, 1)
+		go func() { _, err := stream.Write(want); sent <- err }()
+		got := make([]byte, len(want))
+		if _, err := io.ReadFull(stream, got); err != nil || !bytes.Equal(got, bytes.ToUpper(want)) {
+			t.Fatal("echo:", err)
+		}
+		if err := <-sent; err != nil {
+			t.Fatal(err)
+		}
+	}
+	for range 4 * connectionsPerStream {
+		stream, _, err := session.OpenIngressConnect(ctx, []byte(`{}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = stream.Close() })
+		exchange(stream)
+		stream.(forwardConn).SetRealtime()
+		exchange(stream)
+		stream.(forwardConn).SetOrdinary()
+		exchange(stream)
+		stream.(forwardConn).SetRealtime()
+		exchange(stream)
+	}
+	path := session.dialedPath().path
+	for deadline := time.Now().Add(5 * time.Second); path.Crowded(forward.Realtime, 0, defaultRealtimeStreams); time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the second realtime stream was not opened")
+		}
+	}
+	if !path.Crowded(forward.Realtime, 0, defaultRealtimeStreams+1) {
+		t.Fatal("more realtime streams than the limit")
+	}
+}
+
+// A backend that breaks off in the middle of an answer is reported to the
+// gateway as an error, not as the end of the answer.
+func TestABrokenBackendResetsTheConnection(t *testing.T) {
+	session, _ := checkerProbeWirePair(t, func(server *Transport) error {
+		return server.OnIngressConnect(func(context.Context, *Session, []byte) (io.ReadWriteCloser, []byte, error) {
+			listener, err := net.Listen("tcp", "127.0.0.1:0")
+			if err != nil {
+				return nil, nil, err
+			}
+			// The listener stays until the connection is accepted: closing it
+			// earlier resets a connection still in its backlog.
+			go func() {
+				c, err := listener.Accept()
+				_ = listener.Close()
+				if err != nil {
+					return
+				}
+				_, _ = c.Write([]byte("half an answ"))
+				_, _ = c.Read(make([]byte, 1))
+				_ = c.(*net.TCPConn).SetLinger(0)
+				_ = c.Close()
+			}()
+			backend, err := net.Dial("tcp", listener.Addr().String())
+			return backend, []byte(`{}`), err
+		})
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	stream, _, err := session.OpenIngressConnect(ctx, []byte(`{}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stream.Close()
+	if _, err = io.ReadFull(stream, make([]byte, len("half an answ"))); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = stream.Write([]byte("!")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = stream.Read(make([]byte, 1)); !errors.Is(err, forward.ErrReset) {
+		t.Fatal("a broken answer ended with:", err)
+	}
+}
+
+// Many connections that reopen together after a lost path all get through.
+func TestManyConnectionsReopenTogether(t *testing.T) {
+	session, _ := checkerProbeWirePair(t, func(server *Transport) error {
+		return server.OnIngressConnect(func(context.Context, *Session, []byte) (io.ReadWriteCloser, []byte, error) {
+			return pipeBackend(t), []byte(`{}`), nil
+		})
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	for round := range 2 {
+		if round == 1 {
+			_ = session.dialedPath().path.Close()
+			time.Sleep(pathRetry)
+		}
+		results := make(chan error, 500)
+		for range cap(results) {
+			go func() {
+				stream, _, err := session.OpenIngressConnect(ctx, []byte(`{}`))
+				if err == nil {
+					_, err = stream.Write([]byte("x"))
+					if err == nil {
+						_, err = io.ReadFull(stream, make([]byte, 1))
+					}
+					_ = stream.Close()
+				}
+				results <- err
+			}()
+		}
+		for range cap(results) {
+			if err := <-results; err != nil {
+				t.Fatalf("round %d: %v", round, err)
+			}
+		}
+	}
+}
+
+// dialedPath is the ingress path the session's node opened to its peer.
+func (s *Session) dialedPath() *outboundPath {
+	s.transport.forwarding.mu.Lock()
+	defer s.transport.forwarding.mu.Unlock()
+	return s.transport.forwarding.dialed[s.peer.Key]
+}
+
+// A peer without the shared streams is asked with one stream for each
+// connection, and answered the same way.
+func TestIngressConnectWithAStreamForEachConnection(t *testing.T) {
+	session, _ := checkerProbeWirePair(t, func(server *Transport) error {
+		return server.OnIngressConnect(func(_ context.Context, _ *Session, request []byte) (io.ReadWriteCloser, []byte, error) {
+			if string(request) == `{"x":"refuse"}` {
+				return nil, []byte(`{"Code":"not-placed"}`), nil
+			}
+			return pipeBackend(t), []byte(`{"Code":""}`), nil
+		})
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	stream, reply, err := session.openConnectionStream(ctx, []byte(`{"x":"accept"}`))
+	if err != nil || string(reply) != `{"Code":""}` {
+		t.Fatalf("%v %q", err, reply)
+	}
+	defer stream.Close()
+	if _, ok := stream.(connectStream); !ok {
+		t.Fatalf("connection is %T", stream)
+	}
+	if _, err = stream.Write([]byte("ping")); err != nil {
+		t.Fatal(err)
+	}
+	got := make([]byte, 4)
+	if _, err = io.ReadFull(stream, got); err != nil {
+		t.Fatal(err)
+	}
+	refused, reply, err := session.openConnectionStream(ctx, []byte(`{"x":"refuse"}`))
+	if err != nil || string(reply) != `{"Code":"not-placed"}` {
+		t.Fatalf("refusal: %v %q", err, reply)
+	}
+	_ = refused.Close()
+}
+
+// A node's memory bound caps the connection window at an eighth of it.
+func TestMemoryBoundCapsTheConnectionWindow(t *testing.T) {
+	full := quicConfig().MaxConnectionReceiveWindow
+	for bound, want := range map[uint64]uint64{512 << 20: 64 << 20, 64 << 20: minConnectionWindow, 16 << 30: full} {
+		n := &Transport{}
+		n.SetMemoryBound(bound)
+		if c := n.sessionConfig(); c.MaxConnectionReceiveWindow != want || c.InitialConnectionReceiveWindow != want {
+			t.Fatalf("bound %d: window %d..%d, want %d", bound, c.InitialConnectionReceiveWindow, c.MaxConnectionReceiveWindow, want)
+		}
 	}
 }

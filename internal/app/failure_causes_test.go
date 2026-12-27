@@ -10,8 +10,11 @@ import (
 	"testing"
 
 	"github.com/jay94ks/seafield/internal/observability"
+	"github.com/jay94ks/seafield/internal/reconcile"
 	"github.com/jay94ks/seafield/internal/registryclient"
 	"github.com/jay94ks/seafield/internal/sfcp"
+	"github.com/jay94ks/seafield/internal/workload"
+	"github.com/jay94ks/seafield/internal/workload/volumes"
 )
 
 func TestFailureCausesNameTheAppAndCode(t *testing.T) {
@@ -38,6 +41,22 @@ func TestFailureCausesNameTheAppAndCode(t *testing.T) {
 	var reg *registryclient.Error
 	if !errors.As(err, &reg) {
 		t.Fatal("cause no longer reachable")
+	}
+}
+
+func TestFailureCausesNameAPausedOrDeadContainer(t *testing.T) {
+	paused := &appFailure{tenant: "vt", app: "a", kind: "task", task: "web-1", err: fmt.Errorf("start: %w", &workload.ContainerWaitError{Code: observability.CodeContainerPaused})}
+	dead := &appFailure{tenant: "vt", app: "b", kind: "task", task: "web-1", err: &workload.ContainerWaitError{Code: observability.CodeContainerDead}}
+	got := failureCauses(passStep("managed", errors.Join(paused, dead)))
+	want := []observability.Cause{
+		{Step: "managed", Code: "CONTAINER_PAUSED", Tenant: "vt", App: "a", Task: "web-1"},
+		{Step: "managed", Code: "CONTAINER_DEAD", Tenant: "vt", App: "b", Task: "web-1"},
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("causes = %+v", got)
+	}
+	if !errors.Is(paused, reconcile.ErrPending) {
+		t.Fatal("the wait stopped being a pending step")
 	}
 }
 
@@ -69,5 +88,13 @@ func TestFailureCausesNeverBreakTheReport(t *testing.T) {
 	}
 	if got[1].Task != "web-1" {
 		t.Fatalf("short task = %q", got[1].Task)
+	}
+}
+
+func TestFailureCausesNameAVolumeThatCannotBeOpened(t *testing.T) {
+	err := &stepError{name: "managed", err: fmt.Errorf("retry: %w", errors.Join(&appFailure{tenant: "shop", app: "web", kind: "task", task: "workload/task/shop/web/shell", err: errors.Join(volumes.ErrActivation, errors.New("no such file or directory"))}))}
+	want := []observability.Cause{{Step: "managed", Code: observability.CodeVolumeUnavailable, Tenant: "shop", App: "web", Task: "shell"}}
+	if got := failureCauses(err); !slices.Equal(got, want) {
+		t.Fatal(got)
 	}
 }

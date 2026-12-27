@@ -35,7 +35,18 @@ type webEvent struct {
 	CD            *webCDEvent             `json:",omitempty"`
 	Ingress       *webIngressEvent        `json:",omitempty"`
 	ShellClosedBy *eventlog.ActorIdentity `json:",omitempty"`
+	// ExitCode: the container's exit code (task events).
+	ExitCode *int `json:",omitempty"`
+	// Since: of an event made from the present state, when the container's
+	// present run started (Unix seconds, 0 unknown).
+	Since int64 `json:"-"`
+	// StartRetry: a task-exited between a server restart's first try to
+	// start the container and the hand-over (task-start-gave-up).
+	StartRetry bool `json:",omitempty"`
 }
+
+// startRetryState is Detail.Code of such an exit.
+const startRetryState = "START_TRY"
 
 // webCDEvent: the cd-* details (Detail.CandidateID, Commit, versions,
 // Actor, Code, Reason).
@@ -66,7 +77,8 @@ type webIngressEvent struct {
 func eventOf(it sfc.EventItem) webEvent {
 	t, d := it.Target, it.Detail
 	e := webEvent{Cursor: it.Cursor, Time: int64(it.At / 1000), Scope: it.Scope, Tenant: t.Tenant, App: t.App, Node: t.Node, Network: t.Network, PairID: t.PairID, FS: t.FilesystemID, Resource: d.Resource,
-		Kind: it.Kind, Target: eventTarget(t), Detail: eventDetail(d), ShellClosedBy: d.ClosedBy}
+		Kind: it.Kind, Target: eventTarget(t), Detail: eventDetail(d), ShellClosedBy: d.ClosedBy,
+		ExitCode: d.ExitCode, StartRetry: it.Kind == "task-exited" && d.Code == startRetryState}
 	if e.Node == "" {
 		e.Node = it.SourceNode
 	}

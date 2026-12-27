@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"github.com/jay94ks/seafield/internal/bootstrap"
+	"github.com/jay94ks/seafield/internal/buildinfo"
 	"github.com/jay94ks/seafield/internal/cluster"
 	"github.com/jay94ks/seafield/internal/cluster/control"
 	"github.com/jay94ks/seafield/internal/cluster/lifecycle"
@@ -39,8 +40,11 @@ import (
 	"github.com/jay94ks/seafield/internal/volumeshare"
 	"github.com/jay94ks/seafield/internal/volumeshare/remote"
 	"github.com/jay94ks/seafield/internal/wait"
+	"github.com/jay94ks/seafield/internal/webd"
 	"github.com/jay94ks/seafield/internal/workload"
 	"github.com/jay94ks/seafield/internal/workload/volumes"
+	contract "github.com/jay94ks/seafield/lifecycle/v1"
+	"net/netip"
 	"path/filepath"
 	"sync"
 	"sync/atomic"
@@ -50,12 +54,29 @@ import (
 )
 
 type Runtime struct {
+	// holdPrepare is set by HoldPrepare, in tests only.
+	holdPrepare atomic.Pointer[func(deployment.Execution, deployment.Step) bool]
+	// afterSeq is a test hook: called in deliverBackend once its Seq is taken.
+	afterSeq  func(k liveSentKey)
+	startWake atomic.Uint64 // the next wakeAt that is set
+	// ingressListSilent is why ingress-list last missed a node, for logging
+	// changes only (ingress_list.go).
+	ingressListSilent sync.Map
+	// refuseProgress is nil outside tests: it answers an app progress
+	// report with a refusal instead of sending it.
+	refuseProgress func(control.AppProgress) error
+	// views is nil outside tests: what the teardown waits read.
+	views teardownViews
 	// profileDir is <state>/profiles: the automatic memory profiles and the
 	// heap profile of each diagnostics read (memory_profiles.go).
 	profileDir string
 	// daemonMemory is the last sync of the daemon slice's bound (daemon_memory.go).
 	daemonMemory atomic.Pointer[DaemonMemory]
-	vps          vpsState // vps_state.go
+	// sliceBudget is the last log line about the workloads slice's budget.
+	sliceBudget atomic.Pointer[string]
+	vps         vpsState // vps_state.go
+	// restore is the values being written again after a reboot.
+	restore inputRestore
 	// engineImages holds the pull tickets purpose 37 answers from.
 	engineImages     *engine.ImageTickets
 	serviceCallLimit servicecall.Limiter
@@ -64,72 +85,105 @@ type Runtime struct {
 	moduleStart      func() error
 	parentRuntime    *Runtime
 	nativeRoot       string
+	certStamps       certStamps       // loads of a host that cannot have changed (certificate_stamps.go)
 	livePool         ingress.LivePool // live ingress backends (live_pool.go)
 	grants           backendGrants    // what placed gateways may connect to (ingress_grant.go)
-	liveBackends     liveBackends
-	dnsShortNames    featureProbe // feature dns-short-name, checked at most every few seconds
-	controlIdentity  *identity.Identity
-	historicalOwner  bool
+	grantsHold       atomic.Int64     // HoldGrants
+	// forwards are the backend connections forwarded for gateways.
+	forwards forwardSet
+	// ingressBlocksFailed is the last result of the ingress-blocks step.
+	ingressBlocksFailed atomic.Bool
+	liveBackends        liveBackends
+	dnsShortNames       featureProbe // feature dns-short-name, checked at most every few seconds
+	controlIdentity     *identity.Identity
+	historicalOwner     bool
 	// foreignDevicesSwept: this process removed the idle sfc devices of
 	// earlier identities once (sweepForeignDevices).
-	foreignDevicesSwept    bool
-	nativeOwnerMu          sync.RWMutex
-	nativeOwners           []*Runtime
-	identityRestart        chan struct{}
-	identityRestartOnce    sync.Once
-	lifecycleWaitMu        sync.Mutex
-	lifecycleWait          map[string]lifecycle.Activity
-	imageCacheJob          nodeJob
-	tunnelJob              nodeJob
-	compactJob             nodeJob
-	deployImageJob         nodeJob // deploy_images.go
-	imageTags              *imageTagCopies
-	engineEvents           *engine.EventsConsumer
-	engineFeed             atomic.Pointer[engineFeedMark] // EN1, engine_quiet.go
-	waits                  *wait.Hub                      // waits.go
-	waitLoopsMu            sync.Mutex
-	waitLoops              []waitStatus
-	problems               problems      // problems.go: failing loop steps
-	permitDenials          permitDenials // permit_denials.go: leader-side permit denials per state index
-	engineFollowMu         sync.Mutex
-	engineStoppedMu        sync.Mutex
-	engineStopped          *engineStoppedLog // containers the engine stopped (engine_stopped.go)
-	engineStopListDir      string            // node state dir where sfcd engine-stop leaves its list
-	logPages               containerops.ReadPages
-	observationMu          sync.Mutex
-	decodedObservations    decodedObservations // stored node reports decoded once per change
-	observationCPU         observability.CPUCounter
-	observationCPUAt       time.Time // when observationCPU was read
-	observationCPUUsed     *uint64   // the usage last reported from it
-	observationCPUSteal    *uint64   // and the steal reported with it
-	observationContainers  map[string]observedContainerCPU
-	Identity               *identity.Identity
-	Mesh                   *sfcp.Transport
-	engine                 *cluster.Engine
-	mu                     sync.RWMutex
-	closeOnce              sync.Once
-	closeErr               error
-	ctx                    context.Context
-	cancel                 context.CancelFunc
-	wg                     sync.WaitGroup
-	life                   sync.RWMutex
-	closed                 bool
-	policy                 desired.Policy
-	controlPolicy          control.Policy
-	owner                  string
-	docker                 *engine.Client
-	prefetched             sync.Map // Z3 images tried before a stop (prefetchPlannedImage)
-	network                *network.Manager
-	engineNetwork          *network.EngineHooks // answers the engine's sfc network driver (purpose 36)
-	dns                    *services.DNSOwner
+	foreignDevicesSwept   bool
+	nativeOwnerMu         sync.RWMutex
+	nativeOwners          []*Runtime
+	identityRestart       chan struct{}
+	identityRestartOnce   sync.Once
+	lifecycleWaitMu       sync.Mutex
+	lifecycleWait         map[string]lifecycle.Activity
+	imageCacheJob         nodeJob
+	tunnelJob             nodeJob
+	compactJob            nodeJob
+	deployImageJob        nodeJob // deploy_images.go
+	deployImageStall      deployImageStall
+	imageTags             *imageTagCopies
+	engineEvents          *engine.EventsConsumer
+	ooms                  oomTimes                       // node_engine.go
+	nodeFile              atomic.Pointer[string]         // node_engine.go: node.yaml of this server
+	engineRestarts        engineRestart                  // node_engine_change.go
+	engineFeed            atomic.Pointer[engineFeedMark] // EN1, engine_quiet.go
+	waits                 *wait.Hub                      // waits.go
+	waitLoopsMu           sync.Mutex
+	waitLoops             []waitStatus
+	problems              problems      // problems.go: failing loop steps
+	permitDenials         permitDenials // permit_denials.go: leader-side permit denials per state index
+	engineFollowMu        sync.Mutex
+	engineStoppedMu       sync.Mutex
+	pausedNatives         atomic.Pointer[map[string]bool]
+	simulatedBoot         atomic.Pointer[string]
+	pausedTasks           atomic.Pointer[map[string]bool]
+	pauseStopBusy         atomic.Bool
+	engineStopped         *engineStoppedLog // containers the engine stopped (engine_stopped.go)
+	webPresence           webd.Presence     // this server's sfwd (web_daemon_lease.go)
+	webPresenceOn         sync.Once
+	webGone               webGone       // web_writer.go
+	webDaemonRetry        time.Duration // tests shorten it
+	startTriesMu          sync.Mutex
+	startTries            *startTries // tries of containers the engine stopped (start_tries.go)
+	shortStartTimes       atomic.Pointer[startTimes]
+	exitedStays           map[string]string // why each exited app Task stays stopped, as last logged (app_task_policy.go)
+	engineStopListDir     string            // node state dir where sfcd engine-stop leaves its list
+	logPages              containerops.ReadPages
+	observationMu         sync.Mutex
+	decodedObservations   decodedObservations // stored node reports decoded once per change
+	observationCPU        observability.CPUCounter
+	observationCPUAt      time.Time // when observationCPU was read
+	observationCPUUsed    *uint64   // the usage last reported from it
+	observationCPUSteal   *uint64   // and the steal reported with it
+	observationContainers map[string]observedContainerCPU
+	Identity              *identity.Identity
+	Mesh                  *sfcp.Transport
+	engine                *cluster.Engine
+	mu                    sync.RWMutex
+	closeOnce             sync.Once
+	closeErr              error
+	ctx                   context.Context
+	cancel                context.CancelFunc
+	wg                    sync.WaitGroup
+	life                  sync.RWMutex
+	closed                bool
+	policy                desired.Policy
+	controlPolicy         control.Policy
+	owner                 string
+	identityLive          atomic.Bool // the engine event feed is connected (engine_identity.go)
+	identityMu            sync.Mutex  // orders the feed state against managers opening
+	docker                *engine.Client
+	engineSilent          bool     // the engine did not answer the last observation round; under observationMu
+	prefetched            sync.Map // Z3 images tried before a stop (prefetchPlannedImage)
+	imageWaves            imageWaves
+	network               *network.Manager
+	engineNetwork         *network.EngineHooks // answers the engine's sfc network driver (purpose 36)
+	dns                   *services.DNSOwner
+	exitConnects          exitConnects
+	exitAskOnce           sync.Once
+	exitAsks              *exitAsker
+	// exitAskHook replaces askExit in tests.
+	exitAskHook            func(context.Context, string, uint64, uint64, contract.ExitFacts) (exitAnswer, bool)
 	dnsMu                  sync.RWMutex
 	dnsPolicies            dnsPolicyCache
+	dnsServing             dnsPolicyCache
 	dnsPath                string
 	tunnel                 *tunnelRuntime
 	networkEnabled         bool
 	workload               *workload.Manager
 	ingress                *ingress.Manager
 	ingressTree            ingressTreeRun
+	transit                transitState
 	registry               registryOwner        // registry_owner.go
 	images                 clusterImages        // cluster_images.go
 	imageBuild             imageBuildState      // image_build_state.go
@@ -155,13 +209,15 @@ type Runtime struct {
 	isolationMu            sync.Mutex
 	isolationFailed        bool
 	isolationFaults        []network.IsolationFault
+	isolation              isolationGate
 	checkers               checkerState // checker_state.go
 	reportMu               sync.Mutex
 	bus                    *eventbus.Bus // report/alarm notices, see Events
 	reportWake             chan struct{}
 	moduleWake             chan struct{}
 	moduleError            error
-	moduleErrorSince       time.Time // start of the current failing stretch
+	missingFolders         []observability.VolumeWait // registrations whose folder this server does not have (r.mu)
+	moduleErrorSince       time.Time                  // start of the current failing stretch
 	appWaitMu              sync.Mutex
 	appWaits               map[string]string // app step -> last logged wait reason
 	renewMu                sync.Mutex
@@ -214,6 +270,7 @@ type Runtime struct {
 	sharedServer           *volumeshare.Server
 	remoteJournal          *storage.DB
 	appRefused             sync.Map // report stream -> appRefusedReport (applications.go)
+	commandsAgain          sync.Map // request -> commandAgain (app_command_again.go)
 	reportHold             sync.Map // report stream -> moveReportBackoff after a rejection
 	// ownerWaits: collect reports held after a rejection, and managed TUN
 	// sources that only wait for an unreachable peer, in the current
@@ -242,19 +299,33 @@ type Runtime struct {
 	// rootSeen is the root-grants revision the last sweep ran at.
 	rootPolicy         config.NodeContainers
 	rootNode           string
+	roleBudget         roleBudgetState
 	rootSeen           uint64
 	rootSwept          bool
 	defaultStorageNext time.Time
 	defaultStorageDone bool
 	egress             func([]network.EgressSource) error // network.SetEgress on a real server
 	egressDomains      *egressDomains                     // domain cache in front of egress on a real server
+	egressMu           sync.Mutex                         // one writer of the egress table at a time
+	egressClusterApp   netip.Addr                         // guarded by egressMu
 	networkLeaves      networkLeaveProblem                // last refused workspace network leave, logged once
+	appCollects        reportOrder                        // apps whose collect failed
+	appSteps           reportOrder                        // apps whose next step failed
+	appWaves           reportOrder                        // apps whose wave advance failed
+	ingressAutoReports reportOrder                        // refused ingress tree Auto reports
+	dnsUpdateReports   reportOrder                        // refused managed DNS reports
+	dnsProjectReports  reportOrder                        // refused app DNS projections
 	systemNetwork      systemNetworkProblem               // why this server is not on the system network yet, for the log and host report
 	lookupCaches       []*peerLookupCache
 	recovery           recoveryState // `sfcd recover` result the cluster has not recorded yet
 }
 
-func Open(c config.Node) (*Runtime, error) {
+func Open(c config.Node) (*Runtime, error) { return OpenContext(context.Background(), c) }
+
+// OpenContext is Open for a process that can be told to stop meanwhile: when
+// stop ends, the runtime's own context ends, which ends every wait of the
+// start, and the start fails. After OpenContext returns, stop has no effect.
+func OpenContext(stop context.Context, c config.Node) (*Runtime, error) {
 	if err := CheckClusterApps(c); err != nil {
 		return nil, err
 	}
@@ -299,6 +370,8 @@ func Open(c config.Node) (*Runtime, error) {
 	r.installation = &managedInstallation{config: original, record: installation}
 
 	r.ctx, r.cancel = context.WithCancel(context.Background())
+	unwatch := context.AfterFunc(stop, r.cancel)
+	defer unwatch()
 	ok := false
 	defer func() {
 		if !ok {
@@ -422,6 +495,11 @@ func Open(c config.Node) (*Runtime, error) {
 	if err = r.startLoginTopics(c.Node.ID); err != nil {
 		return nil, err
 	}
+	if h, ok := hostMemory(); ok {
+		if high, _, err := c.Memory.DaemonsBytes(h.RAM); err == nil {
+			r.Mesh.SetMemoryBound(high)
+		}
+	}
 	r.Mesh.SetStarting(true)
 	r.Mesh.SetInboundOnly(c.Node.InboundOnly)
 	if err = r.Mesh.EnableDiscovery(c.Node.ID); err != nil {
@@ -537,6 +615,13 @@ func Open(c config.Node) (*Runtime, error) {
 	r.waits.Notify(wait.Leader)
 	r.Mesh.OnPeerConnected(func(p sfcp.Peer) { r.waits.Notify(wait.Contact, p.ID) })
 	r.Mesh.OnPeerLost(func(p sfcp.Peer) { r.waits.Notify(wait.Contact, p.ID) })
+	// A node that says it shuts down is back within seconds: the ingress holds
+	// new requests to its backends for a while instead of answering 503.
+	r.Mesh.OnPeerShutdown(func(p sfcp.Peer) {
+		if r.ingress != nil {
+			r.ingress.NodeShutdown(p.ID)
+		}
+	})
 
 	if err = r.serveAppInputFetch(); err != nil {
 		return nil, err
@@ -569,6 +654,7 @@ func Open(c config.Node) (*Runtime, error) {
 	if err = r.openModules(nativeConfig, peers); err != nil {
 		return nil, err
 	}
+	r.Mesh.OnMemberSession(func(p sfcp.Peer) { r.peerReturned(p.ID) })
 
 	if err = r.openHistoricalOwners(c, original, installation, peers); err != nil {
 		return nil, err
@@ -607,7 +693,7 @@ func Open(c config.Node) (*Runtime, error) {
 			external.Close()
 			return nil, err
 		}
-		service := userauth.Service{Engine: engine, Mesh: r.Mesh, Self: self, Policy: catalog, Credentials: r.credentials, Enabled: engine.ModuleEnabledAt, RecoveryReporter: r.recoveryReport}
+		service := userauth.Service{Engine: engine, Mesh: r.Mesh, Self: self, Policy: catalog, Credentials: r.credentials, Enabled: engine.ModuleEnabledAt, RecoveryReporter: r.recoveryReport, ImageSeen: &userauth.ImageSeen{}}
 
 		changes := &userauth.ChangeFeed{Engine: engine, Policy: catalog}
 		go changes.Run(r.ctx)
@@ -626,13 +712,19 @@ func Open(c config.Node) (*Runtime, error) {
 		service.NodeInspect = r.nodeInspect
 		service.NodeKeyStatus = r.nodeKeyStatus
 		service.NodeDirs = r.nodeDirs
+		service.NodeEngine = r.nodeEngine
+		service.NodeEngineChange = r.changeNodeEngine
+		service.NodeEngineChangeReady = func() bool { return r.Engine().ClusterFeatures().Has(buildinfo.MemberNodeEngineChangeV1) }
 		service.NodeDiskChanger = r.nodeDiskChange
 		service.LogsClearer = r.clearLogs
 		service.StoredLogsReader = r.storedLogs
 		service.NodeFirewall = r.nodeFirewallRequest
 		service.IngressSlotHold = r.ingressSlotHold
 		service.IngressSlotHoldPeer = r.ingressSlotHoldPeer
+		service.WebHandoverTaken = r.takeStartHandover
+		service.WebWriter = r.webWriterStatus
 		service.IngressHealth = r.ingressHealth
+		service.IngressHealthLister = r.readIngressHealthList
 		service.VaultWriter = r.writeVault
 		service.VaultApprover = r.approveVault
 		service.CertificateWriter = r.writeCertificate
@@ -649,6 +741,7 @@ func Open(c config.Node) (*Runtime, error) {
 		service.ClusterBackupMaster = r.certificateMaster
 		service.SealSource = r.sealSource
 		service.IngressObserver = r.readIngresses
+		service.IngressLister = r.readIngressList
 		service.ServiceCaller = r.callService
 		service.LifecycleTrial = r.trialLifecycle
 		service.ServiceCallLimiter = &r.serviceCallLimit
@@ -661,6 +754,7 @@ func Open(c config.Node) (*Runtime, error) {
 		service.ImageBuildDraft = r.imageBuildDraft
 		service.ImageBuildGit = r.saveImageBuildGit
 		service.ImageBuildTransfer = r.imageBuildTransfer
+		service.FolderBuilds = r.folderTarget
 		service.ImageBuildSource = r.checkImageBuildSource
 		service.ImageBuildContent = r.imageBuildContent
 		service.ImageBuildCaches = r.imageBuildCacheInventory
@@ -681,10 +775,14 @@ func Open(c config.Node) (*Runtime, error) {
 		service.ContainerExecObserver = r.containerExecStatus
 		service.VolumeFiles = r.runVolumeFile
 		service.VolumeObserver = r.volumeUsage
+		service.VolumeMountObserver = r.volumeMounts
 		service.VolumeSourceObserver = r.volumeBackupSource
 		service.VolumeMoveObserver = r.volumeMoveRecipe
 		service.NodeStorageObserver = r.nodeStorageSpace
 		service.NodeObservations = r.nodeObservations
+		service.StoredObservations = r.storedObservationsNow
+		service.ListenerWaits = r.listenerWaits
+		service.NodePauseStatus = r.readPauseStatus
 		if r.obsTopics != nil {
 			service.WantObservations = func() func() { return r.obsTopics.want(true) }
 		}
@@ -703,6 +801,12 @@ func Open(c config.Node) (*Runtime, error) {
 		return nil, err
 	}
 	if err = r.serveNodeKey(); err != nil {
+		return nil, err
+	}
+	if err = r.serveBackendSync(); err != nil {
+		return nil, err
+	}
+	if err = r.serveNodeEngine(); err != nil {
 		return nil, err
 	}
 	if err = r.serveNodeDirs(); err != nil {
@@ -732,7 +836,11 @@ func Open(c config.Node) (*Runtime, error) {
 	r.liveHoldsLoop()
 	r.profileDir = filepath.Join(c.Node.StateDir, "profiles")
 	r.memoryProfileLoop(r.profileDir)
+	r.nodeMemoryLoop()
 
+	if !unwatch() {
+		return nil, stop.Err()
+	}
 	ok = true
 	return r, nil
 }
@@ -748,6 +856,11 @@ func (r *Runtime) Close() error {
 			// connections queue in the fd store for the next sfcd.
 			phase("ingress-drain")
 			r.ingress.DrainGateways()
+		}
+		// Requests forwarded for other servers' gateways that are in progress
+		// finish while the sessions that carry them are up.
+		if waited, cut := r.forwards.drain(forwardDrainLimit); waited != 0 {
+			logsub.Infof(logsub.Diag, "runtime shutdown: stage=forwards waited=%d cut=%d elapsed=%s", waited, cut, time.Since(started))
 		}
 		phase("cancel")
 		if r.cancel != nil {

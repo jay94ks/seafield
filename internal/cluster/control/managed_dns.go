@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/jay94ks/seafield/internal/access"
+	"github.com/jay94ks/seafield/internal/buildinfo"
 	"github.com/jay94ks/seafield/internal/cluster/state"
 	"github.com/jay94ks/seafield/internal/deployment"
 	"github.com/jay94ks/seafield/internal/network/services"
@@ -256,6 +257,7 @@ func (p Policy) managedDNSRegistrationsFromApps(s state.State, apps Apps, projec
 	}
 	slices.Sort(keys)
 	objects := s.SharedObjects()
+	serverID := replicaServerIDsUsed(s)
 	var out []services.DNSRegistration
 	for _, key := range keys {
 		row, found := projection.Goals[key]
@@ -288,7 +290,7 @@ func (p Policy) managedDNSRegistrationsFromApps(s state.State, apps Apps, projec
 				registration.Aliases = []string{name}
 			}
 			if instance.Ordinal != 0 {
-				registration.Task = key
+				registration.Task, registration.ServerID = key, serverID
 			}
 			for family, raw := range []string{attachment.IPv4, attachment.IPv6} {
 				if raw == "" {
@@ -353,4 +355,12 @@ func standaloneTaskDNSName(s state.State, apps Apps, g deployment.GoalCommand, c
 
 func managedSourceKey(key string) bool {
 	return strings.HasPrefix(key, services.ManagedDNSPrefix) || strings.HasPrefix(key, tenancy.ManagedNetworkSourcePrefix)
+}
+
+// replicaServerIDsUsed reports whether an applied entry of s used
+// buildinfo.AppReplicaServerIDV1. Entries before it keep the old verdict, on
+// every node and on replay.
+func replicaServerIDsUsed(s state.State) bool {
+	used, ok := s.FeaturesUsed()
+	return ok && used.Has(buildinfo.AppReplicaServerIDV1)
 }

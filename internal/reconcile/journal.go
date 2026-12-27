@@ -56,6 +56,14 @@ type InPlaceDriver interface {
 type CheckpointDriver interface {
 	ExecuteCheckpoint(context.Context, string, Operation, func([]byte) error) (Outcome, error)
 }
+
+// RecoverCheckpointDriver may also sync that identity while it recovers a
+// dispatched Apply that has no checkpoint. A driver that always saves the
+// checkpoint before the effect it proves knows from its absence that the
+// effect was never sent, so it may send it now.
+type RecoverCheckpointDriver interface {
+	RecoverCheckpoint(context.Context, string, Operation, func([]byte) error) (Outcome, error)
+}
 type EffectCheckpoint struct {
 	Operation uint64
 	Target    Resource
@@ -75,10 +83,34 @@ type Record struct {
 	Checkpoint *EffectCheckpoint `json:",omitempty"`
 }
 
+// journalEntry is one key. A change holds step from its first read of the
+// record to its last write, native calls (an image pull, a container's stop)
+// included. mu is held only to publish or copy the record, so a reader never
+// waits for a native call: it gets the last durable record, which names the
+// pending operation since before the call began.
 type journalEntry struct {
+	step   sync.Mutex
 	mu     sync.Mutex
-	r      Record
-	failed bool // a DB write may have committed; reopen the same durable journal
+	r      Record // written with step and mu held
+	failed bool   // a DB write may have committed; reopen the same durable journal
+}
+
+func (e *journalEntry) read() (Record, bool) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.r, e.failed
+}
+
+func (e *journalEntry) publish(r Record) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.r = r
+}
+
+func (e *journalEntry) fail() {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.failed = true
 }
 
 var ErrJournalUncertain = errors.New("journal write uncertain; same database recovery required")
@@ -215,10 +247,10 @@ func (j *Journal) save(key string, e *journalEntry, r Record) error {
 		return err
 	}
 	if err = j.db.Write(map[string][]byte{"resource/" + key: b}); err != nil {
-		e.failed = true
+		e.fail()
 		return errors.Join(ErrJournalUncertain, err)
 	}
-	e.r = r
+	e.publish(cloneRecord(r)) // the caller may go on changing r
 	return nil
 }
 
@@ -231,8 +263,8 @@ func (j *Journal) Desired(key string, d Desired, capacity int) error {
 	if err != nil {
 		return err
 	}
-	e.mu.Lock()
-	defer e.mu.Unlock()
+	e.step.Lock()
+	defer e.step.Unlock()
 	if e.failed {
 		return ErrJournalUncertain
 	}
@@ -279,8 +311,8 @@ func (j *Journal) Relayout(key string, revision, generation uint64, spec string,
 	if err != nil {
 		return false, err
 	}
-	e.mu.Lock()
-	defer e.mu.Unlock()
+	e.step.Lock()
+	defer e.step.Unlock()
 	if e.failed {
 		return false, ErrJournalUncertain
 	}
@@ -306,15 +338,14 @@ func (j *Journal) Read(key string) (Record, error) {
 	if err != nil {
 		return Record{}, err
 	}
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	if e.failed {
+	r, failed := e.read()
+	if failed {
 		return Record{}, ErrJournalUncertain
 	}
-	if e.r.Schema == 0 {
+	if r.Schema == 0 {
 		return Record{}, storage.ErrMissing
 	}
-	return cloneRecord(e.r), nil
+	return cloneRecord(r), nil
 }
 
 // AppliedAbsenceDriver is only for synchronous local effects whose previous
@@ -336,8 +367,8 @@ func (j *Journal) RestoreApplied(ctx context.Context, key string, driver Applied
 	if err != nil {
 		return err
 	}
-	e.mu.Lock()
-	defer e.mu.Unlock()
+	e.step.Lock()
+	defer e.step.Unlock()
 	if e.failed {
 		return ErrJournalUncertain
 	}
@@ -390,8 +421,8 @@ func (j *Journal) step(ctx context.Context, key string, driver Driver) error {
 	if err != nil {
 		return err
 	}
-	e.mu.Lock()
-	defer e.mu.Unlock()
+	e.step.Lock()
+	defer e.step.Unlock()
 	if e.failed {
 		return ErrJournalUncertain
 	}
@@ -536,43 +567,41 @@ func (j *Journal) step(ctx context.Context, key string, driver Driver) error {
 		if saveErr != nil {
 			outcome, err = EffectUnknown, errors.Join(err, saveErr)
 		}
-	} else if fresh {
-		if checkpoint, ok := driver.(CheckpointDriver); ok && op.Kind == Apply {
-			var saveErr error
-			open := true
-			save := func(data []byte) error {
-				if !open {
-					return ErrOperation
-				}
-				if len(data) == 0 || len(data) > 64<<10 {
+	} else if run := checkpointRun(driver, op, fresh, r.Checkpoint == nil); run != nil {
+		var saveErr error
+		open := true
+		save := func(data []byte) error {
+			if !open {
+				return ErrOperation
+			}
+			if len(data) == 0 || len(data) > 64<<10 {
+				saveErr = ErrOperation
+				return saveErr
+			}
+			if r.Checkpoint != nil {
+				if r.Checkpoint.Operation != op.ID || r.Checkpoint.Target != op.Target || !bytes.Equal(r.Checkpoint.Data, data) {
 					saveErr = ErrOperation
 					return saveErr
 				}
-				if r.Checkpoint != nil {
-					if r.Checkpoint.Operation != op.ID || r.Checkpoint.Target != op.Target || !bytes.Equal(r.Checkpoint.Data, data) {
-						saveErr = ErrOperation
-						return saveErr
-					}
-					return nil
-				}
-				candidate := cloneRecord(r)
-				candidate.Checkpoint = &EffectCheckpoint{Operation: op.ID, Target: op.Target, Data: append([]byte(nil), data...)}
-				if writeErr := j.save(key, e, candidate); writeErr != nil {
-					saveErr = writeErr
-					return writeErr
-				}
-				r = candidate
 				return nil
 			}
-			outcome, err = checkpoint.ExecuteCheckpoint(ctx, key, op, save)
-			open = false
-			if saveErr != nil {
-				outcome = EffectUnknown
-				err = errors.Join(err, saveErr)
+			candidate := cloneRecord(r)
+			candidate.Checkpoint = &EffectCheckpoint{Operation: op.ID, Target: op.Target, Data: append([]byte(nil), data...)}
+			if writeErr := j.save(key, e, candidate); writeErr != nil {
+				saveErr = writeErr
+				return writeErr
 			}
-		} else {
-			outcome, err = driver.Execute(ctx, key, op)
+			r = candidate
+			return nil
 		}
+		outcome, err = run(ctx, key, op, save)
+		open = false
+		if saveErr != nil {
+			outcome = EffectUnknown
+			err = errors.Join(err, saveErr)
+		}
+	} else if fresh {
+		outcome, err = driver.Execute(ctx, key, op)
 	} else {
 		outcome, err = driver.Recover(ctx, key, op)
 	}
@@ -620,6 +649,21 @@ func (j *Journal) step(ctx context.Context, key string, driver Driver) error {
 	return nil
 }
 
+// checkpointRun is the driver call of op that may save a checkpoint, or nil:
+// the first call of an Apply, and its recovery while it has no checkpoint.
+func checkpointRun(driver Driver, op Operation, fresh, bare bool) func(context.Context, string, Operation, func([]byte) error) (Outcome, error) {
+	if op.Kind != Apply {
+		return nil
+	}
+	if d, ok := driver.(CheckpointDriver); ok && fresh {
+		return d.ExecuteCheckpoint
+	}
+	if d, ok := driver.(RecoverCheckpointDriver); ok && !fresh && bare {
+		return d.RecoverCheckpoint
+	}
+	return nil
+}
+
 func (j *Journal) Borrow(key, consumer string, generation uint64) (Lease, error) {
 	return j.borrow(key, consumer, generation, nil)
 }
@@ -653,8 +697,8 @@ func (j *Journal) borrow(key, consumer string, generation uint64, admission *con
 	if err != nil {
 		return Lease{}, err
 	}
-	e.mu.Lock()
-	defer e.mu.Unlock()
+	e.step.Lock()
+	defer e.step.Unlock()
 	if e.failed {
 		return Lease{}, ErrJournalUncertain
 	}
@@ -717,8 +761,8 @@ func (j *Journal) Return(key, consumer string, pin Lease) error {
 	if err != nil {
 		return err
 	}
-	e.mu.Lock()
-	defer e.mu.Unlock()
+	e.step.Lock()
+	defer e.step.Unlock()
 	if e.failed {
 		return ErrJournalUncertain
 	}
@@ -758,11 +802,9 @@ func (j *Journal) Keys() []string {
 	j.mu.Unlock()
 	keys := make([]string, 0, len(entries))
 	for k, e := range entries {
-		e.mu.Lock()
-		if e.r.Schema == 1 {
+		if r, _ := e.read(); r.Schema == 1 {
 			keys = append(keys, k)
 		}
-		e.mu.Unlock()
 	}
 	sort.Strings(keys)
 	return keys

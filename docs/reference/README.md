@@ -10,6 +10,7 @@
 | [장수 client·본인 키 관리](client-authentication.md) | pin·다중 사용자·원 Session 재사용·자기 credential scope/소유 증명 |
 | [사용자·구성원 조회](user-catalog.md) | 공개 계정 목록·tenant membership·현재 권한·revision 고정 페이지 |
 | [Ingress 공유 게이트웨이·SNI·분배](ingress-gateways.md) | 외부/내부 shared listener·tenant host 권한·동적 인증서·분배 정책 |
+| [인그레스의 오류 응답·error 규칙](ingress-errors.md) | 게이트웨이가 스스로 만든 오류의 답, app.yaml 줄의 `errors` |
 | [Ingress 매핑·지표·차단](ingress-management.md) | 현재 권한별 owner 관측·60초 계수·가린 오류·Raft 차단/CAS·원 결과 |
 | [클러스터 인증서 보관함](certificate-store.md) | 시스템 보호 PEM 입력·봉인 receipt·공개 버전·전용 member 키 공급 |
 | [서비스·Git 진단](service-diagnostics.md) | 현재 logical service의 유한 POST/HTTPS·owner relay·read-only Git probe·한도와 불명 결과 |
@@ -52,6 +53,7 @@
 | [클러스터/앱 자원표](../architecture/resource-ownership.md) | 정의·변경·삭제 주체와 앱 참조·수명 |
 | [노드 방화벽](node-firewall.md) | node.yaml `firewall`, `SFC-INPUT` 체인·잠금 규칙, `node-firewall` method·revision+delta·변경 기록, 클러스터 방화벽(`control/firewall`, 필수 규칙, `inherit`) |
 | [진단과 debug 로그](diagnostics.md) | node.yaml `diagnostics`(`enabled`, `debug`, `size`, `last`), `systemctl reload sfcd`, 로그 ring과 journald |
+| [웹 데몬(sfwd)](web-daemon.md) | node.yaml `cluster_apps.web.run`, 컨테이너와의 전환, `sfwd backup create`/`restore` |
 | [VPS 서버 자동 가입](vps-enroll.md) | `.well-known/sfc/node` 경로, 사용자 스크립트 예시 |
 
 관리 API는 SFCP 메시지로 처리한다. CLI의 하위 명령 이름과 wire의 `Purpose`/`Kind`는 서로 다른 분류다. 예를 들어 node 관리 명령도 사용자 관리 요청으로 전달하며, Unix 소켓에서 node 간 Raft 스트림을 열 수 있다는 뜻은 아니다.

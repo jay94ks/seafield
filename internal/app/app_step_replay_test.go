@@ -16,7 +16,8 @@ import (
 // Actual user authentication, SFCP, SDK Raft and durable FSM; no Docker or
 // kernel adapters. The delivery step's send is recorded and then lost, so the
 // deploy is Unknown; only an explicit resume-app-step sends the same command
-// again, and the shared ledger answers it once.
+// again while the owner's own resend is held, and the shared ledger answers it
+// once.
 func verifyRealStepReplay(t *testing.T, ctx context.Context, r *Runtime, read func() state.State, userOp func(string, string, uint64, any, ...state.Code) state.Result, revision func() uint64) {
 	t.Helper()
 	apps := func() control.Apps {
@@ -64,6 +65,7 @@ func verifyRealStepReplay(t *testing.T, ctx context.Context, r *Runtime, read fu
 	}
 	progress("send") // durable dispatch followed by no transmission
 	progress("unknown")
+	holdResend(r, original)
 	if s := stage(); s.Journal.Pending == nil || s.Journal.Pending.Phase != reconcile.RecoveryRequired || execution().Status() != "Unknown" {
 		t.Fatal("lost send not Unknown")
 	}

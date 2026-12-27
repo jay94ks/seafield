@@ -215,6 +215,8 @@ func (r *Runtime) subscribeEngineEvents(ctx context.Context, e *sfcp.EngineSessi
 		return err
 	}
 	r.noteEngineFeed(e, r.engineEvents)
+	r.identityFeed(true)
+	defer r.identityFeed(false)
 	go r.watchEngineFeed(ctx, e, r.engineEvents.Received)
 	for {
 		f, err := st.ReadFrame(sfcp.MaxBody)

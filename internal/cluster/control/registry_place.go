@@ -85,3 +85,38 @@ func registryAuthorityHostPort(authority string) (string, uint16, error) {
 	}
 	return strings.ToLower(u.Hostname()), port, nil
 }
+
+// registryStillNamed is why a deleted registry's name cannot be taken again
+// yet: a standing setting that names it would pass to the new registry.
+func (p Policy) registryStillNamed(s state.State, tenant, id string) (string, error) {
+	builds, err := p.ImageBuilds(s)
+	if err != nil {
+		return "", err
+	}
+	for _, row := range builds.Policies {
+		if !row.Deleted && row.Spec.Tenant == tenant && row.Spec.Registry == id {
+			return "the build policy still names the deleted registry; change or delete the policy first", nil
+		}
+	}
+	book, err := p.IngressTree(s)
+	if err != nil {
+		return "", err
+	}
+	for _, pt := range book.Tree.Points {
+		if pt.Routable == nil {
+			continue
+		}
+		if k, _ := tree.ParseKind(pt.Routable.Resolved); k.Family() != registryroute.Kind.Family() {
+			continue
+		}
+		k, _ := tree.ParseKind(pt.Routable.Kind)
+		c, _, err := registryroute.Decode(pt.Routable.Config, k.Exact())
+		if err != nil {
+			return "", err
+		}
+		if c.Tenant == tenant && c.Registry == id {
+			return "the ingress node at " + pt.Address.String() + " still names the deleted registry; remove it first", nil
+		}
+	}
+	return "", nil
+}

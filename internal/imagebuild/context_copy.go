@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"log/slog"
 
 	"github.com/moby/moby/client"
 )
@@ -46,10 +47,14 @@ func copyInputArchive(ctx context.Context, api *client.Client, native string, en
 	// success and failure join it; no background archive writer retains a pin.
 	_ = reader.CloseWithError(io.ErrClosedPipe)
 	encoded := <-done
-	if err != nil || encoded != nil {
-		// Docker HTTP errors can contain response bodies and host paths. Keep
-		// only our bounded encoder cause and cancellation classification.
-		return errors.Join(ErrStorage, ctx.Err(), encoded)
+	if err != nil {
+		// The reason names the step; the engine's answer stays in this
+		// server's log.
+		slog.Warn("folder build context refused by the engine", "container", native, "error", err)
+		return errors.Join(nativeFailure(ctx, "take the context into the build container", nil), encoded)
+	}
+	if encoded != nil {
+		return errors.Join(storageFault("the context cannot be read for the build container"), ctx.Err(), encoded)
 	}
 	return nil
 }

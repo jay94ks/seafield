@@ -30,6 +30,7 @@ type ProbeCall struct {
 	Exec              *contract.ExecProbe       `json:",omitempty"`
 	File              *contract.FileProbe       `json:",omitempty"`
 	Dependency        *contract.DependencyProbe `json:",omitempty"`
+	Resolve           *contract.ResolveProbe    `json:",omitempty"`
 }
 
 func (c ProbeCall) ID() [32]byte {
@@ -85,6 +86,7 @@ type ProbeReply struct {
 	Exec       *contract.ExecResult       `json:",omitempty"`
 	File       *contract.FileResult       `json:",omitempty"`
 	Dependency *contract.DependencyResult `json:",omitempty"`
+	Resolve    *contract.ResolveResult    `json:",omitempty"`
 }
 
 type ProbeDispatch func(context.Context, ProbeCall) (ProbeReply, error)
@@ -102,7 +104,7 @@ func (c ProbeCall) valid(request contract.Request, sequence uint64) bool {
 	if c.Kind == "hello" {
 		return sequence == 0 && count == 0 && c.DeadlineUnixMilli == request.DeadlineUnixMilli
 	}
-	return sequence > 0 && sequence <= MaxProbeCalls && count == 1 && (c.Kind == "healthz" && c.HTTP != nil || c.Kind == "connect" && c.TCP != nil || c.Kind == "exec" && c.Exec != nil || c.Kind == "file" && c.File != nil || c.Kind == "dependency" && c.Dependency != nil)
+	return sequence > 0 && sequence <= MaxProbeCalls && count == 1 && (c.Kind == "healthz" && c.HTTP != nil || c.Kind == "connect" && c.TCP != nil || c.Kind == "exec" && c.Exec != nil || c.Kind == "file" && c.File != nil || c.Kind == "dependency" && c.Dependency != nil || c.Kind == "resolve" && c.Resolve != nil)
 }
 
 func (r ProbeReply) valid(call ProbeCall) bool {
@@ -110,7 +112,7 @@ func (r ProbeReply) valid(call ProbeCall) bool {
 		return false
 	}
 	count := 0
-	for _, present := range []bool{r.HTTP != nil, r.TCP != nil, r.Exec != nil, r.File != nil, r.Dependency != nil} {
+	for _, present := range []bool{r.HTTP != nil, r.TCP != nil, r.Exec != nil, r.File != nil, r.Dependency != nil, r.Resolve != nil} {
 		if present {
 			count++
 		}
@@ -118,7 +120,7 @@ func (r ProbeReply) valid(call ProbeCall) bool {
 	if r.Failed || call.Kind == "hello" {
 		return count == 0
 	}
-	return count == 1 && (call.Kind == "healthz" && r.HTTP != nil || call.Kind == "connect" && r.TCP != nil || call.Kind == "exec" && r.Exec != nil || call.Kind == "file" && r.File != nil || call.Kind == "dependency" && r.Dependency != nil)
+	return count == 1 && (call.Kind == "healthz" && r.HTTP != nil || call.Kind == "connect" && r.TCP != nil || call.Kind == "exec" && r.Exec != nil || call.Kind == "file" && r.File != nil || call.Kind == "dependency" && r.Dependency != nil || call.Kind == "resolve" && r.Resolve != nil)
 }
 
 // Validate applies the same binding/shape check as the compiled Probe IPC.
@@ -169,6 +171,13 @@ func DispatchProbe(ctx context.Context, call ProbeCall, probe contract.Probe) (P
 		}
 		value, e := probe.Dependency(ctx, *call.Dependency)
 		r.Dependency, err = &value, e
+	case "resolve":
+		resolver, ok := probe.(contract.Resolver)
+		if call.Resolve == nil || !ok {
+			return r, ErrProbeRPC
+		}
+		value, e := resolver.Resolve(ctx, *call.Resolve)
+		r.Resolve, err = &value, e
 	default:
 		return r, ErrProbeRPC
 	}

@@ -4,12 +4,14 @@ package control
 
 import (
 	"bytes"
+	"crypto/ed25519"
 	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/jay94ks/seafield/internal/access"
 	"github.com/jay94ks/seafield/internal/cluster/state"
 	"github.com/jay94ks/seafield/internal/vps"
 )
@@ -154,6 +156,57 @@ func TestProviderVendorsMatchVPSVendors(t *testing.T) {
 		}
 		if ProviderACMEVendor(vendor) && ok {
 			t.Error(vendor, "is both an ACME CA and a VPS vendor")
+		}
+	}
+}
+
+// A person's loan (§4.1) needs both the person's own right and the web's
+// borrow key vouching for it; neither is enough alone.
+func TestProviderKeyLoanNeedsThePersonAndTheCarrier(t *testing.T) {
+	f := newNodeStorageFixture(t)
+	borrow := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{77}, 32))
+	borrowPub := [32]byte(borrow.Public().(ed25519.PublicKey))
+	c, err := f.users.PutUser("admin", 0, access.User{ID: "auto", Username: "auto", Enabled: true, Credentials: []access.Credential{
+		{ID: "web-borrow", Method: access.PrivateKey, PublicKey: borrowPub, Enabled: true, Operations: []string{BorrowProviderKeyOperation, "provider-accounts"}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	writes, code := f.p.checkpoint(f.s, c)
+	if code != state.Applied {
+		t.Fatal(code)
+	}
+	f.checkpoint(CatalogKey, writes)
+	const now = 500
+	msg := []byte("the request bound to the session")
+	proof := func(key ed25519.PrivateKey, at int64) *ProviderKeyCarrierProof {
+		return &ProviderKeyCarrierProof{PublicKey: [32]byte(key.Public().(ed25519.PublicKey)), At: at, Message: msg, Signature: ed25519.Sign(key, msg), Window: 120}
+	}
+	loan := func(who, feature, purpose, tenant string, carrier *ProviderKeyCarrierProof) error {
+		_, err := f.p.ProviderKeyLoanAllowed(f.s, f.sessions[who], now, feature, purpose, tenant, carrier)
+		return err
+	}
+	got, err := f.p.ProviderKeyLoanAllowed(f.s, f.sessions["admin"], now, ProviderDNS, "dns-read", "", proof(borrow, now))
+	if err != nil || got.CarrierUser != "auto" || got.CarrierCredential != "web-borrow" {
+		t.Fatal("admin with the carrier", got, err)
+	}
+	if loan("admin", ProviderACME, "acme-order", "", proof(borrow, now-30)) != nil {
+		t.Fatal("admin ACME with the carrier")
+	}
+	if loan("manager", ProviderDNS, "dns-change", "tenant", proof(borrow, now)) != nil || loan("manager", ProviderDNS, "dns-read", "tenant", proof(borrow, now)) != nil {
+		t.Fatal("tenant manager DNS through its tenant")
+	}
+	for name, err := range map[string]error{
+		"admin, no carrier":            loan("admin", ProviderDNS, "dns-read", "", nil),
+		"tenant without a carrier":     loan("manager", ProviderDNS, "dns-read", "tenant", nil),
+		"manager as an administrator":  loan("manager", ProviderDNS, "dns-read", "", proof(borrow, now)),
+		"manager, ACME":                loan("manager", ProviderACME, "acme-order", "tenant", proof(borrow, now)),
+		"manager, another tenant":      loan("manager", ProviderDNS, "dns-read", "other", proof(borrow, now)),
+		"an unrestricted key vouching": loan("manager", ProviderDNS, "dns-read", "tenant", proof(f.admin, now)),
+		"an old signature":             loan("admin", ProviderDNS, "dns-read", "", proof(borrow, now-600)),
+		"another message":              loan("admin", ProviderDNS, "dns-read", "", &ProviderKeyCarrierProof{PublicKey: borrowPub, At: now, Message: []byte("other"), Signature: ed25519.Sign(borrow, msg), Window: 120}),
+	} {
+		if err == nil {
+			t.Error(name, "was lent")
 		}
 	}
 }

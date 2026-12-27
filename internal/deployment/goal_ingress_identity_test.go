@@ -24,7 +24,7 @@ func ingressIdentityGoals(t *testing.T, managed bool) (*fixture, map[string]stat
 		f = makeFixture(t)
 		c, ctx = smallCompose(t), contextFor(t, f)
 	}
-	declaration := &IngressDeclaration{Node: "node-a", Host: "app.test", Listeners: []ListenerDeclaration{{Address: "192.0.2.11:8080"}}, Runtime: IngressRuntime{MaxRequests: 2, MaxConnections: 8, MaxHeaderBytes: 4096, MaxBodyBytes: 1 << 20, BufferBytes: 128 << 10, RequestTimeoutMS: 30000, DialTimeoutMS: 1000, ResponseHeaderTimeoutMS: 2000, HealthIntervalMS: 100}}
+	declaration := &IngressDeclaration{Node: srvA, Host: "app.test", Listeners: []ListenerDeclaration{{Address: "192.0.2.11:8080"}}, Runtime: IngressRuntime{MaxRequests: 2, MaxConnections: 8, MaxHeaderBytes: 4096, MaxBodyBytes: 1 << 20, BufferBytes: 128 << 10, RequestTimeoutMS: 30000, DialTimeoutMS: 1000, ResponseHeaderTimeoutMS: 2000, HealthIntervalMS: 100}}
 	declaration.Backend.Service, declaration.Backend.Port, declaration.Backend.HealthPath = "web", 8080, "/readyz"
 	c.Sfc.Ingress = declaration
 	var blueprint Blueprint
@@ -88,7 +88,7 @@ func TestIngressSameNodeCurrentAndRetainedGoalsKeepExactNativeAttachment(t *test
 					}
 					current := readIngressIdentityGoal(t, objects, currentKey)
 					current.Owner = public(next)
-					current.ResourceKeys = replacementResourceKey(t, f.cluster, "node-a", f.na, next)
+					current.ResourceKeys = replacementResourceKey(t, f.cluster, srvA, f.na, next)
 					object := objects[currentKey]
 					object.Generation, object.Revision = object.Generation+1000, object.Revision+1000
 					objects[currentKey] = object
@@ -131,12 +131,12 @@ func TestIngressSameNodeCurrentAndRetainedGoalsKeepExactNativeAttachment(t *test
 								if mutation == "wrong-cluster" {
 									proof.Cluster[0]++
 								} else {
-									proof.Node = "node-b"
+									proof.Node = srvB
 								}
 								proof.OldSignature = ed25519.Sign(f.na, lifecycle.IdentityProofBytes(*proof))
 								proof.NewSignature = ed25519.Sign(next, lifecycle.IdentityProofBytes(*proof))
 							case "unrelated-original":
-								goal.ResourceKeys = replacementResourceKey(t, f.cluster, "node-a", private(79), next)
+								goal.ResourceKeys = replacementResourceKey(t, f.cluster, srvA, private(79), next)
 							}
 							putIngressIdentityGoal(t, changed, currentKey, goal)
 							if _, err := ResolveIngress(f.cluster, ingressKey, changed[ingressKey], changed); err == nil {
@@ -174,9 +174,9 @@ func TestIngressSameNodeRejectsSignedForkAndDifferentRetainedPrefix(t *testing.T
 	ingressGoal := readIngressIdentityGoal(t, objects, ingressKey)
 	taskGoal := readIngressIdentityGoal(t, objects, taskKey)
 	ingressGoal.Owner = public(left)
-	ingressGoal.ResourceKeys = replacementResourceKey(t, f.cluster, "node-a", f.na, left)
+	ingressGoal.ResourceKeys = replacementResourceKey(t, f.cluster, srvA, f.na, left)
 	taskGoal.Owner = public(right)
-	taskGoal.ResourceKeys = replacementResourceKey(t, f.cluster, "node-a", f.na, right)
+	taskGoal.ResourceKeys = replacementResourceKey(t, f.cluster, srvA, f.na, right)
 	putIngressIdentityGoal(t, objects, ingressKey, ingressGoal)
 	putIngressIdentityGoal(t, objects, taskKey, taskGoal)
 	if sameNodeGoalOwner(f.cluster, ingressGoal, taskGoal) {
@@ -187,7 +187,7 @@ func TestIngressSameNodeRejectsSignedForkAndDifferentRetainedPrefix(t *testing.T
 	}
 	// One continuation can name the retained listener key, but it must also
 	// preserve that listener's already frozen proof/commit prefix exactly.
-	continuation := replacementResourceKey(t, f.cluster, "node-a", left, right)[0]
+	continuation := replacementResourceKey(t, f.cluster, srvA, left, right)[0]
 	continuation.Proof.Operation = "ingress-continued"
 	continuation.Index, continuation.Revision = 60, 60
 	continuation.Proof.OldSignature = ed25519.Sign(left, lifecycle.IdentityProofBytes(continuation.Proof))

@@ -152,6 +152,26 @@ func (c Catalog) Add(users access.Catalog, actor string, expected uint64, d Defi
 	return c.add(d)
 }
 
+// WithoutTenant takes tenant off every root's list; false when none names it.
+func (c Catalog) WithoutTenant(tenant string) (Catalog, bool, error) {
+	named := func(r Root) bool { return slices.Contains(r.Definition.Tenants, tenant) }
+	if !slices.ContainsFunc(c.Roots(), named) {
+		return c, false, nil
+	}
+	n, err := c.clone()
+	if err != nil {
+		return c, false, err
+	}
+	for k, r := range n.roots {
+		if named(r) {
+			r.Definition.Tenants = slices.DeleteFunc(r.Definition.Tenants, func(t string) bool { return t == tenant })
+			r.Revision = n.revision
+			n.roots[k] = r
+		}
+	}
+	return n, true, nil
+}
+
 // Registered reports whether node ever registered a root named id in this
 // cluster, including one an operator has since removed.
 func (c Catalog) Registered(node, id string) bool {

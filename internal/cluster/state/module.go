@@ -163,6 +163,7 @@ func applyModuleStage(before, candidate State, index uint64, c Command, validate
 		}
 		if code == NotMet {
 			result.Code, result.Reason = NotMet, refusalReason(writes)
+			result.ReasonCode = refusalCode(before, writes)
 		}
 		return candidate, result, "reduce"
 	}

@@ -871,10 +871,15 @@ func (s *Server) recordDelivery(h *store.Webhook, d *store.WebhookDelivery) {
 
 // sendWebhookLater delivers in the background (notify webhooks).
 func (s *Server) sendWebhookLater(h *store.Webhook, m webhookSend) {
+	turn, release, ok := s.automatic()
+	if !ok {
+		return
+	}
 	s.hooks.wg.Add(1)
 	go func() {
 		defer s.hooks.wg.Done()
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+		defer release()
+		ctx, cancel := context.WithTimeout(turn, 5*time.Minute)
 		defer cancel()
 		s.deliverWebhook(ctx, h, m)
 	}()

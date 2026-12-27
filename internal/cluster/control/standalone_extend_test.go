@@ -581,7 +581,7 @@ func TestStandaloneExtensionSubmissionChecksCurrentExpiryAfterOriginalReceipt(t 
 func standaloneStoppedExtensionFixture(t *testing.T) (*backupCoreFixture, string) {
 	t.Helper()
 	f, scope, _ := standaloneNativeCASFixture(t)
-	plan, err := f.p.PlanTaskControl(f.s, f.session, 11, "tenant", containerops.Selection{Standalone: "debug"}, "standalone-stop")
+	plan, err := f.p.PlanTaskControl(f.s, f.session, 11, "tenant", containerops.Selection{Standalone: "debug"}, "standalone-stop", true)
 	if err != nil {
 		t.Fatal(err)
 	}

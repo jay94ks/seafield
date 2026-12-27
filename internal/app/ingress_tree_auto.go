@@ -5,6 +5,7 @@ package app
 import (
 	"context"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/jay94ks/seafield/internal/cluster"
@@ -29,18 +30,28 @@ func (r *Runtime) reconcileIngressTreeAuto(ctx context.Context, v cluster.View) 
 		return err
 	}
 	var failed error
+	var plans []control.IngressAutoPlan
 	for _, app := range apps {
 		plan, err := r.controlPolicy.PlanIngressAuto(v.State, app[0], app[1], true)
 		if err != nil {
 			failed = errors.Join(failed, err)
 			continue
 		}
-		if plan.InSync {
-			continue
+		if !plan.InSync {
+			plans = append(plans, plan)
 		}
+	}
+	// One report a pass; a refused one does not hold the other apps.
+	id := func(i int) (string, string) {
+		return plans[i].Tenant + "/" + plans[i].App, fmt.Sprint(plans[i].AppRevision)
+	}
+	for _, i := range r.ingressAutoReports.order(len(plans), id) {
+		plan := plans[i]
 		report := control.IngressTreeAutoReport{Schema: 1, Cluster: r.controlPolicy.Cluster, Owner: r.Identity.Public, Tenant: plan.Tenant, App: plan.App, AppRevision: plan.AppRevision, Expected: v.State.Object(control.IngressTreeKey).Revision, Epoch: v.State.ModuleEpoch(), At: uint64(time.Now().Unix())}
 		report.Signature = r.sign(control.IngressTreeAutoReportBytes(report))
 		_, err = r.report(ctx, "ingress-tree-auto-report", report, errIngressTreeAuto)
+		key, mark := id(i)
+		r.ingressAutoReports.sent(key, mark, err)
 		return errors.Join(failed, err)
 	}
 	return failed

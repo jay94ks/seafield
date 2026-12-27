@@ -3,6 +3,7 @@
 package control
 
 import (
+	"crypto/ed25519"
 	"github.com/jay94ks/seafield/internal/access"
 	"github.com/jay94ks/seafield/internal/cluster/lifecycle"
 	"github.com/jay94ks/seafield/internal/cluster/membership"
@@ -91,6 +92,12 @@ func (p Policy) validateNodeOrigins(d membership.Directory) error {
 		}
 	}
 
+	for _, row := range d.Pauses {
+		if p.validatePauseOrigin(row) != nil {
+			return ErrCatalog
+		}
+	}
+
 	if d.Runtime == nil {
 		return nil
 	}
@@ -162,4 +169,23 @@ func drainOperationForCordon(raw []byte) string {
 		return ""
 	}
 	return q.Operation
+}
+
+// validatePauseOrigin checks that a pause mark is what its signed original
+// says: a user's pause-node or resume-node, or the server's own lift.
+func (p Policy) validatePauseOrigin(row membership.Pause) error {
+	var op UserOperation
+	if canonical(row.Origin, &op) == nil && op.VerifyOriginal(p.Cluster) == nil {
+		target, err := pauseTarget(op.Change.Action, op.Change.Payload)
+		pause := op.Change.Action == "pause-node"
+		if err != nil || !pause && op.Change.Action != "resume-node" || target.ID != row.Node || op.Change.Expected+1 != row.Revision || pause != row.Enabled || pause && (target.Hold != row.Hold || op.At != row.At) {
+			return ErrCatalog
+		}
+		return nil
+	}
+	var r MemberReport
+	if canonical(row.Origin, &r) != nil || r.Action != PauseLiftAction || r.Cluster != p.Cluster || r.Node != row.Node || row.Enabled || r.Reporter == ([32]byte{}) || !ed25519.Verify(ed25519.PublicKey(r.Reporter[:]), MemberReportBytes(r), r.Signature) {
+		return ErrCatalog
+	}
+	return nil
 }

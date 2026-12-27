@@ -281,17 +281,25 @@ func (r *Runtime) askVoters(ctx context.Context, s state.State, q certificateReq
 		}
 	}
 	slices.SortFunc(peers, func(a, b sfcp.Peer) int { return strings.Compare(a.ID, b.ID) })
+	return r.askPeers(ctx, peers, body, want)
+}
+
+// askPeers asks each connected voter once, in order, for the key of want.
+func (r *Runtime) askPeers(ctx context.Context, peers []sfcp.Peer, body []byte, want [32]byte) ([]byte, error) {
+	var cause error
 	for _, peer := range peers {
 		// One voter that cannot be reached must not use up the whole read.
 		peerCtx, cancel := context.WithTimeout(ctx, certificateVoterWait)
 		session, err := r.Mesh.Dial(peerCtx, peer)
 		if err != nil {
 			cancel()
+			cause = err
 			continue
 		}
 		raw, err := session.FetchCertificateMaterial(peerCtx, body)
 		cancel()
 		if err != nil {
+			cause = err
 			continue
 		}
 		reply, err := schema.Decode[certificateKeyReply](raw)
@@ -301,6 +309,13 @@ func (r *Runtime) askVoters(ctx context.Context, s state.State, q certificateReq
 			continue
 		}
 		return reply.Key, nil
+	}
+	if len(peers) == 0 {
+		return nil, fmt.Errorf("%w: no voter is connected", ingress.ErrNoVoterReachable)
+	}
+	if cause != nil {
+		// No voter answered: that says nothing about the certificate.
+		return nil, fmt.Errorf("%w: %v", ingress.ErrNoVoterReachable, cause)
 	}
 	return nil, certstore.ErrCertificate
 }
@@ -504,7 +519,10 @@ func (r *Runtime) openStoreCertificate(ctx context.Context, v certstore.Certific
 	}
 	native := r.certificateNative()
 	view, err := r.certificateView(ctx)
-	if err != nil || view.Local {
+	if err != nil {
+		return ingress.CertificateVersion{}, fmt.Errorf("%w: %v", ingress.ErrNoCurrentState, err)
+	}
+	if view.Local {
 		return ingress.CertificateVersion{}, sfcp.ErrAdmission
 	}
 	key, err := r.voterKey(view.State, v.Metadata.ID)
@@ -517,6 +535,9 @@ func (r *Runtime) openStoreCertificate(ctx context.Context, v certstore.Certific
 		key, err = r.askVoters(ctx, view.State, certificateRequest{Read: &q}, v.Digest())
 	}
 	defer clear(key)
+	if errors.Is(err, ingress.ErrNoVoterReachable) {
+		return ingress.CertificateVersion{}, err
+	}
 	if err != nil || len(key) != 32 {
 		return ingress.CertificateVersion{}, certstore.ErrCertificate
 	}
@@ -571,16 +592,27 @@ func (r *Runtime) ingressCertificates(ctx context.Context, host string, previous
 		return nil, sfcp.ErrAdmission
 	}
 	view, err := r.certificateView(ctx)
-	if err != nil || view.Local {
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", ingress.ErrNoCurrentState, err)
+	}
+	if view.Local {
 		return nil, sfcp.ErrAdmission
 	}
-	catalog, err := r.controlPolicy.Certificates(view.State)
+	at := time.Now().Unix()
+	index := view.State.Index()
+	// Nothing committed moved since this host last loaded, and no validity
+	// boundary passed: the answer is what the cache holds, with no decode.
+	if r.certStamps.fresh(host, index, at, previous) {
+		return slices.Clone(previous), nil
+	}
+	catalog, err := r.controlPolicy.CertificatesShared(view.State)
 	if err != nil {
+		r.certStamps.forget(host)
 		return nil, err
 	}
-	at := time.Now().Unix()
 	selected := catalog.LookupHost(host, at)
 	if len(selected) == 0 {
+		r.certStamps.forget(host)
 		return nil, ingress.ErrCertificateWithdrawn
 	}
 	var result []ingress.CertificateVersion
@@ -594,8 +626,10 @@ func (r *Runtime) ingressCertificates(ctx context.Context, host string, previous
 		result = append(result, certificate)
 	}
 	if failure != nil {
+		r.certStamps.forget(host)
 		return nil, failure
 	}
+	r.certStamps.record(host, index, catalog.NextBoundary(at), result)
 	return result, nil
 }
 

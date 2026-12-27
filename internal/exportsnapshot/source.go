@@ -14,13 +14,19 @@ import (
 	"github.com/jay94ks/seafield/internal/cluster/membership"
 	"github.com/jay94ks/seafield/internal/config"
 	"github.com/jay94ks/seafield/internal/credentials"
+	"github.com/jay94ks/seafield/internal/identity"
+	"slices"
 	"sort"
+	"strings"
 
+	"github.com/jay94ks/seafield/internal/access"
 	"github.com/jay94ks/seafield/internal/cluster/control"
 	"github.com/jay94ks/seafield/internal/cluster/state"
 	"github.com/jay94ks/seafield/internal/engine"
 	"github.com/jay94ks/seafield/internal/exportbundle"
 	"github.com/jay94ks/seafield/internal/exportsource"
+	"github.com/jay94ks/seafield/internal/imagebuild"
+	"github.com/jay94ks/seafield/internal/tenancy"
 )
 
 // ErrKindNotExportable is returned for a kind this build cannot read yet. It
@@ -71,12 +77,51 @@ func Missing() []string {
 type reader func(Snapshot) ([]exportbundle.Record, error)
 
 var readers = map[string]reader{
+	"virtual-apps": func(s Snapshot) ([]exportbundle.Record, error) {
+		b, err := s.Policy.VirtualApps(s.State)
+		if err != nil {
+			return nil, err
+		}
+		live, err := liveTenants(s)
+		if err != nil {
+			return nil, err
+		}
+		return exportsource.VirtualApps(b, live)
+	},
+	"vpn-addresses": func(s Snapshot) ([]exportbundle.Record, error) {
+		b, err := s.Policy.VPNAddresses(s.State)
+		if err != nil {
+			return nil, err
+		}
+		live, err := liveTenants(s)
+		if err != nil {
+			return nil, err
+		}
+		return exportsource.VPNAddresses(b, live)
+	},
 	"networks": func(s Snapshot) ([]exportbundle.Record, error) {
 		r, err := s.Policy.Resources(s.State)
 		if err != nil {
 			return nil, err
 		}
 		return exportsource.Networks(r.Networks.AllNetworks())
+	},
+	"network-dns": func(s Snapshot) ([]exportbundle.Record, error) {
+		live, err := liveTenants(s)
+		if err != nil {
+			return nil, err
+		}
+		sources, err := s.Policy.ManagedDNS(s.State)
+		if err != nil {
+			return nil, err
+		}
+		var facts []exportsource.NetworkDNSFact
+		for key, src := range sources {
+			if d := src.Definition; live[d.Tenant] {
+				facts = append(facts, exportsource.NetworkDNSFact{Tenant: d.Tenant, Network: d.Network, Revision: s.State.Object(key).Revision, Policy: d.Policy})
+			}
+		}
+		return exportsource.NetworkDNS(facts)
 	},
 	"domains": func(s Snapshot) ([]exportbundle.Record, error) {
 		t, err := s.Policy.IngressTree(s.State)
@@ -101,7 +146,21 @@ var readers = map[string]reader{
 		if err != nil {
 			return nil, err
 		}
-		return exportsource.Storage(c.Roots(), names)
+		live, err := liveTenants(s)
+		if err != nil {
+			return nil, err
+		}
+		roots := c.Roots()
+		for i := range roots {
+			var keep []string
+			for _, t := range roots[i].Definition.Tenants {
+				if live[t] {
+					keep = append(keep, t)
+				}
+			}
+			roots[i].Definition.Tenants = keep
+		}
+		return exportsource.Storage(roots, names)
 	},
 	"registries": func(s Snapshot) ([]exportbundle.Record, error) {
 		hosted, err := s.Policy.Registries(s.State)
@@ -119,7 +178,7 @@ var readers = map[string]reader{
 		var mine []exportsource.HostedRegistry
 		for _, e := range hosted.Entries() {
 			if !e.Deleted {
-				mine = append(mine, exportsource.HostedRegistry{Spec: e.Spec, Revision: e.Revision})
+				mine = append(mine, exportsource.HostedRegistry{Spec: e.Spec, Revision: e.Revision, Life: e.Initial.Change.Expected})
 			}
 		}
 		hostedRecords, err := exportsource.HostedRegistries(mine, exported)
@@ -140,7 +199,222 @@ var readers = map[string]reader{
 		if err != nil {
 			return nil, err
 		}
-		return append(external, hostedRecords...), nil
+		cat, err := s.Policy.Catalog(s.State)
+		if err != nil {
+			return nil, err
+		}
+		off, rev := map[string][]string{}, map[string]uint64{}
+		for _, t := range cat.Tenants() {
+			if t.Phase == access.TenantDeleted {
+				continue
+			}
+			ts, err := s.Policy.TenantRegistrySources(s.State, t.ID)
+			if err != nil {
+				return nil, err
+			}
+			off[t.ID], rev[t.ID] = ts.Disabled, ts.Revision
+		}
+		sources, err := exportsource.TenantSourcesOff(off, rev)
+		if err != nil {
+			return nil, err
+		}
+		return append(append(external, hostedRecords...), sources...), nil
+	},
+	"egress": func(s Snapshot) ([]exportbundle.Record, error) {
+		b, err := s.Policy.Egress(s.State)
+		if err != nil {
+			return nil, err
+		}
+		live, err := liveTenants(s)
+		if err != nil {
+			return nil, err
+		}
+		all := []exportsource.PolicyRecord{{Scope: "cluster", Rec: b.Cluster}}
+		for t, r := range b.Tenants {
+			if live[t] {
+				all = append(all, exportsource.PolicyRecord{Scope: "tenant/" + t, Rec: r})
+			}
+		}
+		for a, r := range b.ClusterApps {
+			all = append(all, exportsource.PolicyRecord{Scope: "clusterapp/" + a, Rec: r})
+		}
+		return exportsource.PolicyRecords(all, "")
+	},
+	"dns-upstreams": func(s Snapshot) ([]exportbundle.Record, error) {
+		d, err := s.Policy.DNSUpstreams(s.State)
+		if err != nil {
+			return nil, err
+		}
+		live, err := liveTenants(s)
+		if err != nil {
+			return nil, err
+		}
+		all := []exportsource.PolicyRecord{{Scope: "cluster", Rec: d.Global}}
+		for t, r := range d.Tenants {
+			if live[t] {
+				all = append(all, exportsource.PolicyRecord{Scope: "tenant/" + t, Rec: r})
+			}
+		}
+		keep := d.FailureKeep
+		if keep == control.DefaultDNSFailureKeep {
+			keep = ""
+		}
+		return exportsource.PolicyRecords(all, keep)
+	},
+	"cluster-firewall": func(s Snapshot) ([]exportbundle.Record, error) {
+		f, err := s.Policy.ClusterFirewall(s.State)
+		if err != nil {
+			return nil, err
+		}
+		return exportsource.ClusterFirewall(f)
+	},
+	"backup-stores": func(s Snapshot) ([]exportbundle.Record, error) {
+		_, names, err := nodeFacts(s)
+		if err != nil {
+			return nil, err
+		}
+		b, err := s.Policy.BackupStores(s.State)
+		if err != nil {
+			return nil, err
+		}
+		live, err := liveTenants(s)
+		if err != nil {
+			return nil, err
+		}
+		var all []exportsource.BackupStoreSource
+		for _, x := range b.Stores {
+			var tenants []string
+			for _, t := range x.Tenants {
+				if live[t] {
+					tenants = append(tenants, t)
+				}
+			}
+			all = append(all, exportsource.BackupStoreSource{Node: x.Node, Name: x.Name, Path: x.Path, AllTenants: x.AllTenants, Tenants: tenants, Keep: x.Keep, Revision: x.Revision})
+		}
+		return exportsource.BackupStores(all, names)
+	},
+	"quotas": func(s Snapshot) ([]exportbundle.Record, error) {
+		_, names, err := nodeFacts(s)
+		if err != nil {
+			return nil, err
+		}
+		r, err := s.Policy.Resources(s.State)
+		if err != nil {
+			return nil, err
+		}
+		live, err := liveTenants(s)
+		if err != nil {
+			return nil, err
+		}
+		var limits []tenancy.NodeLimit
+		for _, l := range r.Quotas.Limits() {
+			if l.Tenant == "" || live[l.Tenant] {
+				limits = append(limits, l)
+			}
+		}
+		return exportsource.Quotas(limits, names)
+	},
+	"diagnostics-read": func(s Snapshot) ([]exportbundle.Record, error) {
+		_, names, err := nodeFacts(s)
+		if err != nil {
+			return nil, err
+		}
+		b, err := s.Policy.DiagnosticsReads(s.State)
+		if err != nil {
+			return nil, err
+		}
+		return exportsource.DiagnosticsReads(b.Grants, names)
+	},
+	"dns-records": func(s Snapshot) ([]exportbundle.Record, error) {
+		_, names, err := nodeFacts(s)
+		if err != nil {
+			return nil, err
+		}
+		b, err := s.Policy.DNSRecords(s.State)
+		if err != nil {
+			return nil, err
+		}
+		return exportsource.DNSRecords(b.Docs, names)
+	},
+	"image-merge": func(s Snapshot) ([]exportbundle.Record, error) {
+		_, names, err := nodeFacts(s)
+		if err != nil {
+			return nil, err
+		}
+		m, err := s.Policy.ImageMerge(s.State)
+		if err != nil {
+			return nil, err
+		}
+		return exportsource.ImageMerge(m.On, names)
+	},
+	"node-shell": func(s Snapshot) ([]exportbundle.Record, error) {
+		_, names, err := nodeFacts(s)
+		if err != nil {
+			return nil, err
+		}
+		b, err := s.Policy.NodeShells(s.State)
+		if err != nil {
+			return nil, err
+		}
+		return exportsource.NodeShell(b.Policy, names)
+	},
+	"checker-policies": func(s Snapshot) ([]exportbundle.Record, error) {
+		c, err := s.Policy.Lifecycles(s.State)
+		if err != nil {
+			return nil, err
+		}
+		live, err := liveTenants(s)
+		if err != nil {
+			return nil, err
+		}
+		return exportsource.CheckerPolicies(c, live)
+	},
+	"access-settings": func(s Snapshot) ([]exportbundle.Record, error) {
+		c, err := s.Policy.Catalog(s.State)
+		if err != nil {
+			return nil, err
+		}
+		live, err := liveTenants(s)
+		if err != nil {
+			return nil, err
+		}
+		var grants []access.VolumeFileFolderGrant
+		for _, t := range c.Tenants() {
+			if live[t.ID] {
+				grants = append(grants, c.VolumeFileGrants(t.ID, "", "", "")...)
+			}
+		}
+		return exportsource.AccessSettings(c.NodeCLI(), c.Clock(), c.Access(), grants)
+	},
+	"image-build-policies": func(s Snapshot) ([]exportbundle.Record, error) {
+		b, names, live, err := buildInputs(s)
+		if err != nil {
+			return nil, err
+		}
+		var specs []imagebuild.Policy
+		revs := map[string]uint64{}
+		for _, r := range b.Policies {
+			if !r.Deleted {
+				specs = append(specs, r.Spec)
+				revs[r.Spec.Tenant] = r.Revision
+			}
+		}
+		return exportsource.BuildPolicies(specs, revs, names, live)
+	},
+	"image-build-contexts": func(s Snapshot) ([]exportbundle.Record, error) {
+		b, names, live, err := buildInputs(s)
+		if err != nil {
+			return nil, err
+		}
+		var specs []imagebuild.ContextSpec
+		revs := map[string]uint64{}
+		for _, r := range b.Contexts {
+			if !r.Deleted {
+				specs = append(specs, r.Spec)
+				revs[r.Spec.Tenant+"/"+r.Spec.ID] = r.Revision
+			}
+		}
+		return exportsource.BuildContexts(specs, revs, names, live)
 	},
 	"users": func(s Snapshot) ([]exportbundle.Record, error) {
 		u, _, err := userRecords(s)
@@ -202,7 +476,7 @@ func nodeFacts(s Snapshot) ([]exportsource.NodeFact, map[string]string, error) {
 		}
 		name := string(config.PeerName(e.Peer))
 		names[e.Peer.ID] = name
-		f := exportsource.NodeFact{Name: name, Revision: e.Revision}
+		f := exportsource.NodeFact{Name: name, ID: e.Peer.ID, Revision: e.Revision, Owners: nodeOwners(d.Cluster, e)}
 		view, ok := s.Policy.PublicNodeView(s.State, e.Peer.ID)
 		switch {
 		case !ok:
@@ -284,6 +558,10 @@ func volumeRecords(s Snapshot) ([]exportbundle.Record, error) {
 	if err != nil {
 		return nil, err
 	}
+	shares, err := s.Policy.VolumeShares(s.State)
+	if err != nil {
+		return nil, err
+	}
 	var facts []exportsource.VolumeFact
 	for _, r := range v.Registered() {
 		owner, _ := r.State.Owner()
@@ -294,6 +572,9 @@ func volumeRecords(s Snapshot) ([]exportbundle.Record, error) {
 		}
 		if fx := r.Native.Fixed; fx != nil {
 			f.FixedRoot, f.FixedPath = fx.Root.Root.ID, fx.Path
+		}
+		if sh, ok := shares.Share(f.Scope); ok && sh.Mode != control.VolumeRemoteOff {
+			f.Remote = sh.Mode
 		}
 		facts = append(facts, f)
 	}
@@ -327,7 +608,11 @@ func appFacts(declarations []control.AppDeclaration, names map[string]string) ([
 		if node == "" && d.DefaultNode != "" {
 			notes = append(notes, fmt.Sprintf("the app %s/%s was placed by default on a server that left the cluster; its default server is not exported", d.Tenant, d.App))
 		}
-		facts = append(facts, exportsource.AppFact{Tenant: d.Tenant, App: d.App, Revision: d.Revision, Standalone: d.Standalone, Down: d.Down, Body: d.Body, Overlays: d.Overlays, LocalBody: d.LocalBody, DefaultNode: node})
+		var cd *exportsource.AppCD
+		if d.CD != nil {
+			cd = &exportsource.AppCD{Policy: d.CD.Policy, Paused: d.CD.Paused, Approvers: d.CD.Approvers}
+		}
+		facts = append(facts, exportsource.AppFact{Deployment: d.Deployment, CD: cd, CDOff: d.CDOff, Images: d.Images, Tenant: d.Tenant, App: d.App, Revision: d.Revision, Standalone: d.Standalone, Down: d.Down, Body: d.Body, Overlays: d.Overlays, LocalBody: d.LocalBody, DefaultNode: node})
 	}
 	return facts, notes
 }
@@ -337,4 +622,98 @@ func appFacts(declarations []control.AppDeclaration, names map[string]string) ([
 func (s *Source) Notes() []string {
 	_, notes, _ := appRecords(s.snap)
 	return notes
+}
+
+// Books counts the stored objects of every control book of the snapshot and
+// says, per book, what the export does with it (exportbundle.Books): the
+// lines for the notes, and the books that no disposition names (a setting the
+// export would lose without a word), which refuse the export.
+func (s *Source) Books() (notes, unclassified []string) {
+	counts := map[string]int{}
+	for key, o := range s.snap.State.RangeObjects("control/") {
+		if o.Present {
+			counts[exportbundle.BookOf(key)]++
+		}
+	}
+	return bookLines(counts)
+}
+
+// bookLines is Books over the counts of stored objects per book.
+func bookLines(counts map[string]int) (notes, unclassified []string) {
+	books := make([]string, 0, len(counts))
+	for b := range counts {
+		books = append(books, b)
+	}
+	sort.Strings(books)
+	for _, b := range books {
+		d, known := exportbundle.Books[b]
+		switch {
+		case !known:
+			unclassified = append(unclassified, fmt.Sprintf("%s: %d stored object(s) and no disposition: the export would lose them without a word", b, counts[b]))
+		case d.NotCarried != "" && d.Kind != "":
+			// a part of the book: its whole count would say more than is left out
+			notes = append(notes, fmt.Sprintf("not carried from %s: %s", b, d.NotCarried))
+		case d.NotCarried != "":
+			notes = append(notes, fmt.Sprintf("not carried: %s, %d stored object(s): %s", b, counts[b], d.NotCarried))
+		case d.Dropped != "":
+			notes = append(notes, fmt.Sprintf("dropped by design: %s, %d stored object(s): %s", b, counts[b], d.Dropped))
+		}
+	}
+	for _, p := range exportbundle.PerNode {
+		notes = append(notes, "per node, not carried: "+p)
+	}
+	return notes, unclassified
+}
+
+// liveTenants are the tenants that still exist (a deleted tenant is a
+// tombstone): the new cluster has no such tenant and would refuse an item that
+// names one, so every kind that names tenants keeps only these.
+func liveTenants(s Snapshot) (map[string]bool, error) {
+	c, err := s.Policy.Catalog(s.State)
+	if err != nil {
+		return nil, err
+	}
+	live := map[string]bool{}
+	for _, t := range c.Tenants() {
+		if t.Phase != access.TenantDeleted {
+			live[t.ID] = true
+		}
+	}
+	return live, nil
+}
+
+// scopeLive tells whether a policy scope ("cluster", "tenant/<t>",
+// "clusterapp/<name>") names a tenant that still exists.
+func scopeLive(live map[string]bool, scope string) bool {
+	t, ok := strings.CutPrefix(scope, "tenant/")
+	return !ok || live[t]
+}
+
+// buildInputs reads the image build book with what its converters need.
+func buildInputs(s Snapshot) (control.ImageBuildCatalog, map[string]string, map[string]bool, error) {
+	_, names, err := nodeFacts(s)
+	if err != nil {
+		return control.ImageBuildCatalog{}, nil, nil, err
+	}
+	live, err := liveTenants(s)
+	if err != nil {
+		return control.ImageBuildCatalog{}, nil, nil, err
+	}
+	b, err := s.Policy.ImageBuilds(s.State)
+	return b, names, live, err
+}
+
+// nodeOwners are the owner labels of the engine resources of one node: the
+// cluster and every identity key the node has had (the current one and both
+// sides of each rotation), written as the engine writes them.
+func nodeOwners(cluster [32]byte, e membership.Entry) []string {
+	var out []string
+	if key, err := identity.ParseKey(e.Peer.Key); err == nil {
+		out = append(out, engine.Owner(cluster, key))
+	}
+	for _, row := range e.Keys {
+		out = append(out, engine.Owner(cluster, row.Proof.Old), engine.Owner(cluster, row.Proof.New))
+	}
+	sort.Strings(out)
+	return slices.Compact(out)
 }

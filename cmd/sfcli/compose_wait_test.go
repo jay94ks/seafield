@@ -198,8 +198,12 @@ func TestComposeWaitFollowsReplacementWaveOfItsOwnOperation(t *testing.T) {
 		}
 		return row, true, nil
 	}
-	if code := waitComposeOperation(ctx, o, "tenant", observe, io.Discard, io.Discard); code != 0 || calls != 3 {
+	var notes strings.Builder
+	if code := waitComposeOperation(ctx, o, "tenant", observe, io.Discard, &notes); code != 0 || calls != 3 {
 		t.Fatal("replacement wave was not followed", code, calls)
+	}
+	if got := notes.String(); strings.Count(got, "waiting: removing the replaced containers (step 1 of 1, node jay2)") != 1 {
+		t.Fatalf("the replacement was not explained once: %q", got)
 	}
 	// Another operation's wave is still not this one.
 	other := func(context.Context) (control.AppView, bool, error) {
@@ -207,6 +211,29 @@ func TestComposeWaitFollowsReplacementWaveOfItsOwnOperation(t *testing.T) {
 	}
 	if code := waitComposeOperation(ctx, o, "tenant", other, io.Discard, io.Discard); code != 4 {
 		t.Fatal("foreign replacement wave followed", code)
+	}
+}
+
+// Removing the replaced containers of a running deployment is not taking the
+// app down.
+func TestAppStatusTellsReplacingFromGoingDown(t *testing.T) {
+	row := control.AppView{Operation: deployment.OperationSummary{ID: "next", Status: "Running"},
+		Replacement: &deployment.ReplacementProgress{Wave: 1, Waves: 2, Node: "jay2", Phase: "retiring"},
+		Retirement: &control.AppRetirementStatus{ID: "roll-1", Status: "Retiring",
+			Pending: &control.AppRetirementPending{Key: "workload/task/t/a/web", Phase: "drain"}}}
+	if got := appStatus(row); got != "replacing" {
+		t.Fatal(got)
+	}
+	if got, want := replacementText(row), "removing the replaced containers (step 1 of 2, node jay2): drain of workload/task/t/a/web has no result yet"; got != want {
+		t.Fatal(got)
+	}
+	row.Retirement.ID = "down-1"
+	if got := appStatus(row); got != "going down" {
+		t.Fatal(got)
+	}
+	row.Retirement.Status = "Retired"
+	if got := appStatus(row); got != "down" {
+		t.Fatal(got)
 	}
 }
 
@@ -277,5 +304,25 @@ func TestComposeWaitKeepsWaitingWhenExitedTaskRecovers(t *testing.T) {
 	}
 	if strings.Count(diagnostic.String(), "waiting: ") != 2 {
 		t.Fatal("each reason change is printed once", diagnostic.String())
+	}
+}
+
+// A deploy the server ended while it held for its tags is no longer the
+// app's operation: the wait fails with the server's reason, not with the
+// state of the deploy before it.
+func TestComposeWaitSaysWhyAHeldDeployEnded(t *testing.T) {
+	o, err := parseComposeOptions([]string{"wait", "-p", "app", "--operation", "next"}, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	o.ended = func(context.Context) string { return "the deploy ended (ADDRESS_CONFLICT)" }
+	observe := func(context.Context) (control.AppView, bool, error) {
+		return control.AppView{Operation: deployment.OperationSummary{ID: "previous", Status: "Succeeded"}, Health: "Healthy"}, true, nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	var said bytes.Buffer
+	if code := waitComposeOperation(ctx, o, "tenant", observe, io.Discard, &said); code != 4 || !strings.Contains(said.String(), "ADDRESS_CONFLICT") {
+		t.Fatal(code, said.String())
 	}
 }

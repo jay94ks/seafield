@@ -3,10 +3,13 @@
 package control
 
 import (
+	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/json"
+	"slices"
 	"testing"
 
+	"github.com/jay94ks/seafield/internal/access"
 	"github.com/jay94ks/seafield/internal/cluster/state"
 	"github.com/jay94ks/seafield/internal/deployment"
 	"gopkg.in/yaml.v3"
@@ -67,4 +70,39 @@ func TestDeclarationsCarryTheDefaultServerOfTheDeployedDocument(t *testing.T) {
 	if len(d) != 1 || d[0].DefaultNode != "node-a" || string(d[0].Body) != string(document) {
 		t.Fatalf("declaration = %+v", d)
 	}
+}
+
+// The continuous delivery of an app, its pause and its approvers are part of
+// the declaration.
+func TestDeclarationsCarryContinuousDelivery(t *testing.T) {
+	f, _ := fieldCASFixture(t)
+	f.session.Scopes = append(f.session.Scopes, access.Scope{Tenant: "tenant", Actions: []access.Action{access.Read, access.ManageCD}})
+	f.session.Signature = ed25519.Sign(f.node, access.SessionBytes(f.session))
+	delivery := func() deployment.Delivery {
+		apps, err := f.p.Apps(f.s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		d, ok := apps.Delivery("tenant", "source-app")
+		if !ok {
+			t.Fatal("no delivery")
+		}
+		return d
+	}
+	applyRestartCore(t, f, signedAs(t, f, f.session, "grant", "grant-cd-approver", delivery().Revision(), AppCDApproverChange{Tenant: "tenant", App: "source-app", User: "admin"}), state.Applied)
+	applyRestartCore(t, f, signedAs(t, f, f.session, "pause", "pause-app-cd", delivery().Revision(), AppCDChange{Tenant: "tenant", App: "source-app"}), state.Applied)
+	apps, err := f.p.Apps(f.s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range apps.Declarations() {
+		if d.App != "source-app" {
+			continue
+		}
+		if d.Deployment == "" || d.CD == nil || !d.CD.Paused || !slices.Equal(d.CD.Approvers, []string{"admin"}) || d.CD.Policy.Source.Repository != delivery().Policy().Source.Repository || d.CDOff {
+			t.Fatalf("declaration = %+v cd = %+v", d.Deployment, d.CD)
+		}
+		return
+	}
+	t.Fatal("no declaration")
 }

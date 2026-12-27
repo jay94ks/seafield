@@ -24,6 +24,18 @@ type Stream interface {
 
 type ManagementHandler func(context.Context, *Session, Stream, Frame) error
 
+// UntilCallerGone is ctx, also ending when the peer gives up on stream: a QUIC
+// caller that cancels its call ends the stream's context. A Unix stream has no
+// such signal, and ctx is returned as it is.
+func UntilCallerGone(ctx context.Context, stream any) (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithCancel(ctx)
+	if s, ok := stream.(interface{ Context() context.Context }); ok {
+		stop := context.AfterFunc(s.Context(), cancel)
+		return ctx, func() { stop(); cancel() }
+	}
+	return ctx, cancel
+}
+
 // DuplexStream adds per-direction deadlines only where long-lived sessions
 // need them. Ordinary RPC/test stream implementations retain Stream unchanged.
 type DuplexStream interface {

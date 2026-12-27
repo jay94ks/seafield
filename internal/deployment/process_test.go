@@ -69,7 +69,7 @@ func TestComposeImageAdapterUsesCurrentTenantPolicyAndTypedOverrides(t *testing.
 	entry := Arguments{}
 	command := Arguments{"/new-command"}
 	s := ComposeService{Image: ref, Command: &command, Entrypoint: &entry, Environment: Environment{"OVERRIDE": "new"}, StopGracePeriod: "120s", StopSignal: "SIGQUIT", Healthcheck: &Healthcheck{Test: []string{"CMD-SHELL", "exit 0"}, Interval: "1s", Timeout: "1s", Retries: 2, StartInterval: "1s"}}
-	p, err := s.ResolveProcess(context.Background(), docker, f.c, "alice", "tenant", "node-a", false)
+	p, err := s.ResolveProcess(context.Background(), docker, f.c, "alice", "tenant", srvA, false)
 	if err != nil || p.ImageID != id || len(p.Entrypoint) != 0 || !reflect.DeepEqual(p.Command, []string{"/new-command"}) || !reflect.DeepEqual(p.Env, []string{"OVERRIDE=new"}) || p.Healthcheck.Retries != 2 || p.StopSignal != "SIGQUIT" {
 		t.Fatal("typed Compose -> actual SDK -> product process", p, err)
 	}
@@ -103,15 +103,15 @@ func TestComposeImageAdapterUsesCurrentTenantPolicyAndTypedOverrides(t *testing.
 	imageHasVolume.Store(true)
 	s.Memory = "8m"
 	s.Tmpfs = []string{"/scratch:size=4m,mode=0700,uid=10001,gid=10001"}
-	if _, err = s.ResolveProcess(context.Background(), docker, f.c, "alice", "tenant", "node-a", false); err != nil {
+	if _, err = s.ResolveProcess(context.Background(), docker, f.c, "alice", "tenant", srvA, false); err != nil {
 		t.Fatal("single-file tmpfs did not cover image VOLUME", err)
 	}
 	s.Tmpfs = nil
-	if _, err = s.ResolveProcess(context.Background(), docker, f.c, "alice", "tenant", "node-a", false); err == nil {
+	if _, err = s.ResolveProcess(context.Background(), docker, f.c, "alice", "tenant", srvA, false); err == nil {
 		t.Fatal("unmapped image VOLUME accepted by Compose SDK adapter")
 	}
 	before := inspections.Load()
-	if _, err = s.ResolveProcess(context.Background(), docker, f.c, "alice", "other", "node-a", true); err == nil {
+	if _, err = s.ResolveProcess(context.Background(), docker, f.c, "alice", "other", srvA, true); err == nil {
 		t.Fatal("cross-tenant image lookup admitted")
 	}
 	tenant, _ := f.c.Tenant("tenant")
@@ -119,11 +119,11 @@ func TestComposeImageAdapterUsesCurrentTenantPolicyAndTypedOverrides(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = s.ResolveProcess(context.Background(), docker, revoked, "alice", "tenant", "node-a", false); err == nil {
+	if _, err = s.ResolveProcess(context.Background(), docker, revoked, "alice", "tenant", srvA, false); err == nil {
 		t.Fatal("cached image bypassed current trust")
 	}
 	s.Volumes = Mounts{{Type: "volume", Source: "data", Target: "/data"}}
-	if _, err = s.ResolveProcess(context.Background(), docker, f.c, "alice", "tenant", "node-a", false); err == nil {
+	if _, err = s.ResolveProcess(context.Background(), docker, f.c, "alice", "tenant", srvA, false); err == nil {
 		t.Fatal("unsupported input mount silently dropped")
 	}
 	if inspections.Load() != before {

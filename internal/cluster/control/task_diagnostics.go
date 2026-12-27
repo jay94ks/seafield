@@ -38,16 +38,13 @@ func (p Policy) DiagnosticTask(s state.State, key string, generation uint64, own
 	return eventlog.Target{}, ErrCatalog
 }
 
+// managedTaskService is the declared service of the app's Task key.
 func managedTaskService(key, tenant, app string) (string, error) {
-	prefix := "workload/task/" + tenant + "/" + app + "/"
-	if len(key) <= len(prefix) || key[:len(prefix)] != prefix {
+	got, name, instance, err := deployment.TaskFromKey(key)
+	if err != nil || got != tenant || name != app || !lifecycle.ValidID(instance.Service) {
 		return "", ErrCatalog
 	}
-	service := key[len(prefix):]
-	if !lifecycle.ValidID(service) {
-		return "", ErrCatalog
-	}
-	return service, nil
+	return instance.Service, nil
 }
 
 func (p Policy) DiagnosticTaskReason(s state.State, target eventlog.Target, detail *eventlog.Detail) {

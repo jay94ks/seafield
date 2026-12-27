@@ -8,9 +8,14 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"gopkg.in/yaml.v3"
+	"maps"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
+	"github.com/jay94ks/seafield/internal/buildinfo"
 	"github.com/jay94ks/seafield/internal/cluster/state"
 	"github.com/jay94ks/seafield/internal/deployment"
 	"github.com/jay94ks/seafield/internal/network/services"
@@ -33,6 +38,14 @@ type appScenario struct {
 	// node is the server whose runtime reports and signs (the app's owner);
 	// the fixture's node when nil.
 	node ed25519.PrivateKey
+	// lateReport: every new generation reports once more before each
+	// retire-finish, which names app-surge-late-report.
+	lateReport bool
+	// cluster is what the members announce: user changes name the features
+	// sfcd would name for them.
+	cluster buildinfo.Features
+	// features are what the user's entries name besides their own.
+	features []buildinfo.Feature
 }
 
 func (x *appScenario) key() ed25519.PrivateKey {
@@ -89,7 +102,7 @@ func (x *appScenario) report(action, key string, retire *AppRetirementProgress, 
 	if r, ok := i.Retirement(); ok && strings.HasPrefix(action, "retire-") {
 		operation = r.ID
 	}
-	r := AppProgress{Schema: 1, Cluster: x.f.p.Cluster, Reporter: [32]byte(x.key().Public().(ed25519.PublicKey)), Tenant: "tenant", App: x.app, Operation: operation, Action: action, Key: key, Expected: i.Revision(), RootRevision: x.f.s.Object(AppsKey).Revision, Epoch: x.f.s.ModuleEpoch(), At: x.at, RequestID: fmt.Sprintf("scenario-%d", x.f.s.Index()), Retire: retire, Observation: observation, Release: x.release}
+	r := AppProgress{Schema: 1, Cluster: x.f.p.Cluster, Reporter: [32]byte(x.key().Public().(ed25519.PublicKey)), Tenant: "tenant", App: x.app, Operation: operation, Action: action, Key: key, Expected: i.Revision(), RootRevision: x.f.s.Object(AppsKey).Revision, Epoch: x.f.s.ModuleEpoch(), At: x.at, RequestID: fmt.Sprintf("scenario-%d", x.f.s.Index()), Retire: retire, Observation: observation, Release: x.release, LateReport: action == "retire-finish" && x.lateReport, AbandonedFence: retire != nil && retire.Phase == "abandon" && slices.Contains(x.features, buildinfo.AppAbandonedFenceV1)}
 	if StageReport(r.Action) {
 		r.Stage = x.f.p.StageDigest(x.f.s, r.Tenant, r.App, r.Key)
 	}
@@ -162,8 +175,28 @@ func (x *appScenario) closeOriginals() {
 		phase("delete")
 		x.releaseAddresses(key, target.Original.Native)
 	}
+	if x.lateReport {
+		x.reportAgain()
+	}
 	x.report("retire-finish", "", &AppRetirementProgress{}, nil)
 	x.projectDNS()
+}
+
+// reportAgain reports every running Task's current generation once more.
+func (x *appScenario) reportAgain() {
+	x.t.Helper()
+	_, _, e := x.view()
+	for _, step := range e.Steps() {
+		_, _, e = x.view()
+		stage, _ := e.Stage(step.Key)
+		if step.Kind != "task" || stage.Held() || stage.Result == nil || stage.Observation == nil {
+			continue
+		}
+		o := *stage.Observation
+		o.Sequence++
+		o.Signature = ed25519.Sign(x.key(), deployment.ObservationBytes(o))
+		x.report("observe", step.Key, nil, &o)
+	}
 }
 
 // projectDNS applies the managed DNS owner's pending projection updates.
@@ -235,12 +268,18 @@ func (x *appScenario) releaseAddresses(key, native string) {
 // every stage the current wave allows. It reports whether anything moved.
 func (x *appScenario) applyAllowed() bool {
 	x.t.Helper()
+	return x.applyAllowedExcept("")
+}
+
+// applyAllowedExcept leaves the steps of one kind unsent.
+func (x *appScenario) applyAllowedExcept(kind string) bool {
+	x.t.Helper()
 	moved := false
 	_, _, e := x.view()
 	for _, step := range e.Steps() {
 		_, _, e = x.view()
 		stage, _ := e.Stage(step.Key)
-		if !e.ReplacementAllows(step.Key) || stage.Result != nil && stage.Observation != nil && !stage.Held() {
+		if step.Kind == kind || !e.ReplacementAllows(step.Key) || stage.Result != nil && stage.Observation != nil && !stage.Held() {
 			continue
 		}
 		if stage.Command == nil {
@@ -326,26 +365,54 @@ func (x *appScenario) run() {
 // way a web or CLI edit uploads it, and records the commands.
 func (x *appScenario) edit(id string, change func(*deployment.Compose)) {
 	x.t.Helper()
+	input := x.input()
+	change(&input)
+	x.deploy(id, input)
+}
+
+// input is the compose input of the current execution.
+func (x *appScenario) input() deployment.Compose {
+	x.t.Helper()
 	_, _, e := x.view()
 	raw, _ := e.Blueprint().Encode()
 	var record struct{ Input deployment.Compose }
 	if json.Unmarshal(raw, &record) != nil {
 		x.t.Fatal("current input")
 	}
-	change(&record.Input)
+	return record.Input
+}
+
+// takeoverApp is the app the planner treats as one it may take over.
+func (x *appScenario) takeoverApp() string {
+	if slices.Contains(x.features, buildinfo.AppDeploymentTakeoverV1) {
+		return x.app
+	}
+	return ""
+}
+
+// deploy plans input and begins it as operation id, planning as sfcd does
+// when the entries name the takeover.
+func (x *appScenario) deploy(id string, input deployment.Compose) {
+	x.t.Helper()
 	catalog, _ := x.f.p.Catalog(x.f.s)
-	planning, err := x.f.p.AppPlanning(x.f.s, "admin", "tenant")
+	planning, err := x.f.p.appPlanningWith(x.f.s, "admin", "tenant", x.takeoverApp(), slices.Contains(x.features, buildinfo.AppTakeoverAddressesV1), slices.Contains(x.features, buildinfo.AppTakeoverInputsV1))
 	if err != nil {
 		x.t.Fatal(err)
 	}
-	plan, err := deployment.CompileApp(record.Input, catalog, planning)
+	plan, err := deployment.CompileApp(input, catalog, planning)
 	if err != nil {
 		x.t.Fatal(err)
 	}
-	raw, err = plan.Encode()
+	raw, err := plan.Encode()
 	if err != nil {
 		x.t.Fatal(err)
 	}
+	x.begin(id, raw)
+}
+
+// begin uploads the plan artifact raw and begins it as operation id.
+func (x *appScenario) begin(id string, raw []byte) {
+	x.t.Helper()
 	x.change(id+"-upload", "begin-app-upload", 0, AppUploadBegin{Tenant: "tenant", App: x.app, Deployment: "deploy", ID: id, Length: len(raw), Digest: sha256.Sum256(raw)})
 	for start, index := 0, 0; start < len(raw); start, index = start+deployment.ArtifactPartBytes, index+1 {
 		x.change(fmt.Sprintf("%s-part-%d", id, index), "put-app-part", uint64(index+1), AppUploadPart{Tenant: "tenant", ID: id, Index: index, Data: raw[start:min(len(raw), start+deployment.ArtifactPartBytes)]})
@@ -370,6 +437,14 @@ func (x *appScenario) change(request, action string, expected uint64, payload an
 	cmd, err := op.SignedCommand()
 	if err != nil {
 		x.t.Fatal(err)
+	}
+	if !x.cluster.Empty() {
+		if cmd.Features, err = x.f.p.CommandFeatures(op, x.f.s, x.cluster); err != nil {
+			x.t.Fatal(err)
+		}
+	}
+	if len(x.features) != 0 {
+		cmd.Features, _ = buildinfo.NewFeatures(append(cmd.Features.List(), x.features...)...)
 	}
 	if result := x.apply(cmd); result.Code != state.Applied {
 		x.t.Fatalf("%s refused: %v (%s)", action, result, ExplainAppChange(x.f.p, x.f.s, op))
@@ -397,6 +472,16 @@ func (x *appScenario) replay() {
 	}
 }
 
+// TestAppScenarioSurgeLateReport reports the new generation between the
+// original's Gone and the finish of its retirement, and checks the replay.
+func TestAppScenarioSurgeLateReport(t *testing.T) {
+	f, app := beginImageReplacement(t)
+	x := newAppScenario(t, f, app)
+	x.lateReport = true
+	x.run()
+	x.replay()
+}
+
 // TestAppScenarioLiveEdits runs the lab's live edits: an image change, then
 // a resource-only change of the same app, and checks the replay. The surge
 // run stops after the first edit: closing a surged original's fresh address
@@ -420,5 +505,68 @@ func TestAppScenarioLiveEdits(t *testing.T) {
 			}
 			x.replay()
 		})
+	}
+}
+
+// The plan its own plan request makes is taken by begin-app on a cluster with
+// every planning feature, with a run-once service and without one, also when
+// the plan was made before the cluster had app-oneshot-edge. A verdict the plan
+// records and the request leaves out would refuse the deploy as PLAN_CONFLICT.
+func TestAppScenarioPlanRequestMatchesBeginWithEveryFeature(t *testing.T) {
+	for name, c := range map[string]struct{ once, before bool }{
+		"plain": {}, "run once": {once: true}, "run once, planned before": {once: true, before: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f, app := beginImageReplacement(t)
+			x := newAppScenario(t, f, app)
+			x.run()
+			x.cluster = buildinfo.MustFeatures(planningFeatures...)
+			input := x.input()
+			for service, s := range input.Services {
+				s.Image = strings.ReplaceAll(s.Image, strings.Repeat("a", 64), strings.Repeat("b", 64))
+				input.Services[service] = s
+			}
+			if c.once {
+				names := slices.Sorted(maps.Keys(input.Services))
+				once := input.Services[names[0]]
+				once.DependsOn, once.DNS, once.DNSSearch = nil, nil, nil
+				input.Services["once"] = once
+				waits := input.Services[names[0]]
+				waits.DependsOn = maps.Clone(waits.DependsOn)
+				if waits.DependsOn == nil {
+					waits.DependsOn = map[string]deployment.ServiceDependency{}
+				}
+				waits.DependsOn["once"] = deployment.ServiceDependency{Condition: "service_completed_successfully"}
+				input.Services[names[0]] = waits
+			}
+			document, err := yaml.Marshal(input)
+			if err != nil {
+				t.Fatal(err)
+			}
+			planned := x.cluster
+			if c.before {
+				planned = planned.Without(buildinfo.MustFeatures(buildinfo.AppOneShotEdgeV1))
+			}
+			raw, err := x.f.p.AppPlanArtifactWith(x.f.s, x.f.session, 2, "tenant", AppPlanRequest{Document: document, Deployment: "deploy"}, AppPlanOptionsFor(planned))
+			if err != nil {
+				t.Fatal(err)
+			}
+			b, err := deployment.DecodeBlueprint(raw)
+			if err != nil || b.RunOnceEdges() != (c.once && !c.before) {
+				t.Fatal("recorded verdict", b.RunOnceEdges(), err)
+			}
+			x.begin("planned", raw)
+		})
+	}
+}
+
+// Every switch of the plan options is on for a cluster that has every planning
+// feature: a new one that AppPlanOptionsFor leaves out fails here.
+func TestAppPlanOptionsForSetsEverySwitch(t *testing.T) {
+	v := reflect.ValueOf(AppPlanOptionsFor(buildinfo.MustFeatures(planningFeatures...)))
+	for i := range v.NumField() {
+		if v.Field(i).Kind() == reflect.Bool && v.Type().Field(i).Name != "NoIngressWeights" && !v.Field(i).Bool() {
+			t.Error(v.Type().Field(i).Name)
+		}
 	}
 }

@@ -78,7 +78,7 @@ func (p Policy) validateManagedTaskDNS(s state.State, projection ResourceProject
 		return err
 	}
 	if err := admitIngressConsumers(projection, g); err != nil {
-		return err
+		return ErrCatalog
 	}
 	catalog, err := p.Catalog(s)
 	if err != nil {
@@ -162,7 +162,7 @@ func (p Policy) ManagedTaskDNS(s state.State, task deployment.ObjectRef) ([]AppD
 				}
 				// A whole fresh group digest is checked, including remote owner
 				// records. A view for the earlier empty network grants no Task.
-				if _, err := p.managedDNSMaterial(s, apps, network.Reference.Owner, row); err != nil || row.Managed.Bridge != network.Reference.Source {
+				if _, err := p.managedDNSMaterial(s, apps, network.Reference.Owner, row, false); err != nil || row.Managed.Bridge != network.Reference.Source {
 					return nil, ErrCatalog
 				}
 				if !slices.ContainsFunc(row.Config.Names, func(name services.DNSName) bool {

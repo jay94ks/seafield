@@ -16,6 +16,9 @@ import (
 )
 
 func (a Inventory) validClaim(c Claim) bool {
+	if c.Lost != nil && (c.Lost.Revision == 0 || c.Step.Kind != "ingress") {
+		return false
+	}
 	root := ResourceKey(c.Step.Kind, a.d.Tenant, a.d.App, "root")
 	if root == "" || len(c.Step.Key) < len(root)-4 {
 		return false
@@ -163,7 +166,7 @@ func (a Inventory) ValidateRefusal() string {
 		}
 	}
 	if d.Active != nil {
-		e := Execution{*d.Active}
+		e := a.withLeftRoutes(Execution{d: *d.Active})
 		if bad := e.ValidateRefusal(); bad != "" {
 			return "EXECUTION_" + bad
 		}
@@ -217,7 +220,7 @@ func (a Inventory) ValidateRefusal() string {
 				}
 			}
 			if t.Superseded {
-				if c.Step.Retain || !r.KeepExecution || t.Drain != nil || t.Proof != nil || t.Delete != nil || t.Retained != nil || t.Closed && !a.validRemoval(c, RemovalProof{r.ID, r.Revision, nil, nil, nil, t.Gone, true, t.Abandoned}) || !t.Closed && (len(t.Gone) != 0 || t.Abandoned != 0) {
+				if c.Step.Retain || !r.KeepExecution && !r.Surge || t.Drain != nil || t.Proof != nil || t.Delete != nil || t.Retained != nil || t.Closed && !a.validRemoval(c, RemovalProof{r.ID, r.Revision, nil, nil, nil, t.Gone, true, t.Abandoned}) || !t.Closed && (len(t.Gone) != 0 || t.Abandoned != 0) {
 					return "INVENTORY_SUPERSEDED"
 				}
 				continue

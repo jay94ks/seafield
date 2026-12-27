@@ -185,3 +185,35 @@ func TestBalancerReintroduceOnlyTheFloorGeneration(t *testing.T) {
 		t.Fatalf("stuck floor not recovered: %v", err)
 	}
 }
+
+// A surge's successor that left the list comes back while its original still
+// retires beside it.
+func TestBalancerReintroduceBesideARetiringOriginal(t *testing.T) {
+	b, err := NewBalancer(100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	original := Backend{ID: "a", Generation: 3, Weight: 1, Capacity: 4}
+	successor := Backend{ID: "a", Generation: 5, Weight: 1, Capacity: 4}
+	draining := func(s Backend) Backend { s.Draining = true; return s }
+	for _, s := range []Backend{original, draining(original), successor, draining(successor)} {
+		if err = b.Update(s); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err = b.Remove("a", 5); err != nil {
+		t.Fatal(err)
+	}
+	if b.Reintroduce("a", 3) {
+		t.Fatal("the retiring original's generation lowered the floor")
+	}
+	if !b.Reintroduce("a", 5) {
+		t.Fatal("the successor cannot come back")
+	}
+	if err = b.Update(successor); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = RestoreBalancer(b.Checkpoint()); err != nil {
+		t.Fatal(err)
+	}
+}

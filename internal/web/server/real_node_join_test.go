@@ -77,7 +77,7 @@ func TestRealServerNodeJoin(t *testing.T) {
 	if code != 200 || sum["cluster"] != hex.EncodeToString(inv.Cluster[:]) || sum["source"].(map[string]any)["key"] != inv.Source.Key || sum["joinId"] != "join-node-1" {
 		t.Fatalf("summary: %d %v", code, sum)
 	}
-	if code, out := f.do("GET", "/api/v1/nodes/node-0/invitation", nil); code != 403 {
+	if code, out := f.do("GET", "/api/v1/nodes/"+srv0+"/invitation", nil); code != 403 {
 		t.Fatalf("full member: %d %v", code, out)
 	}
 	if code, out := f.do("POST", "/api/v1/nodes/node-1/promote", map[string]any{"opId": op()}); code != 409 {

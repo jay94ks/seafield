@@ -13,7 +13,7 @@ import (
 func TestShadowCatchesBorrowedAppsWrite(t *testing.T) {
 	f, _, _ := observedTaskFixture(t, "docker")
 	useValidateMode(t, validateShadow)
-	permitAppsDecoded.Store(nil)
+	resetPermitAppsDecodes()
 	apps, err := f.p.readOnlyApps(f.s)
 	if err != nil {
 		t.Fatal(err)
@@ -24,7 +24,7 @@ func TestShadowCatchesBorrowedAppsWrite(t *testing.T) {
 	entry.Inventory = other
 	apps.entries[key] = entry
 	defer func() {
-		permitAppsDecoded.Store(nil)
+		resetPermitAppsDecodes()
 		if recover() == nil {
 			t.Fatal("write into the shared apps not caught")
 		}

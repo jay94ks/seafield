@@ -117,7 +117,7 @@ func TestIngressProxyFailureObservationSettlesOriginalRequest(t *testing.T) {
 			now := i.record.Balances["api"].Backends[0].Spec
 			i.mu.Unlock()
 			m.mu.Unlock()
-			if now.Healthy || o.LastHealthFailure != "upstream-timeout" || o.Error != "" {
+			if now.Healthy || !strings.HasPrefix(o.LastHealthFailure, "GET /health failed: upstream-timeout (backend ") || o.Error != "" {
 				t.Fatal("timeout not a failure, or poisoned owner", o)
 			}
 			break
@@ -149,8 +149,9 @@ func TestIngressProxyFailureObservationSettlesOriginalRequest(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if o.LastHealthFailure == "http-503" {
-			if o.Ready || o.LastHealthFailure != "http-503" || o.Error != "" {
+		// The check's reason is recorded before its verdict is applied.
+		if strings.HasPrefix(o.LastHealthFailure, "GET /") && strings.Contains(o.LastHealthFailure, " answered 503 (backend ") && !o.Ready {
+			if o.Error != "" {
 				t.Fatal("health rejection not distinguished", o)
 			}
 			break

@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"crypto/ed25519"
 	"encoding/json"
+	"maps"
 	"strings"
 	"testing"
 
@@ -14,8 +15,16 @@ import (
 )
 
 type inventoryFixture struct {
+	// original is the plan a deploy planned again began with.
+	original Blueprint
+	// input and ctx are those of the running rollout (redeployedFixture).
+	input Compose
+	ctx   PlanningContext
 	*executionFixture
 	a Inventory
+	// beginErr is the refusal of the deploy under test when the fixture was
+	// asked to allow one (PlanningContext feature "test-allow-refusal").
+	beginErr error
 }
 
 func inventoryFor(t *testing.T, x *executionFixture, ctx PlanningContext) *inventoryFixture {
@@ -29,7 +38,7 @@ func inventoryFor(t *testing.T, x *executionFixture, ctx PlanningContext) *inven
 		t.Fatal(err)
 	}
 	x.e, _ = a.Execution()
-	return &inventoryFixture{x, a}
+	return &inventoryFixture{executionFixture: x, a: a}
 }
 func newInventoryFixture(t *testing.T) *inventoryFixture {
 	x := runFixture(t)
@@ -205,8 +214,27 @@ func TestInventoryNoopAndOrphanUnionAcrossOperations(t *testing.T) {
 			t.Fatal("implicit prune")
 		}
 	}
+	// Without app-prune-removed a prune that is the only change is refused;
+	// with it, it is a stop of its own, in the last wave.
 	_, err = x.a.Begin(x.a.Revision(), x.f.c, ctx, b, "pruned", "submitter", 1, true)
 	deny(t, err)
+	removing := ctx
+	removing.Features = maps.Clone(ctx.Features)
+	if removing.Features == nil {
+		removing.Features = map[string]bool{}
+	}
+	removing.Features[FeaturePruneRemoved], removing.Features[FeaturePruneAsked] = true, true
+	target, err := Compile(c, x.f.c, removing)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pruned, err := x.a.Begin(x.a.Revision(), x.f.c, removing, target, "pruned", "submitter", 1, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e, ok := pruned.Execution(); !ok || e.d.Replacement == nil || !e.d.Replacement.Plan.Prune {
+		t.Fatal("pruned without a stop set")
+	}
 	x.keep(x.a.Begin(x.a.Revision(), x.f.c, ctx, b, "next", "submitter", 1, false))
 	x.b = b
 	x.e, _ = x.a.Execution()

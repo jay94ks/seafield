@@ -17,6 +17,7 @@ import (
 	"github.com/jay94ks/seafield/internal/cli"
 	"github.com/jay94ks/seafield/internal/cluster/control"
 	"github.com/jay94ks/seafield/internal/cluster/lifecycle"
+	"github.com/jay94ks/seafield/internal/observability"
 	"github.com/jay94ks/seafield/internal/sfcp"
 )
 
@@ -36,6 +37,7 @@ func clusterCommand(g *globals) *cli.Command {
 			clusterCLIPolicyCommand(g),
 			clusterClockSkewCommand(g),
 			clusterExportableCommand(g),
+			clusterVPSCreateWaitCommand(g),
 			clusterAccessPolicyCommand(g),
 			clusterUpgradeCommand(g),
 		},
@@ -119,6 +121,14 @@ own view instead and says so; --writes fails, since only the leader counts.`,
 				}
 				if mixed := mixedVersions(status.Nodes); mixed != "" {
 					fmt.Fprintf(c.Out, "Versions are mixed: %s\n", mixed)
+				}
+				if w := status.WebWriter; w != nil {
+					fmt.Fprintf(c.Out, "Web writer: %s (number %d.%d)\n", cli.NodeName(w.Node), w.Term, w.Seq)
+				}
+				for _, n := range status.Nodes {
+					if w := n.WebDaemon; w != nil {
+						fmt.Fprintf(c.Out, "Web daemon %s: %s\n", cli.NodeName(n.Node), webDaemonText(*w))
+					}
 				}
 				fmt.Fprintln(c.Out)
 			}
@@ -576,6 +586,19 @@ user. 'allow' lifts that. Without an argument, shows the policy.`,
 				Expected: f.expect(policy.Revision), Payload: control.NodeCLIChange{DisableNodeCLIOperation: block}}, false)
 		},
 	}
+}
+
+// webDaemonText says whether a server's web daemon is there.
+func webDaemonText(w observability.WebDaemon) string {
+	switch {
+	case w.Up && w.Version != "":
+		return "up (sfwd " + w.Version + ")"
+	case w.Up:
+		return "up"
+	case w.Seen != 0:
+		return "absent since " + time.Unix(int64(w.Seen), 0).Local().Format("01-02 15:04")
+	}
+	return "absent"
 }
 
 // appliedText is a server's applied index. Another server's comes from its

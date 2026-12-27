@@ -48,7 +48,7 @@ func TestCordonBlocksNewPlansButPreservesAcceptedTaskBindingAndControl(t *testin
 	if err != nil || !ctx.Nodes[node].Draining {
 		t.Fatal("new plans still admit node", err)
 	}
-	if _, err = f.p.PlanTaskRestart(f.s, f.session, 10, "tenant", selection); err != nil {
+	if _, err = f.p.PlanTaskRestart(f.s, f.session, 10, "tenant", selection, true); err != nil {
 		t.Fatal("existing Task control withdrawn", err)
 	}
 	binding, exists := apps.Binding(ref)

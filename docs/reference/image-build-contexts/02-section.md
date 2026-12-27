@@ -11,6 +11,7 @@
 | `begin-build-zip-upload` | `{Tenant,Context,Upload,Length,Digest,ExpiresAt,ChunkBytes?}` | 최초0. 같은 ID/tombstone 재사용 금지. 길이≤500,000,000 bytes·고정 scope·예산 예약·tenant당 열린 upload≤16 |
 | `put-build-zip-part` | `{Tenant,Upload,Receipt}` | legacy stage-only part의 명시 UserOperation. 해당 upload revision과 원 owner PartReceipt만 수락. 새 CLI의 Record part는 아래 owner report로 확정하며 **raw Data를 받는 Raft action이 아님** |
 | `upload-build-zip` | `{Tenant,ID,Upload,Fact}` | 해당 upload revision. 전 part·owner SealReceipt·creator/context/정책 CAS를 확인하고 버전 생성과 upload close를 같은 변경으로 수행 |
+| `publish-build-zip` | `{Tenant,Context,Saved}` | 컨텍스트 revision. 모든 서버가 `app-folder-build`를 알릴 때만. 빌더가 저장한 ZIP의 서명 증거로 버전 하나를 만든다 |
 | `abort-build-zip-upload` | `{Tenant,Upload}` | 해당 upload revision. creator만 가능. 원 bytes의 물리 회수 완료를 뜻하지 않음 |
 
 정책/컨텍스트의 네 정의/삭제 action은 tenant 관리 명령으로 쓸 수 있다. upload 작업·owner fact 수락은 별도 명시 운영 경로이며 app.yaml/CD에 합치지 않는다. part/abort/consume의 upload CAS(노드가 action에서 정한다)는 관련 없는 root 변경을 허용하지만 원 upload CAS와 현재 context/policy/root를 완화하지 않는다. begin은 outer root CAS를 유지한다.

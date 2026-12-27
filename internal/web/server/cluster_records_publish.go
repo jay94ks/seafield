@@ -200,7 +200,7 @@ func (s *Server) clusterRecordsPoll(ctx context.Context, ws *webSession) {
 		if row.Left || ctx.Err() != nil {
 			continue
 		}
-		s.publishDomain(ctx, ws, row.Domain, false)
+		s.publishDomain(ctx, ws, nil, row.Domain, false)
 	}
 	// A domain whose last record was removed has no document any more:
 	// take what was put away once.
@@ -210,28 +210,35 @@ func (s *Server) clusterRecordsPoll(ctx context.Context, ws *webSession) {
 	}
 	for _, p := range pubs {
 		if !seen[p.Domain] && len(p.Records) > 0 && ctx.Err() == nil {
-			s.publishDomain(ctx, ws, p.Domain, false)
+			s.publishDomain(ctx, ws, nil, p.Domain, false)
 		}
 	}
 }
 
 // publishSoon publishes one domain in the background as the watcher's
 // session, right after a write through this web.
+// Only the writer publishes; elsewhere the writer's watch picks the change up.
 func (s *Server) publishSoon(domain string) {
+	turn, release, ok := s.automatic()
+	if !ok {
+		return
+	}
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		defer release()
+		ctx, cancel := context.WithTimeout(turn, time.Minute)
 		defer cancel()
 		ws, err := s.watchSession(ctx)
 		if err != nil {
 			return
 		}
-		s.publishDomain(ctx, ws, domain, false)
+		s.publishDomain(ctx, ws, nil, domain, false)
 	}()
 }
 
 // publishDomain reads the domain's records as ws and puts them at its
-// provider when needed (force: compare with the provider now).
-func (s *Server) publishDomain(ctx context.Context, ws *webSession, domain string, force bool) {
+// provider when needed (force: compare with the provider now). The token
+// is lent to who, the person who asked; nil (the watcher) is unattended.
+func (s *Server) publishDomain(ctx context.Context, ws, who *webSession, domain string, force bool) {
 	l := s.dnsPublish.domainLock(domain)
 	l.Lock()
 	defer l.Unlock()
@@ -296,7 +303,7 @@ func (s *Server) publishDomain(ctx context.Context, ws *webSession, domain strin
 		fail("no-provider")
 		return
 	}
-	prov, err := s.openDNS(ctx, p, "dns-change")
+	prov, err := s.openDNS(ctx, who, "", p, "dns-change")
 	if err != nil {
 		code := "provider"
 		if errors.Is(err, errProviderMissing) {

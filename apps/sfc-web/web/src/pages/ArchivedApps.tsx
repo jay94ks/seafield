@@ -26,6 +26,7 @@ import { usePoll } from '../lib/usePoll';
 import { archivedLive, BOOK, bookLive, volumesLive } from '../lib/liveTopics';
 import { ARCHIVE_BUSY, ARCHIVE_PHASE, archiveFailure, archiveIdProblem, canArchive, currentArchive, restoreState } from './archiveText';
 import { DeployTabs, NoTenant } from './Deploy';
+import { HistoryCollect } from './HistoryCollect';
 import { Pick } from '../components/Selector';
 import { ROOT_KIND, rootItem } from '../lib/pickSources';
 import { tr } from '../i18n';
@@ -328,6 +329,7 @@ function AppRow({
             <button type="button" className="btn sm danger" disabled={!!purgeTitle} title={purgeTitle} onClick={onPurge}>
               {tr('완전 삭제')}</button>
           </div>
+          <HistoryCollect tenant={tenant} app={row.app} canDeploy={canDeploy} />
         </div>
       </td>
       <td>

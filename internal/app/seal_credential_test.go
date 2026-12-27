@@ -61,9 +61,24 @@ func TestSealSourceOpensBuiltinCredentialVerifier(t *testing.T) {
 		if _, _, err := r.sealSource(ctx).Open(sealexport.KindCredential, ref); err == nil {
 			t.Fatalf("voter %d opened a value while the cluster is not exportable", i)
 		}
+		if key, _, err := r.sealSource(ctx).ContentKey(); err == nil {
+			clear(key)
+			t.Fatalf("voter %d gave the content key while the cluster is not exportable", i)
+		}
 	}
 	setClusterExportable(t, ctx, m, 0, true)
 	for i, r := range m.Nodes[:2] {
+		var key []byte
+		for { // the view that turned the setting on reaches a follower a moment later
+			if key, _, err = r.sealSource(ctx).ContentKey(); err == nil || ctx.Err() != nil {
+				break
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+		if err != nil || len(key) != 32 {
+			t.Fatalf("voter %d: no content key once exportable: %v", i, err)
+		}
+		clear(key)
 		var got []byte
 		var revision uint64
 		for { // a follower learns the record from Raft a moment later
@@ -82,5 +97,15 @@ func TestSealSourceOpensBuiltinCredentialVerifier(t *testing.T) {
 		if _, _, err := r.sealSource(ctx).Open(sealexport.KindSecret, ref); err == nil {
 			t.Fatal("a credential reference was opened as a secret")
 		}
+	}
+}
+
+// A refusal names the content key when no item is asked for, not an empty item.
+func TestSealNameNamesTheContentKeyAndTheItem(t *testing.T) {
+	if got := sealName(contentKeyName, ""); got != "content key" {
+		t.Fatalf("sealName = %q", got)
+	}
+	if got := sealName("secrets", "app/db"); got != `secrets "app/db"` {
+		t.Fatalf("sealName = %q", got)
 	}
 }

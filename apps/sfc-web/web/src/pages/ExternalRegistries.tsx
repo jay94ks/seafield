@@ -5,7 +5,7 @@
 // 자격 원문은 웹 어디에도 없다. 정의 검사·보관함 읽기·권한·기록 CAS는 sfcd 몫이다.
 // 정의마다 실제로 읽는 노드(reader)를 연결해야 받기·로그인 시험이 된다. 정의를 바꾸면 읽던 노드가 멈추므로 다시 연결한다.
 import { useEffect, useMemo, useRef, useState, type Ref } from 'react';
-import { Link, useSearchParams } from 'react-router-dom';
+import { Link, useSearchParams, useNavigate } from 'react-router-dom';
 import { ApiError } from '../api/client';
 import {
   CLUSTER_VAULT,
@@ -353,6 +353,7 @@ export function ExternalTab() {
 
 /** tenant ''는 클러스터 외부 저장소(/cluster/external-registries, 시스템 관리자, 08-ui-80 #1198). 로그인 정보는 클러스터 보관함(realm '') */
 export function ExternalRegistriesView({ tenant, canDeploy }: { tenant: string; canDeploy: boolean }) {
+  const navigate = useNavigate();
   const toast = useToast();
   const [params, setParams] = useSearchParams();
   const list = usePoll((s) => externalRegistries(tenant, s), [tenant], 0, bookLive(BOOK.externalRegistries));
@@ -409,7 +410,11 @@ export function ExternalRegistriesView({ tenant, canDeploy }: { tenant: string; 
       disabledReason: !canDeploy ? NEED : !r.reader ? tr('연결된 노드가 없습니다') : r.reader.draining ? tr('이미 해제하는 중입니다') : undefined,
       onSelect: () => setUnbind(r),
     },
-    { label: tr('이 저장소의 이미지 보기'), disabledReason: tr('아직 지원하지 않습니다(외부 저장소 이미지 목록)') },
+    {
+      label: tr('이 저장소의 이미지 보기'),
+      disabledReason: !tenant ? tr('테넌트의 외부 저장소만 이미지 목록을 봅니다') : r.deleted ? tr('지운 정의입니다') : !r.enabled ? tr('꺼진 정의는 목록을 읽지 않습니다') : !r.reader || r.reader.draining ? tr('읽을 노드를 먼저 연결하세요') : undefined,
+      onSelect: () => navigate(`/images?registry=${encodeURIComponent(r.id)}`),
+    },
     { label: tr('쓰는 곳 보기'), onSelect: () => (setSel(r.id), setTimeout(() => usersRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' }), 50)) },
     { sep: true, label: '' },
     { label: tr('등록 해제…'), danger: true, disabledReason: r.deleted ? tr('이미 지웠습니다') : canDeploy ? undefined : NEED, onSelect: () => setDel(r) },

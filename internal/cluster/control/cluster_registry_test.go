@@ -6,9 +6,11 @@ import (
 	"crypto/ed25519"
 	"encoding/json"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/jay94ks/seafield/internal/access"
+	"github.com/jay94ks/seafield/internal/buildinfo"
 
 	"github.com/jay94ks/seafield/internal/cluster/state"
 	"github.com/jay94ks/seafield/internal/ingress/tree"
@@ -58,8 +60,24 @@ func TestClusterRegistryLivesWithoutATenant(t *testing.T) {
 	registryReportFixture(t, f, RegistryReport{ID: spec.ID, Action: "closed", SpecRevision: run.SpecRevision, Generation: run.Generation, Gone: gone, Budget: budget}, state.Applied)
 	entry = registryEntry(t, f, spec)
 	f.apply("admin", "delete-registry", entry.Revision, RegistrySelection{"", spec.ID}, state.Applied)
-	if !registryEntry(t, f, spec).Deleted {
+	deleted := registryEntry(t, f, spec)
+	if !deleted.Deleted {
 		t.Fatal("not deleted")
+	}
+
+	// The name is taken again only when every server can read such a row;
+	// the revision and the run generation go on from the deleted one.
+	f.apply("admin", "put-registry", deleted.Revision, RegistryPut{spec}, state.NotMet)
+	f.features = buildinfo.MustFeatures(append(f.features.List(), buildinfo.AppDeletedNameReuseV1)...)
+	f.apply("admin", "put-registry", 0, RegistryPut{spec}, state.ConditionFailed)
+	f.apply("admin", "put-registry", deleted.Revision, RegistryPut{spec}, state.Applied)
+	entry = registryEntry(t, f, spec)
+	if entry.Deleted || entry.Revision != deleted.Revision+1 || entry.Generation != 1 || entry.Closed != nil || entry.Active != nil {
+		t.Fatal("taken again", entry.Revision, entry.Generation, entry.Deleted)
+	}
+	registryReportFixture(t, f, RegistryReport{ID: spec.ID, Action: "reserve", SpecRevision: entry.Revision, Generation: 2}, state.Applied)
+	if entry = registryEntry(t, f, spec); entry.Active == nil || entry.Generation != 2 {
+		t.Fatal("the new registry did not start")
 	}
 }
 
@@ -141,6 +159,12 @@ func TestClusterRegistryPlaceInIngressTree(t *testing.T) {
 	change(1, state.ConditionFailed, secured, op(tree.OpRoutableSet, "images.example.test:5443/v2", tree.RoutableValue{Kind: tree.PointPath, Routable: place(spec.ID)}))
 	change(1, state.ConditionFailed, secured, op(tree.OpRoutableSet, "images.example.test:5443", tree.RoutableValue{Kind: tree.PointPort, Routable: place("missing")}))
 	change(1, state.Applied, secured, op(tree.OpRoutableSet, "images.example.test:5443", tree.RoutableValue{Kind: tree.PointPort, Routable: place(spec.ID)}))
+	if reason, err := f.p.registryStillNamed(f.s, "", spec.ID); err != nil || !strings.Contains(reason, "images.example.test") {
+		t.Fatal("the place does not hold the name", reason, err)
+	}
+	if reason, err := f.p.registryStillNamed(f.s, "", "other"); err != nil || reason != "" {
+		t.Fatal("another name is held", reason, err)
+	}
 	b, _ := f.p.IngressTree(f.s)
 	pt, ok := b.Tree.Points[tree.PointID(tree.PointPort, tree.Address{Host: "images.example.test", Ports: []uint16{5443}, Path: "/"})]
 	if !ok || pt.Routable == nil || pt.Routable.Resolved != registryroute.Kind.String() {

@@ -384,7 +384,7 @@ func buildDraftFreezeCommand(g *globals) *cli.Command {
 				return err
 			}
 			opID := id.Get()
-			err = g.sendSaved(c, s, "build draft freeze "+name, opID, func() (change, error) {
+			err = g.sendSaved(c, s, "", "build draft freeze "+name, opID, func() (change, error) {
 				ctx, cancel := g.Deadline(c)
 				defer cancel()
 				d, err := readDraft(ctx, s, tenant, name)

@@ -17,7 +17,7 @@ func TestNodeDrainRelocationReusesInventoryOriginalClosure(t *testing.T) {
 	// Explicit-address declarations must receive a plan blocker rather than a
 	// guessed IP on a different subnet. The existing relocation test exercises
 	// actual original closure with a caller-selected valid address.
-	if _, err := x.b.RelocateNode(x.f.c, ctx, "node-a", "node-b", []string{"web"}); err == nil {
+	if _, err := x.b.RelocateNode(x.f.c, ctx, srvA, srvB, []string{"web"}); err == nil {
 		t.Fatal("drain guessed a replacement static address")
 	}
 }
@@ -38,12 +38,12 @@ func TestNodeDrainMovesDeclaredDynamicAddressAndKeepsOriginalInput(t *testing.T)
 	if !ok || declared.Networks["app"].IPv4 != "" {
 		t.Fatal("dynamic declaration was rewritten as a fixed address")
 	}
-	next, err := original.RelocateNode(f.c, ctx, "node-a", "node-b", []string{"web"})
+	next, err := original.RelocateNode(f.c, ctx, srvA, srvB, []string{"web"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, step := range next.Steps() {
-		if step.Kind == "task" && (step.Node != "node-b" || step.Owner != public(f.nb)) {
+		if step.Kind == "task" && (step.Node != srvB || step.Owner != public(f.nb)) {
 			t.Fatal("target task misplaced")
 		}
 	}
@@ -51,7 +51,7 @@ func TestNodeDrainMovesDeclaredDynamicAddressAndKeepsOriginalInput(t *testing.T)
 	if !bytes.Equal(before, after) {
 		t.Fatal("drain changed source declaration")
 	}
-	if _, err = original.RelocateNode(f.c, ctx, "node-a", "node-a", []string{"web"}); err == nil {
+	if _, err = original.RelocateNode(f.c, ctx, srvA, srvA, []string{"web"}); err == nil {
 		t.Fatal("self relocation admitted")
 	}
 }
@@ -81,10 +81,10 @@ func TestDrainMultipleVolumesPreviewCannotGrantOwnerOrNativeStart(t *testing.T) 
 		t.Fatal(err)
 	}
 	_, secondRevision := second.Owner()
-	move := VolumeMovePlacement{Scope: core.Scope(), Source: source, SourceOwnerRevision: revision, Target: volumes.Owner{Node: "node-a", Key: public(f.na), Native: "target-mysql"}, Others: []VolumeMovePlacement{{Scope: scope, Source: secondOwner, SourceOwnerRevision: secondRevision, Target: volumes.Owner{Node: "node-a", Key: public(f.na), Native: "target-mysql-logs"}}}}
+	move := VolumeMovePlacement{Scope: core.Scope(), Source: source, SourceOwnerRevision: revision, Target: volumes.Owner{Node: srvA, Key: public(f.na), Native: "target-mysql"}, Others: []VolumeMovePlacement{{Scope: scope, Source: secondOwner, SourceOwnerRevision: secondRevision, Target: volumes.Owner{Node: srvA, Key: public(f.na), Native: "target-mysql-logs"}}}}
 	before, _ := core.Encode()
 	otherBefore, _ := second.Encode()
-	preview, err := original.RelocateVolumeNode(f.c, ctx, "node-b", "node-a", []string{"db"}, move)
+	preview, err := original.RelocateVolumeNode(f.c, ctx, srvB, srvA, []string{"db"}, move)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -93,7 +93,7 @@ func TestDrainMultipleVolumesPreviewCannotGrantOwnerOrNativeStart(t *testing.T) 
 	}
 	missing := move
 	missing.Others = nil
-	if _, err = original.RelocateVolumeNode(f.c, ctx, "node-b", "node-a", []string{"db"}, missing); err == nil {
+	if _, err = original.RelocateVolumeNode(f.c, ctx, srvB, srvA, []string{"db"}, missing); err == nil {
 		t.Fatal("second original Volume omitted")
 	}
 	after, _ := ctx.Volumes[VolumeKey(core.Scope())].Encode()

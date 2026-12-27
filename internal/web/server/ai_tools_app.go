@@ -11,6 +11,7 @@ var aiToolsApp = []aiToolDef{
 	{Name: "app_operation", Desc: "One app operation's progress and result.", Kind: aiKindRead, Method: "GET", Path: "/api/v1/t/{t}/apps/{app}/operations/{id}"},
 	{Name: "app_source", Desc: "The running app.yaml of an app (secret-like values masked).", Kind: aiKindRead, Method: "GET", Path: "/api/v1/t/{t}/apps/{app}/source", Props: map[string]any{"version": integer("app version (default: current)")}},
 	{Name: "app_revisions", Desc: "Version history of an app.", Kind: aiKindRead, Method: "GET", Path: "/api/v1/t/{t}/apps/{app}/revisions", Props: afterQ},
+	{Name: "app_history_status", Desc: "Whether the old records of a taken-down app can be collected now, and if not why.", Kind: aiKindRead, Method: "GET", Path: "/api/v1/t/{t}/apps/{app}/history-status"},
 	{Name: "app_cd", Desc: "Automatic deployment (CD) state of an app: candidate, pause, last sync.", Kind: aiKindRead, Method: "GET", Path: "/api/v1/t/{t}/apps/{app}/cd"},
 	{Name: "app_cd_history", Desc: "Automatic deployment history of an app.", Kind: aiKindRead, Method: "GET", Path: "/api/v1/t/{t}/apps/{app}/cd/history", Props: afterQ},
 	{Name: "app_relocation_check", Desc: "Whether an app's tasks can move to other nodes.", Kind: aiKindRead, Method: "GET", Path: "/api/v1/t/{t}/apps/{app}/relocation-check"},

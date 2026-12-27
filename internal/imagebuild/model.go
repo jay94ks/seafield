@@ -9,6 +9,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"path"
 	"slices"
 	"strings"
@@ -35,7 +36,9 @@ var (
 	ErrInvalid       = errors.New("invalid image build input")
 	ErrConflict      = errors.New("image build input changed")
 	ErrDigest        = errors.New("image build content digest mismatch")
+	ErrTooLarge      = errors.New("image build input is larger than its limit")
 	ErrStorage       = errors.New("image build storage unavailable or changed")
+	ErrEngine        = errors.New("the engine refused")
 	ErrExpired       = errors.New("image build upload expired")
 	ErrUsed          = errors.New("image build artifact is referenced")
 	ErrUntrustedBase = errors.New("UNTRUSTED_BASE")
@@ -126,3 +129,6 @@ func digestJSON(domain string, value any) [32]byte {
 	raw, _ := json.Marshal(value)
 	return sha256.Sum256(append([]byte(domain+"\x00"), raw...))
 }
+
+// storageFault is ErrStorage naming what was refused.
+func storageFault(what string) error { return fmt.Errorf("%w: %s", ErrStorage, what) }

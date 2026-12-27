@@ -60,6 +60,17 @@ func TestSelectTenantReturnsCurrentOwnedAllowedNodesAndTenantCAS(t *testing.T) {
 	if len(listed.Tenants) != 1 || len(listed.Tenants[0].AllowedNodes) != 1 || listed.Tenants[0].AllowedNodes[0] != "node-b" {
 		t.Fatal("list differs from select", listed)
 	}
+	counts := map[string]control.TenantCounts{"tenant": {Apps: 2, Networks: 1, Volumes: 3}}
+	page := service.tenantSummaries(c, user, session, time.Now().Unix(), "", counts)
+	if len(page.Items) != 1 || page.Next != "" {
+		t.Fatal("summary page", page)
+	}
+	if got := page.Items[0]; got.ID != "tenant" || got.Nodes != 1 || got.Apps != 2 || got.Networks != 1 || got.Volumes != 3 {
+		t.Fatal("summary row", got)
+	}
+	if after := service.tenantSummaries(c, user, session, time.Now().Unix(), "tenant", counts); len(after.Items) != 0 {
+		t.Fatal("after the last tenant", after)
+	}
 	if _, code := service.selectTenantOf(c, user, session, time.Now().Unix(), "missing"); code != "denied" {
 		t.Fatal("unknown tenant selected", code)
 	}

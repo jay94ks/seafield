@@ -106,11 +106,11 @@ func TestUntrustedImageNamesItsReason(t *testing.T) {
 // Without Deploy on the node the same denial must not claim a trust cause.
 func TestImageDenialWithoutDeployStaysUnnamed(t *testing.T) {
 	f, _, ctx, _ := externalFixture(t)
-	err := imageCheckError(f.c, "no-such-user", "tenant", "node-a", access.ErrDenied, "x-sfc.registries.r.image")
+	err := imageCheckError(f.c, "no-such-user", "tenant", srvA, access.ErrDenied, "x-sfc.registries.r.image")
 	if !errors.Is(err, access.ErrDenied) {
 		t.Fatal("denial without Deploy was relabelled", err)
 	}
-	if err = imageCheckError(f.c, ctx.Actor, ctx.Tenant, "node-a", access.ErrDenied, "services.web.image"); func() bool {
+	if err = imageCheckError(f.c, ctx.Actor, ctx.Tenant, srvA, access.ErrDenied, "services.web.image"); func() bool {
 		var cause *InputError
 		return !errors.As(err, &cause) || cause.Code != "IMAGE_NOT_TRUSTED"
 	}() {

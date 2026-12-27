@@ -303,10 +303,11 @@ func (p Policy) appSourceEntryFor(s state.State, session access.Session, at int6
 		return appEntry{}, access.ErrDenied
 	}
 	entry, found := a.entries[appKey(tenant, scope)]
-	if !found || q.Deployment != "" && entry.Inventory.Scope().Deployment != q.Deployment {
+	since := current.earlierTenantSince(c, session, at, tenant)
+	if !found || q.Deployment != "" && entry.Inventory.Scope().Deployment != q.Deployment || entry.Origin.At < since {
 		return appEntry{}, access.ErrDenied
 	}
-	return entry, nil
+	return withoutEarlierHistory(entry, since), nil
 }
 
 func appSourceBasis(s state.State, session access.Session, tenant string, q AppSourceSelection) [32]byte {

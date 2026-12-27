@@ -26,6 +26,13 @@ func (r *Runtime) imageBuildDockerfile(ctx context.Context, spec imagebuild.JobS
 	if err != nil || !grant.Allowed {
 		return nil, sfcp.ErrAdmission
 	}
+	if spec.Folder != nil {
+		sink, err := r.folderSinkOf(spec)
+		if err != nil {
+			return nil, err
+		}
+		return sink.transfer.ReadDockerfile(spec.Folder.Dockerfile)
+	}
 	pin, err := r.nodeRoots.OpenRecordedPin(spec.Scope.Root, buildArtifactConsumer(spec.Scope))
 	if pin.Directory != nil {
 		defer func() { failure = errors.Join(failure, pin.Directory.Close()) }()

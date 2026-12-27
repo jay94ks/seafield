@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -290,5 +291,16 @@ func TestManifestDigestCoversIDSchemaAndDropped(t *testing.T) {
 	m2, _ := b.Manifest()
 	if m1.Digest == m2.Digest {
 		t.Fatal("the manifest digest ignores the bundle ID")
+	}
+}
+
+// Quotas are adopted right after the tenants and before anything that is
+// admitted against a limit (networks, hosted registries).
+func TestQuotasComeRightAfterTenants(t *testing.T) {
+	if i := slices.Index(Kinds, "tenants"); i < 0 || Kinds[i+1] != "quotas" {
+		t.Fatalf("kinds: %v", Kinds)
+	}
+	if slices.Index(Kinds, "quotas") > slices.Index(Kinds, "networks") || slices.Index(Kinds, "quotas") > slices.Index(Kinds, "registries") {
+		t.Fatalf("quotas must precede the kinds admitted against a limit: %v", Kinds)
 	}
 }

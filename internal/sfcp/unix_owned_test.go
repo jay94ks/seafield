@@ -25,7 +25,9 @@ func ownedUID() uint32 {
 
 func TestUnixOwnedSocketAdmitsSameLoginAndClosesWithHost(t *testing.T) {
 	server, client, peer, path := u0UnixPair(t)
+	app := make(chan bool, 1)
 	if err := server.OnManagement(User, func(ctx context.Context, s *Session, stream Stream, f Frame) error {
+		app <- s.FromClusterApp()
 		f.Kind = 2
 		return WriteFrame(stream, f)
 	}); err != nil {
@@ -78,6 +80,9 @@ func TestUnixOwnedSocketAdmitsSameLoginAndClosesWithHost(t *testing.T) {
 	reply, err := ReadFrame(stream, MaxBody)
 	if err != nil || reply.Request != f.Request || !bytes.Equal(reply.Fields[0].Value, []byte("login")) {
 		t.Fatal("login over cluster app socket", err)
+	}
+	if !<-app {
+		t.Fatal("the cluster app socket's session does not say so")
 	}
 	if err = server.CloseUnix(); err != nil {
 		t.Fatal(err)

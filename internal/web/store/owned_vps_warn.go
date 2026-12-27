@@ -28,7 +28,7 @@ func (s *Store) GetOwnedVPSWarn(server string) (*OwnedVPSWarn, error) {
 
 // PutOwnedVPSWarn stores or replaces the server's notice state.
 func (s *Store) PutOwnedVPSWarn(w *OwnedVPSWarn) error {
-	return s.db.Update(func(tx *bolt.Tx) error {
+	return s.update(func(tx *bolt.Tx) error {
 		return putJSON(tx.Bucket(bucketOwnedVPSWarn), []byte(w.Server), w)
 	})
 }
@@ -51,7 +51,7 @@ func (s *Store) ListOwnedVPSWarns() ([]*OwnedVPSWarn, error) {
 
 // DeleteOwnedVPSWarn forgets a detached server (no error when none).
 func (s *Store) DeleteOwnedVPSWarn(server string) error {
-	return s.db.Update(func(tx *bolt.Tx) error {
+	return s.update(func(tx *bolt.Tx) error {
 		return tx.Bucket(bucketOwnedVPSWarn).Delete([]byte(server))
 	})
 }

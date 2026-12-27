@@ -19,6 +19,9 @@ import (
 // the original shared A2 job. It grants no user or legacy management rights.
 // Signers are crash-fault members, not an alternative voting/certificate quorum.
 // Installation is the sole report an approved, not-yet-installed key can make.
+// PauseLiftAction is the member report that lifts the reporter's own pause.
+const PauseLiftAction = "pause-lift"
+
 type MemberReport struct {
 	// Source is the client address a vps-enroll request came from, as the
 	// reporting ingress saw it on the connection.
@@ -115,6 +118,13 @@ func (p Policy) memberReport(s state.State, cmd state.Command) (MemberReport, er
 		return r, ErrCatalog
 	}
 	switch r.Action {
+	case PauseLiftAction:
+		// The paused server's own report that its pause is over: it booted
+		// again, or the time without a boot passed.
+		entry, found := d.Entry(r.Node)
+		if !found || entry.CurrentPeer().Key != hex.EncodeToString(r.Reporter[:]) || r.Expected != d.Revision || r.JobID != 0 || r.Peer != (config.Peer{}) || r.Ack != nil || r.ConfigurationIndex != 0 || !d.Pause(r.Node).Enabled {
+			return r, ErrCatalog
+		}
 	case "drain-move-start":
 		if !lifecycle.ValidID(r.DrainJob) || r.Expected != d.Revision || r.JobID != 0 || r.Peer != (config.Peer{}) || r.Ack != nil || r.ConfigurationIndex != 0 {
 			return r, ErrCatalog
@@ -238,6 +248,9 @@ func (p Policy) reduceMemberReport(s state.State, d membership.Directory, cmd st
 		case "identity-installed":
 			d, err = d.InstalledIdentityRotation(r.Node, r.Operation, s.Index()+1)
 		}
+	case PauseLiftAction:
+		origin, _ := json.Marshal(r)
+		d, err = d.SetPause(r.Node, d.Pause(r.Node).Revision, false, false, 0, origin)
 	case "configuration":
 		d, err = d.InstallConfiguration(*r.Configuration)
 	case "recovered":

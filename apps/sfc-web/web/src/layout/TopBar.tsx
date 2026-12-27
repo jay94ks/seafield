@@ -305,26 +305,31 @@ function IngressHealthButton() {
     try {
       const r = await ingressHealthCheck();
       setAfter(r);
-      toast(r.items.length ? tr('backend {checked}개를 다시 검사했습니다 · 아직 응답 없음 {left}개', { checked: r.checked ?? 0, left: r.items.length }) : tr('backend {checked}개를 다시 검사했습니다 · 모두 응답합니다', { checked: r.checked ?? 0 }), 'info');
+      const partial = r.nodes.some((n) => n.truncated);
+      const counts = { checked: r.checked ?? 0, left: r.items.length };
+      const left = partial ? tr('backend {checked}개를 다시 검사했습니다 · 아직 응답 없음 {left}개 이상', counts) : tr('backend {checked}개를 다시 검사했습니다 · 아직 응답 없음 {left}개', counts);
+      toast(r.items.length ? left : tr('backend {checked}개를 다시 검사했습니다 · 모두 응답합니다', counts), 'info');
     } catch (e) {
       toast(errorText(e).title, 'er');
     } finally {
       setBusy(false);
     }
   };
-  const list = items.map(downRow).join('\n');
+  // 한 응답에 다 담지 못한 노드가 있으면 개수는 '이상'이다
+  const cut = (data?.nodes ?? []).filter((n) => n.truncated);
+  const list = [...cut.map((n) => `${nodeName(n.node)} · ${tr('{n}개 이상', { n: n.down })}`), ...items.map(downRow)].join('\n');
   return (
     <button
       type="button"
       className="tb-btn tb-health"
       disabled={busy}
       onClick={() => void check()}
-      aria-label={tr('인그레스 backend {n}개 응답 없음, 전체 즉시 검사', { n: items.length })}
+      aria-label={cut.length ? tr('인그레스 backend {n}개 이상 응답 없음, 전체 즉시 검사', { n: items.length }) : tr('인그레스 backend {n}개 응답 없음, 전체 즉시 검사', { n: items.length })}
       title={`${tr('응답하지 않는 인그레스 backend입니다. 다시 검사할 때까지 503으로 답합니다. 누르면 지금 모두 다시 검사합니다.')}\n${list}`}
     >
       <span aria-hidden>⚠</span>
       <span className="tb-text">{busy ? tr('검사하는 중…') : tr('전체 즉시 검사')}</span>
-      <span className="dot">{items.length > 99 ? '99+' : items.length}</span>
+      <span className="dot">{items.length > 99 ? '99+' : cut.length ? `${items.length}+` : items.length}</span>
     </button>
   );
 }

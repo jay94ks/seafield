@@ -5,7 +5,7 @@ import { Link, Navigate, Route, Routes, useNavigate, useParams, useSearchParams 
 import { useAuth } from '../auth/session';
 import { ApiError } from '../api/client';
 import { tenantList } from '../api/endpoints';
-import {
+import { VENDOR_CONSOLE,
   applyDns,
   deleteDnsHistory,
   dnsDomains,
@@ -128,6 +128,11 @@ function DesktopDomainDetail() {
               <span className="row" style={{ gap: 6 }}>
                 <Logo vendor={d.provider.vendor} sm />
                 <span className="muted">{d.provider.name}</span>
+                {VENDOR_CONSOLE[d.provider.vendor] && (
+                  <a className="btn sm" href={VENDOR_CONSOLE[d.provider.vendor]} target="_blank" rel="noreferrer noopener">
+                    {tr('공급자 화면 열기')}
+                  </a>
+                )}
               </span>
             ) : d ? (
               <span className="muted">{tr('DNS 공급자 없음 · HTTP 확인만')}</span>
@@ -1668,6 +1673,7 @@ function HistoryTab({ domain, hq, admin, onRevert }: { domain: DnsDomain; hq: Re
                       <td>
                         {h.username}
                         {h.tenant ? <span className="muted"> ({h.tenant})</span> : ''}
+                        {h.earlierTenant && <> <Badge>{tr('이전 테넌트')}</Badge></>}
                       </td>
                       <td className="mono el" title={summary(h)}>
                         {summary(h)}

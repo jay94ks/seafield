@@ -73,7 +73,7 @@ const ingressContactSave = time.Minute
 // installed first and reported after, with the gate open.
 func (r *Runtime) reconcileIngressTree(ctx context.Context, v cluster.View) error {
 	if r.ingress == nil {
-		return nil
+		return r.reportNoIngressTree(ctx, v)
 	}
 	if r.ingressTreeContactLost(time.Now()) {
 		r.ingressTree.stale = true
@@ -90,6 +90,21 @@ func (r *Runtime) reconcileIngressTree(ctx context.Context, v cluster.View) erro
 		r.ingress.CloseTree()
 		r.ingressTree.stale = false
 	}
+	limits, err := r.controlPolicy.IngressRouteLimits(v.State)
+	if err != nil {
+		return err
+	}
+	r.ingress.SetAppLimits(limits)
+	rules, err := r.controlPolicy.IngressErrorRules(v.State)
+	if err != nil {
+		return err
+	}
+	r.ingress.SetFileRules(rules)
+	gateways, err := r.controlPolicy.IngressLineGateways(v.State)
+	if err != nil {
+		return err
+	}
+	r.ingress.SetAppGateways(gateways)
 	r.ingress.SetDomainCert(r.Engine().ClusterFeatures().Has(buildinfo.MemberIngressDomainCertV1))
 	if !r.ingressTree.installed || r.ingress.TreeRevision() != book.Revision {
 		r.ingress.SetTree(book.Revision, book.Tree, ingressTreeTarget)
@@ -124,6 +139,28 @@ func (r *Runtime) reconcileIngressTree(ctx context.Context, v cluster.View) erro
 	}
 	r.ingress.OpenTree()
 	return nil
+}
+
+// reportNoIngressTree is for a member whose ingress module is off: it serves
+// no tree, so a removal does not wait for it. It reports the current revision
+// as applied, only while the member has a row from a time it served.
+func (r *Runtime) reportNoIngressTree(ctx context.Context, v cluster.View) error {
+	book, err := r.controlPolicy.IngressTree(v.State)
+	if err != nil {
+		return err
+	}
+	rows, err := r.controlPolicy.IngressAppliedNodes(v.State)
+	if err != nil {
+		return err
+	}
+	self := r.Engine().ObservedNodeID()
+	if row, served := rows[self]; !served || row.Tree >= book.Revision {
+		return nil
+	}
+	report := control.IngressAppliedReport{Schema: 1, Cluster: r.controlPolicy.Cluster, Node: self, Key: r.Identity.Public, Tree: book.Revision, Epoch: v.State.ModuleEpoch(), At: uint64(time.Now().Unix())}
+	report.Signature = r.sign(control.IngressAppliedReportBytes(report))
+	_, err = r.report(ctx, "ingress-applied-report", report, errIngressApplied)
+	return err
 }
 
 // ingressTreeContactLost reports a node that has not heard from a leader

@@ -82,6 +82,14 @@ type activationSDK struct {
 	starts, stops, removes                            int
 }
 
+// seen is what the fake engine's server goroutine has counted so far, read under
+// the lock the server holds while it changes these values.
+func (f *activationSDK) seen() (starts, stops, removes int, stopGrace, stopSignal string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.starts, f.stops, f.removes, f.stopGrace, f.stopSignal
+}
+
 func (f *activationSDK) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	defer f.mu.Unlock()

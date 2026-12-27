@@ -59,7 +59,7 @@ var _ = define(api.SealExportMethod, false, func(ctx context.Context, s Service,
 	logsub.Infof(logsub.Vault, "seal-export by %q for key %s: %d items, %s", who, sealexport.Fingerprint(q.Recipient), len(boxes), kinds(req))
 	out := api.SealExportReply{Boxes: make([]api.SealExportBox, 0, len(boxes))}
 	for _, b := range boxes {
-		out.Boxes = append(out.Boxes, api.SealExportBox{Kind: b.Kind, OldID: b.OldID, OldRevision: b.OldRevision, Box: b.Box})
+		out.Boxes = append(out.Boxes, api.SealExportBox{Kind: b.Kind, OldID: b.OldID, OldRevision: b.OldRevision, Box: b.Box, Tag: b.Tag})
 	}
 	return out, "ok"
 })

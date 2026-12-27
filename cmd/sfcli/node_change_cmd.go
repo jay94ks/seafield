@@ -17,6 +17,7 @@ import (
 	"github.com/jay94ks/seafield/internal/cluster/nodeid"
 	"github.com/jay94ks/seafield/internal/config"
 	"github.com/jay94ks/seafield/internal/identity"
+	"github.com/jay94ks/seafield/internal/userauth"
 )
 
 // Drain, isolate, restore, remove and rotate-key keep running after the
@@ -740,4 +741,89 @@ func identityState(r *membership.IdentityRotationView) (cli.State, string, error
 		return cli.Done, "new key installed", nil
 	}
 	return cli.Accepted, r.Phase, nil
+}
+
+// nodePauseCommand is pause (clear a node before a reboot) or resume.
+func nodePauseCommand(g *globals, verb string) *cli.Command {
+	var f changeFlags
+	var hold bool
+	short := "Stop a node's containers in order before a reboot (system administrator)"
+	if verb == "resume" {
+		short = "Start what node pause stopped"
+	}
+	return &cli.Command{
+		Name:  verb,
+		Args:  "NODE",
+		Short: short,
+		Long: `pause stops the containers of apps and standalone containers on the node,
+those with a volume last. Nothing is moved to another node. They start again
+after the node's next boot, at 'sfcli node resume', or 30 minutes after the
+last stop when the node was not rebooted and --hold was not given.
+Before a container stops it is taken off the gateways and its names, and its
+requests are waited for. A deployment that needs this node waits until the
+pause ends. The command follows the pause for at most 10 minutes; what is left
+then is printed, and it exits 0.`,
+		Flags: func(fs *flag.FlagSet) {
+			if verb == "pause" {
+				fs.BoolVar(&hold, "hold", false, "stay paused until a reboot or node resume")
+			}
+			f.register(fs, false, false)
+		},
+		Run: func(c *cli.Context, args []string) error {
+			node, err := nodeArg(args, verb)
+			if err != nil {
+				return err
+			}
+			s, err := g.open(c)
+			if err != nil {
+				return err
+			}
+			defer s.Close()
+			if node, err = g.node(c, s, node); err != nil {
+				return err
+			}
+			shown := g.nodeShown(c, s, node)
+			ctx, cancel := g.Deadline(c)
+			defer cancel()
+			d, err := readNodes(ctx, s)
+			if err != nil {
+				return err
+			}
+			v, ok := d.view(node)
+			if !ok {
+				return fmt.Errorf("no installed node %s", shown)
+			}
+			var mark membership.PauseView
+			if v.Pause != nil {
+				mark = *v.Pause
+			}
+			if mark.Enabled == (verb == "pause") {
+				state := "not paused"
+				if mark.Enabled {
+					state = "paused"
+				}
+				fmt.Fprintf(c.Out, "%s is already %s\n", shown, state)
+				return nil
+			}
+			var payload any = control.NodeSelection{ID: node}
+			if verb == "pause" {
+				payload = control.NodePauseChange{ID: node, Hold: hold}
+			}
+			err = g.apply(c, s, change{Summary: "node " + verb + " " + shown, ID: f.id.Get(), Action: verb + "-node",
+				Expected: f.expect(mark.Revision), Payload: payload}, false)
+			if err != nil || verb != "pause" {
+				return err
+			}
+			followPause(c.Ctx, c.Out, shown, mark.Revision, pauseFollow, pauseSilent, pauseEvery, func(ctx context.Context) (control.PauseStatus, error) {
+				got, err := s.Client.NodePauseStatus(ctx, s.Target, s.fresh(ctx).Session, node)
+				var refused *userauth.Error
+				// A server without the method refuses it as a format error.
+				if errors.As(err, &refused) && refused.Code == "invalid" {
+					err = errPauseUnreadable
+				}
+				return got, err
+			})
+			return nil
+		},
+	}
 }

@@ -93,7 +93,7 @@ cd %{sfc_src}
 # 0 on erase.
 %post -n sfcd
 if [ -d /run/systemd/system ]; then systemctl daemon-reload || :; fi
-if [ "$1" -eq 1 ]; then
+if [ "$1" -eq 1 ] && ! systemctl is-enabled --quiet sfcd.service 2>/dev/null; then
 cat <<'MSG'
 sfcd is installed but not enabled. Next steps:
   1. write /etc/sfc/node.yaml (examples in /usr/share/doc/sfcd/examples)

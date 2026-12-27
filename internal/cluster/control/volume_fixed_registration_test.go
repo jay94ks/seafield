@@ -5,13 +5,16 @@ package control
 import (
 	"bytes"
 	"crypto/ed25519"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"slices"
 	"testing"
 
 	"github.com/jay94ks/seafield/internal/buildinfo"
 	"github.com/jay94ks/seafield/internal/cluster/state"
 	"github.com/jay94ks/seafield/internal/nodestorage"
+	"github.com/jay94ks/seafield/internal/refusal"
 	"github.com/jay94ks/seafield/internal/tenancy"
 	"github.com/jay94ks/seafield/internal/workload"
 	"github.com/jay94ks/seafield/internal/workload/volumes"
@@ -326,4 +329,194 @@ func pathsFeature(t *testing.T) buildinfo.Features {
 		t.Fatal("feature not accepted")
 	}
 	return f
+}
+
+// unregisteredWithBackupRecord registers a fixed Volume, leaves a failed
+// backup record on it and unregisters it.
+func unregisteredWithBackupRecord(t *testing.T) (*nodeStorageFixture, VolumeFixedRegister) {
+	t.Helper()
+	f, q := fixedRegistrationFixture(t)
+	f.apply("manager", "register-fixed-volume", 0, q, state.Applied)
+	f.creationReport(q.Scope, true, nil, nil, state.Applied)
+	ready := f.fixedReady(q.Scope, 12)
+	f.creationReport(q.Scope, false, &ready, nil, state.Applied)
+	for _, tenant := range []string{"", "tenant"} {
+		f.apply("admin", "set-volume-backup-limit", 0, VolumeBackupLimit{Tenant: tenant, Node: "node-a", Bytes: 1 << 20, Count: 4}, state.Applied)
+	}
+	view := func() Volumes {
+		v, err := f.p.Volumes(f.s)
+		if err != nil {
+			t.Fatal("the book does not read", err)
+		}
+		return v
+	}
+	core := func() volumes.State {
+		c, ok := view().Volume(q.Scope)
+		if !ok {
+			t.Fatal("volume")
+		}
+		return c
+	}
+	f.apply("manager", "begin-volume-backup", core().Revision(), VolumeBackupBegin{Scope: q.Scope, ID: "one", MaxBytes: 65536, MaxEntries: 16, Compatibility: [32]byte{1}}, state.Applied)
+	job, _ := view().Backup(q.Scope, "one")
+	g := volumes.Gone{Scope: q.Scope, Consumer: job.Binding.Consumer, Stopped: true, MountsGone: true}
+	g.Signature = ed25519.Sign(f.node, volumes.GoneBytes(g))
+	r := VolumeBackupReport{Schema: 1, Scope: q.Scope, ID: "one", Epoch: f.s.ModuleEpoch(), RootRevision: f.s.Object(VolumesKey).Revision, Revision: job.Revision, At: 2, Binding: job.Binding.Digest(), Kind: "failed", Closed: &g, DirectorySynced: true, ArtifactGone: true, Failure: "copy-failed"}
+	r.Signature = ed25519.Sign(f.node, VolumeBackupReportBytes(r))
+	raw, _ := json.Marshal(r)
+	cmd, err := f.p.ResolveVolumeBackupReport(f.s, f.p.TrustRoot, raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	next, result, err := state.ApplyAdmitted(f.s, f.s.Index()+1, cmd, f.p.Validate, f.p.Reduce, f.p.AdmitModule)
+	if err != nil || result.Code != state.Applied {
+		t.Fatal("backup report", result.Code, err)
+	}
+	f.s = next
+	f.apply("manager", "unregister-fixed-volume", core().Revision(), q.Scope, state.Applied)
+	f.unregisterReport(q.Scope, true, state.Applied)
+	return f, q
+}
+
+// Without deleted-name-reuse on the entry the reducer writes what it always
+// wrote: the digest is the one of the build before the retired list. The
+// serving server refuses to propose such an entry.
+func TestFixedRegistrationWithoutNameReuseWritesTheSameBook(t *testing.T) {
+	f, q := unregisteredWithBackupRecord(t)
+	q.Scope.Generation++
+	f.apply("manager", "register-fixed-volume", 0, q, state.Applied)
+	raw, _, err := readCheckpoint(f.s, VolumesKey, f.p.Cluster, f.p.TrustRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(raw)
+	if got := hex.EncodeToString(sum[:]); got != goldenFixedAgain {
+		t.Fatal("the book differs from the earlier build's:", got)
+	}
+}
+
+const goldenFixedAgain = "28d8fbe75b0bf0572fb6c4b2c466623e841694ec774eb1c140e45c05fcdf7f4b"
+
+// An entry that names deleted-name-reuse takes the name and leaves a book
+// that reads.
+func TestFixedRegistrationAgainWithBackups(t *testing.T) {
+	f, q := unregisteredWithBackupRecord(t)
+	view := func() Volumes {
+		v, err := f.p.Volumes(f.s)
+		if err != nil {
+			t.Fatal("the book does not read", err)
+		}
+		return v
+	}
+	again := q
+	again.Scope.Generation++
+	features, _ := buildinfo.NewFeatures(buildinfo.AppDeletedNameReuseV1)
+	op := UserOperation{Change: Change{Action: "register-fixed-volume"}}
+	op.Change.Payload, _ = json.Marshal(again)
+	if f.p.FixedNameNeedsNewerBuild(f.s, op, buildinfo.Features{}) == "" || f.p.FixedNameNeedsNewerBuild(f.s, op, features) != "" {
+		t.Fatal("the pre-check does not follow the entry's features")
+	}
+	// In a cluster with both features the entry names both, and a lost reply
+	// finds the receipt of an entry written with none, one or both.
+	both, _ := buildinfo.NewFeatures(buildinfo.StateRefusalCodesV1, buildinfo.AppDeletedNameReuseV1)
+	codes, _ := buildinfo.NewFeatures(buildinfo.StateRefusalCodesV1)
+	got, err := f.p.CommandFeatures(op, f.s, both)
+	if err != nil || got != both {
+		t.Fatal("the entry does not name both", got, err)
+	}
+	for _, want := range []buildinfo.Features{{}, codes, both} {
+		if !slices.Contains(receiptFeatureSets(op), want) {
+			t.Fatal("the receipt lookup does not try", want)
+		}
+	}
+	f.features = features
+	f.apply("manager", "register-fixed-volume", 0, again, state.Applied)
+	f.features = buildinfo.Features{}
+	f.creationReport(again.Scope, true, nil, nil, state.Applied)
+	ready := f.fixedReady(again.Scope, 13)
+	f.creationReport(again.Scope, false, &ready, nil, state.Applied)
+	if _, ok := view().Backup(q.Scope, "one"); ok || len(view().retired) != 0 {
+		t.Fatal("a failed backup keeps the old row")
+	}
+}
+
+// With state-refusal-codes on the entry each refused registration says why;
+// without it the verdict is the revision conflict it was.
+func TestFixedRegistrationSaysWhyItRefuses(t *testing.T) {
+	f, q := fixedRegistrationFixture(t)
+	limit := uint64(2 << 20)
+	f.apply("admin", "set-node-storage-policy", f.root().Revision, NodeStoragePolicy{Node: "node-a", ID: "hdd", CapacityBytes: &limit}, state.Applied)
+	for _, tenant := range []string{"", "tenant"} {
+		f.apply("admin", "set-volume-backup-limit", 0, VolumeBackupLimit{Tenant: tenant, Node: "node-a", Bytes: 64 << 20, Count: 8, StagingBytes: 64 << 20, StagingCount: 2, Original: &OriginalVolumeLimit{Bytes: 64 << 20, Count: 8}}, state.Applied)
+	}
+	q.RootGeneration = f.root().Generation
+	unsized, large := q, q
+	large.CapacityBytes = limit + 1
+	f.apply("manager", "register-fixed-volume", 0, unsized, state.ConditionFailed)
+
+	coded, ok := buildinfo.NewFeatures(buildinfo.StateRefusalCodesV1)
+	if !ok {
+		t.Fatal("features")
+	}
+	f.features = coded
+	refused := func(action string, expected uint64, payload any, why refusal.Entry, code string) {
+		t.Helper()
+		actor := "manager"
+		if action == "set-volume-capacity" {
+			actor = "admin"
+		}
+		f.apply(actor, action, expected, payload, state.NotMet)
+		if f.last.Reason != why.Text || f.last.ReasonCode != code {
+			t.Fatalf("%s: %q %q, want %q %q", action, f.last.Reason, f.last.ReasonCode, why.Text, code)
+		}
+	}
+	refused("register-fixed-volume", 0, unsized, refusal.VolumeSizeNeeded, "")
+
+	q.CapacityBytes = 1 << 20
+	f.apply("manager", "register-fixed-volume", 0, q, state.Applied)
+	f.creationReport(q.Scope, true, nil, nil, state.Applied)
+	ready := f.fixedReady(q.Scope, 10)
+	f.creationReport(q.Scope, false, &ready, nil, state.Applied)
+
+	refused("register-fixed-volume", 0, func() VolumeFixedRegister { x := unsized; x.Scope.ID = "other"; return x }(), refusal.VolumeSizeNeeded, "VOLUME_SIZE_NEEDED")
+	large.Scope.ID, large.Path = "other", "/mnt/hdd/other"
+	refused("register-fixed-volume", 0, large, refusal.StorageNoRoom, "STORAGE_NO_ROOM")
+	taken := q
+	taken.Path = "/mnt/hdd/elsewhere"
+	refused("register-fixed-volume", 0, taken, refusal.VolumeNameTaken, "VOLUME_EXISTS")
+	alias := q
+	alias.Scope.ID = "alias"
+	refused("register-fixed-volume", 0, alias, refusal.VolumePathOverlap, "VOLUME_PATH_OVERLAP")
+
+	v, err := f.p.Volumes(f.s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	core, ok := v.Volume(q.Scope)
+	if !ok {
+		t.Fatal("no volume")
+	}
+	refused("set-volume-capacity", core.Revision(), VolumeCapacity{Scope: q.Scope, Native: VolumeNativeDigest(ready), Bytes: 8 << 20}, refusal.StorageNoRoom, "STORAGE_NO_ROOM")
+}
+
+func TestRegisterAndCapacityEntriesNameRefusalCodes(t *testing.T) {
+	p := Policy{}
+	cluster, _ := buildinfo.NewFeatures(buildinfo.StateRefusalCodesV1)
+	for _, action := range []string{"register-fixed-volume", "set-volume-capacity"} {
+		op := UserOperation{Change: Change{Action: action}}
+		got, err := p.CommandFeatures(op, state.State{}, cluster)
+		if err != nil || !got.Has(buildinfo.StateRefusalCodesV1) {
+			t.Fatal(action, got, err)
+		}
+		found := false
+		for _, set := range receiptFeatureSets(op) {
+			found = found || set == got
+		}
+		if !found {
+			t.Fatal(action, "the receipt lookup does not try", got)
+		}
+		if old, err := p.CommandFeatures(op, state.State{}, buildinfo.Features{}); err != nil || old.Has(buildinfo.StateRefusalCodesV1) {
+			t.Fatal(action, "named in a cluster without it", old, err)
+		}
+	}
 }

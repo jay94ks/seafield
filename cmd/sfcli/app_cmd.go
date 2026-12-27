@@ -9,7 +9,6 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"github.com/jay94ks/seafield/internal/userauth/api"
 	"io"
 	"maps"
 	"slices"
@@ -24,7 +23,10 @@ import (
 	"github.com/jay94ks/seafield/internal/deployment"
 	"github.com/jay94ks/seafield/internal/ingress"
 	"github.com/jay94ks/seafield/internal/ingress/tree"
+	"github.com/jay94ks/seafield/internal/observability"
+	"github.com/jay94ks/seafield/internal/refusal"
 	"github.com/jay94ks/seafield/internal/userauth"
+	"github.com/jay94ks/seafield/internal/userauth/api"
 )
 
 // The app commands run the app flows that the old compose command had
@@ -99,6 +101,9 @@ type appInventory struct {
 }
 
 func appStatus(v control.AppView) string {
+	if replacingApp(v) {
+		return "replacing"
+	}
 	if v.Retirement != nil {
 		if v.Retirement.Status == "Retired" {
 			return "down"
@@ -171,12 +176,19 @@ func appShowCommand(g *globals) *cli.Command {
 			}
 			v := appShowView{AppView: inv.Apps[0]}
 			v.RouteHosts = g.appRouteHosts(c, s, v.Tenant, v.App)
-			if operation && v.Operation.ID != "" {
+			// An app that is not healthy says why without --operation too.
+			sick := v.Health != "" && !strings.EqualFold(v.Health, "Healthy")
+			// A deploy that has not ended says what it waits for too.
+			unfinished := v.Operation.Status != "Succeeded" && v.Operation.Status != "Failed"
+			if (operation || sick || unfinished) && v.Operation.ID != "" {
 				reply, err := s.Client.AppOperation(ctx, s.Target, s.Stored.Session, v.Tenant, control.AppOperationRequest{App: v.App, ID: v.Operation.ID})
-				if err != nil {
+				if err != nil && operation {
 					return err
+				} else if err != nil {
+					fmt.Fprintln(c.Err, "note: could not read why the app is not healthy:", err)
+				} else {
+					v.Execution = &reply.Operation
 				}
-				v.Execution = &reply.Operation
 			}
 			return cli.Print(c.Out, g.output.Format(), v, func() cli.Rows {
 				t := cli.Rows{Header: []string{"field", "value"}}
@@ -190,8 +202,16 @@ func appShowCommand(g *globals) *cli.Command {
 				if v.Operation.CompletedAt > 0 {
 					t.Add("completed", time.Unix(int64(v.Operation.CompletedAt), 0).Local().Format("2006-01-02 15:04"))
 				}
-				if v.Retirement != nil {
+				if replacingApp(v.AppView) {
+					t.Add("replacing", replacementText(v.AppView))
+				} else if v.Retirement != nil {
 					t.Add("down operation", v.Retirement.ID)
+					if v.Retirement.Waiting != "" {
+						t.Add("retirement waiting", v.Retirement.Waiting)
+					}
+				}
+				for _, l := range v.LostListeners {
+					t.Add("gateway lost", fmt.Sprintf("server %s was removed; its listener %s is gone. Run 'sfcli node cleanup %s' and take that server out of the file", l.Node, l.Key, l.Node))
 				}
 				if v.CD != nil {
 					cd := "on"
@@ -200,13 +220,38 @@ func appShowCommand(g *globals) *cli.Command {
 					}
 					t.Add("cd", cd)
 				}
+				for _, w := range v.VolumeWaits {
+					t.Add("disk", w)
+				}
+				for _, r := range v.ErrorRules {
+					t.Add("error rule "+r.Address, fileErrorRuleText(r.Match, r.To, r.Missing))
+				}
 				for _, h := range v.RouteHosts {
 					t.Add("route host "+h.Host, routeHostText(h.State))
+				}
+				for _, f := range v.CannotStart {
+					text := f.Task + " on " + f.Node + ": " + f.Reason
+					if f.NextAt > 0 {
+						text += ", next try at " + time.Unix(int64(f.NextAt), 0).Local().Format("15:04:05")
+					}
+					t.Add("cannot start", text)
+				}
+				for _, s := range v.StartTries {
+					t.Add("after restart", startTryText(s))
+				}
+				for _, w := range v.Waits {
+					text := w.Service + " waits for " + w.App + "/" + w.Target + " (" + w.Condition + ")"
+					if w.Missing {
+						text += ", which is not there"
+					}
+					t.Add("wait for", text)
 				}
 				if x := v.Execution; x != nil {
 					for _, w := range x.Waiting {
 						t.Add("waiting", w)
 					}
+				}
+				if x := v.Execution; x != nil && (operation || sick) {
 					for _, f := range x.Failures {
 						t.Add("cannot start", f)
 					}
@@ -220,6 +265,29 @@ func appShowCommand(g *globals) *cli.Command {
 	}
 }
 
+// startTryText is one container the engine stopped (`app show`).
+func startTryText(s observability.StartTry) string {
+	text := fmt.Sprintf("%s on %s: started %d of 3 times after the server restart or an abnormal end", s.Task, s.Node, s.Tries)
+	switch {
+	case s.Stopped:
+		text += ", " + s.Why
+	case s.WaitingSince > 0:
+		waits := strings.Join(s.Waits, ", ")
+		if waits == "" {
+			waits = s.Why
+		}
+		text += ", waiting since " + time.Unix(int64(s.WaitingSince), 0).Local().Format("15:04") + ": " + waits
+	case s.HandedOver:
+		text += ", handed over to the automatic response"
+		if s.Taken {
+			text += " (the web took it over)"
+		}
+	case s.Next > 0:
+		text += ", next at " + time.Unix(int64(s.Next), 0).Local().Format("15:04")
+	}
+	return text
+}
+
 // stageStatusText is one step of `app show --operation`.
 func stageStatusText(st deployment.StageStatus) string {
 	switch {
@@ -228,6 +296,9 @@ func stageStatusText(st deployment.StageStatus) string {
 	case st.ResultCode != nil && *st.ResultCode != 0:
 		text := fmt.Sprintf("result code %d", *st.ResultCode)
 		if st.ResultReason != "" {
+			if code, ok := refusal.Lookup(st.ResultReason); ok {
+				text += " [" + code + "]"
+			}
 			text += ": " + st.ResultReason
 		}
 		return text
@@ -249,6 +320,15 @@ type appShowView struct {
 type appRouteHost struct {
 	Host  string `json:"host"`
 	State string `json:"state"` // open (approved), pending or denied
+}
+
+// fileErrorRuleText is one `errors` rule of an app.yaml line, as printed.
+func fileErrorRuleText(match []string, to string, missing bool) string {
+	text := strings.Join(match, ",") + " -> " + to
+	if missing {
+		text += " (target not there)"
+	}
+	return text
 }
 
 // appRouteHosts reads the tenant's host requests and keeps the ones this
@@ -325,7 +405,7 @@ func appCheckCommand(g *globals) *cli.Command {
 
 func appDiffCommand(g *globals) *cli.Command {
 	var file, save string
-	var replaceAll bool
+	var replaceAll, prune bool
 	return &cli.Command{
 		Name:  "diff",
 		Short: "Show what deploying app.yaml would change",
@@ -335,6 +415,7 @@ keeps the frozen plan, which 'app deploy --plan PLAN' deploys exactly.`,
 			fs.StringVar(&file, "f", "", "app `FILE`")
 			fs.StringVar(&save, "save", "", "save the plan to `PLAN` for deploy --plan")
 			fs.BoolVar(&replaceAll, "replace-all", false, replaceAllUsage)
+			fs.BoolVar(&prune, "prune", false, pruneUsage)
 		},
 		Run: g.withSession(func(c *cli.Context, s *session, args []string) error {
 			if len(args) != 0 {
@@ -357,18 +438,31 @@ keeps the frozen plan, which 'app deploy --plan PLAN' deploys exactly.`,
 			if replaceAll {
 				fileArgs = append(fileArgs, "--replace-all")
 			}
+			// A saved plan holds the file's steps only; prune is asked again
+			// by the deploy.
+			saveArgs := slices.Clone(fileArgs)
+			if prune {
+				fileArgs = append(fileArgs, "--prune")
+			}
 			var d control.AppDiff
 			if err := g.composeJSON(ctx, c, s, &d, append([]string{"diff"}, fileArgs...)...); err != nil {
 				return err
 			}
 			warnAutomationRoutes(c, d.IgnoredAutomationRoutes)
+			for _, service := range d.ExitChecksWithoutProbes {
+				fmt.Fprintf(c.Err, "warning: the exit check of %s can ask about no other service: exit-resolve and exit-connect are both off in the tenant's lifecycle policy\n", service)
+			}
 			noteWaitingHosts(c, d.WaitingHosts)
+			for _, w := range d.MissingWaitTargets {
+				fmt.Fprintf(c.Err, "warning: %s waits for %s of the app %s, which is not there; after a reboot or an abnormal end it is not started until that service is\n", w.Service, w.Target, w.App)
+			}
 			noteReplacement(c, d.Replacement, replaceAll)
+			noteKept(c, d.Changes)
 			if save != "" {
-				if err := g.composeJSON(ctx, c, s, nil, append([]string{"plan", "--out", save}, fileArgs...)...); err != nil {
+				if err := g.composeJSON(ctx, c, s, nil, append([]string{"plan", "--out", save}, saveArgs...)...); err != nil {
 					return err
 				}
-				fmt.Fprintf(c.Err, "Saved the plan to %s. Deploy it with 'sfcli app deploy --plan %s'.\n", save, save)
+				fmt.Fprintf(c.Err, "Saved the plan to %s. Deploy it with 'sfcli app deploy --plan %s%s'.\n", save, save, pruneFlag(prune))
 			}
 			if err := cli.Print(c.Out, g.output.Format(), d, func() cli.Rows {
 				t := cli.Rows{Header: []string{"object", "change", "reason", "interruption"}}
@@ -539,7 +633,7 @@ func appDeployCommand(g *globals) *cli.Command {
 	var id cli.IDFlag
 	var wait appWait
 	var passwords groupPasswordFDs
-	var force, replaceAll bool
+	var force, replaceAll, prune bool
 	return &cli.Command{
 		Name:  "deploy",
 		Short: "Deploy app.yaml (create or update the app) and wait until it is healthy",
@@ -555,6 +649,7 @@ stops part way, 'sfcli op resume ID' continues the same deployment.`,
 			fs.Var(&id, "id", "operation `ID` (default: a new one)")
 			fs.BoolVar(&force, "force", false, forceCDUsage)
 			fs.BoolVar(&replaceAll, "replace-all", false, replaceAllUsage)
+			fs.BoolVar(&prune, "prune", false, pruneUsage)
 			wait.register(fs)
 		},
 		Run: g.withSession(func(c *cli.Context, s *session, args []string) error {
@@ -593,6 +688,9 @@ stops part way, 'sfcli op resume ID' continues the same deployment.`,
 			}
 			if replaceAll {
 				flow = append(flow, "--replace-all")
+			}
+			if prune {
+				flow = append(flow, "--prune")
 			}
 			for _, name := range slices.Sorted(maps.Keys(passwords.values)) {
 				flow = append(flow, "--group-password-fd", fmt.Sprintf("%s=%d", name, passwords.values[name]))
@@ -760,11 +858,11 @@ func appOpState(ctx context.Context, g *globals, s *session, op cli.Op) (cli.Sta
 		if len(view.Failures) > 0 {
 			detail += ": " + strings.Join(view.Failures, "; ")
 		}
-		return cli.Failed, detail, nil
+		return cli.Failed, detail + finishedText(view.Operation.CompletedAt), nil
 	case view.Operation.Status == "Succeeded":
-		return cli.Done, intent.Scope.App + " deployed", nil
+		return cli.Done, intent.Scope.App + " deployed" + finishedText(view.Operation.CompletedAt), nil
 	case !view.Current:
-		return cli.Done, intent.Scope.App + " " + status + " (replaced by a later deployment)", nil
+		return cli.Done, intent.Scope.App + " " + status + " (replaced by a later deployment)" + finishedText(view.Operation.CompletedAt), nil
 	}
 	detail := intent.Scope.App + " " + status
 	if moved := tagMovedText(view.TagMoved); moved != "" {
@@ -773,13 +871,23 @@ func appOpState(ctx context.Context, g *globals, s *session, op cli.Op) (cli.Sta
 	if len(view.Waiting) > 0 {
 		detail += "; waiting: " + strings.Join(view.Waiting, "; ")
 	}
-	if view.Operation.Status == "Planned" {
+	// The server names a full connection limit itself.
+	if view.Operation.Status == "Planned" && !slices.ContainsFunc(view.Waiting, func(w string) bool { return strings.HasPrefix(w, "network connections on ") }) {
 		detail += plannedHint(ctx, s, tenant)
 	}
 	if len(view.Unknown) > 0 {
 		detail += "; sent but unknown: " + unknownKeys(view.Unknown) + "; 'sfcli app resend " + intent.Scope.App + "' sends it again"
 	}
 	return cli.Accepted, detail, nil
+}
+
+// finishedText is when the server finished the operation, in this computer's
+// own zone as the list's created column is; "" while it has no end time.
+func finishedText(at uint64) string {
+	if at == 0 {
+		return ""
+	}
+	return " (finished " + time.Unix(int64(at), 0).Local().Format("15:04:05") + ")"
 }
 
 // tagMovedText names the services a deploy re-creates because their image
@@ -890,13 +998,25 @@ func appDownState(ctx context.Context, s *session, tenant, id string) (cli.State
 	if err != nil {
 		return "", "", err
 	}
-	if !found || current.Retirement != nil && current.Retirement.ID == id && current.Retirement.Status == "Retired" {
+	if !found {
 		return cli.Done, payload.App + " is down", nil
 	}
+	took := ""
 	if current.Retirement == nil || current.Retirement.ID != id {
-		return cli.Done, payload.App + " was redeployed after this down", nil
+		earlier, ok := takenUpDown(payload, current)
+		if !ok {
+			return cli.Done, payload.App + " was redeployed after this down", nil
+		}
+		took = " (takes up the earlier down " + earlier + ")"
 	}
-	return cli.Accepted, payload.App + " going down", nil
+	if current.Retirement.Status == "Retired" {
+		return cli.Done, payload.App + " is down" + took, nil
+	}
+	detail := payload.App + " going down" + took
+	if current.Retirement.Waiting != "" {
+		detail += "; waiting: " + current.Retirement.Waiting
+	}
+	return cli.Accepted, detail, nil
 }
 
 func appOpHandler(g *globals) cli.Handler {
@@ -954,6 +1074,7 @@ func appHistoryCommand(g *globals) *cli.Command {
 			if reply.Next != "" {
 				fmt.Fprintf(c.Err, "More versions: --after %s\n", reply.Next)
 			}
+			since := g.tenantSince(c, s)
 			return cli.Print(c.Out, g.output.Format(), rows, func() cli.Rows {
 				t := cli.Rows{Header: []string{"revision", "status", "operation", "by", "source", "completed"}}
 				for _, r := range rows {
@@ -965,7 +1086,7 @@ func appHistoryCommand(g *globals) *cli.Command {
 					if r.Automatic {
 						source += " (cd)"
 					}
-					t.Add(r.Revision, strings.ToLower(r.Status), r.Operation, r.SubmittedBy, source, done)
+					t.Add(r.Revision, strings.ToLower(r.Status)+earlierMark(since, tenant, int64(r.AcceptedAt)), r.Operation, r.SubmittedBy, source, done)
 				}
 				return t
 			})
@@ -1324,7 +1445,7 @@ func restartOpHandler(g *globals, r restartLike) cli.Handler {
 			st, detail := restartState(reply.Status, reply.Execution.Status)
 			return st, detail, nil
 		}
-		var status struct{ Status string }
+		var status struct{ Status, Waiting string }
 		var buf bytes.Buffer
 		if err := g.composeFlow(ctx, c, s, &buf, r.status(app, op.ID)...); err != nil {
 			return "", "", err
@@ -1336,6 +1457,9 @@ func restartOpHandler(g *globals, r restartLike) cli.Handler {
 			return "", "", errors.New("unexpected status reply")
 		}
 		st, detail := restartState("Accepted", status.Status)
+		if status.Waiting != "" {
+			detail += ": " + status.Waiting
+		}
 		return st, detail, nil
 	}
 	return cli.Handler{
@@ -1387,6 +1511,28 @@ func noteReplacement(c *cli.Context, r *deployment.ReplacementPlan, requested bo
 		fmt.Fprintf(c.Err, "note: an earlier operation of this app is not settled yet (ORIGINAL_OPERATION_PENDING %s): the replacement is refused until it is.\n", r.Blocker)
 	default:
 		fmt.Fprintf(c.Err, "note: the replacement is blocked: %s %s\n", r.BlockedCode, r.Blocker)
+	}
+}
+
+const pruneUsage = "also remove the services that are no longer in the file; volumes and their data stay"
+
+func pruneFlag(prune bool) string {
+	if prune {
+		return " --prune"
+	}
+	return ""
+}
+
+// noteKept names the services that left the file and keep running.
+func noteKept(c *cli.Context, changes []deployment.Change) {
+	var kept []string
+	for _, ch := range changes {
+		if ch.Action == "KeepOrphan" && strings.HasPrefix(ch.Key, "task/") {
+			kept = append(kept, ch.Key)
+		}
+	}
+	if len(kept) != 0 {
+		fmt.Fprintf(c.Err, "note: %s left the file and keep running. 'app diff --prune' and 'app deploy --prune' remove them.\n", strings.Join(kept, ", "))
 	}
 }
 

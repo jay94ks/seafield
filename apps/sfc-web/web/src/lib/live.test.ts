@@ -78,4 +78,20 @@ describe('node notices', () => {
     vi.advanceTimersByTime(GATHER_MS);
     expect(got).toHaveLength(1);
   });
+
+  it('passes the start point on and keeps the refs that follow it', () => {
+    const seen: (number | undefined)[] = [];
+    const got: LiveRef[] = [];
+    subscribeLive({ match: () => true, onRefs: (r) => got.push(...r), onResync: (since) => seen.push(since) });
+    liveTestHooks.resyncAll(7);
+    liveTestHooks.deliver([ref('a')]);
+    vi.advanceTimersByTime(GATHER_MS + 1);
+    expect(seen).toEqual([7]);
+    expect(got.map((r) => r.name)).toEqual(['a']);
+    // 시작점 뒤에 온 진짜 resync는 번호를 지운다
+    liveTestHooks.resyncAll(8);
+    liveTestHooks.resyncAll();
+    vi.advanceTimersByTime(GATHER_MS + 200);
+    expect(seen).toEqual([7, undefined]);
+  });
 });

@@ -164,7 +164,7 @@ func (p Policy) PlanIngressRoutables(s state.State, cluster buildinfo.Features) 
 // whose Config follows it and those held on their tag.
 func planRoutableAdvances(t tree.Tree, cluster buildinfo.Features) IngressRoutablePlan {
 	var out IngressRoutablePlan
-	t = tree.Tree{Points: maps.Clone(t.Points), Slots: t.Slots}
+	t = tree.Tree{Points: maps.Clone(t.Points), Slots: t.Slots, Maintenance: t.Maintenance}
 	for _, a := range IngressRoutableAdvances(t, cluster) {
 		if err := advanceOne(t, a); err != nil {
 			out.Held = append(out.Held, IngressRoutableHeld{Point: a.Point, Address: t.Points[a.Point].Address.String(), From: a.From, To: a.To, Reason: err.Error()})
@@ -197,7 +197,7 @@ func advanceOne(t tree.Tree, a IngressRoutableAdvance) error {
 	ref := *pt.Routable
 	ref.Resolved = a.To
 	moved.Routable = &ref
-	next := tree.Tree{Points: maps.Clone(t.Points), Slots: t.Slots}
+	next := tree.Tree{Points: maps.Clone(t.Points), Slots: t.Slots, Maintenance: t.Maintenance}
 	next.Points[a.Point] = moved
 	if err := compileRoutable(next, a.Point); err != nil {
 		return fmt.Errorf("%w: %s", errAdvance, err)
@@ -232,7 +232,7 @@ func (p Policy) reduceIngressRoutableAdvance(s state.State, cmd state.Command) (
 	if err != nil {
 		return nil, state.Invalid
 	}
-	t := tree.Tree{Points: maps.Clone(book.Tree.Points), Slots: book.Tree.Slots}
+	t := tree.Tree{Points: maps.Clone(book.Tree.Points), Slots: book.Tree.Slots, Maintenance: book.Tree.Maintenance}
 	seen := map[string]bool{}
 	for _, a := range r.Advances {
 		if seen[a.Point] || advanceOne(t, a) != nil {

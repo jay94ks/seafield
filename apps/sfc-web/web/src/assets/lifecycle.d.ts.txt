@@ -16,7 +16,7 @@
 //     return r.match ? { status: "pass" } : { status: "fail", reason: "not-ready" };
 //   }
 
-export type Phase = "startup" | "readiness" | "liveness" | "shutdown";
+export type Phase = "startup" | "readiness" | "liveness" | "shutdown" | "exit";
 export type Status = "pass" | "fail" | "unknown";
 
 /** One container the check looks at. */
@@ -38,6 +38,8 @@ export interface Request {
   /** The check's id in app.yaml. */
   checker: string;
   targets: Target[];
+  /** Only for phase "exit": the end the check is asked about. */
+  exit?: { code: number; oomKilled: boolean; uptimeMs: number; attempt: number; firstExitAt: number };
   /** The check's `parameters` from app.yaml. */
   parameters: Record<string, string>;
   /** Unix milliseconds after which the run is stopped and counts as unknown. */
@@ -73,6 +75,9 @@ export interface ConnectQuery {
   send?: string | Uint8Array | number[];
   /** Exact number of response bytes to read, or 0 to only connect and send. */
   readBytes?: number;
+  /** Only for phase "exit": the service is of another app, or a cluster name. */
+  app?: string;
+  name?: string;
 }
 export interface ConnectResult {
   connected: boolean;
@@ -128,6 +133,15 @@ export interface Probe {
   exec(q: ExecQuery): Promise<ExecResult>;
   file(q: FileQuery): Promise<FileResult>;
   dependency(q: DependencyQuery): Promise<DependencyResult>;
+  /** Only for phase "exit", which has just this and connect. */
+  resolve(q: ServiceName): Promise<{ found: boolean }>;
+}
+
+/** A service of this app or of \`app\`, or in place of both a cluster name. */
+export interface ServiceName {
+  app?: string;
+  service?: string;
+  name?: string;
 }
 
 /** An async function (a plain function that returns a Result also runs). */

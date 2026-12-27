@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/jay94ks/seafield/internal/buildinfo"
 	"github.com/jay94ks/seafield/internal/cluster/state"
 	"github.com/jay94ks/seafield/internal/deployment"
 )
@@ -106,6 +107,7 @@ func (p Policy) ExplainAppObserve(s state.State, r AppProgress) string {
 	case r.At < uint64(entry.Origin.At):
 		return "CLOCK_BEFORE_ORIGIN"
 	}
+	e = e.WithAppTaskStarts(cmd.Uses(buildinfo.From(buildinfo.AppTaskStartV1)))
 	if why := e.ObserveRefusal(e.Revision(), *r.Observation, r.At); why != "" {
 		return "OBSERVE_" + why
 	}

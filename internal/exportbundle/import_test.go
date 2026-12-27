@@ -221,7 +221,7 @@ func TestDepthIsNotPartOfTheDigestAndSurvivesTheFiles(t *testing.T) {
 	a := Item{Kind: "group", OldID: "/x", OldRevision: 1, Data: []byte(`{}`), Depth: 1}
 	c := a
 	c.Depth = 5
-	if itemDigest(a) != itemDigest(c) {
+	if itemDigest(a, false) != itemDigest(c, false) {
 		t.Fatal("Depth changed the digest")
 	}
 	dir := filepath.Join(t.TempDir(), "b")

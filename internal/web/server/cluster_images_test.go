@@ -76,11 +76,11 @@ func TestRealServerClusterImages(t *testing.T) {
 	if code, out := keyLogin(f, "admin", c.Admin.Private); code != 200 {
 		t.Fatalf("admin login: %d %v", code, out)
 	}
-	code, out := f.do("GET", "/api/v1/cluster/images?node=node-0", nil)
-	if code != 200 || out["node"] != "node-0" || out["code"] != "no-store" || len(out["items"].([]any)) != 0 {
+	code, out := f.do("GET", "/api/v1/cluster/images?node="+srv0, nil)
+	if code != 200 || out["node"] != srv0 || out["code"] != "no-store" || len(out["items"].([]any)) != 0 {
 		t.Fatalf("list: %d %v", code, out)
 	}
-	if code, out := f.do("POST", "/api/v1/cluster/images/discard", map[string]any{"node": "node-0"}); code != 200 || out["blobs"] != float64(0) {
+	if code, out := f.do("POST", "/api/v1/cluster/images/discard", map[string]any{"node": srv0}); code != 200 || out["blobs"] != float64(0) {
 		t.Fatalf("discard: %d %v", code, out)
 	}
 }

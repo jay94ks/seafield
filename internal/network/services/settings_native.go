@@ -332,7 +332,7 @@ func (m Settings) Return(h SettingsUse, p SettingsUseClose) (Settings, error) {
 	if e != nil || pins.Release(h.pin) != nil {
 		return m, ErrLease
 	}
-	q := m.clone()
+	q := m.withSlot(h.slot)
 	slot = q.slots[h.slot]
 	slot.Pins = pins.Checkpoint()
 	delete(slot.Users, h.pin.Token)

@@ -42,7 +42,7 @@ done
 h() { sed -n "s/^$1: *\([^[:space:]]*\).*/\1/Ip" /tmp/enroll.h; }
 cat > /etc/sfc/node.yaml <<YAML
 version: 1
-id: $NAME
+name: $NAME
 data: /var/lib/sfc
 listen: "$(h X-Sfc-Endpoint)"
 bind: "0.0.0.0:$(h X-Sfc-Endpoint | sed 's/.*://')"
@@ -80,6 +80,33 @@ curl -fsS "https://CLUSTER_HOST/.well-known/sfc/node/install.sh?name=NAME" | sh
 - `GET /.well-known/sfc/node/install.sh?name=NAME`은 위 사용자 스크립트와 같은 순서의 스크립트를 돌려준다. 서버 이름과 요청한 주소가 이미 채워져 있다. 다른 요청과 같이 연결 주소가 그 서버의 공인 IPv4일 때만 주고, 아니면 404다. 비밀은 담지 않는다.
 - 30분 안에 가입하지 않으면 `failed`·`TIMEOUT`이 된다. VPS는 그대로 남는다. `detach` 뒤 다시 붙이면 새로 시작한다.
 - 다시 실행해도 된다. 키가 이미 있으면 그 키를 쓰고, 다른 키가 먼저 가입했으면 409로 멈춘다.
+
+## 컨테이너 엔진
+
+직접 설치 스크립트와 SSH 설치 모두, 리더는 자기에게 설치된 `sfcd`, `sfed`, `sfe-runc`, `sfe-init`, `containerd`, `containerd-shim-runc-v2`, `runc`와 유닛 파일을 deb와 같은 위치(`/usr/lib/sfc/bin`, `/usr/lib/systemd/system`)에 넣고 `sfed`와 `sfcd`를 켠다. 그 뒤에 같은 버전의 deb를 덮어 설치할 수 있다. 직접 설치 스크립트는 이 묶음을 `GET /.well-known/sfc/node/engine?name=NAME`에서 받는다.
+
+엔진을 넣은 서버의 node.yaml에는 위 내용에 다음이 더해진다. `ingress`는 클러스터가 그 노드에 게이트웨이를 정하기(`sfcli ingress gateways set`) 전까지 포트를 열지 않는다.
+
+```yaml
+containers:
+  enabled: true
+ingress:
+  enabled: true
+```
+
+가입에 엔진이 필요하므로 node.yaml을 쓴 뒤 `sfed`를 먼저 켜고, 떠오르면(최대 120초) `sfcd join`을 한다. `sfed`가 뜨지 않으면 위 두 항목 없이 node.yaml을 써서 엔진 없는 서버로 가입하고, 까닭을 `sfcli vps owned status`에 남긴다. node.yaml은 없을 때와 설치가 직접 쓴 내용 그대로일 때(`sfcd`가 아직 돌지 않을 때)만 쓴다. 관리자가 고친 파일은 덮어쓰지 않는다.
+
+- 보내기 전에 일곱 파일이 리더 버전·아키텍처의 **서명된 릴리스 목록**과 같은지 확인하고, 새 서버에서도 SHA-256을 다시 확인한다. 유닛 파일은 `sfcd`에 들어 있다.
+- 목록은 `/usr/lib/sfc/release/`에서 먼저 찾고, 없으면 그 버전의 공개 릴리스에서 내려받아 리더의 상태 폴더에 둔다. 읽을 때마다 서명, 버전, 아키텍처를 확인한다.
+- 목록이 없거나 파일이 다르거나 아키텍처가 다르거나 서버에 이미 `sfcd` 패키지가 있으면 **sfcd만** 넣는다. 이유는 리더 로그와 `sfcli vps status`, `sfcli vps owned status`에 나온다(리더 메모리에만 있다).
+- `sfcli`, 설명서, 예시 파일, 오류 페이지 그림 파일은 넣지 않는다. 그림은 `sfcd`에 들어 있다. deb의 postinst가 처음 설치에서 하는 일은 `systemctl daemon-reload`뿐이고 그것도 한다.
+
+목록의 형식은 `{"schema":1,"kind":"binaries","version":"0.1.2.50","os":"linux","arch":"amd64","files":[{"name":"sfcd","digest":"sha256:<hex>"}, …]}`이고, 파일 이름은 `sfc-binaries_v<버전>_linux_<arch>.json`, 서명은 같은 이름에 `.sig`(정확한 바이트의 Ed25519 서명, hex)를 붙인다. 만드는 명령(`DIR`은 패키지에 넣는 바이너리 폴더):
+
+```sh
+go run ./tools/clusterapp-bundle binaries -version v0.1.2.50 -arch amd64 -dir DIR -out sfc-binaries_v0.1.2.50_linux_amd64.json
+go run ./tools/clusterapp-bundle sign-file -key-env SFC_RELEASE_KEY -file sfc-binaries_v0.1.2.50_linux_amd64.json
+```
 
 ## SSH로 설치 (`--script` 없이 만든 서버)
 

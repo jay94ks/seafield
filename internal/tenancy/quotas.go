@@ -94,9 +94,10 @@ func (q Quotas) defaultLimit(node string, owner [32]byte) NodeLimit {
 }
 
 // WithRaisedIngressDefaults gives the servers' default limits the raised
-// ingress budget when on. Stored limits are never changed.
-func (q Quotas) WithRaisedIngressDefaults(on bool) Quotas {
-	q.raisedIngress = on
+// ingress budget when on. With kept, the quotas a change returns keep it.
+// Stored limits are never changed.
+func (q Quotas) WithRaisedIngressDefaults(on, kept bool) Quotas {
+	q.raisedIngress, q.keptIngress = on, kept
 	return q
 }
 
@@ -138,7 +139,9 @@ func ReservationClosureBytes(p ReservationClosure) []byte {
 type Quotas struct {
 	// raisedIngress: the state used app-ingress-defaults, so a server's
 	// default limit has the raised ingress budget (never stored).
-	raisedIngress  bool
+	raisedIngress bool
+	// keptIngress: a change (clone) keeps raisedIngress (never stored).
+	keptIngress    bool
 	ownerRotations []OwnerRotation
 	ownerKeys      map[[32]byte]OwnerRotation
 	cluster        [32]byte
@@ -262,6 +265,9 @@ func (q Quotas) clone() (Quotas, error) {
 	}
 	n, _ := NewQuotas(q.cluster)
 	n.servers = q.servers
+	if q.keptIngress {
+		n.raisedIngress, n.keptIngress = q.raisedIngress, true
+	}
 	n.revision = q.revision + 1
 	n.ownerRotations = q.OwnerRotations()
 	for key, row := range q.ownerKeys {
@@ -274,6 +280,27 @@ func (q Quotas) clone() (Quotas, error) {
 		n.reservations[k] = v
 	}
 	return n, nil
+}
+
+// WithoutTenant drops the limits set for tenant; false when it has none.
+func (q Quotas) WithoutTenant(tenant string) (Quotas, bool, error) {
+	var keys []string
+	for k, v := range q.limits {
+		if v.Tenant == tenant {
+			keys = append(keys, k)
+		}
+	}
+	if len(keys) == 0 {
+		return q, false, nil
+	}
+	n, err := q.clone()
+	if err != nil {
+		return q, false, err
+	}
+	for _, k := range keys {
+		delete(n.limits, k)
+	}
+	return n, true, nil
 }
 
 // Usage counts desired reservations, including every Draining/unknown resource.

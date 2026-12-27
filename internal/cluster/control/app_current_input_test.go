@@ -69,7 +69,7 @@ func structuralSnapshotWrites(t *testing.T, s state.State, writes map[string][]b
 // a change elsewhere reuses the last success, a change there rechecks.
 func TestPermitAppsStructuralReuseFollowsItsInputs(t *testing.T) {
 	f, _, q := permitDecodeFixture(t)
-	permitAppsDecoded.Store(nil)
+	resetPermitAppsDecodes()
 	if _, err := f.p.ReadApps(f.s); err != nil {
 		t.Fatal(err)
 	}
@@ -184,7 +184,7 @@ func TestClosedTargetAppsStructuralReuseRejectsChangedVolume(t *testing.T) {
 		t.Fatal(err)
 	}
 	p := Policy{Cluster: installed.Root.Cluster, TrustRoot: installed.Root.TrustRoot, BootstrapKey: installed.Admin, Genesis: installed.Genesis}
-	permitAppsDecoded.Store(nil)
+	resetPermitAppsDecodes()
 	apps, err := p.ReadApps(s)
 	if err != nil {
 		t.Fatal("original target Apps", err)

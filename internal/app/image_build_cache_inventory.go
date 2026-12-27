@@ -86,7 +86,7 @@ func (r *Runtime) imageBuildCacheInventoryOwner(ctx context.Context, read contro
 			return imagebuild.JobSpec{}, sfcp.ErrAdmission
 		}
 		spec, err := r.controlPolicy.CurrentImageBuildCacheInventory(view.State, read, time.Now().Unix())
-		if err != nil || spec.Scope.Root.Key != r.Identity.Public {
+		if err != nil || spec.Root().Key != r.Identity.Public {
 			return imagebuild.JobSpec{}, sfcp.ErrAdmission
 		}
 		return spec, nil

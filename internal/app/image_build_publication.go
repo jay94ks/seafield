@@ -21,11 +21,20 @@ import (
 // This original-job read remains separate from new push/login authority. The
 // remote owner returns only public resolution metadata on authenticated SFCP.
 func (r *Runtime) observeImageBuildPublication(ctx context.Context, spec imagebuild.JobSpec, target string) (registryclient.Resolution, error) {
-	if spec.Cluster != r.controlPolicy.Cluster || spec.Scope.Root.Key != r.Identity.Public {
+	if spec.Cluster != r.controlPolicy.Cluster || spec.Root().Key != r.Identity.Public {
 		return registryclient.Resolution{}, sfcp.ErrAdmission
 	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
+	if spec.Folder != nil {
+		// No Raft job names the build: it reads the tag with its own login.
+		client, err := r.imageBuildRegistryClient(ctx, spec)
+		if err != nil {
+			return registryclient.Resolution{}, err
+		}
+		defer client.Close()
+		return client.Resolve(ctx, target)
+	}
 	q := control.ImageBuildPublicationQuery{Tenant: spec.Tenant, Job: spec.ID, Snapshot: spec.Digest(), Target: target}
 	view, err := r.currentView(ctx)
 	if err != nil || view.Local {

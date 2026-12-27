@@ -1,0 +1,10 @@
+[
+ {
+  "kind": "networks",
+  "oldId": "networks-1",
+  "oldRevision": 1,
+  "data": {
+   "fixture": true
+  }
+ }
+]

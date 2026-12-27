@@ -31,6 +31,9 @@ type VolumeFact struct {
 	Owner          string
 	UID, GID, Mode uint32
 	Deleted        bool
+	// Remote is the volume's network access setting (single-writer or shared),
+	// "" when it is not shared.
+	Remote string
 }
 
 // VolumeData is the Data of a "volumes" item: which native directory of which
@@ -53,6 +56,9 @@ type VolumeData struct {
 	UID   uint32 `json:",omitempty"`
 	GID   uint32 `json:",omitempty"`
 	Mode  uint32 `json:",omitempty"`
+	// Remote is the network access setting the new cluster sets once the volume
+	// is adopted: single-writer or shared. Absent when the volume is not shared.
+	Remote string `json:",omitempty"`
 }
 
 // Volumes converts the registered volumes. OldID is the scope key. A deleted
@@ -76,7 +82,7 @@ func Volumes(all []VolumeFact) ([]exportbundle.Record, error) {
 		}
 		raw, err := json.Marshal(VolumeData{Tenant: v.Scope.Tenant, App: v.Scope.App, ID: v.Scope.ID, Registry: v.Scope.Registry, Images: v.Scope.Images,
 			Node: v.Node, Native: v.Native, Fixed: v.Fixed, FixedRoot: v.FixedRoot, FixedPath: v.FixedPath, Retain: v.Retain, CapacityBytes: v.CapacityBytes,
-			Owner: v.Owner, UID: v.UID, GID: v.GID, Mode: v.Mode})
+			Owner: v.Owner, UID: v.UID, GID: v.GID, Mode: v.Mode, Remote: v.Remote})
 		if err != nil {
 			return nil, err
 		}

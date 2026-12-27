@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
+import { remoteModeText } from './VolumeRemote';
 import { useEffect, useState, type ReactNode } from 'react';
 import { usePhone } from '../lib/viewport';
 import { MCards, MTiles, MWideNote, useReadOnlyTop } from '../mobile/ReadOnly';
@@ -8,7 +9,7 @@ import { useTenantRole } from '../auth/session';
 import { networkPath, networks, registries, volumes } from '../api/endpoints';
 import type { NetworkView, Page, VolumeView } from '../api/types';
 import { Badge, Card, HelpBox, PageHeader } from '../components/ui';
-import { Load } from '../components/states';
+import { Load, FailedCard } from '../components/states';
 import { Refresh } from '../components/Refresh';
 import { Tabs } from '../components/Tabs';
 import { DataTable } from '../components/DataTable';
@@ -429,7 +430,8 @@ function MVolumes() {
  */
 function DefaultRootsCard({ tenant, isAdmin, canDeploy, volumes, onRegister }: { tenant: string; isAdmin: boolean; canDeploy: boolean; volumes: VolumeView[]; onRegister: (at: string) => void }) {
   const q = useAllowedRoots(tenant, isAdmin);
-  if (!q.data || q.data.wait) return null;
+  if (!q.data) return q.error ? <FailedCard title={tr('노드별 기본 저장 경로')} error={q.error} onRetry={q.refreshByUser} /> : null;
+  if (q.data.wait) return null;
   const roots = q.data.roots.filter((r) => r.isDefault).sort((a, b) => a.node.localeCompare(b.node));
   return (
     <Card title={tr('노드별 기본 저장 경로')} actions={<span className="small muted">{tr('노드가 처음 켜질 때 스스로 등록합니다')}</span>}>
@@ -530,6 +532,7 @@ function DesktopVolumes() {
               { key: 'name', header: tr('이름'), value: (v) => v.name, render: (v) => <Link to={paths.volume(tenant, v.name)}><b>{v.name}</b></Link> },
               { key: 'kind', header: tr('종류'), value: (v) => volKind(v), render: (v) => volKind(v) },
               { key: 'where', header: tr('노드'), value: (v) => `${v.node ?? ''}/${v.storage ?? ''}`, render: (v) => (v.node ? `${v.node}${v.kind === 'fixed' && v.storage ? ` · ${v.storage}` : ''}` : '—') },
+              { key: 'remote', header: tr('다른 노드'), value: (v) => remoteModeText(v), render: (v) => remoteModeText(v) },
               {
                 key: 'use',
                 header: tr('용량'),

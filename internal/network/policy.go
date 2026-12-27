@@ -30,11 +30,14 @@ type Allocation struct {
 // most two generations per endpoint: while a surged Task's new generation
 // runs next to its original (devel/design/zero-downtime-apply.md), both hold
 // an address under the same endpoint. allocations is the newest generation of
-// each endpoint, previous an older one still held.
+// each endpoint, previous an older one still held. left holds the one a
+// takeover abandoned (SetAside): it keeps its address until it is released,
+// and is found only by its generation.
 type Book struct {
 	pools       map[string]Pool
 	allocations map[string]Allocation
 	previous    map[string]Allocation
+	left        map[string]Allocation
 	floors      map[string]uint64
 	capacity    int
 }
@@ -43,13 +46,14 @@ func NewBook(capacity int) (Book, error) {
 	if capacity <= 0 {
 		return Book{}, ErrPolicy
 	}
-	return Book{map[string]Pool{}, map[string]Allocation{}, map[string]Allocation{}, map[string]uint64{}, capacity}, nil
+	return Book{map[string]Pool{}, map[string]Allocation{}, map[string]Allocation{}, map[string]Allocation{}, map[string]uint64{}, capacity}, nil
 }
 func (b Book) copy() Book {
 	q := b
 	q.pools = map[string]Pool{}
 	q.allocations = map[string]Allocation{}
 	q.previous = map[string]Allocation{}
+	q.left = map[string]Allocation{}
 	q.floors = map[string]uint64{}
 	for k, v := range b.pools {
 		q.pools[k] = v
@@ -60,12 +64,15 @@ func (b Book) copy() Book {
 	for k, v := range b.previous {
 		q.previous[k] = v
 	}
+	for k, v := range b.left {
+		q.left[k] = v
+	}
 	for k, v := range b.floors {
 		q.floors[k] = v
 	}
 	return q
 }
-func (b Book) Count() int { return len(b.allocations) + len(b.previous) }
+func (b Book) Count() int { return len(b.allocations) + len(b.previous) + len(b.left) }
 
 // Allocation is the newest generation's allocation of endpoint.
 func (b Book) Allocation(id string) (Allocation, bool) { a, ok := b.allocations[id]; return a, ok }
@@ -78,7 +85,33 @@ func (b Book) AllocationOf(endpoint string, generation uint64) (Allocation, bool
 	if a, ok := b.previous[endpoint]; ok && a.Generation == generation {
 		return a, true
 	}
+	if a, ok := b.left[endpoint]; ok && a.Generation == generation {
+		return a, true
+	}
 	return Allocation{}, false
+}
+
+// SetAside moves endpoint's allocation of generation out of the two slots a
+// surge uses, so that the takeover of an abandoned generation can reserve a
+// third one. The address stays taken until that allocation is released. It is
+// refused while another one is set aside; asking again changes nothing.
+func (b Book) SetAside(endpoint string, generation uint64) (Book, error) {
+	if old, ok := b.left[endpoint]; ok {
+		if old.Generation == generation {
+			return b.copy(), nil
+		}
+		return b, ErrPolicy
+	}
+	a, ok := b.AllocationOf(endpoint, generation)
+	if !ok {
+		return b, ErrPolicy
+	}
+	q, err := b.Release(a)
+	if err != nil {
+		return b, err
+	}
+	q.left[endpoint] = a
+	return q, nil
 }
 
 // Older is endpoint's allocation of a generation older than generation, held
@@ -91,6 +124,12 @@ func (b Book) Older(endpoint string, generation uint64) (Allocation, bool) {
 	}
 	return Allocation{}, false
 }
+
+// Room reports that endpoint can hold one more generation in the two slots.
+func (b Book) Room(endpoint string) bool {
+	_, two := b.previous[endpoint]
+	return !two
+}
 func (b Book) Pool(id string) (Pool, bool) { p, ok := b.pools[id]; return p, ok }
 
 // each calls f for every allocation, newest generations first.
@@ -101,6 +140,11 @@ func (b Book) each(f func(Allocation) bool) {
 		}
 	}
 	for _, a := range b.previous {
+		if !f(a) {
+			return
+		}
+	}
+	for _, a := range b.left {
 		if !f(a) {
 			return
 		}
@@ -272,6 +316,8 @@ func (b Book) Release(a Allocation) (Book, error) {
 		}
 	case b.previous[a.Endpoint] == a && a.Endpoint != "":
 		delete(q.previous, a.Endpoint)
+	case b.left[a.Endpoint] == a && a.Endpoint != "":
+		delete(q.left, a.Endpoint)
 	default:
 		return b, ErrPolicy
 	}

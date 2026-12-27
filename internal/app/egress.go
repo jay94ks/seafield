@@ -142,6 +142,14 @@ func clusterAppListPlan(name string, container netip.Addr, eff netpolicy.Effecti
 // entries go to the domain cache, which writes the table with what they
 // resolved to.
 func (r *Runtime) setEgress(v cluster.View, clusterApp netip.Addr) error {
+	r.egressMu.Lock()
+	defer r.egressMu.Unlock()
+	r.egressClusterApp = clusterApp
+	return r.writeEgress(v, clusterApp)
+}
+
+// writeEgress is setEgress under egressMu.
+func (r *Runtime) writeEgress(v cluster.View, clusterApp netip.Addr) error {
 	if r.egress == nil {
 		return nil
 	}
@@ -186,6 +194,7 @@ func (r *Runtime) setEgress(v cluster.View, clusterApp netip.Addr) error {
 			}
 		}
 	}
+	plans = append(plans, r.buildEgressPlans(v)...)
 	if r.egressDomains != nil {
 		return r.egressDomains.setPlans(plans)
 	}

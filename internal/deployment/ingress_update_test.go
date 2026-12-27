@@ -13,8 +13,8 @@ import (
 )
 
 func TestCurrentIngressNativeRequiresExactCommittedClaimBeforeNextDispatch(t *testing.T) {
-	declaration := IngressDeclaration{Node: "node-a", Host: "app.test", Listeners: []ListenerDeclaration{{Shared: "https"}}}
-	step := Step{Key: "ingress/app/tenant/app/http", Kind: "ingress", Node: "node-a", Owner: [32]byte{1}, Goal: goal(declaration)}
+	declaration := IngressDeclaration{Node: srvA, Host: "app.test", Listeners: []ListenerDeclaration{{Shared: "https"}}}
+	step := Step{Key: "ingress/app/tenant/app/http", Kind: "ingress", Node: srvA, Owner: [32]byte{1}, Goal: goal(declaration)}
 	original := GoalCommand{Schema: 1, Kind: "ingress", Tenant: "tenant", App: "app", Node: step.Node, Owner: step.Owner, Config: step.Goal}
 	claim := Claim{Step: step, Command: state.Command{Kind: state.Mutate, Key: step.Key, Value: string(goal(original))}, Result: state.Result{Code: state.Applied, Index: 10, Revision: 10, Generation: 8}, Native: "ingress/original"}
 	ref := ObjectRef{Key: step.Key, Generation: 8, Revision: 10}
@@ -40,7 +40,7 @@ func TestCurrentIngressNativeRequiresExactCommittedClaimBeforeNextDispatch(t *te
 		func(c *Claim) { c.Retained = true },
 		func(c *Claim) { c.Native = "" },
 		func(c *Claim) { c.Step.Kind = "task" },
-		func(c *Claim) { c.Step.Node = "node-b" },
+		func(c *Claim) { c.Step.Node = srvB },
 		func(c *Claim) { c.Step.Owner = [32]byte{2} },
 		func(c *Claim) { c.Step.Goal = goal(planned) },
 		func(c *Claim) { c.Command.Key = "another-source" },
@@ -56,10 +56,10 @@ func TestCurrentIngressNativeRequiresExactCommittedClaimBeforeNextDispatch(t *te
 }
 
 func TestIngressRuntimeUpdateRetainsExactOriginalNativeAndDependencies(t *testing.T) {
-	i := IngressDeclaration{Node: "node-a", Host: "a.test", Listeners: []ListenerDeclaration{{Address: "192.0.2.1:443", TLS: true, HTTP3: true}}}
+	i := IngressDeclaration{Node: srvA, Host: "a.test", Listeners: []ListenerDeclaration{{Address: "192.0.2.1:443", TLS: true, HTTP3: true}}}
 	i.Backend.Service, i.Backend.Network, i.Backend.Port, i.Backend.HealthPath = "web", "app", 8080, "/"
-	originalStep := Step{Key: "ingress/app/tenant/app/http", Kind: "ingress", Node: "node-a", Owner: [32]byte{1}, Goal: goal(i), Dependencies: []Dependency{{Key: "workload/task/tenant/app/web", Condition: Healthy}}}
-	originalGoal := GoalCommand{Schema: 1, Kind: "ingress", Node: "node-a", Owner: originalStep.Owner, Config: originalStep.Goal, Dependencies: []ObjectRef{{Key: originalStep.Dependencies[0].Key, Generation: 2, Revision: 3}}}
+	originalStep := Step{Key: "ingress/app/tenant/app/http", Kind: "ingress", Node: srvA, Owner: [32]byte{1}, Goal: goal(i), Dependencies: []Dependency{{Key: "workload/task/tenant/app/web", Condition: Healthy}}}
+	originalGoal := GoalCommand{Schema: 1, Kind: "ingress", Node: srvA, Owner: originalStep.Owner, Config: originalStep.Goal, Dependencies: []ObjectRef{{Key: originalStep.Dependencies[0].Key, Generation: 2, Revision: 3}}}
 	claim := Claim{Step: originalStep, Command: state.Command{Key: originalStep.Key, Value: string(goal(originalGoal))}, Result: state.Result{Code: state.Applied, Index: 10, Revision: 10, Generation: 8}, Native: "ingress/original"}
 	target := originalStep
 	i.Host = "new.test"
@@ -97,8 +97,8 @@ func TestIngressRuntimeUpdateRetainsExactOriginalNativeAndDependencies(t *testin
 }
 
 func TestIngressRuntimeUpdateAllowsOnlyOneWaySingleListenerHandoffCandidate(t *testing.T) {
-	before := IngressDeclaration{Node: "node-a", Host: "a.test", Listeners: []ListenerDeclaration{{Address: "192.0.2.1:443", TLS: true, HTTP3: true}}}
-	original := GoalCommand{Schema: 1, Kind: "ingress", Node: "node-a", Owner: [32]byte{1}, Config: goal(before)}
+	before := IngressDeclaration{Node: srvA, Host: "a.test", Listeners: []ListenerDeclaration{{Address: "192.0.2.1:443", TLS: true, HTTP3: true}}}
+	original := GoalCommand{Schema: 1, Kind: "ingress", Node: srvA, Owner: [32]byte{1}, Config: goal(before)}
 	step := Step{Key: "ingress/key", Kind: "ingress", Node: original.Node, Owner: original.Owner, Goal: original.Config}
 	claim := Claim{Step: step, Command: state.Command{Key: step.Key, Value: string(goal(original))}, Result: state.Result{Code: state.Applied, Generation: 1, Revision: 2}, Native: "original-native"}
 	after := before
@@ -119,30 +119,30 @@ func TestIngressRuntimeUpdateAllowsOnlyOneWaySingleListenerHandoffCandidate(t *t
 // changed keeps its routes and backend: the diff and the deploy must both
 // call it a RuntimeUpdate behind ingress-shared-runtime, and Replace without.
 func TestIngressRuntimeUpdateSharedListenerChangeNeedsFeature(t *testing.T) {
-	before := IngressDeclaration{Node: "node-a", Host: "a.test", Listeners: []ListenerDeclaration{{Shared: "https"}}}
-	original := GoalCommand{Schema: 1, Kind: "ingress", Node: "node-a", Owner: [32]byte{1}, Config: goal(before)}
+	before := IngressDeclaration{Node: srvA, Host: "a.test", Listeners: []ListenerDeclaration{{Shared: "https"}}}
+	original := GoalCommand{Schema: 1, Kind: "ingress", Node: srvA, Owner: [32]byte{1}, Config: goal(before)}
 	step := Step{Key: "ingress/key", Kind: "ingress", Node: original.Node, Owner: original.Owner, Goal: original.Config}
 	claim := Claim{Step: step, Command: state.Command{Key: step.Key, Value: string(goal(original))}, Result: state.Result{Code: state.Applied, Generation: 1, Revision: 2}, Native: "original-native"}
 	after := before
 	after.Listeners = []ListenerDeclaration{{Shared: "https"}, {Shared: "http"}}
 	next := step
 	next.Goal = goal(after)
-	if IngressRuntimeUpdate(claim, next) || IngressRuntimeUpdateWith(claim, next, false) {
+	if IngressRuntimeUpdate(claim, next) || IngressRuntimeUpdateWith(claim, next, false, false) {
 		t.Fatal("shared listener change was a runtime update without the feature")
 	}
-	if !IngressRuntimeUpdateWith(claim, next, true) {
+	if !IngressRuntimeUpdateWith(claim, next, true, false) {
 		t.Fatal("shared listener change required replacement with the feature")
 	}
 	// A listener with its own address, or any route change, stays a Replace.
 	after.Listeners = []ListenerDeclaration{{Shared: "https"}, {Address: "192.0.2.1:443"}}
 	next.Goal = goal(after)
-	if IngressRuntimeUpdateWith(claim, next, true) {
+	if IngressRuntimeUpdateWith(claim, next, true, false) {
 		t.Fatal("a physical listener rode the shared-listener rule")
 	}
 	after.Listeners = []ListenerDeclaration{{Shared: "other"}}
-	after.Node = "node-b"
+	after.Node = srvB
 	next.Goal = goal(after)
-	if IngressRuntimeUpdateWith(claim, next, true) {
+	if IngressRuntimeUpdateWith(claim, next, true, false) {
 		t.Fatal("a node change rode the shared-listener rule")
 	}
 }
@@ -159,13 +159,13 @@ func TestIngressSharedRuntimeIsNotBaseline(t *testing.T) {
 // deploy refuses with TRANSITION_REQUIRED, as in 0.1.0.
 func TestSharedGatewayListenerChangeDiffAndBeginAgree(t *testing.T) {
 	x := redeployedFixtureBegin(t, func(_ *fixture, input *Compose, _ *PlanningContext) {
-		i := &IngressDeclaration{Node: "node-b", Host: "app.test", Gateway: "external", Runtime: IngressRuntime{MaxRequests: 2, MaxConnections: 8, MaxHeaderBytes: 4096, MaxBodyBytes: 1 << 20, BufferBytes: 128 << 10, RequestTimeoutMS: 30000, DialTimeoutMS: 1000, ResponseHeaderTimeoutMS: 2000, HealthIntervalMS: 100}}
+		i := &IngressDeclaration{Node: srvB, Host: "app.test", Gateway: "external", Runtime: IngressRuntime{MaxRequests: 2, MaxConnections: 8, MaxHeaderBytes: 4096, MaxBodyBytes: 1 << 20, BufferBytes: 128 << 10, RequestTimeoutMS: 30000, DialTimeoutMS: 1000, ResponseHeaderTimeoutMS: 2000, HealthIntervalMS: 100}}
 		i.Backend.Service, i.Backend.Port, i.Backend.HealthPath = "web", 8080, "/readyz"
 		input.Sfc.Ingress = i
 	}, func(*Compose) {}, func(ctx *PlanningContext) {
-		g := ctx.Gateways["node-b"]
+		g := ctx.Gateways[srvB]
 		g.External.Listeners = append(slices.Clone(g.External.Listeners), ingress.Listener{ID: "external-alt"})
-		ctx.Gateways["node-b"] = g
+		ctx.Gateways[srvB] = g
 		ctx.Features[FeatureIngressSharedRuntime] = true
 	}, true)
 	verdict := func(a Inventory) string {

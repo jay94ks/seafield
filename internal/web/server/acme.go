@@ -90,9 +90,10 @@ func acmeAccountFailure(err error) string {
 // CA (the account's vendor). An account the CA does not know yet (a new
 // or replaced key) is registered now with its e-mail and EAB, and the URL
 // is written back with put-provider-account signed by signer (nil: the
-// web automation account).
+// web automation account). The key is lent to signer, the person who
+// asked (provider-accounts.md §4.1); nil borrows as the automation account.
 func (s *Server) acmeOpen(ctx context.Context, name string, signer *webSession) (acmeAccount, acme.CA, crypto.Signer, error) {
-	pub, k, err := s.providerKey(ctx, name, control.ProviderACME, "")
+	pub, k, err := s.providerKey(ctx, signer, "", name, control.ProviderACME, "")
 	if err != nil {
 		return acmeAccount{}, nil, nil, fmt.Errorf("account %s: %w", name, err)
 	}
@@ -208,8 +209,8 @@ func (s *Server) dnsDomainFor(fqdn string) (*store.DNSDomain, string, error) {
 }
 
 // dnsFor is dnsDomainFor with the domain's provider opened (a borrowed
-// token).
-func (s *Server) dnsFor(ctx context.Context, fqdn string) (*store.DNSDomain, dns.Provider, string, error) {
+// token, lent to who; nil: unattended).
+func (s *Server) dnsFor(ctx context.Context, who *webSession, fqdn string) (*store.DNSDomain, dns.Provider, string, error) {
 	best, rel, err := s.dnsDomainFor(fqdn)
 	if err != nil {
 		return nil, nil, "", err
@@ -218,7 +219,7 @@ func (s *Server) dnsFor(ctx context.Context, fqdn string) (*store.DNSDomain, dns
 	if err != nil {
 		return nil, nil, "", err
 	}
-	prov, err := s.openDNS(ctx, p, "dns-change")
+	prov, err := s.openDNS(ctx, who, "", p, "dns-change")
 	if err != nil {
 		return nil, nil, "", fmt.Errorf("DNS provider %s: %w", p.ID, err)
 	}
@@ -228,11 +229,15 @@ func (s *Server) dnsFor(ctx context.Context, fqdn string) (*store.DNSDomain, dns
 // TXTLookup reads TXT values at fqdn through the DNS provider of its
 // domain. The fake CA validates with it; the propagation check uses it too.
 func (s *Server) TXTLookup(ctx context.Context, fqdn string) ([]string, error) {
-	d, prov, rel, err := s.dnsFor(ctx, fqdn)
+	d, prov, rel, err := s.dnsFor(ctx, nil, fqdn)
 	if err != nil {
 		return nil, err
 	}
-	z, err := prov.GetZone(ctx, d.Domain)
+	return txtValues(ctx, prov, d.Domain, rel)
+}
+
+func txtValues(ctx context.Context, prov dns.Provider, domain, rel string) ([]string, error) {
+	z, err := prov.GetZone(ctx, domain)
 	if err != nil {
 		return nil, err
 	}
@@ -333,6 +338,7 @@ func (s *Server) runOrder(ctx context.Context, c *store.ACMECert, o *store.ACMEO
 		return
 	}
 	info := ca.Info()
+	o.CA = info.ID
 	kt := ""
 	for _, t := range c.KeyTypes {
 		if slices.Contains(info.KeyTypes, acme.KeyType(t)) {
@@ -376,7 +382,7 @@ func (s *Server) runOrder(ctx context.Context, c *store.ACMECert, o *store.ACMEO
 		if m != acme.DNS01 || byTXT[fq] != nil {
 			continue
 		}
-		d, prov, rel, err := s.dnsFor(ctx, fq)
+		d, prov, rel, err := s.dnsFor(ctx, ws, fq)
 		if err != nil {
 			fail("preflight", "no-domain", err)
 			return
@@ -480,7 +486,9 @@ func (s *Server) runOrder(ctx context.Context, c *store.ACMECert, o *store.ACMEO
 	for {
 		missing := ""
 		for _, t := range sets {
-			vals, err := s.TXTLookup(ctx, t.fqdn)
+			// through the provider the order holds: its key was lent to
+			// whoever ordered, and nothing is borrowed again
+			vals, err := txtValues(ctx, t.prov, t.domain.Domain, t.rel)
 			if err != nil {
 				missing = t.fqdn + " (provider): " + err.Error()
 				break
@@ -609,6 +617,10 @@ func (s *Server) runOrder(ctx context.Context, c *store.ACMECert, o *store.ACMEO
 // acmeCleanup removes the challenge TXT sets and returns those it could not
 // remove.
 func (s *Server) acmeCleanup(ctx context.Context, sets []*txtSet, cert string) []string {
+	// What was put at the provider is taken away even when the order was
+	// cut off.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute)
+	defer cancel()
 	var left []string
 	for _, t := range sets {
 		if _, err := t.prov.Apply(ctx, t.domain.Domain, dns.ChangeSet{Delete: []dns.Key{{Name: t.rel, Type: "TXT"}}}); err != nil && dns.KindOf(err) != dns.NotFound {
@@ -664,12 +676,22 @@ func (s *Server) startOrder(c *store.ACMECert, id string, ws *webSession) (*stor
 	}
 	s.acme.running[c.Name] = true
 	s.acme.mu.Unlock()
-	o := &store.ACMEOrder{ID: id, Cert: c.Name, At: s.now(), State: "running", Steps: []store.ACMEStep{}, UpdatedAt: s.now(), Auto: ws == nil, By: "자동 갱신"}
+	parent, release := context.Background(), context.CancelFunc(func() {})
+	if ws == nil {
+		ctx, cancel, ok := s.automatic()
+		if !ok {
+			s.acmeDone(c.Name)
+			return nil, store.ErrNotWriter
+		}
+		parent, release = ctx, cancel
+	}
+	o := &store.ACMEOrder{ID: id, Cert: c.Name, At: s.now(), State: "running", Steps: []store.ACMEStep{}, UpdatedAt: s.now(), Auto: ws == nil, By: "자동 갱신", Names: certNameSet(c.Names)}
 	if ws != nil {
 		o.By, o.UserID = ws.user.Username, ws.user.ID
 	}
 	if err := s.opt.Store.PutACMEOrder(o); err != nil {
 		s.acmeDone(c.Name)
+		release()
 		return nil, err
 	}
 	// the caller gets a copy: the running order is changed by its goroutine
@@ -679,7 +701,8 @@ func (s *Server) startOrder(c *store.ACMECert, id string, ws *webSession) (*stor
 	go func() {
 		defer s.acme.wg.Done()
 		defer s.acmeDone(c.Name)
-		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Minute)
+		defer release()
+		ctx, cancel := context.WithTimeout(parent, 20*time.Minute)
 		defer cancel()
 		s.runOrder(ctx, c, o, ws)
 	}()
@@ -809,7 +832,12 @@ func (s *Server) handleACMECerts(w http.ResponseWriter, r *http.Request, ws *web
 		out = append(out, s.certView(c))
 	}
 	// The store is reached through the caller's own sfcd session.
-	writeJSON(w, http.StatusOK, map[string]any{"items": out, "certStore": true})
+	issued, err := s.acmeIssued(cs)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": out, "certStore": true, "issued": issued})
 }
 
 func checkCertNames(names []string) error {

@@ -94,8 +94,14 @@ func (c *fakeConn) applyRegistry(op UserOperation, actor string) error {
 		return errForbidden
 	}
 	i := slices.IndexFunc(w.registries, func(r FixtureRegistry) bool { return r.Tenant == sel.Tenant && r.ID == sel.ID })
-	if i < 0 {
-		if ch.Action != ActionPutRegistry || ch.Expected != 0 {
+	// A put over a deleted registry takes its record, revision going on.
+	reused := i >= 0 && w.registries[i].Deleted && ch.Action == ActionPutRegistry
+	if i < 0 || reused {
+		expected := uint64(0)
+		if reused {
+			expected = w.registries[i].Revision
+		}
+		if ch.Action != ActionPutRegistry || ch.Expected != expected {
 			return errCAS
 		}
 		v := slices.IndexFunc(w.volumes, func(v volumeRow) bool { return v.Scope == spec.Volume })
@@ -105,8 +111,15 @@ func (c *fakeConn) applyRegistry(op UserOperation, actor string) error {
 			return errCAS
 		}
 		r := FixtureRegistry{Tenant: sel.Tenant, ID: sel.ID, Revision: 1, Generation: 1, Spec: spec, Active: spec.Enabled}
+		if reused {
+			r.Revision, r.Generation = expected+1, w.registries[i].Generation
+		}
 		w.syncRegistry(&r)
-		w.registries = append(w.registries, r)
+		if reused {
+			w.registries[i] = r
+		} else {
+			w.registries = append(w.registries, r)
+		}
 		return nil
 	}
 	r := &w.registries[i]

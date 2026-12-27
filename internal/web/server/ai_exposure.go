@@ -43,7 +43,8 @@ var aiHidden = []aiHiddenRule{
 	{"* /api/v1/prefs", hideSelf},
 	{"* /api/v1/notify-prefs", hideSelf},
 	{"* /api/v1/notifications*", hideSelf},
-	{"GET /api/v1/ops-alerts", hideSelf}, // the dashboard band of the notifications
+	{"GET /api/v1/ops-alerts", hideSelf},              // the dashboard band of the notifications
+	{"GET /api/v1/t/{t}/apps/{app}/alerts", hideSelf}, // the app page's band of the same alerts
 
 	{"* /api/v1/ai/*", hideAISelf},
 	{"* /api/v1/system/ai*", hideAISelf},
@@ -63,6 +64,7 @@ var aiHidden = []aiHiddenRule{
 	{"POST /api/v1/t/{t}/standalone/{name}/cd/approvers", hideApproval}, // 누가 승인할지 정한다
 	{"DELETE /api/v1/t/{t}/standalone/{name}/cd/approvers", hideApproval},
 	{"POST /api/v1/ops/{id}/result", hideApproval},
+	{"GET /api/v1/ops/{id}/request", hideSecret}, // the request carries sealed values
 
 	{"POST /api/v1/vault*", hideSecret},
 	{"PATCH /api/v1/vault/acl", hideSecret},
@@ -112,7 +114,9 @@ var aiHidden = []aiHiddenRule{
 	{"* /api/v1/system/restore*", hideHigh},
 	{"GET /api/v1/users/{u}/delete-plan", hideHigh}, // 계정 지우기 확인 창만 쓴다
 	{"GET /api/v1/nodes/{node}/dirs", hideFolders},
+	{"GET /api/v1/nodes/{node}/engine", hideUndecided},
 	{"POST /api/v1/nodes/{node}/drain", hideHigh},
+	{"POST /api/v1/nodes/{node}/engine", hideHigh},                       // 엔진 설정과 다시 시작: 그 노드의 빌드와 접속이 끊긴다
 	{"POST /api/v1/nodes/{node}/disks/{disk}/{action}", hideHigh},        // 포맷·마운트: 데이터가 지워질 수 있다
 	{"POST /api/v1/nodes/{node}/disk-bundles", hideHigh},                 // 디스크 묶기: 구성원 디스크를 지운다
 	{"POST /api/v1/nodes/{node}/disk-bundles/{name}/{action}", hideHigh}, // 묶음 풀기·구성원 교체
@@ -189,6 +193,8 @@ var aiUndecided = []string{
 	"GET /api/v1/raft/compact/plan",
 	"GET /api/v1/raft/compactions/{operation}",
 	"GET /api/v1/node-cli-policy",
+	"GET /api/v1/users/{u}/sessions",
+	"GET /api/v1/tenant-summaries",
 	"GET /api/v1/tenants/{t}",
 	"GET /api/v1/tenants/{t}/members",
 	"GET /api/v1/tenants/{t}/retirement",
@@ -290,6 +296,7 @@ var aiUndecided = []string{
 	"POST /api/v1/t/{t}/bridges/{owner}/{name}/close",
 	"POST /api/v1/t/{t}/volumes",
 	"POST /api/v1/t/{t}/volumes/{name}/backups/{id}/cancel",
+	"POST /api/v1/t/{t}/volumes/{name}/remote",
 	"DELETE /api/v1/t/{t}/volumes/{name}/backups/{id}",
 	"POST /api/v1/t/{t}/volumes/{name}/restore",
 	"POST /api/v1/t/{t}/volumes/{name}/restores/{id}/cancel",
@@ -306,6 +313,7 @@ var aiUndecided = []string{
 	"DELETE /api/v1/t/{t}/volumes/{name}/retained/{id}",
 	"PUT /api/v1/t/{t}/backup-limits/{node}",
 	"GET /api/v1/t/{t}/backup-limits",
+	"GET /api/v1/t/{t}/volumes/{name}/mounts",
 	"GET /api/v1/t/{t}/volumes/{name}/users",
 	"GET /api/v1/t/{t}/networks/{name}/users",
 	"GET /api/v1/t/{t}/networks/{name}/tunnels",

@@ -31,7 +31,7 @@ func taskMaterialFixtureWith(t *testing.T, configure func(*Compose)) (*fixture, 
 func taskMaterialFixtureIn(t *testing.T, f *fixture, configure func(*Compose), plan func(*PlanningContext)) (*fixture, Blueprint, TaskMaterial) {
 	t.Helper()
 	old := f.v["tenant/php-mysql/mysql-data"]
-	native := volumes.NativeSpec{Schema: 1, Scope: old.Scope(), Node: "node-b", NodeKey: public(f.nb), Materialization: "initial", UID: 10001, GID: 10001, Mode: 0750, Retain: true}
+	native := volumes.NativeSpec{Schema: 1, Scope: old.Scope(), Node: srvB, NodeKey: public(f.nb), Materialization: "initial", UID: 10001, GID: 10001, Mode: 0750, Retain: true}
 	raw, _ := json.Marshal(native)
 	c := engine.Client{Owner: engine.Owner(f.cluster, native.NodeKey)}
 	id, err := c.Identity("volume", volumes.NativeKey(native), reconcile.Resource{Present: true, Generation: 2, Spec: string(raw)})
@@ -67,9 +67,9 @@ func taskMaterialFixtureIn(t *testing.T, f *fixture, configure func(*Compose), p
 	f.approveAll(needs)
 	bound := f.reserve(needs).Bindings[0]
 	ref := projectionReference(bound)
-	netID := PoolID("tenant", "php-mysql", "app", "node-b")
+	netID := PoolID("tenant", "php-mysql", "app", srvB)
 	bridge := network.BridgeSpec{Schema: 1, Network: netID, Owner: c.Owner, MTU: 1280, Internal: true, Pools: []network.Pool{{ID: "pool", Network: netID, Owner: c.Owner, Prefix: netip.MustParsePrefix("10.240.20.0/24"), Gateway: netip.MustParseAddr("10.240.20.1"), MTU: 1280}}}
-	return f, b, TaskMaterial{Binding: bound, Projection: &ref, Volumes: []volumes.NativeReady{ready}, Network: ObjectRef{ResourceKey("bridge", "tenant", "php-mysql", "app/node-b"), 10, 10}, Bridge: bridge}
+	return f, b, TaskMaterial{Binding: bound, Projection: &ref, Volumes: []volumes.NativeReady{ready}, Network: ObjectRef{ResourceKey("bridge", "tenant", "php-mysql", "app/"+srvB), 10, 10}, Bridge: bridge}
 }
 
 func TestTaskRecipeRoutesStayInOriginalLogicalNetwork(t *testing.T) {
@@ -85,9 +85,9 @@ func TestTaskRecipeRoutesStayInOriginalLogicalNetwork(t *testing.T) {
 	// Other declarations are not a route authority for this attachment.
 	other := b.d.Input.Networks["app"]
 	other.Sfc.Pools = maps.Clone(other.Sfc.Pools)
-	remote := other.Sfc.Pools["node-a"]
+	remote := other.Sfc.Pools[srvA]
 	remote.CIDR, remote.Gateway = "198.18.90.0/24", "198.18.90.1"
-	other.Sfc.Pools["node-a"] = remote
+	other.Sfc.Pools[srvA] = remote
 	b.d.Input.Networks["unattached"] = other
 	_, again, err := b.taskRecipe("db", material, material.Bridge.Owner)
 	if err != nil || !slices.Equal(again.Routes, want) {
@@ -169,7 +169,7 @@ func TestTaskRecipeExternalNetworkKeepsOriginalSource(t *testing.T) {
 	if err != nil || spec.Bridge != source || spec.BridgeGeneration != object.Generation || spec.Readiness == nil || spec.Readiness.Path != "/readyz" || spec.Readiness.TimeoutMS != 3000 {
 		t.Fatal("external source/readiness lost", err)
 	}
-	for _, mutate := range []func(*TaskMaterial){func(m *TaskMaterial) { m.Network.Generation++ }, func(m *TaskMaterial) { m.Network.Revision++ }, func(m *TaskMaterial) { m.Network.Key = ResourceKey("bridge", "other", "shared-app", "lan/node-a") }, func(m *TaskMaterial) { m.Bridge.Pools[0].Gateway = netip.MustParseAddr("10.240.10.2") }} {
+	for _, mutate := range []func(*TaskMaterial){func(m *TaskMaterial) { m.Network.Generation++ }, func(m *TaskMaterial) { m.Network.Revision++ }, func(m *TaskMaterial) { m.Network.Key = ResourceKey("bridge", "other", "shared-app", "lan/"+srvA) }, func(m *TaskMaterial) { m.Bridge.Pools[0].Gateway = netip.MustParseAddr("10.240.10.2") }} {
 		bad := cloneTaskMaterial(m)
 		mutate(&bad)
 		if _, _, err = b.taskRecipe("web", bad, bridge.Owner); err == nil {

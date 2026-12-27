@@ -69,7 +69,7 @@ type TrashDNSRecordData struct {
 
 // PutTrash stores an item; an item with the same ID is replaced.
 func (s *Store) PutTrash(it *TrashItem) error {
-	err := s.db.Update(func(tx *bolt.Tx) error {
+	err := s.update(func(tx *bolt.Tx) error {
 		return putJSON(tx.Bucket(bucketTrash), []byte(it.ID), it)
 	})
 	s.changed(err, Change{Kind: "trash", Tenant: it.Tenant, ID: it.ID})
@@ -108,7 +108,7 @@ func (s *Store) ListTrash(now time.Time) ([]*TrashItem, error) {
 // TakeTrash removes an item and returns it (restore and empty).
 func (s *Store) TakeTrash(id string) (*TrashItem, error) {
 	var it TrashItem
-	err := s.db.Update(func(tx *bolt.Tx) error {
+	err := s.update(func(tx *bolt.Tx) error {
 		b := tx.Bucket(bucketTrash)
 		if err := getJSON(b, []byte(id), &it); err != nil {
 			return err
@@ -126,7 +126,7 @@ func (s *Store) TakeTrash(id string) (*TrashItem, error) {
 func (s *Store) PruneTrash(now time.Time) (int, error) {
 	n := 0
 	var gone []TrashItem
-	err := s.db.Update(func(tx *bolt.Tx) error {
+	err := s.update(func(tx *bolt.Tx) error {
 		b := tx.Bucket(bucketTrash)
 		var dead [][]byte
 		if err := b.ForEach(func(k, v []byte) error {
@@ -156,7 +156,7 @@ func (s *Store) PruneTrash(now time.Time) (int, error) {
 // RestoreWebhook puts a deleted webhook and its links back; ErrConflict
 // when the name is taken. Revisions start over.
 func (s *Store) RestoreWebhook(h *Webhook, links []*WebhookLink) error {
-	return s.db.Update(func(tx *bolt.Tx) error {
+	return s.update(func(tx *bolt.Tx) error {
 		b := tx.Bucket(bucketWebhooks)
 		if b.Get([]byte(h.Name)) != nil {
 			return ErrConflict
@@ -182,7 +182,7 @@ func (s *Store) RestoreWebhook(h *Webhook, links []*WebhookLink) error {
 // RestoreGuide puts deleted guidelines and their versions back;
 // ErrConflict when the scope has guidelines now.
 func (s *Store) RestoreGuide(cur *Guide, versions []*Guide) error {
-	return s.db.Update(func(tx *bolt.Tx) error {
+	return s.update(func(tx *bolt.Tx) error {
 		b := tx.Bucket(bucketGuides)
 		if b.Get(guideKey(cur.Scope)) != nil {
 			return ErrConflict
@@ -202,7 +202,7 @@ func (s *Store) RestoreGuide(cur *Guide, versions []*Guide) error {
 // AddGuideMCP adds an MCP server back to the guideline scopes that named it
 // (those that still exist).
 func (s *Store) AddGuideMCP(name string, scopes []string) error {
-	return s.db.Update(func(tx *bolt.Tx) error {
+	return s.update(func(tx *bolt.Tx) error {
 		b := tx.Bucket(bucketGuides)
 		for _, sc := range scopes {
 			var g Guide

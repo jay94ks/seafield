@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 
+import { copyOfApp } from '../lib/copyApp';
 import { changedLines, DraftBand, useStoredDraft, useUnsaved } from '../components/Unsaved';
 import { useEffect, useMemo, useState } from 'react';
 import { Link, useLocation } from 'react-router-dom';
-import { dashboard, nodesOverview, uploads } from '../api/endpoints';
+import { appSource, apps, dashboard, nodesOverview, uploads } from '../api/endpoints';
 import { useAuth, useTenantRole } from '../auth/session';
 import { Card, HelpBox, PageHeader, Segmented } from '../components/ui';
-import { Load } from '../components/states';
+import { Load, ErrorBand } from '../components/states';
 import { YamlEditor, CodeView } from '../components/Code';
 import { MutationError, OpPanel, useMutation } from '../components/OpPanel';
 import { usePoll } from '../lib/usePoll';
@@ -16,7 +17,7 @@ import { DeployFlow, Steps, type FlowStep } from './DeployFlow';
 import { AppFormEditor, emptyForm, formToYaml, type AppFormState } from './AppForm';
 import { GraphView } from '../components/graph/GraphView';
 import { tr } from '../i18n';
-import { buildsLive, dashboardLive } from '../lib/liveTopics';
+import { appsLive, buildsLive, dashboardLive } from '../lib/liveTopics';
 
 const starter = () => `name: my-app
 services:
@@ -83,6 +84,35 @@ function Uploads({ tenant }: { tenant: string }) {
   );
 }
 
+/** 다른 앱의 실행 중 app.yaml을 새 이름으로 가져와 시작한다 */
+function CopyApp({ tenant, onCopy }: { tenant: string; onCopy: (yaml: string) => void }) {
+  const list = usePoll((s) => apps(tenant, s), [tenant], 0, appsLive(tenant));
+  const [error, setError] = useState<unknown>();
+  const copy = async (name: string) => {
+    setError(undefined);
+    try {
+      onCopy(copyOfApp((await appSource(tenant, name)).yaml, name));
+    } catch (e) {
+      setError(e);
+    }
+  };
+  if (!list.data) return list.error ? <ErrorBand error={list.error} what={tr('복사할 앱 목록을 읽지 못했습니다')} onRetry={list.refreshByUser} /> : null;
+  if (!list.data.items.length) return null;
+  return (
+    <span className="row">
+      <select value="" aria-label={tr('다른 앱 복사해 시작')} onChange={(e) => e.target.value && void copy(e.target.value)}>
+        <option value="">{tr('다른 앱 복사해 시작')}</option>
+        {list.data.items.map((a) => (
+          <option key={a.app} value={a.app}>
+            {a.app}
+          </option>
+        ))}
+      </select>
+      {error !== undefined && <span className="small" style={{ color: 'var(--er)' }}>{tr('그 앱의 app.yaml을 읽지 못했습니다')}</span>}
+    </span>
+  );
+}
+
 export function DeployNewPage() {
   const { tenant, canDeploy } = useTenantRole();
   const v2 = useToV2();
@@ -145,6 +175,13 @@ export function DeployNewPage() {
             ['form', tr('폼으로 작성')],
             ['graph', tr('그래프로 작성')],
           ]}
+        />
+        <CopyApp
+          tenant={tenant}
+          onCopy={(yaml) => {
+            setText(yaml);
+            setMode('yaml');
+          }}
         />
         <span className="small muted">
           {tr('이미 배포된 앱을 고치려면')}{' '}<Link to={v2('/deploy')}>{tr('앱')}</Link> {' '}{tr('목록에서 앱을 고르세요.')}</span>

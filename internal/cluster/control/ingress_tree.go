@@ -66,7 +66,9 @@ type ingressTreeCheckpoint struct {
 	Roots    map[string]uint64
 	Points   map[string]tree.Point
 	Slots    map[string]tree.Slot
-	Last     *IngressTreeLast `json:",omitempty"`
+	// Maintenance is the apps another target stands in for (tree.Tree).
+	Maintenance map[string]tree.Maintenance `json:",omitempty"`
+	Last        *IngressTreeLast            `json:",omitempty"`
 	// AutoStatus is the last Auto sync of each app ("tenant/app").
 	AutoStatus map[string]IngressTreeAutoStatus `json:",omitempty"`
 }
@@ -107,6 +109,7 @@ func (p Policy) IngressTree(s state.State) (IngressTreeState, error) {
 	if disk.Slots != nil {
 		out.Tree.Slots = disk.Slots
 	}
+	out.Tree.Maintenance = disk.Maintenance
 	// A stored tree that no longer validates was written by a broken
 	// reduction; refuse it rather than serve it.
 	if tree.Validate(out.Tree) != nil || checkStoredRoutables(out.Tree) != nil {
@@ -139,7 +142,7 @@ func (l IngressTreeLast) oneOrigin(cluster [32]byte) bool {
 }
 
 func (p Policy) writeIngressTree(s state.State, b IngressTreeState) (map[string][]byte, state.Code) {
-	raw, err := json.Marshal(ingressTreeCheckpoint{Schema: 1, Cluster: p.Cluster, Revision: b.Revision, Roots: b.Roots, Points: b.Tree.Points, Slots: b.Tree.Slots, Last: b.Last, AutoStatus: b.AutoStatus})
+	raw, err := json.Marshal(ingressTreeCheckpoint{Schema: 1, Cluster: p.Cluster, Revision: b.Revision, Roots: b.Roots, Points: b.Tree.Points, Slots: b.Tree.Slots, Maintenance: b.Tree.Maintenance, Last: b.Last, AutoStatus: b.AutoStatus})
 	if err != nil || len(raw) > 16<<20 {
 		return nil, state.ConditionFailed
 	}
@@ -319,6 +322,9 @@ func PlanIngressBook(book IngressTreeState, action string, v IngressTreeChange, 
 // record that moved scope (delegate) bumps both roots.
 func ingressOwners(before, after tree.Tree, id string) []tree.Owner {
 	var out []tree.Owner
+	if tenant, app, ok := tree.MaintenanceOf(id); ok {
+		return []tree.Owner{{Kind: tree.OwnerApp, Tenant: tenant, App: app}}
+	}
 	for _, t := range []tree.Tree{before, after} {
 		if pt, ok := t.Points[id]; ok {
 			out = append(out, pt.Owner)
@@ -382,6 +388,13 @@ func ingressTreeTenantGone(p Policy, s state.State, c access.Catalog) (map[strin
 		if gone(sl.Owner) {
 			delete(t.Slots, id)
 			delete(roots, sl.Owner.Tenant)
+			dropped = true
+		}
+	}
+	for key := range t.Maintenance {
+		tenant, _, _ := strings.Cut(key, "/")
+		if gone(tree.Owner{Kind: tree.OwnerTenant, Tenant: tenant}) {
+			delete(t.Maintenance, key)
 			dropped = true
 		}
 	}
@@ -477,6 +490,14 @@ type IngressTreeView struct {
 	// ("tenant/app"): a Code is why its x-sfc.ingress lines are not in
 	// the tree (such as INGRESS_DOMAIN_UNKNOWN).
 	AutoStatus map[string]IngressTreeAutoStatus `json:",omitempty"`
+	// PermitChecked says that the server judged the domain permit of the
+	// slots with the whole tree, and Unpermitted holds the slots of this view
+	// that lost it with the reason. A tenant's own tree leaves out the points
+	// of other owners, so the reader cannot judge it from the view alone. A
+	// server that does not set PermitChecked leaves the judgement to the
+	// reader.
+	PermitChecked bool              `json:",omitempty"`
+	Unpermitted   map[string]string `json:",omitempty"`
 }
 
 // ReadIngressTree is the tree for scope ("-" or a tenant).
@@ -507,6 +528,20 @@ func (p Policy) ReadIngressTree(s state.State, session access.Session, at int64,
 // IngressTreeViewOf is the part of book that scope reads (the session's
 // right to read it already checked).
 func IngressTreeViewOf(book IngressTreeState, scope string) IngressTreeView {
+	out := ingressTreeScoped(book, scope)
+	out.PermitChecked = true
+	for id, why := range tree.Build(book.Tree).Unpermitted() {
+		if _, ok := out.Tree.Slots[id]; ok {
+			if out.Unpermitted == nil {
+				out.Unpermitted = map[string]string{}
+			}
+			out.Unpermitted[id] = why
+		}
+	}
+	return out
+}
+
+func ingressTreeScoped(book IngressTreeState, scope string) IngressTreeView {
 	out := IngressTreeView{Schema: 1, Revision: book.Revision, Roots: map[string]uint64{}, Tree: tree.Tree{Points: map[string]tree.Point{}, Slots: map[string]tree.Slot{}}}
 	if scope == IngressClusterScope {
 		out.Roots, out.Tree, out.AutoStatus = book.Roots, book.Tree, book.AutoStatus
@@ -521,6 +556,14 @@ func IngressTreeViewOf(book IngressTreeState, scope string) IngressTreeView {
 		}
 	}
 	out.Roots[scope] = book.Roots[scope]
+	for key, record := range book.Tree.Maintenance {
+		if strings.HasPrefix(key, scope+"/") {
+			if out.Tree.Maintenance == nil {
+				out.Tree.Maintenance = map[string]tree.Maintenance{}
+			}
+			out.Tree.Maintenance[key] = record
+		}
+	}
 	for id, pt := range book.Tree.Points {
 		if pt.Owner.Tenant == scope || pt.Domain && ingressDomainHolds(book.Tree, pt, scope) {
 			out.Tree.Points[id] = pt

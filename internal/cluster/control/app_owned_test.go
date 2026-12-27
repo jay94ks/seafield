@@ -45,7 +45,7 @@ func requireOwnedAppSnapshot(t *testing.T, f *backupCoreFixture) (Apps, []byte) 
 func TestOwnedAppsCopyIsolatesBindingsOriginsAndNetwork(t *testing.T) {
 	f, _, _ := permitDecodeFixture(t)
 	applyDNSCoreReport(t, f, managedDNSCoreReport(t, f, f.node), state.Applied)
-	permitAppsDecoded.Store(nil)
+	resetPermitAppsDecodes()
 	owned, want := requireOwnedAppSnapshot(t, f)
 	cached := permitAppsDecoded.Load()
 	if cached == nil || owned.network == nil || len(owned.sources) == 0 || len(owned.network.Groups) == 0 {
@@ -81,7 +81,7 @@ func TestOwnedAppsCopyIsolatesDeliveryAndPartialUpload(t *testing.T) {
 	begin := AppUploadBegin{Tenant: "tenant", App: "source-app", Deployment: "deploy", ID: input.Upload, Length: len(body), Digest: sha256.Sum256(body)}
 	deliveryControlProgress(t, f, AppDeliveryProgress{Action: "input", Ticket: &ticket, Input: &input, Begin: &begin}, state.Applied)
 	deliveryControlProgress(t, f, AppDeliveryProgress{Action: "part", Ticket: &ticket, Part: &AppUploadPart{Tenant: "tenant", ID: input.Upload, Index: 0, Data: body[:deployment.ArtifactPartBytes]}}, state.Applied)
-	permitAppsDecoded.Store(nil)
+	resetPermitAppsDecodes()
 	owned, want := requireOwnedAppSnapshot(t, f)
 	cached := permitAppsDecoded.Load()
 	entry := owned.entries[appKey("tenant", "source-app")]

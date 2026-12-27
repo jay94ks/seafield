@@ -185,7 +185,7 @@ func (s *Server) handleClusterRecords(w http.ResponseWriter, r *http.Request, ws
 		}
 		out := clusterRecordsOf(domain, v)
 		if !v.Left {
-			s.withPublish(ctx, &out)
+			s.withPublish(ctx, ws, c, &out)
 		}
 		if ws.user.SystemAdmin {
 			if out.NodeChoices, err = nodeChoices(ctx, c); err != nil {
@@ -321,9 +321,12 @@ func (s *Server) handleClusterRecordsChange(w http.ResponseWriter, r *http.Reque
 
 // withPublish adds the publication state and, when a provider is
 // connected to the domain, the provider's RRSets no record names.
-func (s *Server) withPublish(ctx context.Context, out *clusterRecordsView) {
+func (s *Server) withPublish(ctx context.Context, ws *webSession, c sfc.Conn, out *clusterRecordsView) {
+	// What this server last did at the provider says nothing while another
+	// one writes: no state is shown then.
+	writes := s.isWriter()
 	p, err := s.opt.Store.GetDNSPublish(out.Domain)
-	if err == nil {
+	if err == nil && writes {
 		out.Publish = &domainPublishView{State: p.State, Provider: p.Provider, Error: p.Error}
 		if !p.SyncedAt.IsZero() {
 			out.Publish.SyncedAt = p.SyncedAt.Unix()
@@ -343,7 +346,7 @@ func (s *Server) withPublish(ctx context.Context, out *clusterRecordsView) {
 		}
 		return
 	}
-	if out.Publish == nil && len(out.Records) > 0 {
+	if out.Publish == nil && len(out.Records) > 0 && writes {
 		out.Publish = &domainPublishView{State: "pending", Provider: d.Provider}
 	}
 	row, err := s.dnsRow(d.Provider)
@@ -352,7 +355,7 @@ func (s *Server) withPublish(ctx context.Context, out *clusterRecordsView) {
 	}
 	pctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
-	prov, err := s.openDNS(pctx, row, "dns-read")
+	prov, err := s.openDNS(pctx, ws, s.recordsLoanTenant(pctx, ws, c, out.Domain), row, "dns-read")
 	if err != nil {
 		return
 	}
@@ -455,9 +458,9 @@ func (s *Server) handleClusterRecordsImport(w http.ResponseWriter, r *http.Reque
 		if err != nil {
 			return "", nil, 0, "", &httpErr{http.StatusConflict, "no-provider", "no DNS provider is attached to this domain"}
 		}
-		prov, err := s.openDNS(ctx, row, "dns-read")
+		prov, err := s.openDNS(ctx, ws, s.recordsLoanTenant(ctx, ws, c, domain), row, "dns-read")
 		if err != nil {
-			return "", nil, 0, "", &httpErr{http.StatusBadGateway, "provider", "the DNS provider cannot be opened"}
+			return "", nil, 0, "", providerKeyHTTPError(err)
 		}
 		z, err := prov.GetZone(ctx, domain)
 		if err != nil {
@@ -536,9 +539,13 @@ func (s *Server) handleClusterRecordsSync(w http.ResponseWriter, r *http.Request
 		writeError(w, http.StatusForbidden, "denied", "system administrators only")
 		return
 	}
+	if !s.isWriter() {
+		writeError(w, http.StatusServiceUnavailable, "not-writer", store.ErrNotWriter.Error())
+		return
+	}
 	ctx, cancel := context.WithTimeout(r.Context(), time.Minute)
 	defer cancel()
-	s.publishDomain(ctx, ws, domain, true)
+	s.publishDomain(ctx, ws, ws, domain, true)
 	p, err := s.opt.Store.GetDNSPublish(domain)
 	if err != nil {
 		writeJSON(w, http.StatusOK, map[string]any{"publish": nil})

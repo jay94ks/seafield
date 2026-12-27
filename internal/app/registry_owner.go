@@ -14,7 +14,9 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -41,8 +43,32 @@ type registryOwnerRecord struct {
 	Phase                            string
 	KnownData, IOClosed, PinReturned bool
 	PinAttempted                     bool
-	Pin                              *volumes.NativeLease `json:",omitempty"`
+	// Life is control.RegistryWorkEntry.Life of the row this run serves.
+	Life uint64               `json:",omitempty"`
+	Pin  *volumes.NativeLease `json:",omitempty"`
 }
+
+// errRegistryEarlierData: the Volume has no data of this life of the registry
+// but does have an earlier one's, such as a restored backup of it.
+var errRegistryEarlierData = fmt.Errorf("%w: this backup holds an earlier registry of the same name", registry.ErrStorage)
+
+// registryOtherLife reports whether root holds a registry data directory
+// other than data.
+func registryOtherLife(root *os.Root, data string) bool {
+	dir, err := root.Open(".")
+	if err != nil {
+		return false
+	}
+	defer dir.Close()
+	names, err := dir.Readdirnames(-1)
+	if err != nil {
+		return false
+	}
+	return slices.ContainsFunc(names, func(n string) bool {
+		return n != data && (n == "registry" || strings.HasPrefix(n, "registry-"))
+	})
+}
+
 type registrySession struct {
 	directory *volumes.DataDirectory
 	store     *registry.Store
@@ -131,6 +157,8 @@ func (r *Runtime) reportRegistry(ctx context.Context, work control.RegistryWork,
 func (r *Runtime) reportRegistryStartProblem(ctx context.Context, work control.RegistryWork, cause error) error {
 	code := control.RegistryStartFailed
 	switch {
+	case errors.Is(cause, errRegistryEarlierData):
+		code = control.RegistryDataEarlier
 	case errors.Is(cause, registry.ErrForeignData):
 		code = control.RegistryDataForeign
 	case errors.Is(cause, registry.ErrStorage):
@@ -312,10 +340,10 @@ func (r *Runtime) openRegistryStore(ctx context.Context, row registryOwnerRecord
 		}
 	}
 	if live.store == nil {
-		root := live.directory.Root
-		info, err := root.Lstat("registry")
+		root, data := live.directory.Root, control.RegistryDataDir(row.Life)
+		info, err := root.Lstat(data)
 		if os.IsNotExist(err) && !row.KnownData {
-			if err = root.Mkdir("registry", 0700); err != nil {
+			if err = root.Mkdir(data, 0700); err != nil {
 				return row, err
 			}
 			parent, e := root.Open(".")
@@ -327,13 +355,17 @@ func (r *Runtime) openRegistryStore(ctx context.Context, row registryOwnerRecord
 			if err != nil || closed != nil {
 				return row, errors.Join(err, closed)
 			}
-			info, err = root.Lstat("registry")
+			info, err = root.Lstat(data)
+		}
+		if os.IsNotExist(err) && registryOtherLife(root, data) {
+			logsub.Warnf(logsub.Registry, "registry %s/%s cannot start: its volume has no %s directory: this backup holds an earlier registry of the same name", row.Spec.Tenant, row.Spec.ID, data)
+			return row, errRegistryEarlierData
 		}
 		if err != nil || !info.IsDir() {
 			return row, registry.ErrStorage
 		}
 		if row.KnownData {
-			dbInfo, e := root.Lstat("registry/registry.db")
+			dbInfo, e := root.Lstat(data + "/registry.db")
 			if e != nil || recovery && (!dbInfo.Mode().IsRegular() || dbInfo.Size() == 0) {
 				return row, registry.ErrStorage
 			}
@@ -341,7 +373,7 @@ func (r *Runtime) openRegistryStore(ctx context.Context, row registryOwnerRecord
 		if err = live.directory.Check(); err != nil {
 			return row, err
 		}
-		live.store, err = registry.OpenStoreShared(ctx, filepath.Join(live.directory.Path(), "registry"), registry.Scope{Schema: 1, Cluster: row.Cluster, Node: row.DataOwner, Tenant: row.Spec.Tenant, Registry: row.Spec.ID}, row.Spec.Metadata, row.Spec.Blobs, r.sharedImages())
+		live.store, err = registry.OpenStoreShared(ctx, filepath.Join(live.directory.Path(), data), registry.Scope{Schema: 1, Cluster: row.Cluster, Node: row.DataOwner, Tenant: row.Spec.Tenant, Registry: row.Spec.ID}, row.Spec.Metadata, row.Spec.Blobs, r.sharedImages())
 		if err != nil {
 			return row, err
 		}
@@ -521,6 +553,16 @@ func (r *Runtime) reconcileRegistries(ctx context.Context, v cluster.View) error
 			continue
 		}
 		if work.Entry.Active == nil {
+			// This server's run of a deleted registry of the name, seen
+			// here only after the new one was created: it was closed to be
+			// deleted.
+			if local && row.Run != nil && row.Phase != "closed" && row.Life != work.Entry.Life && row.IOClosed && row.PinReturned {
+				row.Phase = "closed"
+				if err = r.saveRegistry(row); err != nil {
+					failed = errors.Join(failed, err)
+					continue
+				}
+			}
 			if local && row.Run != nil && row.Phase != "closed" {
 				closed := work.Entry.Closed
 				if closed == nil || closed.Run.Generation != row.Generation || !row.IOClosed || !row.PinReturned {
@@ -547,14 +589,19 @@ func (r *Runtime) reconcileRegistries(ctx context.Context, v cluster.View) error
 					failed = errors.Join(failed, registry.ErrStorage)
 					continue
 				}
-				known := row.KnownData || work.Entry.DataOwner != r.Identity.Public || work.Entry.Generation > 0
-				row = registryOwnerRecord{Schema: 1, Cluster: r.controlPolicy.Cluster, Owner: r.Identity.Public, DataOwner: work.Entry.DataOwner, Spec: work.Entry.Spec, SpecRevision: work.Entry.Revision, Generation: work.Entry.Generation + 1, Native: *work.Native, Phase: "intent", KnownData: known}
+				// A later life has run before only once it has a closed run.
+				ran := work.Entry.Generation > 0
+				if work.Entry.Life != 0 {
+					ran = work.Entry.Closed != nil
+				}
+				known := local && row.Life == work.Entry.Life && row.KnownData || work.Entry.DataOwner != r.Identity.Public || ran
+				row = registryOwnerRecord{Schema: 1, Cluster: r.controlPolicy.Cluster, Owner: r.Identity.Public, DataOwner: work.Entry.DataOwner, Spec: work.Entry.Spec, SpecRevision: work.Entry.Revision, Generation: work.Entry.Generation + 1, Native: *work.Native, Phase: "intent", KnownData: known, Life: work.Entry.Life}
 				if err = r.saveRegistry(row); err != nil {
 					failed = errors.Join(failed, err)
 					continue
 				}
 			}
-			if row.Phase != "intent" || row.Generation != work.Entry.Generation+1 || row.Spec != work.Entry.Spec {
+			if row.Phase != "intent" || row.Generation != work.Entry.Generation+1 || row.Spec != work.Entry.Spec || row.Life != work.Entry.Life {
 				failed = errors.Join(failed, registry.ErrStorage)
 				continue
 			}
@@ -571,7 +618,7 @@ func (r *Runtime) reconcileRegistries(ctx context.Context, v cluster.View) error
 			failed = errors.Join(failed, registry.ErrUnavailable)
 			continue
 		}
-		if !local || row.Generation != work.Entry.Active.Generation || row.Spec != work.Entry.Active.Spec || row.DataOwner != work.Entry.DataOwner {
+		if !local || row.Generation != work.Entry.Active.Generation || row.Spec != work.Entry.Active.Spec || row.DataOwner != work.Entry.DataOwner || row.Life != work.Entry.Life {
 			failed = errors.Join(failed, registry.ErrStorage)
 			continue
 		}

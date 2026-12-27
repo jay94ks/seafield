@@ -238,8 +238,8 @@ func (p Policy) validateBackups(s state.State, c access.Catalog, v Volumes) erro
 	}
 	for key, j := range v.backups {
 		b := j.Binding
-		e, ok := v.entries[volumeKey(b.Scope)]
-		if key != backupKey(b.Scope, b.ID) || j.Revision == 0 || !validBackupBinding(b) || !ok || e.State.Scope() != b.Scope {
+		e, ok := v.backupRow(b.Scope)
+		if key != backupKey(b.Scope, b.ID) || j.Revision == 0 || !validBackupBinding(b) || !ok {
 			return ErrCatalog
 		}
 		if _, ok := c.User(b.Principal); !ok {
@@ -520,6 +520,9 @@ func (p Policy) reduceBackupReport(s state.State, cmd state.Command) (map[string
 	j.Revision++
 	j.Report = &r
 	v.backups[key] = j
+	if r.Kind == "gone" {
+		v.releaseRetired(r.Scope)
+	}
 	return p.volumeCheckpoint(s, v)
 }
 
@@ -695,7 +698,9 @@ func (p Policy) applyBackupRetention(s state.State, v *Volumes, j VolumeBackup) 
 	}
 	var ready []string
 	for key, x := range v.backups {
-		if x.Phase == "Ready" && volumeKey(x.Binding.Scope) == volumeKey(j.Binding.Scope) && backupStoreOf(x.Binding) == where {
+		// The full scope: a later generation's backups never push out an
+		// earlier one's. Two generations have backups only with name reuse.
+		if x.Phase == "Ready" && x.Binding.Scope == j.Binding.Scope && backupStoreOf(x.Binding) == where {
 			ready = append(ready, key)
 		}
 	}

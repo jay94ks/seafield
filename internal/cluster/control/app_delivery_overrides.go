@@ -103,7 +103,7 @@ func (p Policy) AppDeliveryField(s state.State, c access.Catalog, actor, tenant 
 	return out, nil
 }
 
-func (p Policy) reduceAppOverride(s state.State, a Apps, op UserOperation) (map[string][]byte, state.Code) {
+func (p Policy) reduceAppOverride(s state.State, a Apps, op UserOperation, carried bool) (map[string][]byte, state.Code) {
 	var q AppOverrideChange
 	if canonical(op.Change.Payload, &q) != nil {
 		return nil, state.Invalid
@@ -133,6 +133,7 @@ func (p Policy) reduceAppOverride(s state.State, a Apps, op UserOperation) (map[
 	if err != nil {
 		return appRefusal("the tenant's planning context does not read", err)
 	}
+	carryForNewFile(&ctx, entry, carried)
 	ctx.Actor, ctx.Project, ctx.Deployment = d.Principal(), scope.App, scope.Deployment
 	if begin, e := appOriginBegin(entry.Origin, scope); e == nil {
 		ctx.DefaultNode = begin.DefaultNode

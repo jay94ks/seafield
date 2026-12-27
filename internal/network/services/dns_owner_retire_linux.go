@@ -7,10 +7,18 @@ import (
 	"crypto/ed25519"
 	"encoding/hex"
 	"errors"
+	"time"
 
 	"github.com/jay94ks/seafield/internal/reconcile"
 	"github.com/jay94ks/seafield/internal/storage"
 )
+
+// NextHold is DNSManager.NextHold now.
+func (o *DNSOwner) NextHold() (time.Duration, bool) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.dns.NextHold(o.clock())
+}
 
 // Retire requires an explicit current disabled configuration. It stops actual
 // I/O, retains old views until their ORIGINAL TTL holds expire, then settles
@@ -31,6 +39,7 @@ func (o *DNSOwner) Retire(ctx context.Context, tenant, id string) (*ReferenceClo
 		o.mu.Unlock()
 		return nil, errors.Join(ErrLease, o.lastErr)
 	}
+	o.forget(tenant, id)
 	key := "dns/" + dnsKey(tenant, id)
 	scope, ok := o.settings.scopes[key]
 	if !ok {

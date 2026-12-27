@@ -28,12 +28,17 @@ type fakePusher struct {
 	manifests map[string][]byte
 	discard   bool
 	failBlob  bool
+	failHave  bool
 	blobCalls int
+	uploads   map[string][]byte
 }
 
 func (f *fakePusher) Have(_ context.Context, digest string) (int64, bool, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.failHave {
+		return 0, false, errors.New("registry refused the login")
+	}
 	b, ok := f.blobs[digest]
 	return int64(len(b)), ok, nil
 }
@@ -70,12 +75,43 @@ func (f *fakePusher) PutManifest(_ context.Context, ref, _ string, body []byte) 
 	return fmt.Sprintf("sha256:%x", sha256.Sum256(body)), nil
 }
 
+func (f *fakePusher) OpenUpload(_ context.Context, id string, _ int64) (string, int64, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if id == "" {
+		id = fmt.Sprintf("%032x", len(f.uploads)+1)
+	}
+	if f.uploads == nil {
+		f.uploads = map[string][]byte{}
+	}
+	f.uploads[id] = f.uploads[id]
+	return id, int64(len(f.uploads[id])), nil
+}
+
+func (f *fakePusher) FinishUpload(ctx context.Context, id, digest string, offset, size int64, body io.Reader) error {
+	rest, err := io.ReadAll(body)
+	if err != nil {
+		return err
+	}
+	f.mu.Lock()
+	all := append(bytes.Clone(f.uploads[id][:offset]), rest...)
+	f.mu.Unlock()
+	return f.PutBlob(ctx, digest, size, bytes.NewReader(all))
+}
+
 func (f *fakePusher) Close() error { return nil }
 
 // pushFixture serves the production step loop and chunk reader over a real
 // Unix socket, with a fake registry behind it. Begin authorization against
 // the cluster view is covered by registryCredential's own tests.
 func pushFixture(t *testing.T, pusher RegistryPusher) (*RegistryPushClient, chan error) {
+	t.Helper()
+	return pushFixtureOn(t, pusher, false)
+}
+
+// pushFixtureOn is pushFixture over UDP when quic, as sfcli reaches a server:
+// a stream that is reset there loses what is not yet delivered.
+func pushFixtureOn(t *testing.T, pusher RegistryPusher, quic bool) (*RegistryPushClient, chan error) {
 	t.Helper()
 	_, c, session, node := journalFixture(t)
 	root, err := os.MkdirTemp("", "sfc-registry-push-")
@@ -103,7 +139,7 @@ func pushFixture(t *testing.T, pusher RegistryPusher) (*RegistryPushClient, chan
 	t.Cleanup(func() { mesh.Close() })
 	c.Mesh = mesh
 	service := Service{Mesh: server, Self: node, Policy: control.Policy{Cluster: c.Cluster}}
-	finished := make(chan error, 1)
+	finished := make(chan error, 2)
 	if err = server.OnManagement(sfcp.RegistryPush, func(ctx context.Context, conn *sfcp.Session, stream sfcp.Stream, frame sfcp.Frame) error {
 		result := func() error {
 			header := sha256.Sum256(frame.Fields[0].Value)
@@ -118,17 +154,26 @@ func pushFixture(t *testing.T, pusher RegistryPusher) (*RegistryPushClient, chan
 			if _, err = service.binding(conn, frame.Kind, envelope); err != nil {
 				return err
 			}
-			if err = registryPushReply(stream, frame.Request, header, RegistryPushReply{Code: "ready"}); err != nil {
+			if _, old := pusher.(oldNode); old && q.Resume {
+				// A node from before resumable blobs cannot decode the field.
+				return registryPushReply(stream, frame.Request, header, RegistryPushReply{Code: "denied"})
+			}
+			if err = registryPushReply(stream, frame.Request, header, RegistryPushReply{Code: "ready", Resume: q.Resume}); err != nil {
 				return err
 			}
-			return service.registryPushSteps(ctx, conn, stream, frame.Request, header, pusher)
+			return service.registryPushSteps(ctx, conn, stream, frame.Request, header, q.Resume, RegistryPushTarget{Registry: q.Registry, Repository: q.Repository}, pusher)
 		}()
 		finished <- result
 		return result
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err = server.ListenUnix(filepath.Join(root, "api.sock")); err != nil {
+	if quic {
+		if err = server.Listen("127.0.0.1:0"); err != nil {
+			t.Fatal(err)
+		}
+		peer.Endpoint = server.Addr().String()
+	} else if err = server.ListenUnix(filepath.Join(root, "api.sock")); err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
@@ -298,4 +343,65 @@ func (r *repeatReader) Read(p []byte) (int, error) {
 	r.pos = (r.pos + n) % len(r.chunk)
 	r.left -= n
 	return n, nil
+}
+
+// oldNode marks the fixture as a node that does not know resumable blobs.
+type oldNode struct{ *fakePusher }
+
+func TestRegistryPushResumesAndFallsBack(t *testing.T) {
+	f := &fakePusher{blobs: map[string][]byte{}, manifests: map[string][]byte{}}
+	blob := bytes.Repeat([]byte("resumed layer "), 40000)
+	digest := fmt.Sprintf("sha256:%x", sha256.Sum256(blob))
+	size := int64(len(blob))
+	p, _ := pushFixture(t, f)
+	if !p.Resumable() {
+		t.Fatal("not resumable")
+	}
+	id, offset, err := p.OpenUpload(digest, size, "")
+	if err != nil || offset != 0 {
+		t.Fatal(offset, err)
+	}
+	f.mu.Lock()
+	f.uploads[id] = bytes.Clone(blob[:1000])
+	f.mu.Unlock()
+	again, offset, err := p.OpenUpload(digest, size, id)
+	if err != nil || again != id || offset != 1000 {
+		t.Fatal(again, offset, err)
+	}
+	if err = p.FinishUpload(id, digest, offset, size, bytes.NewReader(blob[offset:])); err != nil {
+		t.Fatal(err)
+	}
+	// Everything already there: no bytes left to send.
+	f.mu.Lock()
+	f.uploads[id] = bytes.Clone(blob)
+	f.mu.Unlock()
+	if err = p.FinishUpload(id, digest, size, size, bytes.NewReader(nil)); err != nil {
+		t.Fatal(err)
+	}
+	if err = p.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	old := oldNode{&fakePusher{blobs: map[string][]byte{}, manifests: map[string][]byte{}}}
+	q, _ := pushFixture(t, old)
+	if q.Resumable() {
+		t.Fatal("an old node was taken to resume")
+	}
+	if err = q.PutBlob(digest, size, bytes.NewReader(blob)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The reason of a failed step reaches the client over QUIC: the node ends the
+// stream after its answer instead of resetting it.
+func TestRegistryPushFailureAnswerSurvivesTheStreamEnd(t *testing.T) {
+	for range 20 {
+		f := &fakePusher{blobs: map[string][]byte{}, manifests: map[string][]byte{}, failHave: true}
+		p, _ := pushFixtureOn(t, f, true)
+		_, err := p.Have(fmt.Sprintf("sha256:%x", sha256.Sum256(nil)))
+		var e *Error
+		if !errors.As(err, &e) || e.Code != "failed" {
+			t.Fatal("the failure was not answered", err)
+		}
+	}
 }

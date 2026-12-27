@@ -61,10 +61,20 @@ type Service struct {
 type Spec struct {
 	DynamicBackends bool   `json:",omitempty"`
 	BindingRevision uint64 `json:",omitempty"`
-	Schema          uint8
-	Owner           string
-	Tenant, App     string `json:",omitempty"`
-	SystemWildcard  bool   `json:",omitempty"`
+	// ServiceSet says the service list is not part of the native's identity:
+	// a service may join or leave while the listener keeps serving the others
+	// (feature app-ingress-service-set). It needs DynamicBackends.
+	ServiceSet bool `json:",omitempty"`
+	// Continues names the native ID of the original this spec carries on: the
+	// ID the listener was admitted under, before the service list became a
+	// moving part. Empty for a listener that started with ServiceSet. The
+	// control reducer checks it against the applied claim, the manager against
+	// the kept record.
+	Continues      string `json:",omitempty"`
+	Schema         uint8
+	Owner          string
+	Tenant, App    string `json:",omitempty"`
+	SystemWildcard bool   `json:",omitempty"`
 	// ViaGrant marks the spec of an ingress-only gateway node's own goal
 	// (app-gateway-backend-grant): the committed spec still carries no grant,
 	// but the instance this node keeps for it serves from granted backends,
@@ -98,7 +108,7 @@ func decodeSpec(value string, local bool) (Spec, error) {
 	if err != nil || s.Schema != 1 || s.Owner == "" || !s.Lifecycle.Valid() || len(s.Listeners) > 64 || len(s.Routes) > 256 || len(s.Services) == 0 || len(s.Services) > 128 || ValidateLimits(s) != nil {
 		return s, ErrRoute
 	}
-	if s.DynamicBackends != (s.BindingRevision != 0) {
+	if s.DynamicBackends != (s.BindingRevision != 0) || s.ServiceSet && !s.DynamicBackends || s.Continues != "" && (!s.ServiceSet || !validNativeID(s.Continues)) {
 		return s, ErrRoute
 	}
 	// Listeners and Routes are unread (the tree routes, shared gateways

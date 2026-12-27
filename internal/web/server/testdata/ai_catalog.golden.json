@@ -188,6 +188,28 @@
     }
   },
   {
+    "name": "app_history_status",
+    "description": "Whether the old records of a taken-down app can be collected now, and if not why.",
+    "schema": {
+      "additionalProperties": false,
+      "properties": {
+        "app": {
+          "description": "app name",
+          "type": "string"
+        },
+        "t": {
+          "description": "tenant ID",
+          "type": "string"
+        }
+      },
+      "required": [
+        "app",
+        "t"
+      ],
+      "type": "object"
+    }
+  },
+  {
     "name": "app_operation",
     "description": "One app operation's progress and result.",
     "schema": {

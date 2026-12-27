@@ -17,6 +17,7 @@ import (
 	"github.com/jay94ks/seafield/internal/access"
 	"github.com/jay94ks/seafield/internal/cluster"
 	"github.com/jay94ks/seafield/internal/cluster/lifecycle"
+	"github.com/jay94ks/seafield/internal/logsub"
 	"github.com/jay94ks/seafield/internal/registryclient"
 	"github.com/jay94ks/seafield/internal/schema"
 	"github.com/jay94ks/seafield/internal/sfcp"
@@ -33,7 +34,7 @@ const (
 )
 
 // RegistryPushBegin opens a push to one repository of one registry. The
-// Actions of the login it needs are fixed to push.
+// Actions of the login it needs are fixed to pull and push.
 type RegistryPushBegin struct {
 	Schema     uint8
 	Tenant     string
@@ -41,6 +42,9 @@ type RegistryPushBegin struct {
 	Repository string
 	ExpiresAt  int64
 	Nonce      [32]byte
+	// Resume asks for resumable blobs (the "upload" step). A node that does
+	// not know it refuses the Begin, and the client asks again without it.
+	Resume bool `json:",omitempty"`
 }
 
 func (q RegistryPushBegin) valid(now int64) bool {
@@ -48,13 +52,15 @@ func (q RegistryPushBegin) valid(now int64) bool {
 }
 
 func (q RegistryPushBegin) credentialQuery() api.RegistryCredentialQuery {
-	return api.RegistryCredentialQuery{Tenant: q.Tenant, ID: q.Registry, Repository: q.Repository, Actions: []string{"push"}}
+	return api.RegistryCredentialQuery{Tenant: q.Tenant, ID: q.Registry, Repository: q.Repository, Actions: []string{"pull", "push"}}
 }
 
 // RegistryPushStep is one request after Begin. Ops: "have" (does the
 // registry hold blob Digest), "blob" (Size bytes of chunks follow),
 // "manifest" (Size bytes follow; stored under Ref, a tag or a digest) and
-// "done".
+// "done". With Begin's Resume, "upload" opens blob Digest's upload (Upload
+// names one an earlier push got) and answers how much of it is there, and
+// "blob" may then name that upload: Size-Offset bytes follow.
 type RegistryPushStep struct {
 	Schema    uint8
 	Op        string
@@ -62,6 +68,8 @@ type RegistryPushStep struct {
 	Size      int64  `json:",omitempty"`
 	Ref       string `json:",omitempty"`
 	MediaType string `json:",omitempty"`
+	Upload    string `json:",omitempty"`
+	Offset    int64  `json:",omitempty"`
 }
 
 func (q RegistryPushStep) valid() bool {
@@ -69,7 +77,13 @@ func (q RegistryPushStep) valid() bool {
 		return false
 	}
 	digest := len(q.Digest) == 71 && strings.HasPrefix(q.Digest, "sha256:")
+	resumed := q.Op == "blob" && registryclient.ValidUploadID(q.Upload) && q.Offset >= 0 && q.Offset <= q.Size
+	if (q.Upload != "" || q.Offset != 0) && !resumed && !(q.Op == "upload" && q.Offset == 0 && registryclient.ValidUploadID(q.Upload)) {
+		return false
+	}
 	switch q.Op {
+	case "upload":
+		return digest && q.Size > 0 && q.Size <= registryclient.MaxImageBytes && q.Ref == "" && q.MediaType == ""
 	case "have":
 		return digest && q.Size == 0 && q.Ref == "" && q.MediaType == ""
 	case "blob":
@@ -95,6 +109,11 @@ type RegistryPushReply struct {
 	// (registryclient.ResultCode), never free text.
 	Reason  string       `json:",omitempty"`
 	Refusal *api.Refusal `json:",omitempty"`
+	// Resume, Upload and Offset are sent only to a client that asked for
+	// resumable blobs.
+	Resume bool   `json:",omitempty"`
+	Upload string `json:",omitempty"`
+	Offset int64  `json:",omitempty"`
 }
 
 // RegistryPushTarget names what one push writes to.
@@ -110,6 +129,12 @@ type RegistryPusher interface {
 	// PutBlob stores exactly size bytes read from body under digest; it
 	// reads body to its end and fails when the bytes do not match.
 	PutBlob(ctx context.Context, digest string, size int64, body io.Reader) error
+	// OpenUpload continues upload id of a blob of size bytes, or starts one,
+	// and reports how many bytes it holds, never more than size.
+	OpenUpload(ctx context.Context, id string, size int64) (string, int64, error)
+	// FinishUpload stores bytes offset to size, read from body to its end,
+	// into upload id and commits blob digest.
+	FinishUpload(ctx context.Context, id, digest string, offset, size int64, body io.Reader) error
 	// PutManifest stores the manifest under ref and returns its digest.
 	PutManifest(ctx context.Context, ref, mediaType string, body []byte) (string, error)
 	Close() error
@@ -134,8 +159,12 @@ func registryPushReply(stream sfcp.Stream, id uint64, header [32]byte, r Registr
 func (s Service) registryPushLogin(base context.Context, session access.Session, q RegistryPushBegin) (api.RegistryCredential, string, *api.Refusal) {
 	admit, done := context.WithTimeout(base, 5*time.Second)
 	defer done()
-	view, err := s.Engine.Read(admit, true)
-	if err != nil || view.Local || s.Enabled != nil && !s.Enabled(view.State) {
+	view, err := s.authenticationView(admit)
+	if err != nil {
+		logsub.Warnf(logsub.Vault, "image push to registry %s of tenant %s refused: the cluster state cannot be read: %v", q.Registry, q.Tenant, err)
+		return api.RegistryCredential{}, "unavailable", nil
+	}
+	if s.Enabled != nil && !s.Enabled(view.State) {
 		return api.RegistryCredential{}, "unavailable", nil
 	}
 	ctx, holder := withRefusals(admit)
@@ -188,19 +217,24 @@ func (s Service) handleRegistryPush(base context.Context, conn *sfcp.Session, st
 	}
 	pusher, err := s.RegistryPush(ctx, session, RegistryPushTarget{Tenant: q.Tenant, Registry: q.Registry, Repository: q.Repository}, login)
 	if err != nil || pusher == nil {
+		logsub.Warnf(logsub.Registry, "image push to registry %s of tenant %s refused: the registry writer could not be made: %v", q.Registry, q.Tenant, err)
 		return respond("unavailable", nil)
 	}
 	defer pusher.Close()
-	if err = respond("ready", nil); err != nil {
+	if err = registryPushReply(stream, frame.Request, header, RegistryPushReply{Code: "ready", Resume: q.Resume}); err != nil {
 		return err
 	}
-	return s.registryPushSteps(ctx, conn, stream, frame.Request, header, pusher)
+	target := RegistryPushTarget{Tenant: q.Tenant, Registry: q.Registry, Repository: q.Repository}
+	if err = s.registryPushSteps(ctx, conn, stream, frame.Request, header, q.Resume, target, pusher); err != nil {
+		logsub.Warnf(logsub.Registry, "image push to registry %s of tenant %s (repository %s) broke off: %v", target.Registry, target.Tenant, target.Repository, err)
+	}
+	return err
 }
 
-// registryPushSteps serves the steps of one accepted Begin until "done", an
-// error or the stream's end. Every step answers once; a bulk step answers
+// registryPushSteps serves the steps of one accepted Begin until "done", a
+// failed step or the stream's end. Every step answers once; a bulk step answers
 // after its last chunk.
-func (s Service) registryPushSteps(ctx context.Context, conn *sfcp.Session, stream sfcp.Stream, id uint64, begin [32]byte, pusher RegistryPusher) error {
+func (s Service) registryPushSteps(ctx context.Context, conn *sfcp.Session, stream sfcp.Stream, id uint64, begin [32]byte, resume bool, target RegistryPushTarget, pusher RegistryPusher) error {
 	for {
 		f, err := readRegistryPushFrame(ctx, conn, stream, id)
 		if err != nil {
@@ -210,26 +244,46 @@ func (s Service) registryPushSteps(ctx context.Context, conn *sfcp.Session, stre
 			return sfcp.ErrFrame
 		}
 		step, err := schema.Decode[RegistryPushStep](f.Fields[0].Value)
-		if err != nil || !step.valid() {
+		if err != nil || !step.valid() || !resume && (step.Op == "upload" || step.Op == "blob" && step.Upload != "") {
 			return sfcp.ErrFrame
 		}
 		header := sha256.Sum256(f.Fields[0].Value)
-		reply := func(r RegistryPushReply) error { return registryPushReply(stream, id, header, r) }
+		reply := func(r RegistryPushReply) error {
+			// A client that did not ask for resumable blobs is older than
+			// this reason and refuses an answer carrying one it does not know.
+			if !resume && r.Reason == "RECORDS_FULL" {
+				r.Reason = "METADATA_BUDGET"
+			}
+			return registryPushReply(stream, id, header, r)
+		}
 		switch step.Op {
 		case "done":
 			return reply(RegistryPushReply{Code: "ok"})
 		case "have":
 			size, ok, err := pusher.Have(ctx, step.Digest)
 			if err != nil {
-				return failRegistryPush(reply, err)
+				return failRegistryPush(reply, target, step.Op, err)
 			}
 			if err = reply(RegistryPushReply{Code: "ok", Have: ok, Size: size}); err != nil {
 				return err
 			}
+		case "upload":
+			upload, offset, err := pusher.OpenUpload(ctx, step.Upload, step.Size)
+			if err != nil {
+				return failRegistryPush(reply, target, step.Op, err)
+			}
+			if err = reply(RegistryPushReply{Code: "ok", Upload: upload, Offset: offset}); err != nil {
+				return err
+			}
 		case "blob":
-			body := &registryPushBody{ctx: ctx, conn: conn, stream: stream, id: id, header: header, remaining: uint64(step.Size)}
-			if err = pusher.PutBlob(ctx, step.Digest, step.Size, body); err != nil {
-				return failRegistryPush(reply, err)
+			body := &registryPushBody{ctx: ctx, conn: conn, stream: stream, id: id, header: header, remaining: uint64(step.Size - step.Offset)}
+			if step.Upload == "" {
+				err = pusher.PutBlob(ctx, step.Digest, step.Size, body)
+			} else {
+				err = pusher.FinishUpload(ctx, step.Upload, step.Digest, step.Offset, step.Size, body)
+			}
+			if err != nil {
+				return failRegistryPush(reply, target, step.Op, err)
 			}
 			if body.remaining != 0 || body.pending != 0 {
 				return sfcp.ErrFrame
@@ -245,7 +299,7 @@ func (s Service) registryPushSteps(ctx context.Context, conn *sfcp.Session, stre
 			}
 			digest, err := pusher.PutManifest(ctx, step.Ref, step.MediaType, raw)
 			if err != nil {
-				return failRegistryPush(reply, err)
+				return failRegistryPush(reply, target, step.Op, err)
 			}
 			if err = reply(RegistryPushReply{Code: "ok", Digest: digest}); err != nil {
 				return err
@@ -254,18 +308,17 @@ func (s Service) registryPushSteps(ctx context.Context, conn *sfcp.Session, stre
 	}
 }
 
-// failRegistryPush answers a registry failure and ends the stream: after a
-// failed bulk step the chunk framing is out of step, so the client starts a
-// new one.
-func failRegistryPush(reply func(RegistryPushReply) error, err error) error {
+// failRegistryPush answers a failed step and ends the stream: after a failed
+// bulk step the chunk framing is out of step, so the client starts a new one.
+// It returns nil once the answer is written: a handler error resets the
+// stream, and a reset drops the part of the answer not yet delivered.
+func failRegistryPush(reply func(RegistryPushReply) error, target RegistryPushTarget, step string, err error) error {
 	code, reason := "failed", registryclient.ResultCode(err)
 	if errors.Is(err, sfcp.ErrAdmission) {
 		code, reason = "denied", ""
 	}
-	if e := reply(RegistryPushReply{Code: code, Reason: reason}); e != nil {
-		return e
-	}
-	return err
+	logsub.Warnf(logsub.Registry, "image push to registry %s of tenant %s (repository %s) stopped at %s: %v", target.Registry, target.Tenant, target.Repository, step, err)
+	return reply(RegistryPushReply{Code: code, Reason: reason})
 }
 
 // readRegistryPushFrame reads one frame of the stream under the idle limit.
@@ -342,16 +395,28 @@ type RegistryPushClient struct {
 	id     uint64
 	begin  [32]byte
 	closed bool
+	resume bool
 }
 
 // OpenRegistryPush signs and sends Begin to peer and waits for "ready". The
 // refusal of a registry that cannot be pushed to comes back as *Error.
 func (c Client) OpenRegistryPush(base context.Context, peer sfcp.Peer, session access.Session, target RegistryPushTarget) (*RegistryPushClient, error) {
+	p, err := c.openRegistryPush(base, peer, session, target, true)
+	// A node from before resumable blobs refuses the request itself, with
+	// no reason: ask it for whole blobs.
+	var refused *Error
+	if errors.As(err, &refused) && refused.Code == "denied" && refused.Refusal == nil {
+		return c.openRegistryPush(base, peer, session, target, false)
+	}
+	return p, err
+}
+
+func (c Client) openRegistryPush(base context.Context, peer sfcp.Peer, session access.Session, target RegistryPushTarget, resume bool) (*RegistryPushClient, error) {
 	if c.Verify(session) != nil || c.Mesh == nil || c.Self == nil || c.Self.Public != [32]byte(c.Mesh.LocalKey()) {
 		return nil, sfcp.ErrAdmission
 	}
 	now := time.Now().Unix()
-	q := RegistryPushBegin{Schema: 1, Tenant: target.Tenant, Registry: target.Registry, Repository: target.Repository, ExpiresAt: min(now+registryPushSeconds, session.ExpiresAt)}
+	q := RegistryPushBegin{Schema: 1, Tenant: target.Tenant, Registry: target.Registry, Repository: target.Repository, ExpiresAt: min(now+registryPushSeconds, session.ExpiresAt), Resume: resume}
 	if _, err := rand.Read(q.Nonce[:]); err != nil {
 		return nil, err
 	}
@@ -405,6 +470,7 @@ func (c Client) OpenRegistryPush(base context.Context, peer sfcp.Peer, session a
 		return nil, pushError(reply)
 	}
 	ok = true
+	p.resume = reply.Resume
 	return p, nil
 }
 
@@ -500,6 +566,44 @@ func (p *RegistryPushClient) send(header [32]byte, size int64, body io.Reader) e
 		return io.ErrUnexpectedEOF
 	}
 	return nil
+}
+
+// Resumable reports whether the node keeps parts of a blob for a later push.
+func (p *RegistryPushClient) Resumable() bool { return p.resume }
+
+// OpenUpload continues upload id ("" for none) of blob digest, or starts
+// one. It returns the upload's ID and how many bytes it holds already.
+func (p *RegistryPushClient) OpenUpload(digest string, size int64, id string) (string, int64, error) {
+	if !p.resume {
+		return "", 0, sfcp.ErrAdmission
+	}
+	header, err := p.step(RegistryPushStep{Op: "upload", Digest: digest, Size: size, Upload: id})
+	if err != nil {
+		p.abort()
+		return "", 0, err
+	}
+	r, err := p.answer(header)
+	if err == nil && (!registryclient.ValidUploadID(r.Upload) || r.Offset < 0 || r.Offset > size) {
+		p.abort()
+		err = sfcp.ErrFrame
+	}
+	return r.Upload, r.Offset, err
+}
+
+// FinishUpload sends the rest of blob digest, from offset, into upload id.
+// body holds the size-offset bytes that remain.
+func (p *RegistryPushClient) FinishUpload(id, digest string, offset, size int64, body io.Reader) error {
+	header, err := p.step(RegistryPushStep{Op: "blob", Digest: digest, Size: size, Upload: id, Offset: offset})
+	if err == nil {
+		err = p.send(header, size-offset, body)
+	}
+	if err != nil {
+		err = p.sendFailed(header, err)
+		p.abort()
+		return err
+	}
+	_, err = p.answer(header)
+	return err
 }
 
 // PutBlob uploads size bytes under digest. The registry checks the digest;

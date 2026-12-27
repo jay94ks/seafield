@@ -8,6 +8,7 @@ import (
 
 	"github.com/jay94ks/seafield/internal/cluster/state"
 	"github.com/jay94ks/seafield/internal/deployment"
+	"github.com/jay94ks/seafield/internal/refusal"
 	"github.com/jay94ks/seafield/internal/workload/volumes"
 )
 
@@ -258,7 +259,7 @@ func (v Volumes) originalAdmissionRefusal(tenant, node string, owner [32]byte, b
 	return state.VolumeLimitOwnerChanged
 }
 
-func (p Policy) reduceVolumeCapacity(s state.State, v Volumes, op UserOperation) (map[string][]byte, state.Code) {
+func (p Policy) reduceVolumeCapacity(s state.State, v Volumes, op UserOperation, coded bool) (map[string][]byte, state.Code) {
 	var q VolumeCapacity
 	if canonical(op.Change.Payload, &q) != nil || q.Bytes == 0 || q.Bytes > 1<<40 {
 		return nil, state.Invalid
@@ -275,8 +276,14 @@ func (p Policy) reduceVolumeCapacity(s state.State, v Volumes, op UserOperation)
 		}
 		ref := fixed.Root.Root
 		root, ok := roots.Root(ref.Node, ref.ID)
-		if !ok || root.Reference(p.Cluster) != ref || !rootAdmits(root, v, ref, q.Bytes-e.CapacityBytes) {
+		if !ok || root.Reference(p.Cluster) != ref {
 			return nil, state.ConditionFailed
+		}
+		if !rootAdmits(root, v, ref, q.Bytes-e.CapacityBytes) {
+			if !coded {
+				return nil, state.ConditionFailed
+			}
+			return state.RefuseCode(refusal.StorageNoRoom.Code, refusal.StorageNoRoom.Text)
 		}
 	}
 	// This maps/reserves bytes only. It neither adopts data nor changes the

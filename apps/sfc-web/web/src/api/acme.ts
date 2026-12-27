@@ -83,7 +83,15 @@ export const acmeAccounts = (s?: AbortSignal): Promise<AcmeAccount[]> =>
   providers('acme', s).then((v) =>
     v.accounts.map((a) => ({ id: a.name, ca: a.vendor, email: a.acme?.email, url: a.acme?.accountUrl ?? '', eab: !!a.acme?.eab, agreedAt: a.acme?.agreedAt ? new Date(a.acme.agreedAt * 1000).toISOString() : '', createdBy: a.addedBy, createdAt: a.addedAt ? new Date(a.addedAt * 1000).toISOString() : undefined })),
   );
-export const acmeCerts = (s?: AbortSignal) => api.get<{ items: AcmeCert[]; certStore: boolean }>('/acme/certs', s);
+/** 지난 7일에 이 웹이 받은 인증서 한 장. ca가 없으면 account 계정의 기관입니다 */
+export interface AcmeIssued {
+  at: string;
+  names: string[];
+  domains: string[];
+  ca?: string;
+  account?: string;
+}
+export const acmeCerts = (s?: AbortSignal) => api.get<{ items: AcmeCert[]; certStore: boolean; issued?: AcmeIssued[] }>('/acme/certs', s);
 export type AcmeMethod = 'dns-01' | 'http-01';
 export const addAcmeCert = (body: { name: string; names: string[]; account: string; keyTypes?: string[]; autoRenew?: boolean; methods?: Record<string, AcmeMethod> }) => api.post<{ certificate: AcmeCert }>('/acme/certs', body);
 export type MethodReason = 'no-domain' | 'not-registered' | 'no-responder';
@@ -222,6 +230,7 @@ export function stepDetailText(detail?: string): string | undefined {
 /** 실패한 주문 한 줄: 아는 코드는 그 문구, 계정·내부 오류는 단계 글을 옮겨서 */
 export function orderErrorText(o: Pick<AcmeOrder, 'errorCode' | 'steps'>): string {
   const detail = o.steps.find((x) => x.state === 'failed')?.detail;
+  if (/allowed actions don't include borrow-provider-key/.test(detail ?? '')) return ACME_ERROR['borrow-not-allowed'];
   const d = stepDetailText(detail);
   if (d && d !== detail) return d;
   if (o.errorCode && o.errorCode !== 'account' && o.errorCode !== 'internal' && ACME_ERROR[o.errorCode]) return ACME_ERROR[o.errorCode];
@@ -253,7 +262,8 @@ export const ACME_ERROR: Record<string, string> = {
   'borrow-key-missing': tr('자동 작업 계정의 빌리기 키가 등록돼 있지 않습니다 · 웹 앱 설정 › 자동 작업 계정에서 다시 등록하세요'),
   'no-responder': tr('HTTP 확인 응답기가 클러스터에 등록돼 있지 않습니다 · sfcli domain acme-responder set으로 정하거나 웹 앱의 -acme-advertise 주소를 넣으세요'),
   'not-registered': tr('등록된 클러스터 도메인 아래가 아닌 이름이 있습니다 · 도메인 화면에서 먼저 등록하세요'),
-  'borrow-denied': tr('클러스터가 공급자 키를 빌려 주지 않았습니다 · 빌리기 키의 허용 동작을 확인하세요'),
+  'borrow-not-allowed': tr('이 로그인의 허용 동작에 borrow-provider-key가 없습니다 · 다른 로그인을 쓰거나 허용 동작에 더하세요'),
+  'borrow-denied': tr('클러스터가 공급자 키를 빌려 주지 않았습니다 · 로그인의 허용 동작에 borrow-provider-key가 없거나, 누른 사람의 권한 또는 빌리기 키의 허용 동작이 모자랍니다'),
   'provider-missing': tr('공급자 계정이 없거나 이 기능이 꺼져 있습니다 · 설정 › 외부 공급자를 확인하세요'),
   'renew-account': tr('사람 없는 갱신은 위임 계정이 생길 때까지 할 수 없습니다 · 직접 갱신하세요'),
   account: tr('인증 기관 계정 문제'),

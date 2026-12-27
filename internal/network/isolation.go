@@ -34,6 +34,10 @@ type IsolationBridge struct {
 	// networks are apart without a bridge; lab B5 2026-12-07: a2↔a3 on one
 	// server). Empty (a spec written before it) keeps the tenant-wide rule.
 	Network []netip.Prefix `json:",omitempty"`
+	// Sealed is a build's Bridge: of this server its containers reach only
+	// the resolver port on their own gateway, not other ports or the
+	// gateways of their tenant's other Bridges.
+	Sealed bool `json:",omitempty"`
 }
 type IsolationTunnel struct {
 	Tenant, Device string
@@ -117,7 +121,7 @@ func NormalizeIsolation(s IsolationSpec) (IsolationSpec, error) {
 		}
 	}
 	s.Bridges = slices.CompactFunc(s.Bridges, func(a, b IsolationBridge) bool {
-		return a.Tenant == b.Tenant && a.Device == b.Device && a.Managed == b.Managed && slices.Equal(a.Prefixes, b.Prefixes) && slices.Equal(a.Network, b.Network)
+		return a.Tenant == b.Tenant && a.Device == b.Device && a.Managed == b.Managed && a.Sealed == b.Sealed && slices.Equal(a.Prefixes, b.Prefixes) && slices.Equal(a.Network, b.Network)
 	})
 	for i, b := range s.Bridges {
 		if b.Tenant == "" || !nativeDevice(b.Device, "md") || i > 0 && s.Bridges[i-1].Device == b.Device {

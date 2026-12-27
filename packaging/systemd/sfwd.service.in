@@ -1,0 +1,42 @@
+# SPDX-License-Identifier: Apache-2.0
+# Seafield web daemon (sfwd). Not enabled: sfcd writes its settings and starts
+# it on the server that runs the web when node.yaml says
+# cluster_apps.web.run: daemon.
+[Unit]
+Description=Seafield Cluster web daemon (sfwd)
+Documentation=https://github.com/jay94ks/seafield
+After=sfcd.service
+ConditionPathExists=/run/sfc/web/sfwd.env
+
+[Service]
+User=sfwd
+Group=sfwd
+Slice=sfc-daemons.slice
+# its own share of the slice: a busy web is held back, never killed
+MemoryHigh=256M
+EnvironmentFile=/run/sfc/web/sfwd.env
+ExecStart=@BINDIR@/sfwd
+Restart=on-failure
+RestartSec=5
+StateDirectory=sfwd
+StateDirectoryMode=0700
+RuntimeDirectory=sfwd
+RuntimeDirectoryMode=0700
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+PrivateTmp=yes
+PrivateDevices=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictNamespaces=yes
+RestrictRealtime=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+# no container engine
+InaccessiblePaths=-/run/docker.sock -/run/docker -/run/containerd -/run/sfe.sock -/run/sfe

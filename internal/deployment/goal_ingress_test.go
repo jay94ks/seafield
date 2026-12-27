@@ -16,7 +16,7 @@ import (
 func TestIngressGoalBindsOriginalTaskNetworkAndRemoteLifetime(t *testing.T) {
 	f := makeFixture(t)
 	c := smallCompose(t)
-	i := &IngressDeclaration{Node: "node-b", Host: "app.test", Listeners: []ListenerDeclaration{{Address: "192.0.2.12:8080"}}, Runtime: IngressRuntime{MaxRequests: 2, MaxConnections: 8, MaxHeaderBytes: 4096, MaxBodyBytes: 1 << 20, BufferBytes: 128 << 10, RequestTimeoutMS: 30000, DialTimeoutMS: 1000, ResponseHeaderTimeoutMS: 2000, HealthIntervalMS: 100}}
+	i := &IngressDeclaration{Node: srvB, Host: "app.test", Listeners: []ListenerDeclaration{{Address: "192.0.2.12:8080"}}, Runtime: IngressRuntime{MaxRequests: 2, MaxConnections: 8, MaxHeaderBytes: 4096, MaxBodyBytes: 1 << 20, BufferBytes: 128 << 10, RequestTimeoutMS: 30000, DialTimeoutMS: 1000, ResponseHeaderTimeoutMS: 2000, HealthIntervalMS: 100}}
 	i.Backend.Service = "web"
 	i.Backend.Port = 8080
 	i.Backend.HealthPath = "/readyz"
@@ -86,7 +86,7 @@ func TestIngressGoalBindsOriginalTaskNetworkAndRemoteLifetime(t *testing.T) {
 
 func TestMultipleIngressRoutesConsumeFixedSingletonAndFollowedReplicas(t *testing.T) {
 	f, c, ctx := replicaFixture(t)
-	i := &IngressDeclaration{Node: "node-a", Listeners: []ListenerDeclaration{{Shared: "https"}}, Runtime: IngressRuntime{MaxRequests: 2, MaxConnections: 8, MaxHeaderBytes: 4096, MaxBodyBytes: 1 << 20, BufferBytes: 128 << 10, RequestTimeoutMS: 30000, DialTimeoutMS: 1000, ResponseHeaderTimeoutMS: 2000, HealthIntervalMS: 100}, Routes: []IngressRouteDeclaration{{ID: "web", Host: "app.test", Path: "/", Service: "web", Network: "app", Port: 8080, HealthPath: "/readyz"}, {ID: "db", Host: "app.test", Path: "/db", Service: "db", Network: "app", Port: 3306, HealthPath: "/"}}}
+	i := &IngressDeclaration{Node: srvA, Listeners: []ListenerDeclaration{{Shared: "https"}}, Runtime: IngressRuntime{MaxRequests: 2, MaxConnections: 8, MaxHeaderBytes: 4096, MaxBodyBytes: 1 << 20, BufferBytes: 128 << 10, RequestTimeoutMS: 30000, DialTimeoutMS: 1000, ResponseHeaderTimeoutMS: 2000, HealthIntervalMS: 100}, Routes: []IngressRouteDeclaration{{ID: "web", Host: "app.test", Path: "/", Service: "web", Network: "app", Port: 8080, HealthPath: "/readyz"}, {ID: "db", Host: "app.test", Path: "/db", Service: "db", Network: "app", Port: 3306, HealthPath: "/"}}}
 	c.Sfc.Ingress = i
 	b, err := CompileApp(c, f.c, ctx)
 	if err != nil {
@@ -142,7 +142,7 @@ func TestMultipleIngressRoutesConsumeFixedSingletonAndFollowedReplicas(t *testin
 // followed Task as a draining backend of the same ID next to the new one.
 func TestSurgeKeepsOriginalAsDrainingBackend(t *testing.T) {
 	f, c, ctx := replicaFixture(t)
-	c.Sfc.Ingress = &IngressDeclaration{Node: "node-a", Listeners: []ListenerDeclaration{{Shared: "https"}}, Runtime: IngressRuntime{MaxRequests: 2, MaxConnections: 8, MaxHeaderBytes: 4096, MaxBodyBytes: 1 << 20, BufferBytes: 128 << 10, RequestTimeoutMS: 30000, DialTimeoutMS: 1000, ResponseHeaderTimeoutMS: 2000, HealthIntervalMS: 100}, Routes: []IngressRouteDeclaration{{ID: "web", Host: "app.test", Path: "/", Service: "web", Network: "app", Port: 8080, HealthPath: "/readyz"}}}
+	c.Sfc.Ingress = &IngressDeclaration{Node: srvA, Listeners: []ListenerDeclaration{{Shared: "https"}}, Runtime: IngressRuntime{MaxRequests: 2, MaxConnections: 8, MaxHeaderBytes: 4096, MaxBodyBytes: 1 << 20, BufferBytes: 128 << 10, RequestTimeoutMS: 30000, DialTimeoutMS: 1000, ResponseHeaderTimeoutMS: 2000, HealthIntervalMS: 100}, Routes: []IngressRouteDeclaration{{ID: "web", Host: "app.test", Path: "/", Service: "web", Network: "app", Port: 8080, HealthPath: "/readyz"}}}
 	b, err := CompileApp(c, f.c, ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -160,8 +160,8 @@ func TestSurgeKeepsOriginalAsDrainingBackend(t *testing.T) {
 	changed := maps.Clone(objects)
 	changed[surged.Task] = current
 	original := objects[surged.Task]
-	spec, err := resolveIngress(f.cluster, key, objects[key], changed, func(task string) (state.Object, bool) {
-		return original, task == surged.Task
+	spec, err := resolveIngress(f.cluster, key, objects[key], changed, func(task string) (surgeBackend, bool) {
+		return surgeBackend{Object: original, Window: true}, task == surged.Task
 	})
 	if err != nil || len(spec.Services[0].Backends) != 3 {
 		t.Fatal("surge original not added", spec, err)
@@ -180,11 +180,25 @@ func TestSurgeKeepsOriginalAsDrainingBackend(t *testing.T) {
 		t.Fatal("surge generations", fresh, old)
 	}
 	// Without a window, or for an original not older, nothing is added.
-	if spec, err := resolveIngress(f.cluster, key, objects[key], changed, func(string) (state.Object, bool) { return state.Object{}, false }); err != nil || len(spec.Services[0].Backends) != 2 {
+	if spec, err := resolveIngress(f.cluster, key, objects[key], changed, func(string) (surgeBackend, bool) { return surgeBackend{}, false }); err != nil || len(spec.Services[0].Backends) != 2 {
 		t.Fatal("backend added outside a surge window", err)
 	}
-	if spec, err := resolveIngress(f.cluster, key, objects[key], objects, func(task string) (state.Object, bool) { return original, task == surged.Task }); err != nil || len(spec.Services[0].Backends) != 2 {
+	if spec, err := resolveIngress(f.cluster, key, objects[key], objects, func(task string) (surgeBackend, bool) {
+		return surgeBackend{Object: original, Window: true}, task == surged.Task
+	}); err != nil || len(spec.Services[0].Backends) != 2 {
 		t.Fatal("same generation added twice", err)
+	}
+	// Until the new generation is healthy the original alone serves.
+	spec, err = resolveIngress(f.cluster, key, objects[key], changed, func(task string) (surgeBackend, bool) {
+		return surgeBackend{Object: original, Serving: true}, task == surged.Task
+	})
+	if err != nil || len(spec.Services[0].Backends) != 2 {
+		t.Fatal("serving original", spec, err)
+	}
+	for _, b := range spec.Services[0].Backends {
+		if b.Task == surged.Task && (b.Generation != original.Generation || b.Revision != original.Revision || b.Draining || b.ID != surged.ID) {
+			t.Fatal("the original must serve alone", b)
+		}
 	}
 }
 
@@ -194,22 +208,22 @@ func TestSurgeKeepsOriginalAsDrainingBackend(t *testing.T) {
 func TestIngressLinesOnTwoServersRunTwoListeners(t *testing.T) {
 	f, c, ctx := replicaFixture(t)
 	runtime := IngressRuntime{MaxRequests: 2, MaxConnections: 8, MaxHeaderBytes: 4096, MaxBodyBytes: 1 << 20, BufferBytes: 128 << 10, RequestTimeoutMS: 30000, DialTimeoutMS: 1000, ResponseHeaderTimeoutMS: 2000, HealthIntervalMS: 100}
-	c.Sfc.Ingress = &IngressDeclaration{Node: "node-a", Listeners: []ListenerDeclaration{{Shared: "https"}}, Runtime: runtime, Routes: []IngressRouteDeclaration{
-		{ID: "web", Host: "app.test", Path: "/", Service: "web", Network: "app", Port: 8080, HealthPath: "/readyz", Node: "node-a"},
-		{ID: "db", Host: "db.test", Path: "/", Service: "db", Network: "app", Port: 3306, HealthPath: "/", Node: "node-b"},
+	c.Sfc.Ingress = &IngressDeclaration{Node: srvA, Listeners: []ListenerDeclaration{{Shared: "https"}}, Runtime: runtime, Routes: []IngressRouteDeclaration{
+		{ID: "web", Host: "app.test", Path: "/", Service: "web", Network: "app", Port: 8080, HealthPath: "/readyz", Node: srvA},
+		{ID: "db", Host: "db.test", Path: "/", Service: "db", Network: "app", Port: 3306, HealthPath: "/", Node: srvB},
 	}}
 	b, err := CompileApp(c, f.c, ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	first, second := ResourceKey("ingress", "tenant", "php-mysql", "http"), ResourceKey("ingress", "tenant", "php-mysql", "http/node-b")
+	first, second := ResourceKey("ingress", "tenant", "php-mysql", "http"), ResourceKey("ingress", "tenant", "php-mysql", "http/"+srvB)
 	steps := map[string]Step{}
 	for _, s := range b.Steps() {
 		if s.Kind == "ingress" {
 			steps[s.Key] = s
 		}
 	}
-	if len(steps) != 2 || steps[first].Node != "node-a" || steps[second].Node != "node-b" {
+	if len(steps) != 2 || steps[first].Node != srvA || steps[second].Node != srvB {
 		t.Fatal("one listener per server", steps)
 	}
 	for key, host := range map[string]string{first: "app.test", second: "db.test"} {
@@ -231,11 +245,11 @@ func TestIngressLinesOnTwoServersRunTwoListeners(t *testing.T) {
 	}
 	// A listener step is named for its own server only.
 	moved := objects[second]
-	if _, err := ResolveIngress(f.cluster, ResourceKey("ingress", "tenant", "php-mysql", "http/node-a"), moved, objects); err == nil {
+	if _, err := ResolveIngress(f.cluster, ResourceKey("ingress", "tenant", "php-mysql", "http/"+srvA), moved, objects); err == nil {
 		t.Fatal("a listener resolved under another server's key")
 	}
 	// One server: the step keeps its key and bytes.
-	c.Sfc.Ingress.Routes[1].Node = "node-a"
+	c.Sfc.Ingress.Routes[1].Node = srvA
 	one, err := CompileApp(c, f.c, ctx)
 	if err != nil {
 		t.Fatal(err)

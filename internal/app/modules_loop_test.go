@@ -40,7 +40,7 @@ func TestModuleStepTableOrderAndBounds(t *testing.T) {
 			t.Errorf("%s wakes on raft-objects=%v books=%v modules=%v", s.Name, objects, books, modules)
 		}
 	}
-	want := []string{"clock-skew", "certificates", "ingress-blocks", "checker-preparation", "route-gates", "image-build-artifacts", "image-build-drafts", "node-disks", "node-firewall", "dns-upstream-log", "root-containers", "node-storage", "ingress-grants", "managed", "system-network", "bridge-closures", "network-leaves", "cluster-apps", "cluster-app-ingress", "cluster-images", "registries", "registry-routes", "ingress-tree", "ingress-tree-auto", "ingress-routable-advance", "external-registry-readers", "checker-cache", "node-lifecycle", "tenant-retirements"}
+	want := []string{"clock-skew", "certificates", "ingress-blocks", "checker-preparation", "image-build-artifacts", "image-build-drafts", "node-disks", "node-firewall", "dns-upstream-log", "root-containers", "node-storage", "managed", "system-network", "bridge-closures", "network-leaves", "cluster-apps", "cluster-app-ingress", "transit-policy", "cluster-images", "registries", "registry-routes", "ingress-tree", "ingress-tree-auto", "role-budget", "ingress-routable-advance", "external-registry-readers", "checker-cache", "node-lifecycle", "tenant-retirements"}
 	if !slices.Equal(names, want) {
 		t.Fatalf("steps %v", names)
 	}
@@ -133,7 +133,7 @@ func TestNewRouteGateWakesRouteGatesStep(t *testing.T) {
 	defer cancel()
 	r := &Runtime{ctx: ctx, waits: wait.NewHub()}
 	var on []wait.Source
-	for _, s := range r.moduleStepLoop().Steps {
+	for _, s := range r.routeGateLoop().Steps {
 		if s.Name == "route-gates" {
 			on = s.On
 		}

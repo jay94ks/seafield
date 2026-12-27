@@ -4,7 +4,7 @@ import { applyPrefs, loadPrefs } from '../lib/uiPrefs';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Link, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { API_MODE } from '../api/client';
-import { nodesOverview, notifications, notifyPrefs, webSettings } from '../api/endpoints';
+import { loadNodeNames, notifications, notifyPrefs, restorePending } from '../api/endpoints';
 import { useAuth, useSession } from '../auth/session';
 import { usePoll, DEFAULT_POLL_MS } from '../lib/usePoll';
 import { ReloginDialog } from '../pages/Login';
@@ -92,7 +92,7 @@ function Shell() {
   const notes = usePoll((s) => notifications(s, true, 20), [session.user.username], DEFAULT_POLL_MS, notificationsLive);
   // 노드 이름(#1587): 화면 곳곳이 노드 id 대신 이름을 보이도록 노드 목록을 한 번 읽어 둔다(노드가 바뀌면 다시)
   const { tenant: curTenant } = useAuth();
-  usePoll((s) => (session.user.systemAdmin || curTenant ? nodesOverview(s, session.user.systemAdmin ? undefined : curTenant).catch(() => undefined) : Promise.resolve(undefined)), [session.user.systemAdmin, curTenant], 0, nodeNamesLive);
+  usePoll((s) => (session.user.systemAdmin || curTenant ? loadNodeNames(s, session.user.systemAdmin ? undefined : curTenant).catch(() => undefined) : Promise.resolve(undefined)), [session.user.systemAdmin, curTenant], 0, nodeNamesLive);
   const unread = notes.data?.unread ?? 0;
   useBrowserNotify(notes.data?.items);
   const vp = useViewport();
@@ -142,8 +142,8 @@ function Shell() {
 
 /** 웹 데이터 되살리기가 대기 중이면 모든 시스템 관리자에게 위쪽 띠로 알린다(검수 5회차 #8). 되살리기 준비·취소는 설정 변경 기록에 남아 그 알림으로 다시 읽는다 */
 function RestorePendingBand() {
-  const q = usePoll((s) => webSettings(s).catch(() => undefined), [], 60_000, auditLive(undefined));
-  if (!q.data?.info.restorePending) return null;
+  const q = usePoll((s) => restorePending(s).catch(() => false), [], 60_000, auditLive(undefined));
+  if (!q.data) return null;
   return (
     <div className="banner-global" role="status">
       <b>{tr('웹 데이터 되살리기 대기 중')}</b> {' '}{tr('웹 서버를 다시 시작하면 고른 백업으로 바뀝니다. 그 전까지 바꾼 웹 설정은 되살린 뒤 사라집니다.')}{' '}

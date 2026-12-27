@@ -38,7 +38,7 @@ func TestAppDocumentNamingServersMatchesItsPlan(t *testing.T) {
 			input.Volumes[name] = v
 		}
 	}
-	ctx.NodeNames = map[string]string{"edge-a": id, "node-b": "00000000000000b2"}
+	ctx.NodeNames = map[string]string{"edge-a": id, srvB: "00000000000000b2"}
 	raw, err := marshalApp(input)
 	if err != nil {
 		t.Fatal(err)

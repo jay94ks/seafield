@@ -19,6 +19,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/nftables/binaryutil"
@@ -45,7 +46,8 @@ const (
 	NFTA_SET_ELEM_EXPRESSIONS = 0x11
 )
 
-var allocSetID uint32
+// allocSetID is shared by every Conn, each with its own lock.
+var allocSetID atomic.Uint32
 
 // SetDatatype represents a datatype declared by nft.
 type SetDatatype struct {
@@ -502,8 +504,7 @@ func (cc *Conn) AddSet(s *Set, vals []SetElement) error {
 	}
 
 	if s.ID == 0 {
-		allocSetID++
-		s.ID = allocSetID
+		s.ID = allocSetID.Add(1)
 		if s.Anonymous {
 			s.Name = "__set%d"
 			if s.IsMap {

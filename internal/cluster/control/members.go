@@ -62,6 +62,30 @@ func cordonTarget(action string, payload []byte) (NodeCordonChange, error) {
 	return NodeCordonChange{ID: q.ID}, nil
 }
 
+// NodePauseChange is pause-node's payload. Hold keeps the pause until a new
+// boot of the server or resume-node (NodeSelection).
+type NodePauseChange struct {
+	ID   string
+	Hold bool `json:",omitempty"`
+}
+
+// pauseTarget decodes a pause-node (NodePauseChange) or resume-node
+// (NodeSelection) payload.
+func pauseTarget(action string, payload []byte) (NodePauseChange, error) {
+	if action == "pause-node" {
+		var q NodePauseChange
+		if canonical(payload, &q) != nil || !lifecycle.ValidID(q.ID) {
+			return NodePauseChange{}, ErrCatalog
+		}
+		return q, nil
+	}
+	var q NodeSelection
+	if canonical(payload, &q) != nil || !lifecycle.ValidID(q.ID) {
+		return NodePauseChange{}, ErrCatalog
+	}
+	return NodePauseChange{ID: q.ID}, nil
+}
+
 type NodeLifecycleChange struct {
 	ID, Operation string
 	Epoch         uint64
@@ -304,6 +328,14 @@ func (p Policy) reduceMembers(s state.State, cmd state.Command) (map[string][]by
 		}
 		origin, _ := json.Marshal(op)
 		d, err = d.SetCordon(target.ID, op.Change.Expected, op.Change.Action == "cordon-node", origin)
+	case "pause-node", "resume-node":
+		target, targetErr := pauseTarget(op.Change.Action, op.Change.Payload)
+		// The leader adds the feature only when every member knows the mark.
+		if targetErr != nil || !cmd.Uses(buildinfo.From(buildinfo.MemberNodePauseV1)) {
+			return nil, state.Invalid
+		}
+		origin, _ := json.Marshal(op)
+		d, err = d.SetPause(target.ID, op.Change.Expected, op.Change.Action == "pause-node", target.Hold, op.At, origin)
 	case "promote-node", "demote-node":
 		var target NodeSelection
 		if canonical(op.Change.Payload, &target) != nil {
@@ -387,7 +419,7 @@ func (p Policy) memberCheckpoint(s state.State, d membership.Directory) (map[str
 var membersBook = Book{
 	Key: MembersKey,
 	Actions: []string{
-		"rotate-node-identity", "set-node-endpoint", "drain-node", "cordon-node", "uncordon-node",
+		"rotate-node-identity", "set-node-endpoint", "drain-node", "cordon-node", "uncordon-node", "pause-node", "resume-node",
 		"invite-node", "cancel-node-invite", "abort-node-join", "promote-node", "demote-node",
 		"isolate-node", "restore-node", "remove-node", "force-remove-node", "resume-node-operation",
 		"rotate-node-operations",

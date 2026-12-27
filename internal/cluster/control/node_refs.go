@@ -13,7 +13,7 @@ import (
 // (NodeSelection, NodeCordonChange, NodeLifecycleChange, NodeDrainChange,
 // NodeForceChange, NodeEndpointChange).
 var nodeIDActions = map[string]bool{
-	"cordon-node": true, "uncordon-node": true, "promote-node": true, "demote-node": true,
+	"cordon-node": true, "uncordon-node": true, "pause-node": true, "resume-node": true, "promote-node": true, "demote-node": true,
 	"cancel-node-invite": true, "abort-node-join": true, "isolate-node": true, "restore-node": true,
 	"remove-node": true, "resume-node-operation": true, "force-remove-node": true, "drain-node": true,
 	"set-node-endpoint": true, "rotate-node-identity": true,

@@ -9,10 +9,22 @@ import (
 	checker "github.com/jay94ks/seafield/internal/workload/lifecycle"
 )
 
+// FeatureExitCheck is the PlanningContext feature of a cluster whose every
+// node knows lifecycle checks of phase exit (AppExitCheckV1).
+const FeatureExitCheck = "app-exit-check"
+
+func (c Compose) usesExitCheck() bool {
+	p, present, err := c.LifecycleProgram()
+	return err == nil && present && p.HasExit()
+}
+
 func freezeCheckerPlan(c Compose, ctx PlanningContext) (checker.FrozenProgram, error) {
 	p, present, err := c.LifecycleProgram()
 	if err != nil || !present || ctx.Checkers.Cluster() != ctx.Cluster {
 		return checker.FrozenProgram{}, ErrInputs
+	}
+	if p.HasExit() && !ctx.Features[FeatureExitCheck] {
+		return checker.FrozenProgram{}, inputError("FEATURE_UNAVAILABLE", FeatureExitCheck)
 	}
 	frozen, err := checker.FreezeProgram(c.Sfc.Tenant, p, ctx.Checkers, ctx.CheckerSources, lifecycleTiming())
 	if err != nil {

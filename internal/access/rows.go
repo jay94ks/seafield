@@ -35,6 +35,7 @@ type catalogMeta struct {
 	Clock    *ClockPolicy   `json:",omitempty"`
 	Access   *AccessPolicy  `json:",omitempty"`
 	Export   *ExportPolicy  `json:",omitempty"`
+	VPS      *VPSPolicy     `json:",omitempty"`
 	// CredentialRevisions: per-credential revisions are on.
 	CredentialRevisions bool `json:",omitempty"`
 	// RecoveryCards: recovery cards are on.
@@ -77,6 +78,10 @@ func (c Catalog) meta() catalogMeta {
 	if c.export.Revision != 0 {
 		policy := c.export
 		m.Export = &policy
+	}
+	if c.vps.Revision != 0 {
+		policy := c.vps
+		m.VPS = &policy
 	}
 	return m
 }
@@ -152,7 +157,7 @@ func DecodeRows(meta []byte, rows map[string][]byte) (Catalog, error) {
 	if strictJSON(meta, &m) != nil {
 		return Catalog{}, ErrInvalid
 	}
-	r := catalogRecord{Schema: m.Schema, Revision: m.Revision, Anchor: m.Anchor, NodeCLI: m.NodeCLI, Clock: m.Clock, Access: m.Access, Export: m.Export, CredentialRevisions: m.CredentialRevisions, RecoveryCards: m.RecoveryCards}
+	r := catalogRecord{Schema: m.Schema, Revision: m.Revision, Anchor: m.Anchor, NodeCLI: m.NodeCLI, Clock: m.Clock, Access: m.Access, Export: m.Export, VPS: m.VPS, CredentialRevisions: m.CredentialRevisions, RecoveryCards: m.RecoveryCards}
 	for key, raw := range rows {
 		kind, _, _ := strings.Cut(key, "/")
 		var want string
@@ -289,7 +294,7 @@ func (old Catalog) ApplyRows(meta []byte, rows map[string][]byte) (Catalog, erro
 		}
 		current[key] = v
 	}
-	r := catalogRecord{Schema: m.Schema, Revision: m.Revision, Anchor: m.Anchor, NodeCLI: m.NodeCLI, Clock: m.Clock, Access: m.Access, Export: m.Export, CredentialRevisions: m.CredentialRevisions, RecoveryCards: m.RecoveryCards}
+	r := catalogRecord{Schema: m.Schema, Revision: m.Revision, Anchor: m.Anchor, NodeCLI: m.NodeCLI, Clock: m.Clock, Access: m.Access, Export: m.Export, VPS: m.VPS, CredentialRevisions: m.CredentialRevisions, RecoveryCards: m.RecoveryCards}
 	for _, v := range current {
 		switch x := v.(type) {
 		case User:

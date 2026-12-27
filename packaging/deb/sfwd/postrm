@@ -1,0 +1,10 @@
+#!/bin/sh
+# SPDX-License-Identifier: Apache-2.0
+# Purge keeps the web data: deleting it cannot be undone.
+set -e
+case "$1" in
+remove | purge)
+	[ -d /run/systemd/system ] && systemctl daemon-reload || true
+	;;
+esac
+exit 0

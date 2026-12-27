@@ -76,6 +76,11 @@ type TaskRestartRecord struct {
 	Revision  uint64
 	Control   *checker.ContainerControl `json:",omitempty"`
 	At        uint64
+	// Tries counts the earlier starts of this stop of an app Task that ended
+	// without the container starting, and Failure is why the last one did
+	// (buildinfo.AppTaskStartV1).
+	Tries   uint8  `json:",omitempty"`
+	Failure string `json:",omitempty"`
 }
 type TaskRestartStatus struct {
 	Operation, Status, User string
@@ -83,6 +88,9 @@ type TaskRestartStatus struct {
 	Plan                    TaskRestartPlan
 	Revision, At            uint64
 	Control                 *checker.ContainerControl `json:",omitempty"`
+	// Waiting says why the server has not finished the restart. Status
+	// text only; never stored or admission.
+	Waiting string `json:",omitempty"`
 }
 
 func taskRestartTarget(plan TaskRestartPlan) [32]byte {
@@ -127,15 +135,17 @@ const maxTaskRestarts = 128
 // observation still names, and automatic restarts that still guard their
 // container's current start (pruneStandalonePolicyRestarts keeps those).
 // It reports false when nothing can go; entry's slice is never changed.
-func makeTaskRestartRoom(e appEntry) (appEntry, bool) {
+func makeTaskRestartRoom(e appEntry, kept bool) (appEntry, bool) {
 	if len(e.TaskRestarts) < maxTaskRestarts {
 		return e, true
 	}
-	e = pruneStandalonePolicyRestarts(e)
+	e = pruneStandalonePolicyRestarts(e, kept)
 	needed := map[string]bool{}
 	for _, claim := range e.Inventory.Claims() {
-		if o := claim.Observation; o != nil && o.Restart != nil && o.Restart.User != nil {
-			needed[o.Restart.User.Operation] = true
+		for _, o := range []*deployment.Observation{claim.Observation, e.observed(claim, kept).Observation} {
+			if o != nil && o.Restart != nil && o.Restart.User != nil {
+				needed[o.Restart.User.Operation] = true
+			}
 		}
 	}
 	rows := slices.Clone(e.TaskRestarts)
@@ -223,25 +233,29 @@ func taskControlRefused(err error, check, reason, operation string) error {
 	return &TaskControlRefusal{Check: check, Reason: reason, Operation: operation, err: err}
 }
 
-func (p Policy) PlanTaskRestart(s state.State, session access.Session, at int64, tenant string, selection containerops.Selection) (TaskRestartPlan, error) {
-	return p.PlanTaskControl(s, session, at, tenant, selection, "restart-task")
+func (p Policy) PlanTaskRestart(s state.State, session access.Session, at int64, tenant string, selection containerops.Selection, kept bool) (TaskRestartPlan, error) {
+	return p.PlanTaskControl(s, session, at, tenant, selection, "restart-task", kept)
 }
 
-func (p Policy) PlanTaskControl(s state.State, session access.Session, at int64, tenant string, selection containerops.Selection, method string) (TaskRestartPlan, error) {
-	return p.planTaskControl(s, session, at, tenant, selection, method, false)
+// PlanTaskControl plans a restart-task or a control of a standalone
+// container. kept is whether the cluster has buildinfo.AppKeptTaskStartV1; only
+// restart-task uses it.
+func (p Policy) PlanTaskControl(s state.State, session access.Session, at int64, tenant string, selection containerops.Selection, method string, kept bool) (TaskRestartPlan, error) {
+	return p.planTaskControl(s, session, at, tenant, selection, method, false, kept)
 }
 
 // A new signed standalone CAS may consume a later ALREADY ADMITTED observation
 // of the same exact native/StartedAt/boot. It never changes the signed user At.
 // Ordinary reads and saved legacy controls retain the original time boundary.
-func (p Policy) planTaskControl(s state.State, session access.Session, at int64, tenant string, selection containerops.Selection, method string, allowNewerObservation bool) (TaskRestartPlan, error) {
+func (p Policy) planTaskControl(s state.State, session access.Session, at int64, tenant string, selection containerops.Selection, method string, allowNewerObservation, kept bool) (TaskRestartPlan, error) {
 	var plan TaskRestartPlan
 	var err error
 	p, err = p.Current(s)
 	if err != nil {
 		return plan, err
 	}
-	target, err := p.containerSelectionTarget(s, session, at, tenant, selection)
+	kept = kept && method == "restart-task"
+	target, err := p.containerSelectionTarget(s, session, at, tenant, selection, kept)
 	if err != nil {
 		return plan, err
 	}
@@ -281,6 +295,7 @@ func (p Policy) planTaskControl(s state.State, session access.Session, at int64,
 	}
 	ref := deployment.ObjectRef{Key: target.Instance, Generation: target.Generation, Revision: target.Revision}
 	claim, ok := a.Claim(tenant, scope, ref)
+	claim = entry.observed(claim, kept)
 	switch {
 	case !ok || claim.Observation == nil:
 		return plan, taskControlRefused(containerops.ErrTarget, TaskControlNotObserved, "its server has not reported this container yet", "")
@@ -326,12 +341,12 @@ func (p Policy) planTaskControl(s state.State, session access.Session, at int64,
 	return plan, nil
 }
 
-func (p Policy) beginTaskRestart(s state.State, a Apps, op UserOperation) (map[string][]byte, state.Code) {
+func (p Policy) beginTaskRestart(s state.State, a Apps, op UserOperation, kept bool) (map[string][]byte, state.Code) {
 	var q TaskRestartChange
 	if !TaskRestartCASAllowed(op.Change) || canonical(op.Change.Payload, &q) != nil {
 		return nil, state.Invalid
 	}
-	plan, err := p.planTaskControl(s, op.Session, op.At, q.Tenant, q.selection(), op.Change.Action, StandaloneCASAllowed(op.Change))
+	plan, err := p.planTaskControl(s, op.Session, op.At, q.Tenant, q.selection(), op.Change.Action, StandaloneCASAllowed(op.Change), kept)
 	if err == nil && q.Standalone != "" && !StandaloneCASAllowed(op.Change) {
 		// A previously stored request contains the historical full metadata
 		// ordinal in its hash. Reproduce that plan, never upgrade its mode.
@@ -359,7 +374,7 @@ func (p Policy) beginTaskRestart(s state.State, a Apps, op UserOperation) (map[s
 		}
 	}
 	var room bool
-	if entry, room = makeTaskRestartRoom(entry); !room {
+	if entry, room = makeTaskRestartRoom(entry, kept); !room {
 		return state.Refuse("the task restarts are full of restarts still running or still referenced")
 	}
 	plan.InventoryRevision = op.Change.Expected
@@ -430,6 +445,12 @@ func (a Apps) TaskRestartPending(owner [32]byte, key string) bool {
 		}
 	}
 	return false
+}
+
+// TaskStarted reports whether a completed restart started t's container again
+// after the start t names.
+func (a Apps) TaskStarted(owner [32]byte, t containerops.Target) bool {
+	return len(a.TaskRestartEvidence(owner, t.Instance, t.NativeID, t.Generation, t.Revision, t.StartedAt)) != 0
 }
 func (a Apps) TaskRestartEvidence(owner [32]byte, key, native string, generation, revision uint64, before string) []TaskRestartRecord {
 	var out []TaskRestartRecord

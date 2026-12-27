@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/jay94ks/seafield/internal/access"
+	"github.com/jay94ks/seafield/internal/buildinfo"
 	"github.com/jay94ks/seafield/internal/cluster/state"
 	checker "github.com/jay94ks/seafield/internal/workload/lifecycle"
 )
@@ -189,7 +190,7 @@ func (p Policy) reduceLifecycle(s state.State, cmd state.Command) (map[string][]
 	switch op.Change.Action {
 	case "set-lifecycle-policy":
 		var q checker.TenantPolicy
-		if canonical(op.Change.Payload, &q) != nil {
+		if canonical(op.Change.Payload, &q) != nil || q.UsesExit() && !cmd.Uses(buildinfo.From(buildinfo.AppExitCheckV1)) {
 			return nil, state.Invalid
 		}
 		book, err = book.SetPolicy(users, op.Session.User, op.Change.Expected, q)
@@ -248,12 +249,18 @@ func (p Policy) LifecyclePage(s state.State, session access.Session, now int64, 
 	if err != nil {
 		return nil, "", err
 	}
+	since := p.earlierTenantSince(users, session, now, tenant)
 	var entries []LifecycleEntry
 	if policy, ok := book.Policy(tenant, 0); ok {
 		entries = append(entries, LifecycleEntry{Key: "policy", RecordRevision: policy.Revision, Policy: &policy})
 	}
 	for _, r := range book.Records(tenant) {
 		for _, v := range r.Versions {
+			// A script record has no time: under a used name a deleted
+			// version may be the earlier tenant's.
+			if v.Deleted && since > 0 {
+				continue
+			}
 			fact := v.Source.Clone()
 			entries = append(entries, LifecycleEntry{Key: fmt.Sprintf("script/%s/%020d", r.Name, v.Revision), RecordRevision: r.Revision, Name: r.Name, SourceRevision: v.Revision, Source: &fact, Active: v.Active, Deleted: v.Deleted})
 		}

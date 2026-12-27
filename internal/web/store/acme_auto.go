@@ -67,7 +67,7 @@ func (s *Store) GetACMEAuto() (*ACMEAuto, error) {
 // revision (ErrConflict otherwise).
 func (s *Store) UpdateACMEAuto(expected uint64, fn func(a *ACMEAuto) error) (*ACMEAuto, error) {
 	var out *ACMEAuto
-	err := s.db.Update(func(tx *bolt.Tx) error {
+	err := s.update(func(tx *bolt.Tx) error {
 		b := tx.Bucket(bucketACMEAuto)
 		a := &ACMEAuto{}
 		if b.Get(acmeAutoKey) != nil {

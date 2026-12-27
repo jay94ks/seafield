@@ -37,7 +37,7 @@ type standaloneOrigins struct {
 // an empty App records an up without a copied origin, so a later plain up
 // clears what is shown. Re-adding the same op replaces its entry.
 func (s *Store) AddStandaloneOrigin(tenant, name string, e StandaloneOrigin) error {
-	return s.db.Update(func(tx *bolt.Tx) error {
+	return s.update(func(tx *bolt.Tx) error {
 		b, k := tx.Bucket(bucketSaOrigins), key(tenant, name)
 		var cur standaloneOrigins
 		if err := getJSON(b, k, &cur); err != nil && err != ErrNotFound {
@@ -55,7 +55,7 @@ func (s *Store) AddStandaloneOrigin(tenant, name string, e StandaloneOrigin) err
 
 // SettleStandaloneOrigin copies an op's state onto its entry, if any.
 func (s *Store) SettleStandaloneOrigin(tenant, name, opID, state string, at time.Time) error {
-	return s.db.Update(func(tx *bolt.Tx) error {
+	return s.update(func(tx *bolt.Tx) error {
 		b, k := tx.Bucket(bucketSaOrigins), key(tenant, name)
 		var cur standaloneOrigins
 		if err := getJSON(b, k, &cur); err != nil {
@@ -101,7 +101,7 @@ func (s *Store) StandaloneOrigin(tenant, name string) (*StandaloneOrigin, error)
 
 // DeleteStandaloneOrigins forgets every entry of tenant/name.
 func (s *Store) DeleteStandaloneOrigins(tenant, name string) error {
-	return s.db.Update(func(tx *bolt.Tx) error {
+	return s.update(func(tx *bolt.Tx) error {
 		return tx.Bucket(bucketSaOrigins).Delete(key(tenant, name))
 	})
 }
@@ -109,7 +109,7 @@ func (s *Store) DeleteStandaloneOrigins(tenant, name string) error {
 // RenameStandaloneOrigins moves the entries of tenant/old to tenant/new (a
 // pin that renamed the container), replacing any left under the new name.
 func (s *Store) RenameStandaloneOrigins(tenant, old, new string) error {
-	return s.db.Update(func(tx *bolt.Tx) error {
+	return s.update(func(tx *bolt.Tx) error {
 		b := tx.Bucket(bucketSaOrigins)
 		raw := b.Get(key(tenant, old))
 		if raw == nil {

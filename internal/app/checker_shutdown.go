@@ -53,8 +53,7 @@ func (r *Runtime) loadShutdownCheck(def checker.Definition, task deployment.Obje
 	if r.reports == nil || r.checkers.observationSizes == nil || def.Validate() != nil || def.Stop == nil || def.Request.Phase != contract.Shutdown {
 		return point, machine, false, checker.ErrContract
 	}
-	key := checkerObservationKey(def)
-	raw, err := r.reports.GetBounded(key, maxCheckerObservationBytes)
+	key, raw, err := r.checkerRow(def, task.Key)
 	if errors.Is(err, storage.ErrMissing) {
 		if _, known := r.checkers.observationSizes[key]; known {
 			return point, machine, false, checker.ErrContract
@@ -62,6 +61,7 @@ func (r *Runtime) loadShutdownCheck(def checker.Definition, task deployment.Obje
 		machine, err = checker.New(def, time.Now().UnixMilli())
 	} else if err == nil {
 		point, err = schema.Decode[checkerObservation](raw)
+		point.row = &checkerRowAt{key: key}
 		if err == nil {
 			err = point.validate(r.controlPolicy.Cluster, r.Identity.Public)
 		}
@@ -180,7 +180,7 @@ func (r *Runtime) reconcileTaskShutdown(ctx context.Context, v cluster.View, app
 	}
 	// Pending calls are already joined on the client side; don't create more
 	// side effects on a Task with an unresolved original checker/control.
-	rows, err := r.reports.ScanBounded(checkerObservationPrefix, maxCheckerObservationSlots, maxCheckerObservationTotal)
+	rows, err := r.checkerRows("")
 	if err != nil {
 		return false, err
 	}

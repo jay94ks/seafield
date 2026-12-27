@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"maps"
 	"slices"
 
 	"github.com/jay94ks/seafield/internal/access"
@@ -72,6 +73,17 @@ func cloneRuntimeState(s reconcile.State) reconcile.State {
 		s.Pending = &op
 	}
 	return s
+}
+
+// withSlot copies the slots and the users of slot id, the parts a borrow or a
+// return changes. Everything else is shared with m, which no holder changes
+// in place.
+func (m Settings) withSlot(id uint64) Settings {
+	m.slots = maps.Clone(m.slots)
+	slot := m.slots[id]
+	slot.Users = maps.Clone(slot.Users)
+	m.slots[id] = slot
+	return m
 }
 func (m Settings) clone() Settings {
 	q := m
@@ -472,7 +484,7 @@ func (m Settings) Borrow(c access.Catalog, n tenancy.Networks, a Authority, key 
 	if e != nil {
 		return m, SettingsUse{}, e
 	}
-	q := m.clone()
+	q := m.withSlot(slot.ID)
 	q.floors(c, n, a)
 	slot = q.slots[slot.ID]
 	slot.Pins = pins.Checkpoint()

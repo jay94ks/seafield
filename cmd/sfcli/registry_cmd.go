@@ -16,6 +16,7 @@ import (
 
 	"golang.org/x/term"
 
+	"github.com/jay94ks/seafield/internal/buildinfo"
 	"github.com/jay94ks/seafield/internal/cli"
 	"github.com/jay94ks/seafield/internal/cluster/control"
 	"github.com/jay94ks/seafield/internal/cluster/lifecycle"
@@ -311,8 +312,25 @@ the Volume's node and starts right away.`,
 			if err != nil {
 				return err
 			}
-			if slices.ContainsFunc(rows, func(r control.RegistryView) bool { return r.Spec.ID == name }) {
-				return fmt.Errorf("registry %q already exists (or was deleted); choose another name", name)
+			// A deleted registry's name is taken again over its record.
+			var expected uint64
+			if i := slices.IndexFunc(rows, func(r control.RegistryView) bool { return r.Spec.ID == name && r.Spec.Tenant == tenant }); i >= 0 {
+				if !rows[i].Deleted {
+					return fmt.Errorf("registry %q already exists; choose another name", name)
+				}
+				features, err := g.clusterFeatures(c, s)
+				if err != nil {
+					return err
+				}
+				if !features.Has(buildinfo.AppDeletedNameReuseV1) {
+					return fmt.Errorf("registry %q was deleted; its name can be taken again once every server has %s", name, buildinfo.AppDeletedNameReuseV1)
+				}
+				expected = rows[i].Revision
+				old := rows[i]
+				fmt.Fprintf(c.Err, "A registry %s was deleted before. Its images stay in the folder %s of volume %s: the new registry does not use them, and nothing deletes them.\n", name, old.DataFolder, old.Spec.Volume.ID)
+				if old.Disabled || old.TenantsOff > 0 {
+					fmt.Fprintf(c.Err, "The switch builtin/%s is still off where it was turned off, and stays off for the new registry.\n", name)
+				}
 			}
 			v, err := findVolumeRow(ctx, s, tenant, volume)
 			if err != nil {
@@ -331,7 +349,7 @@ the Volume's node and starts right away.`,
 				spec.Address = "0.0.0.0:" + authorityPort(authority)
 			}
 			if err = spec.Validate(s.Client.Cluster); err != nil {
-				return cli.Usagef("the registry is not valid: --authority host[:port], --address IP:port and a size the Volume can hold")
+				return cli.Usagef("the registry is not valid: %v (--authority host[:port], --address IP:port and a size the Volume can hold)", err)
 			}
 			if short := registryConsumersShort(ctx, s, tenant, spec.Node, spec.MaxRequests); short != "" {
 				return errors.New(short)
@@ -341,7 +359,7 @@ the Volume's node and starts right away.`,
 				return err
 			}
 			opID := id.Get()
-			_, err = g.send(c, s, change{Summary: "registry create " + name, ID: opID, Action: "put-registry", Payload: control.RegistryPut{Spec: spec}})
+			_, err = g.send(c, s, change{Summary: "registry create " + name, ID: opID, Action: "put-registry", Expected: expected, Payload: control.RegistryPut{Spec: spec}})
 			if err != nil {
 				return err
 			}

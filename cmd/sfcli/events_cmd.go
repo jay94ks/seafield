@@ -71,6 +71,7 @@ docs/reference/events.md.`,
 					return err
 				}
 			}
+			earlier := g.tenantSince(c, s)
 			page := eventlog.Page{Schema: 1, Items: []eventlog.Item{}}
 			header := true
 			// Without --since, -f or --oldest the list is the newest events: read
@@ -99,7 +100,7 @@ docs/reference/events.md.`,
 				q.After, page.Cursor, page.Incomplete = next.Cursor, next.Cursor, page.Incomplete || next.Incomplete
 				if follow {
 					if len(next.Items) > 0 {
-						if err := printEvents(c, g, next, header, 0); err != nil {
+						if err := printEvents(c, g, next, header, 0, earlier); err != nil {
 							return err
 						}
 						header = false
@@ -132,20 +133,20 @@ docs/reference/events.md.`,
 			if newest && notShown > 0 {
 				page.More = true
 			}
-			return printEvents(c, g, page, true, notShown)
+			return printEvents(c, g, page, true, notShown, earlier)
 		},
 	}
 }
 
 // printEvents prints a page; notShown is how many older events the newest-first
 // list left out (0 when none or not applicable).
-func printEvents(c *cli.Context, g *globals, page eventlog.Page, header bool, notShown int) error {
+func printEvents(c *cli.Context, g *globals, page eventlog.Page, header bool, notShown int, since map[string]int64) error {
 	if g.output.Format() != cli.Table {
 		return cli.Print(c.Out, g.output.Format(), page, nil)
 	}
 	t := cli.Rows{Header: []string{"time", "kind", "target", "from"}}
 	for _, item := range page.Items {
-		t.Add(time.UnixMilli(int64(item.At)).Local().Format("2006-01-02 15:04:05"), item.Kind, eventTarget(item.Target), item.SourceNode)
+		t.Add(time.UnixMilli(int64(item.At)).Local().Format("2006-01-02 15:04:05"), item.Kind, eventTarget(item.Target)+earlierMark(since, item.Target.Tenant, int64(item.At/1000)), item.SourceNode)
 	}
 	if notShown > 0 {
 		t.Rows = append([][]string{{"MORE", "older events", fmt.Sprintf("%d older events not shown (raise --limit, or --oldest to start from the oldest)", notShown), ""}}, t.Rows...)

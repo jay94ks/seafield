@@ -35,6 +35,7 @@ type opAction struct {
 // They are listed but not sent from this screen.
 var noOffer = []string{
 	"put-app-part", "begin-app-upload", "abort-app-upload",
+	"publish-build-zip",
 	"begin-build-zip-upload", "put-build-zip-part", "abort-build-zip-upload", "upload-build-zip",
 	"vault-prepare-write", "vault-dispatch-write", "vault-observe-write", "vault-publish-write", "vault-abandon-write", "vault-rotate-writes", "vault-commit-approval",
 	"volume-file-put", "volume-file-list", "volume-file-get", "volume-file-delete",
@@ -87,7 +88,7 @@ func actionCategory(action, key string) string {
 		return "shell"
 	case "certificates":
 		return "certificates"
-	case "ingress-management", "ingress-tree", "dns-records":
+	case "ingress-management", "ingress-tree", "dns-records", "transit-permits":
 		return "ingress"
 	case "dns-upstreams", "egress":
 		return "networks"

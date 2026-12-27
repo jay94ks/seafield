@@ -5,17 +5,22 @@ package deployment
 import (
 	"bytes"
 	"encoding/json"
+	"maps"
 	"slices"
 	"strings"
 	"unsafe"
 
 	"github.com/jay94ks/seafield/internal/access"
 	"github.com/jay94ks/seafield/internal/cluster/state"
+	"github.com/jay94ks/seafield/internal/ingress/tree"
 	"github.com/jay94ks/seafield/internal/reconcile"
 	"github.com/jay94ks/seafield/internal/workload/volumes"
 )
 
 type Claim struct {
+	// Lost marks a listener whose node was removed by force: no one can
+	// report on it any more, and it is no base for a plan.
+	Lost              *Loss `json:",omitempty"`
 	Removal           *RemovalProof
 	RetainProof       *RetainReceipt
 	Step              Step
@@ -48,6 +53,9 @@ type OperationSummary struct {
 	CompletedAt uint64
 	Submitter   string
 	Epoch       uint64
+	// Reason is the refusal code of a deploy that ended while it held for
+	// its image tags (EndHeldDeploy).
+	Reason string `json:",omitempty"`
 }
 type inventoryRecord struct {
 	Schema                  uint8
@@ -74,6 +82,8 @@ type inventoryRecord struct {
 // diverge.
 type Inventory struct {
 	d inventoryRecord
+	// planRunOnce is RunOnceEdges of the plan being made (never stored).
+	planRunOnce bool
 	// raw is the canonical encoding d was decoded from (DecodeInventory), or
 	// nil. Every change works on clone(), which leaves it nil, so a set raw
 	// is always Encode's output for d: Encode returns it instead of
@@ -83,9 +93,33 @@ type Inventory struct {
 	// sharedIngress is the ingress-shared-runtime verdict of the caller
 	// (never stored): see WithIngressSharedRuntime.
 	sharedIngress bool
+	// routeSetIngress is the app-ingress-route-set verdict of the caller
+	// (never stored): see WithIngressRouteSet.
+	routeSetIngress bool
+	// serviceSetIngress is the app-ingress-service-set verdict of the caller
+	// (never stored): see WithIngressServiceSet.
+	serviceSetIngress bool
+	// closeLines is the app-ingress-line-close verdict of the caller (never
+	// stored): see WithIngressLineClose.
+	closeLines bool
+	// oneShotWave is the app-one-shot-wave verdict of the caller (never
+	// stored): see WithOneShotWave.
+	oneShotWave bool
+	// takeoverInputs is the app-takeover-inputs verdict of the caller
+	// (never stored): see WithTakeoverInputs.
+	takeoverInputs bool
 	// bound reads the needs a Task's live binding holds (never stored): see
 	// WithBoundNeeds.
 	bound func(task string) (Needs, bool)
+	// taken holds, while a takeover is being planned, the generations it
+	// leaves behind (never stored).
+	taken map[string]AbandonedGeneration
+	// cancels, while such a deploy is only compared, is the operation it
+	// would cancel; the changed rows name it.
+	cancels string
+	// surgeDown holds, while a down is made, that it closes a surge's two
+	// generations (FeatureSurgeDown). It is not stored.
+	surgeDown bool
 }
 
 // WithBoundNeeds returns a that also replaces a Task whose live binding's
@@ -102,6 +136,91 @@ func (a Inventory) WithBoundNeeds(f func(task string) (Needs, bool)) Inventory {
 func (a Inventory) WithIngressSharedRuntime(on bool) Inventory {
 	a.sharedIngress = on
 	return a
+}
+
+// WithIngressRouteSet returns a with the app-ingress-route-set verdict on or
+// off: an ingress whose routes were added, removed or reordered, reaching the
+// same backends, is a RuntimeUpdate.
+func (a Inventory) WithIngressRouteSet(on bool) Inventory {
+	a.routeSetIngress = on
+	return a
+}
+
+// WithIngressServiceSet returns a with the app-ingress-service-set verdict on
+// or off: an ingress that reaches other services than before, the ones it
+// keeps unchanged, is a RuntimeUpdate of the same native. It needs
+// app-ingress-route-set.
+func (a Inventory) WithIngressServiceSet(on bool) Inventory {
+	a.serviceSetIngress = on
+	return a
+}
+
+// serviceSet says the service-set verdict applies to this caller.
+func (a Inventory) serviceSet() bool { return a.serviceSetIngress && a.routeSetIngress }
+
+// WithIngressLineClose returns a with the app-ingress-line-close verdict on or
+// off: an ingress that left the file is removed with prune or without, since
+// it holds no data.
+func (a Inventory) WithIngressLineClose(on bool) Inventory {
+	a.closeLines = on
+	return a
+}
+
+// ClosingLine reports whether key is an ingress that the running deploy is
+// taking down because it left the file (app-ingress-line-close): the wave
+// that holds it has started to stop. Its Auto slots are not asked for any
+// more, and its native goes only after the tree without them is served.
+// Before that it keeps serving.
+func (a Inventory) ClosingLine(key string) bool {
+	e := a.d.Active
+	if e == nil || e.Replacement == nil || !e.Replacement.Plan.LineClose {
+		return false
+	}
+	r := e.Replacement
+	stopping := false
+	for wave, plan := range r.Plan.Waves {
+		started := wave < r.Wave || wave == r.Wave && r.Phase != phaseSurging && r.Phase != phaseFetching
+		stopping = stopping || started && slices.ContainsFunc(plan.Targets, func(ref ObjectRef) bool { return ref.Key == key })
+	}
+	if at := a.claim(key); !stopping || at < 0 || a.d.Claims[at].Step.Kind != "ingress" || a.d.Claims[at].Lost != nil {
+		return false
+	}
+	return !slices.ContainsFunc(e.Plan.Steps, func(s Step) bool { return s.Key == key })
+}
+
+// ClosingAddresses are the tree addresses of the ingresses being closed that
+// no other ingress of the app asks for.
+func (a Inventory) ClosingAddresses() ([]tree.Address, error) {
+	var closing []IngressDeclaration
+	for _, c := range a.d.Claims {
+		if c.Step.Kind != "ingress" || c.Removed || !a.ClosingLine(c.Step.Key) {
+			continue
+		}
+		var d IngressDeclaration
+		if json.Unmarshal(c.Step.Goal, &d) != nil {
+			return nil, ErrInputs
+		}
+		closing = append(closing, d)
+	}
+	if len(closing) == 0 {
+		return nil, nil
+	}
+	// Only the addresses count, so the entries' app, name and weights do not.
+	wanted, err := a.IngressAutoSlots("", false)
+	if err != nil {
+		return nil, err
+	}
+	gone, err := ingressAutoSlotsOf(a.d.Tenant, a.d.App, "", closing, false)
+	if err != nil {
+		return nil, err
+	}
+	var out []tree.Address
+	for _, s := range gone {
+		if !slices.ContainsFunc(wanted, func(w IngressAutoSlot) bool { return w.Address.String() == s.Address.String() }) {
+			out = append(out, s.Address)
+		}
+	}
+	return out, nil
 }
 
 func NewInventory(cluster [32]byte, tenant, app, deployment string) (Inventory, error) {
@@ -164,7 +283,7 @@ func (a Inventory) Execution() (Execution, bool) {
 	// Execution's private record is immutable. Transitions clone before any
 	// write, and public accessors copy mutable fields. Reading this view must
 	// not serialize the whole plan on every policy/health query.
-	return Execution{*a.d.Active}, true
+	return a.withLeftRoutes(Execution{d: *a.d.Active}), true
 }
 func (a Inventory) claim(key string) int {
 	return slices.IndexFunc(a.d.Claims, func(c Claim) bool { return c.Step.Key == key })
@@ -201,6 +320,14 @@ func sameConfig(claim Claim, step Step) bool {
 	return json.Unmarshal([]byte(claim.Command.Value), &g) == nil && g.Kind == step.Kind && g.Node == step.Node && g.Owner == step.Owner && bytes.Equal(g.Config, step.Goal) && bytes.Equal(goal(claim.Step.Dependencies), goal(step.Dependencies)) && bytes.Equal(goal(claim.Step.Identity), goal(step.Identity)) && bytes.Equal(goal(g.Activation), goal(step.Activation))
 }
 
+// dependentReplaced reports whether step, its own goal unchanged, is replaced
+// because producer, which it depends on by dep, is replaced or (runtimeUpdate)
+// updated in place. at is producer's place in step.Stable, or -1. The plan
+// (changes) and the choice of fresh addresses (surgeDependents) share it.
+func dependentReplaced(step, producer Step, dep Dependency, at int, runtimeUpdate, runOnce bool) bool {
+	return !runtimeUpdate && !(runOnce && startOnly(dep)) || at < 0 || !stableReference(step, producer, step.Stable[at], runOnce)
+}
+
 // Changes distinguishes retained/orphaned inventory from a deletion request.
 // A source fetch/parser error supplies no Blueprint and must never call this
 // method with a synthetic empty application.
@@ -226,7 +353,11 @@ func (a Inventory) changes(b Blueprint, prune bool, moved map[string]string) ([]
 			old := a.d.Claims[i]
 			change.Current = ObjectRef{s.Key, old.Result.Revision, old.Result.Generation}
 			if !old.Removed {
-				if reason, ok := moved[s.Key]; ok && sameConfig(old, s) {
+				if old.Lost != nil {
+					// Nothing can update or keep a listener whose node
+					// left: it is retired and made again.
+					change.Action, change.Reason = "Replace", "the gateway of this listener was removed"
+				} else if reason, ok := moved[s.Key]; ok && sameConfig(old, s) {
 					change.Action, change.Reason = "Replace", reason
 				} else if sameConfig(old, s) {
 					change.Action = "Keep"
@@ -238,9 +369,15 @@ func (a Inventory) changes(b Blueprint, prune bool, moved map[string]string) ([]
 					change.Action = "Replace"
 					change.Reason = "original native closure and new generation required"
 					if old.Step.Node == s.Node && old.Step.Owner == s.Owner {
-						if IngressRuntimeUpdateWith(old, s, a.sharedIngress) {
+						if IngressRuntimeUpdateSet(old, s, a.sharedIngress, a.routeSetIngress, a.serviceSet()) {
 							change.Action = "RuntimeUpdate"
 							change.Reason = "same listener (or only shared gateway listeners) and original ingress native identity"
+						} else if a.routeSetIngress && s.Kind == "ingress" {
+							// Say what keeps the ingress from updating in place.
+							change.Reason = "original native closure and new generation required: " + strings.Join(IngressUpdateDiffsSet(old, s, a.sharedIngress, true, a.serviceSet()), "; ") + " differ"
+							if text := ServiceChangeText(old, s); a.serviceSet() && text != "" {
+								change.Reason += " (this deploy: " + text + ")"
+							}
 						}
 						if TaskAliasRuntimeUpdate(old, s) {
 							change.Action = "RuntimeUpdate"
@@ -300,7 +437,7 @@ func (a Inventory) changes(b Blueprint, prune bool, moved map[string]string) ([]
 			}
 			planned.Use, planned.Consumer, planned.Generation = held.Use, held.Consumer, held.Generation
 			if !SameRenewedNeeds(planned, held) {
-				out[i].Action, out[i].Reason = "Replace", "the binding's needs changed: the running container reads the old ones"
+				out[i].Action, out[i].Reason = "Replace", bindingNeedsChanged
 			}
 		}
 	}
@@ -324,7 +461,7 @@ func (a Inventory) changes(b Blueprint, prune bool, moved map[string]string) ([]
 					continue
 				}
 				if producer, ok := next[ref.Key]; !ok || producer.Base != ref || !producer.BasePresent {
-					if !ok || !stableReference(step, producer, ref) {
+					if !ok || !stableReference(step, producer, ref, b.d.RunOnceEdges) {
 						stale = true
 					}
 				}
@@ -339,7 +476,7 @@ func (a Inventory) changes(b Blueprint, prune bool, moved map[string]string) ([]
 					if action.Key == dep.Key && action.Action != "Keep" {
 						producer := next[dep.Key]
 						at := slices.IndexFunc(step.Stable, func(ref ObjectRef) bool { return ref.Key == dep.Key })
-						if action.Action != "RuntimeUpdate" || at < 0 || !stableReference(step, producer, step.Stable[at]) {
+						if dependentReplaced(step, producer, dep, at, action.Action == "RuntimeUpdate", b.d.RunOnceEdges) {
 							stale = true
 						}
 					}
@@ -351,6 +488,15 @@ func (a Inventory) changes(b Blueprint, prune bool, moved map[string]string) ([]
 			}
 		}
 	}
+	for i := range out {
+		if _, ok := a.taken[out[i].Key]; ok && (out[i].Action == "Keep" || out[i].Action == "RuntimeUpdate") {
+			out[i].Action, out[i].Reason = "Replace", "the taken over deploy left a newer generation"
+		}
+		if a.cancels != "" && out[i].Action != "Keep" {
+			// In the reason, which every sfcli of the release prints.
+			out[i].Reason = "cancels the unfinished deploy " + a.cancels + " and takes over: " + out[i].Reason
+		}
+	}
 	for _, old := range a.d.Claims {
 		if old.Removed {
 			continue
@@ -359,7 +505,8 @@ func (a Inventory) changes(b Blueprint, prune bool, moved map[string]string) ([]
 			continue
 		}
 		action := "KeepOrphan"
-		if prune {
+		// A lost listener has nothing left to keep.
+		if prune || old.Lost != nil || a.closeLines && old.Step.Kind == "ingress" {
 			action = "Remove"
 		}
 		if old.Step.Retain {
@@ -391,6 +538,13 @@ func (a Inventory) begin(expected uint64, c access.Catalog, ctx PlanningContext,
 }
 
 func (a Inventory) beginWith(expected uint64, c access.Catalog, ctx PlanningContext, b Blueprint, id, submitter string, epoch uint64, prune bool, moved []volumes.Binding, edits bool, tags map[string]string) (Inventory, error) {
+	// A rollout that is stopping the containers of a wave names why it cannot
+	// be taken over now.
+	if old, ok := a.Execution(); ok && ctx.Features[FeatureTakeover] && expected == a.d.Revision && a.d.Retirement != nil && a.d.Retirement.KeepExecution && old.d.Operation != id {
+		if err := a.takeover(old, b); err != nil {
+			return a, err
+		}
+	}
 	if expected != a.d.Revision || !a.scope(b) || a.d.Stopping || a.d.Retirement != nil || len(a.d.History) >= 127 || epoch < a.d.MinEpoch[submitter] {
 		return a, ErrInputs
 	}
@@ -402,14 +556,29 @@ func (a Inventory) beginWith(expected uint64, c access.Catalog, ctx PlanningCont
 	if slices.ContainsFunc(a.d.History, func(o OperationSummary) bool { return o.ID == id }) {
 		return a, ErrInputs
 	}
+
+	a.takeoverInputs = ctx.Features[FeatureTakeoverInputs]
 	if old, ok := a.Execution(); ok {
 		if old.d.Operation == id {
-			if (Blueprint{old.d.Plan}).Digest() == b.Digest() && old.d.Submitter == submitter && old.d.Epoch == epoch {
+			if old.PlanID() == b.Digest() && old.d.Submitter == submitter && old.d.Epoch == epoch {
 				return a, nil
 			}
 			return a, ErrInputs
 		}
-		if old.Status() != "Succeeded" && old.Status() != "Closed" && !old.settledFailure() {
+		unfinished := old.Status() != "Succeeded" && old.Status() != "Closed" && !old.replaceable()
+		switch {
+		case ctx.Features[FeatureTakeover] && unfinished:
+			if err := a.takeover(old, b); err != nil {
+				return a, err
+			}
+			n, err := a.takingOver(old)
+			if err != nil {
+				return a, err
+			}
+			a = n
+		case len(old.AbandonedOpen()) != 0:
+			return a, inputError("ABANDONED_STILL_CLOSING", old.d.Stages[old.index(old.AbandonedOpen()[0])].Abandoned.Step.Node)
+		case unfinished:
 			return a, inputError("ORIGINAL_OPERATION_PENDING", old.d.Operation)
 		}
 	}
@@ -423,7 +592,7 @@ func (a Inventory) beginWith(expected uint64, c access.Catalog, ctx PlanningCont
 				return a, inputError("TRANSITION_REQUIRED", change.Key)
 			}
 		}
-		plan, err := a.replacementPlanWith(b, prune, edits, ctx.Features[FeatureTaskSurge], tags)
+		plan, err := a.replacementPlanWith(b, prune, edits, ctx.Features[FeatureTaskSurge], splitRule{ctx.Features[FeatureWaveSplit], ctx.Features[FeatureWaveSplitAdded], ctx.Features[FeatureSurgeNeeds]}, tags)
 		if err != nil {
 			return a, err
 		}
@@ -446,6 +615,11 @@ func (a Inventory) beginWith(expected uint64, c access.Catalog, ctx PlanningCont
 			}
 		}
 		if change.Action == "Replace" || change.Action == "Remove" || change.Action == "MoveRequired" {
+			if a.routeSetIngress && change.Action == "Replace" && strings.HasPrefix(change.Key, "ingress/") {
+				// An ingress that needs a new generation with no Task changing:
+				// the refusal names what differs.
+				return a, inputError("TRANSITION_REQUIRED", change.Key+" ("+change.Reason+")")
+			}
 			return a, inputError("TRANSITION_REQUIRED", change.Key)
 		}
 	}
@@ -453,12 +627,13 @@ func (a Inventory) beginWith(expected uint64, c access.Catalog, ctx PlanningCont
 	if err != nil {
 		return a, err
 	}
+	e.d.ServiceSets = a.serviceSetKeys(b)
 	n, err := a.clone()
 	if err != nil {
 		return a, err
 	}
 	if n.d.Active != nil {
-		old := Execution{*n.d.Active}
+		old := Execution{d: *n.d.Active}
 		n.d.History = append(n.d.History, summarize(old, replacedStatus(old)))
 	}
 	n.d.Active = &e.d
@@ -466,7 +641,7 @@ func (a Inventory) beginWith(expected uint64, c access.Catalog, ctx PlanningCont
 }
 
 func summarize(e Execution, status string) OperationSummary {
-	return OperationSummary{ID: e.d.Operation, Status: status, Plan: (Blueprint{e.d.Plan}).Digest(), CompletedAt: e.d.CompletedAt, Submitter: e.d.Submitter, Epoch: e.d.Epoch, Failed: e.failed()}
+	return OperationSummary{ID: e.d.Operation, Status: status, Plan: e.PlanID(), CompletedAt: e.d.CompletedAt, Submitter: e.d.Submitter, Epoch: e.d.Epoch, Failed: e.failed()}
 }
 
 // OperationExpired uses only this inventory's consumed committed ledger floor.
@@ -529,12 +704,12 @@ func progress(old, next Execution) bool {
 	if !bytes.Equal(goal(old.d.Replacement), goal(next.d.Replacement)) {
 		return false
 	}
-	if next.d.Revision < old.d.Revision || next.d.Operation != old.d.Operation || next.d.Submitter != old.d.Submitter || next.d.Epoch != old.d.Epoch || (Blueprint{next.d.Plan}).Digest() != (Blueprint{old.d.Plan}).Digest() || old.d.Stopping && !next.d.Stopping || old.d.Closed && !next.d.Closed || old.d.CompletedAt != 0 && (old.d.CompletedAt != next.d.CompletedAt || !bytes.Equal(goal(old.d.CompletionWitness), goal(next.d.CompletionWitness))) {
+	if next.d.Revision < old.d.Revision || next.d.Operation != old.d.Operation || next.d.Submitter != old.d.Submitter || next.d.Epoch != old.d.Epoch || (Blueprint{next.d.Plan}).Digest() != (Blueprint{old.d.Plan}).Digest() || next.d.Begun != old.d.Begun || old.d.Stopping && !next.d.Stopping || old.d.Closed && !next.d.Closed || old.d.CompletedAt != 0 && (old.d.CompletedAt != next.d.CompletedAt || !bytes.Equal(goal(old.d.CompletionWitness), goal(next.d.CompletionWitness))) {
 		return false
 	}
 	for i, prior := range old.d.Stages {
 		s := next.d.Stages[i]
-		if !bytes.Equal(goal(prior.Previous), goal(s.Previous)) {
+		if !bytes.Equal(goal(prior.Previous), goal(s.Previous)) || !bytes.Equal(goal(prior.Abandoned), goal(s.Abandoned)) || s.Command == nil && !bytes.Equal(goal(prior.Kept), goal(s.Kept)) && !(next.d.Stopping && s.Kept == nil) {
 			return false
 		}
 		if prior.Command != nil && (s.Command == nil || *s.Command != *prior.Command) || prior.Result != nil && (s.Result == nil || *s.Result != *prior.Result) {
@@ -550,7 +725,8 @@ func progress(old, next Execution) bool {
 		}
 		// Preparing a held target drops the original's fact (Prepare): the
 		// target's own observations start over.
-		if prior.Held() && s.Command != nil && s.Observation == nil {
+		// So does stopping a deploy that keeps a listener.
+		if prior.source() != nil && s.Observation == nil && (s.Command != nil || prior.Kept != nil && next.d.Stopping) {
 			continue
 		}
 		if prior.Observation != nil && (s.Observation == nil || s.Observation.Sequence < prior.Observation.Sequence || s.Observation.Sequence == prior.Observation.Sequence && !sameOrExpired(*prior.Observation, *s.Observation)) {
@@ -618,7 +794,7 @@ func (a Inventory) advance(expected uint64, next Execution, shared state.State, 
 			continue
 		}
 		step := next.d.Plan.Steps[i]
-		claim := Claim{Step: step, Command: *s.Command, Result: *s.Result, Operation: next.d.Operation, Plan: (Blueprint{next.d.Plan}).Digest(), Observation: s.Observation}
+		claim := Claim{Step: step, Command: *s.Command, Result: *s.Result, Operation: next.d.Operation, Plan: next.PlanID(), Observation: s.Observation}
 		j := n.claim(s.Key)
 		if j >= 0 {
 			prior := n.d.Claims[j]
@@ -659,6 +835,7 @@ func (a Inventory) advance(expected uint64, next Execution, shared state.State, 
 				return a, inputError("ORIGINAL_OWNER_NOT_RELEASED", s.Key)
 			}
 			if claim.Result.Generation == prior.Result.Generation && !rebound {
+				claim.Lost = prior.Lost
 				claim.Native = prior.Native
 				claim.Removed = prior.Removed
 				claim.Removal = prior.Removal
@@ -666,6 +843,9 @@ func (a Inventory) advance(expected uint64, next Execution, shared state.State, 
 					claim.Retained, claim.RetainProof = prior.Retained, prior.RetainProof
 				}
 			}
+		}
+		if s.Lost != nil {
+			claim.Lost = s.Lost
 		}
 		if s.Observation != nil {
 			if claim.Native != "" && claim.Native != s.Observation.Native {
@@ -708,4 +888,42 @@ func (a Inventory) RefOwnShareUsed(b Blueprint) bool {
 		}
 	}
 	return false
+}
+
+// bindingNeedsChanged is the reason of a Task replaced for what it needs from
+// its binding.
+const bindingNeedsChanged = "the binding's needs changed: the running container reads the old ones"
+
+// SurgeReplaced is the plan b compiled once more with addresses of their own
+// for the Tasks a would replace for their binding's needs although their goal
+// is what runs now, so that they surge. New addresses can make another dependent stale, so it repeats
+// until none is added. Without addresses for them the plan stays.
+func (a Inventory) SurgeReplaced(b Blueprint, ctx PlanningContext, compile func(PlanningContext) (Blueprint, error)) (Blueprint, error) {
+	for range b.d.Steps {
+		changes, err := a.Changes(b, false)
+		if err != nil {
+			return b, err
+		}
+		more := map[string]bool{}
+		for _, change := range changes {
+			i, j := a.claim(change.Key), slices.IndexFunc(b.d.Steps, func(s Step) bool { return s.Key == change.Key })
+			if change.Reason == bindingNeedsChanged && !ctx.Replaced[change.Key] && i >= 0 && j >= 0 && b.d.Steps[j].Kind == "task" && sameConfig(a.d.Claims[i], b.d.Steps[j]) {
+				more[change.Key] = true
+			}
+		}
+		if len(more) == 0 {
+			break
+		}
+		maps.Copy(more, ctx.Replaced)
+		ctx.Replaced = more
+		wide, err := compile(ctx)
+		if err != nil {
+			return b, err
+		}
+		if !wide.Replaced() {
+			break
+		}
+		b = wide
+	}
+	return b, nil
 }

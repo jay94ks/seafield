@@ -24,8 +24,8 @@ func (m *RootManager) Space(ctx context.Context, root Root) (Space, error) {
 	}
 	defer h.Close()
 	dir := h.Identity()
-	if !dir.MatchesOriginal(f.Directory) {
-		return Space{}, ErrStorage
+	if err := SameDisk(dir, f.Directory); err != nil {
+		return Space{}, err
 	}
 	var fs unix.Statfs_t
 	if err = unix.Fstatfs(h.FD(), &fs); err != nil {

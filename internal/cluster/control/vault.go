@@ -5,6 +5,7 @@ package control
 import (
 	"encoding/json"
 	"errors"
+	"maps"
 	"slices"
 	"strings"
 
@@ -76,6 +77,15 @@ type Vault struct {
 	Revision  uint64
 	Trees     map[string]secrets.Tree
 	Approvals secrets.Approvals
+	// Floors are where the next tree of a realm name starts, for a tenant
+	// name taken again before it has a tree.
+	Floors map[string]VaultFloor
+}
+
+// VaultFloor is the last revision and write epoch of a dropped realm tree.
+type VaultFloor struct {
+	Realm                string
+	Revision, WriteEpoch uint64
 }
 type vaultTree struct {
 	Realm string
@@ -87,6 +97,7 @@ type vaultCheckpoint struct {
 	Revision  uint64
 	Trees     []vaultTree
 	Approvals json.RawMessage
+	Floors    []VaultFloor `json:",omitempty"`
 }
 
 func (p Policy) Vault(s state.State) (Vault, error) {
@@ -94,7 +105,7 @@ func (p Policy) Vault(s state.State) (Vault, error) {
 	if err != nil {
 		return Vault{}, ErrCatalog
 	}
-	v := Vault{Trees: map[string]secrets.Tree{}, Approvals: a}
+	v := Vault{Trees: map[string]secrets.Tree{}, Approvals: a, Floors: map[string]VaultFloor{}}
 	raw, revision, err := readCheckpoint(s, VaultKey, p.Cluster, p.TrustRoot)
 	if err != nil || len(raw) > maxVaultCheckpoint {
 		return v, ErrCatalog
@@ -128,6 +139,12 @@ func (p Policy) Vault(s state.State) (Vault, error) {
 		}
 		v.Trees[row.Realm] = tree
 	}
+	for i, f := range disk.Floors {
+		if _, held := v.Trees[f.Realm]; held || f.Realm == "" || f.Revision == 0 || f.WriteEpoch == 0 || i > 0 && disk.Floors[i-1].Realm >= f.Realm {
+			return v, ErrCatalog
+		}
+		v.Floors[f.Realm] = f
+	}
 	v.Approvals, err = secrets.DecodeApprovals(disk.Approvals)
 	if err != nil || v.Approvals.Cluster() != p.Cluster {
 		return v, ErrCatalog
@@ -152,6 +169,9 @@ func (p Policy) vaultCheckpoint(s state.State, v Vault) (map[string][]byte, stat
 			return nil, state.Invalid
 		}
 		disk.Trees = append(disk.Trees, vaultTree{realm, raw})
+	}
+	for _, realm := range slices.Sorted(maps.Keys(v.Floors)) {
+		disk.Floors = append(disk.Floors, v.Floors[realm])
 	}
 	var err error
 	disk.Approvals, err = v.Approvals.Encode()
@@ -371,7 +391,12 @@ func (p Policy) reduceVault(s state.State, cmd state.Command) (map[string][]byte
 		} else if !c.SystemAllowed(change.Principal) {
 			return nil, state.Forbidden
 		}
-		tree, err = secrets.NewTree(p.Cluster, realm, x.Root)
+		if f, ok := v.Floors[realm]; ok {
+			tree, err = secrets.NewTreeAt(p.Cluster, realm, x.Root, f.Revision, f.WriteEpoch)
+			delete(v.Floors, realm)
+		} else {
+			tree, err = secrets.NewTree(p.Cluster, realm, x.Root)
+		}
 	} else if change.Action == "vault-set-issuer" {
 		var x VaultIssuer
 		if canonical(change.Payload, &x) != nil {

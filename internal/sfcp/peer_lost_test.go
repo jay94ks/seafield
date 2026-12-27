@@ -5,6 +5,7 @@ package sfcp
 import (
 	"context"
 	"fmt"
+	"sync"
 	"testing"
 	"time"
 
@@ -184,5 +185,63 @@ func TestSessionStartedReportsOnlyTheFirstMemberConnection(t *testing.T) {
 	tr.sessionStarted(session(1, true))
 	if got := drain(); len(got) != 1 || got[0] != "node-1" {
 		t.Fatalf("reconnect reports %v, want [node-1]", got)
+	}
+}
+
+// A member whose process restarted connects again while its old connection is
+// still counted: OnMemberSession reports that connection, a client's none.
+func TestMemberSessionIsReportedBesideAnEarlierOne(t *testing.T) {
+	found := make(chan Peer, 8)
+	tr := &Transport{}
+	tr.OnMemberSession(func(p Peer) { found <- p })
+	session := func(key byte, member bool) *Session {
+		return &Session{transport: tr, peer: Peer{ID: fmt.Sprintf("node-%d", key), Policy: Policy{Key: Identity{key}, Member: member}}}
+	}
+	tr.sessionStarted(session(1, true))
+	tr.sessionStarted(session(1, true))
+	tr.sessionStarted(session(2, false))
+	tr.wg.Wait()
+	close(found)
+	var ids []string
+	for p := range found {
+		ids = append(ids, p.ID)
+	}
+	if fmt.Sprint(ids) != "[node-1 node-1]" {
+		t.Fatalf("member sessions %v, want node-1 twice", ids)
+	}
+}
+
+// The peer's own word that it shuts down reaches OnPeerShutdown once, for its
+// last connection only; a cut or timed-out connection does not.
+func TestPeerShutdownIsReportedForTheWordOnly(t *testing.T) {
+	tr := &Transport{}
+	var mu sync.Mutex
+	var got []string
+	tr.OnPeerShutdown(func(p Peer) { mu.Lock(); got = append(got, p.ID); mu.Unlock() })
+	count := func() int {
+		tr.wg.Wait()
+		mu.Lock()
+		defer mu.Unlock()
+		return len(got)
+	}
+	session := func(n byte) *Session {
+		s := &Session{transport: tr, peer: Peer{ID: "node-" + string('0'+rune(n)), Policy: Policy{Key: Identity{n}, Member: true}}}
+		tr.ensurePeer(s.peer.Key).live++
+		return s
+	}
+	word := &quic.ApplicationError{Remote: true, ErrorMessage: shutdownMessage}
+	first, second := session(1), session(1)
+	tr.sessionEnded(first, word)
+	if count() != 0 {
+		t.Fatal("reported while another connection to the peer was live")
+	}
+	tr.sessionEnded(second, word)
+	if count() != 1 || got[0] != "node-1" {
+		t.Fatalf("the last connection ended by the word reported %v", got)
+	}
+	tr.sessionEnded(session(2), &quic.IdleTimeoutError{})
+	tr.sessionEnded(session(3), &quic.ApplicationError{ErrorMessage: shutdownMessage})
+	if count() != 1 {
+		t.Fatalf("a timeout or this node's own close reported %v", got)
 	}
 }

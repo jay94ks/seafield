@@ -28,6 +28,9 @@ type RegistryActionPlan struct {
 
 func registryPublicView(entry RegistryEntry) RegistryView {
 	v := RegistryView{Spec: entry.Spec, Revision: entry.Revision, Generation: entry.Generation, Deleted: entry.Deleted}
+	if entry.Deleted {
+		v.DataFolder = RegistryDataDir(entry.Initial.Change.Expected)
+	}
 	if entry.Active != nil {
 		v.StartProblem = entry.Active.StartProblem
 	}

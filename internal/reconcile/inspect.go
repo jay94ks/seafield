@@ -101,8 +101,7 @@ func (j *Journal) inspect(path string) []JournalRow {
 	j.mu.Unlock()
 	var rows []JournalRow
 	for key, e := range entries {
-		e.mu.Lock()
-		r, failed := e.r, e.failed
+		r, failed := e.read()
 		row := JournalRow{Journal: path, Key: key, Uncertain: failed}
 		if r.Schema == 1 {
 			s := r.State
@@ -114,7 +113,6 @@ func (j *Journal) inspect(path string) []JournalRow {
 				row.Pending = &JournalPending{ID: p.ID, Kind: kindNames[p.Kind], Phase: phaseNames[p.Phase], Generation: p.Target.Generation}
 			}
 		}
-		e.mu.Unlock()
 		if r.Schema == 1 || failed {
 			rows = append(rows, row)
 		}

@@ -3,6 +3,7 @@
 package ingress
 
 import (
+	"fmt"
 	"net/netip"
 	"testing"
 )
@@ -221,5 +222,42 @@ func TestLivePoolKeepsAReportAheadOfTheOrder(t *testing.T) {
 				t.Fatalf("%d reports kept, want only the ordered one", len(p.reports))
 			}
 		})
+	}
+}
+
+// A report parked before the order was read can be evicted by the owner's
+// later ones. The pool says Parked, not Accepted, so the owner keeps sending
+// it, and what it holds differs from what the owner sent.
+func TestLivePoolEvictedParkedReportShowsInTheHeldSet(t *testing.T) {
+	var p LivePool
+	var sent []BackendReport
+	var order []Ordered
+	for n := 0; n <= maxUnorderedPerOwner; n++ {
+		r := report(fmt.Sprintf("t%d", n), 1, 1, 1, "10.0.0.1")
+		if v, why := p.Offer(r); v != Parked {
+			t.Fatal(n, v, why)
+		}
+		sent, order = append(sent, r), append(order, ord(r.Task, 1, 1))
+	}
+	p.SetOrder("k", "s", order)
+	held, count := p.Held(sent[0].Owner)
+	if count != maxUnorderedPerOwner || held == Digest(sent) {
+		t.Fatal("the evicted report is not missed", count)
+	}
+	p.ReplaceOwner(sent[0].Owner, 100, 2, sent)
+	if held, count = p.Held(sent[0].Owner); count != len(sent) || held != Digest(sent) || len(p.Rank("k", "s", order, nil)) != len(sent) {
+		t.Fatal("the snapshot did not restore it", count)
+	}
+}
+
+// A report of a generation the order has moved past is not parked.
+func TestLivePoolSupersededReport(t *testing.T) {
+	var p LivePool
+	p.SetOrder("k", "s", []Ordered{ord("t", 2, 1)})
+	if v, _ := p.Offer(report("t", 1, 1, 1, "10.0.0.1")); v != Superseded {
+		t.Fatal(v)
+	}
+	if v, _ := p.Offer(report("t", 3, 1, 1, "10.0.0.3")); v != Parked {
+		t.Fatal(v)
 	}
 }

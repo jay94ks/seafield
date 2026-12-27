@@ -262,7 +262,7 @@ func nodeStorageSpaceCommand(g *globals) *cli.Command {
 				if p := reply.Space.Problem; p != nil {
 					return fmt.Errorf("storage %s/%s on %s cannot be read: %s (%s)", root.Definition.Node, root.Definition.ID, root.Definition.Node, p.Code, storageProblemText(p.Code))
 				}
-				if root.Attestation == nil || reply.Revision != l.Revision || reply.RootRevision != l.RootRevision || reply.Space.Root != root.Reference(s.Client.Cluster) || !reply.Space.Directory.MatchesOriginal(root.Attestation.Directory) {
+				if root.Attestation == nil || reply.Revision != l.Revision || reply.RootRevision != l.RootRevision || reply.Space.Root != root.Reference(s.Client.Cluster) || !reply.Space.Directory.SameData(root.Attestation.Directory) {
 					return errors.New("storage changed while space was read; try again")
 				}
 				samples = append(samples, reply.Space)

@@ -53,8 +53,32 @@ func observationProblem(step Step, o Observation, completion bool) string {
 	return ""
 }
 
+// failedStageReason names the first step that makes the execution Failed, or
+// nil. It reads the stage's own step: the failure belongs to this deploy, not
+// to an original generation it still holds.
+func (e Execution) failedStageReason() *HealthReason {
+	for i, s := range e.d.Stages {
+		if !stageFailed(s) {
+			continue
+		}
+		code := HealthStepRejected
+		if s.Observation != nil && s.Observation.Failure != "" {
+			code = HealthTaskFailed
+		}
+		r := e.stepReason(code, e.d.Plan.Steps[i])
+		if code == HealthTaskFailed {
+			r.Failure = s.Observation.Failure
+		}
+		return r
+	}
+	return nil
+}
+
 func (e Execution) stageReason(code string, i int) *HealthReason {
-	step := e.observationStep(i)
+	return e.stepReason(code, e.observationStep(i))
+}
+
+func (e Execution) stepReason(code string, step Step) *HealthReason {
 	r := &HealthReason{Code: code, Key: step.Key, Kind: step.Kind, Node: step.Node}
 	if id, err := ResourceIDFromKey(step.Kind, e.d.Plan.Tenant, e.d.Plan.App, step.Key); err == nil {
 		r.Name, _, _ = strings.Cut(id, "/")

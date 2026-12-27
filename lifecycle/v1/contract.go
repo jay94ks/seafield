@@ -16,6 +16,8 @@ const (
 	Readiness Phase = "readiness"
 	Liveness  Phase = "liveness"
 	Shutdown  Phase = "shutdown"
+	// Exit is asked after a container ended, before it is started again.
+	Exit Phase = "exit"
 )
 
 type Status string
@@ -39,6 +41,19 @@ type Request struct {
 	Targets                                            []Target
 	Parameters                                         map[string]string
 	DeadlineUnixMilli                                  int64
+	// Exit is what is known about the ended container; only an exit check
+	// has it.
+	Exit *ExitFacts `json:",omitempty"`
+}
+
+// ExitFacts describes the end an exit check is asked about.
+type ExitFacts struct {
+	Code        int
+	OOMKilled   bool
+	UptimeMilli int64
+	// Attempt counts the starts sfcd has already made for this end.
+	Attempt          int
+	FirstExitAtMilli int64
 }
 
 type Result struct {
@@ -63,7 +78,11 @@ type HTTPResult struct {
 // an accepted container target; callers cannot supply a host or node address.
 // ReadBytes is the exact response-prefix length, or zero for connect/send only.
 type TCPProbe struct {
-	Service   string
+	Service string
+	// App and Name select a service of another app; only an exit check has
+	// them. Name is a cluster DNS name, in place of App and Service.
+	App       string `json:",omitempty"`
+	Name      string `json:",omitempty"`
 	Port      uint16
 	Request   []byte
 	ReadBytes int
@@ -99,6 +118,18 @@ type DependencyProbe struct{ Service, Condition string }
 type DependencyResult struct {
 	Status               Status
 	Generation, Revision uint64
+}
+
+// ResolveProbe asks the DNS answer the ended container would get, for a
+// service of the app (or of App) or for a cluster name.
+type ResolveProbe struct {
+	App, Service, Name string
+}
+type ResolveResult struct{ Found bool }
+
+// Resolver is the probe of an exit check that resolves names.
+type Resolver interface {
+	Resolve(context.Context, ResolveProbe) (ResolveResult, error)
 }
 
 type Probe interface {

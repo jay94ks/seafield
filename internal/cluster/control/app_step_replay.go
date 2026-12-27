@@ -12,7 +12,7 @@ type AppStepReplay struct {
 	Command                     [32]byte
 }
 
-func (p Policy) reduceAppStepReplay(s state.State, a Apps, op UserOperation) (map[string][]byte, state.Code) {
+func (p Policy) reduceAppStepReplay(s state.State, a Apps, op UserOperation, settles bool) (map[string][]byte, state.Code) {
 	var q AppStepReplay
 	if canonical(op.Change.Payload, &q) != nil || q.Tenant == "" || q.App == "" || q.Operation == "" || q.Key == "" || q.Command == ([32]byte{}) {
 		return nil, state.Invalid
@@ -24,7 +24,7 @@ func (p Policy) reduceAppStepReplay(s state.State, a Apps, op UserOperation) (ma
 	if entry.Inventory.Revision() != op.Change.Expected {
 		return nil, state.ConditionFailed
 	}
-	if _, retiring := entry.Inventory.Retirement(); retiring {
+	if retirement, retiring := entry.Inventory.Retirement(); retiring && !(settles && retirement.Down) {
 		return state.Refuse("the app is retiring")
 	}
 	e, ok := entry.Inventory.Execution()
@@ -38,7 +38,11 @@ func (p Policy) reduceAppStepReplay(s state.State, a Apps, op UserOperation) (ma
 	if p.authorizeAppStep(s, c, entry, e, q.Key) != nil {
 		return nil, state.Forbidden
 	}
-	e, err = e.AuthorizeReplay(e.Revision(), q.Key, op.RequestID, q.Command, s)
+	authorize := e.AuthorizeReplay
+	if settles {
+		authorize = e.AuthorizeSettlingReplay
+	}
+	e, err = authorize(e.Revision(), q.Key, op.RequestID, q.Command, s)
 	if err != nil {
 		return appRefusal("the replay is not authorized", err)
 	}

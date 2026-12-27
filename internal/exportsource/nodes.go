@@ -16,11 +16,17 @@ import (
 // is set by the reader when the server is not in a state the export can carry
 // (draining, being removed, not yet a full member); the export then refuses.
 type NodeFact struct {
-	Name     string
+	Name string
+	// ID is the old cluster's current id of the node (16 hex digits). The new
+	// cluster compares a whole network key with it, never a part.
+	ID       string
 	Revision uint64
 	Cordoned bool
 	Reason   string
 	Problem  string
+	// Owners are the owner labels the old cluster's engine resources of this
+	// node can carry: one value per identity key the node has had.
+	Owners []string
 }
 
 // NodeData is the Data of a "nodes" item. The old node key, endpoint and join
@@ -30,6 +36,15 @@ type NodeData struct {
 	Name         string
 	Cordoned     bool   `json:",omitempty"`
 	CordonReason string `json:",omitempty"`
+	// OldNodeID is the node's current id in the old cluster, 16 hex digits.
+	OldNodeID string `json:",omitempty"`
+	// OldOwners are the values of the engine label org.sfc.owner that this
+	// node's containers, volumes and networks carry in the old cluster, as
+	// engine.Owner writes them ("<cluster hex>/<key hex>", 64 hex digits each
+	// side): one for every identity key the node has had, sorted, no duplicate.
+	// The new cluster uses them to tell an old container of this node from
+	// anything else.
+	OldOwners []string `json:",omitempty"`
 }
 
 // Nodes converts the servers into records. OldID is the node name.
@@ -39,7 +54,9 @@ func Nodes(all []NodeFact) ([]exportbundle.Record, error) {
 		if n.Problem != "" {
 			return nil, fmt.Errorf("exportsource: node %s: %s", n.Name, n.Problem)
 		}
-		d := NodeData{Name: n.Name, Cordoned: n.Cordoned}
+		d := NodeData{Name: n.Name, OldNodeID: n.ID, Cordoned: n.Cordoned, OldOwners: slices.Clone(n.Owners)}
+		slices.Sort(d.OldOwners)
+		d.OldOwners = slices.Compact(d.OldOwners)
 		if n.Cordoned {
 			d.CordonReason = n.Reason
 		}

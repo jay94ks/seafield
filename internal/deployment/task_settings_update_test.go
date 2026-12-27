@@ -84,7 +84,7 @@ func TestTaskSettingsRuntimeUpdateAcceptsOnlyRunningSettings(t *testing.T) {
 	target.Goal = goal(next)
 	for name, change := range map[string]func(*Claim, *Step){
 		"removed":    func(c *Claim, _ *Step) { c.Removed = true },
-		"node":       func(_ *Claim, s *Step) { s.Node = "node-b" },
+		"node":       func(_ *Claim, s *Step) { s.Node = srvB },
 		"activation": func(_ *Claim, s *Step) { s.Activation = []Dependency{{Key: "dns/x", Condition: Applied}} },
 		"command":    func(c *Claim, _ *Step) { c.Command.Value = "{" },
 	} {

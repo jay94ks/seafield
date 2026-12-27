@@ -100,6 +100,7 @@ export function HistoryOps({ base, live, versionsTo }: { base: string; live: Liv
                           <td className="small">{fmtTime(r.submittedAt)}</td>
                           <td>
                             <span title={r.target ? `${r.action} · ${nodeName(r.target)}` : r.action}>{r.source === 'sfcd' ? tr('배포') : titleOf(r)}</span>
+                            {r.earlierTenant && <> <Badge>{tr('이전 테넌트')}</Badge></>}
                           </td>
                           <td>{r.submitter || <span className="muted">—</span>}</td>
                           <td className="small">{r.source === 'web' ? tr('웹') : tr('CLI · 자동 배포')}</td>

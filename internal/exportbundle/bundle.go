@@ -12,6 +12,7 @@ package exportbundle
 
 import (
 	"bytes"
+	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
@@ -29,12 +30,44 @@ import (
 )
 
 // Kinds in the order they are re-registered (a kind needs the ones before it).
-var Kinds = []string{"nodes", "tenants", "storage", "networks", "domains", "certs", "users", "user-credentials", "volumes", "group", "secrets", "registries", "apps"}
+var Kinds = []string{"nodes", "tenants", "quotas", "storage", "networks", "network-dns", "domains", "dns-records", "certs", "users", "user-credentials", "volumes", "group", "secrets", "registries", "egress", "dns-upstreams", "cluster-firewall", "backup-stores", "diagnostics-read", "image-merge", "node-shell", "checker-policies", "image-build-policies", "image-build-contexts", "apps", "access-settings", "virtual-apps", "vpn-addresses"}
 
 // Dropped are the old state's kinds the export declares it does not carry:
 // they are not fixed state of the cluster (the request ledger, feature flags
 // of the old versions, deletion tombstones, workaround rows).
 var Dropped = []string{"request-ledger", "v1-flags", "tombstones", "workaround-rows"}
+
+// Box is one voter's box of an item's secret value: the value sealed to that
+// voter's own seal key. Voter is the voter's identity key (its name in the
+// recipients document); the box opens only with the seal key that document
+// lists for it, and no key of the new cluster opens every box.
+type Box struct {
+	Voter  [32]byte
+	Sealed []byte
+}
+
+type boxJSON struct {
+	Voter  string `json:"voter"`
+	Sealed []byte `json:"sealed"`
+}
+
+func (b Box) MarshalJSON() ([]byte, error) {
+	return json.Marshal(boxJSON{Voter: hex.EncodeToString(b.Voter[:]), Sealed: b.Sealed})
+}
+
+func (b *Box) UnmarshalJSON(raw []byte) error {
+	var j boxJSON
+	if err := json.Unmarshal(raw, &j); err != nil {
+		return err
+	}
+	v, err := hex.DecodeString(j.Voter)
+	if err != nil || len(v) != 32 {
+		return fmt.Errorf("%w: a box names no voter key", ErrBundle)
+	}
+	copy(b.Voter[:], v)
+	b.Sealed = j.Sealed
+	return nil
+}
 
 // Item is one exported fact. Data is the fact without any secret value; Sealed
 // is the box of the value that goes with it, for the kinds that have one.
@@ -44,6 +77,17 @@ type Item struct {
 	OldRevision uint64          `json:"oldRevision"`
 	Data        json.RawMessage `json:"data"`
 	Sealed      []byte          `json:"sealed,omitempty"`
+	// Boxes are the per-voter boxes of a schema-2 bundle (Sealed is the box of
+	// a schema-1 bundle, sealed to one import key); an item has one or the other.
+	Boxes []Box `json:"boxes,omitempty"`
+	// Tag is the content tag of a sealed item: HMAC-SHA256, under a key the old
+	// cluster derives from its master key for the export, over the value
+	// (ContentTag). Two exports of the same value carry the same Tag although
+	// every box is new, so the item's digest covers the Tag instead of the
+	// boxes. A holder of the bundle cannot test a guess against it: the key
+	// never leaves the old cluster. Empty on an item without a sealed value and
+	// on an export of a build that did not make tags.
+	Tag string `json:"tag,omitempty"`
 	// Depth orders the items of one kind for the import: shallower first (a
 	// group's parent has a smaller Depth). It is not part of the item's digest
 	// and not part of Data; the new cluster still refuses an item whose parent
@@ -65,6 +109,10 @@ type Entry struct {
 type Manifest struct {
 	Schema int    `json:"schema"`
 	ID     string `json:"id"`
+	// ImportCluster and ImportEpoch name the import window the boxes of a
+	// schema-2 bundle were sealed for; both are empty in schema 1.
+	ImportCluster string `json:"importCluster,omitempty"`
+	ImportEpoch   uint64 `json:"importEpoch,omitempty"`
 	// SnapshotIndex and SnapshotAt (Unix milliseconds) say which moment of the
 	// old cluster the facts were read at; --check prints them.
 	SnapshotIndex uint64   `json:"snapshotIndex"`
@@ -78,6 +126,10 @@ type Manifest struct {
 type Bundle struct {
 	ID    string
 	Items []Item
+	// ImportCluster and ImportEpoch: see Manifest. A bundle with a window is
+	// schema 2, one without is schema 1.
+	ImportCluster [32]byte
+	ImportEpoch   uint64
 	// SnapshotIndex and SnapshotAt: see Manifest.
 	SnapshotIndex, SnapshotAt uint64
 }
@@ -92,6 +144,8 @@ const (
 	MaxItems     = 100000
 	MaxData      = 1 << 20
 	MaxSealed    = exportseal.MaxPlaintext + 1 + 32 + 12 + 16
+	// MaxBoxes is the most voters one item is sealed to.
+	MaxBoxes = 256
 )
 
 // compact is Data as it is digested and bound: the files are indented, the
@@ -102,6 +156,15 @@ func compact(data []byte) []byte {
 		return data
 	}
 	return c.Bytes()
+}
+
+// BoundID is the bundle ID with the import window the boxes are sealed for
+// (the importing cluster and the window's epoch): the value AAD takes as the
+// bundle ID, so a box opens only in its own bundle and its own window. The
+// old cluster's seal call only checks that an AAD has six fields and names the
+// recipient, so the window travels inside the bundle ID field.
+func BoundID(bundleID string, cluster [32]byte, epoch uint64) string {
+	return fmt.Sprintf("%s\x00%s\x00%d", bundleID, hex.EncodeToString(cluster[:]), epoch)
 }
 
 // AAD is the associated data of a sealed value: kind, old ID, the SHA-256 of
@@ -116,14 +179,72 @@ func AAD(it Item, bundleID string, recipient [32]byte) []byte {
 		b = binary.BigEndian.AppendUint32(b, uint32(len(f)))
 		b = append(b, f...)
 	}
+	return WithTag(b, it.Tag)
+}
+
+// WithTag adds the content tag to the associated data as a seventh
+// length-prefixed field, so a box opens only under the Tag it was sealed with.
+// The old cluster knows the tag only after it has the value, so the exporter
+// asks for a box with the six-field AAD and the old cluster adds the tag; the
+// importer opens with AAD(item), which has it. No tag: the AAD is unchanged.
+func WithTag(aad []byte, tag string) []byte {
+	if tag == "" {
+		return aad
+	}
+	out := binary.BigEndian.AppendUint32(append([]byte{}, aad...), uint32(len(tag)))
+	return append(out, tag...)
+}
+
+// TagSize is the length of a content tag in hex digits.
+const TagSize = 64
+
+// ContentTag is the tag of one sealed value. key is the export key the old
+// cluster derives from its master key; cluster is the old cluster's ID; name
+// says which value of the item (secrets "value", certificates "key",
+// credentials "verifier"). Every field is length-prefixed, so the same
+// password under two items or names gives two tags.
+func ContentTag(key []byte, cluster [32]byte, kind, oldID, name string, value []byte) string {
+	mac := hmac.New(sha256.New, key)
+	for _, f := range [][]byte{[]byte("seafield-export-content-tag-v1"), cluster[:], []byte(kind), []byte(oldID), []byte(name), value} {
+		var n [8]byte
+		binary.BigEndian.PutUint64(n[:], uint64(len(f)))
+		mac.Write(n[:])
+		mac.Write(f)
+	}
+	return hex.EncodeToString(mac.Sum(nil))
+}
+
+// boxesBytes is the boxes as the digest covers them: count, then each voter
+// key and box, length-prefixed, in voter order (Check refuses any other order).
+func boxesBytes(boxes []Box) []byte {
+	var b []byte
+	b = binary.BigEndian.AppendUint32(b, uint32(len(boxes)))
+	for _, x := range boxes {
+		b = append(b, x.Voter[:]...)
+		b = binary.BigEndian.AppendUint32(b, uint32(len(x.Sealed)))
+		b = append(b, x.Sealed...)
+	}
 	return b
 }
 
-func itemDigest(it Item) string {
+// Window says the bundle is schema 2: it names an import window.
+func (b Bundle) Window() bool { return b.ImportCluster != ([32]byte{}) && b.ImportEpoch != 0 }
+
+// itemDigest digests an item; a schema-2 item covers its boxes (count first), a
+// schema-1 item its single box, so a bundle of either schema keeps its digests.
+func itemDigest(it Item, schema2 bool) string {
+	last := it.Sealed
+	if schema2 {
+		last = boxesBytes(it.Boxes)
+	}
+	if it.Tag != "" {
+		// The boxes are new in every export; the tag is what the value is.
+		last = []byte("content-tag:" + it.Tag)
+	}
 	// Data is digested compacted: the files are indented, the meaning is not.
 	data := compact(it.Data)
 	h := sha256.New()
-	for _, f := range [][]byte{[]byte(it.Kind), []byte(it.OldID), data, it.Sealed} {
+	for _, f := range [][]byte{[]byte(it.Kind), []byte(it.OldID), data, last} {
 		var n [8]byte
 		binary.BigEndian.PutUint64(n[:], uint64(len(f)))
 		h.Write(n[:])
@@ -142,9 +263,24 @@ func (b Bundle) Check() error {
 		return fmt.Errorf("%w: more than %d items", ErrBundle, MaxItems)
 	}
 	seen := map[[2]string]bool{}
+	window := b.Window()
+	if (b.ImportCluster != ([32]byte{})) != (b.ImportEpoch != 0) {
+		return fmt.Errorf("%w: the import window is half named", ErrBundle)
+	}
 	for _, it := range b.Items {
-		if len(it.Data) > MaxData || len(it.Sealed) > MaxSealed {
+		if len(it.Data) > MaxData || len(it.Sealed) > MaxSealed || len(it.Boxes) > MaxBoxes {
 			return fmt.Errorf("%w: item %s/%s is over the size limit", ErrBundle, it.Kind, it.OldID)
+		}
+		if window && len(it.Sealed) != 0 || !window && len(it.Boxes) != 0 {
+			return fmt.Errorf("%w: item %s/%s carries a box of the other schema", ErrBundle, it.Kind, it.OldID)
+		}
+		for i, x := range it.Boxes {
+			if len(x.Sealed) == 0 || len(x.Sealed) > MaxSealed || x.Voter == ([32]byte{}) || i > 0 && bytes.Compare(it.Boxes[i-1].Voter[:], x.Voter[:]) >= 0 {
+				return fmt.Errorf("%w: item %s/%s has an empty, oversized, unnamed or unordered box", ErrBundle, it.Kind, it.OldID)
+			}
+		}
+		if it.Tag != "" && (len(it.Tag) != TagSize || len(it.Sealed) == 0 && len(it.Boxes) == 0 || func() bool { _, err := hex.DecodeString(it.Tag); return err != nil }()) {
+			return fmt.Errorf("%w: item %s/%s has a malformed content tag or a tag without a sealed value", ErrBundle, it.Kind, it.OldID)
 		}
 		if !slices.Contains(Kinds, it.Kind) || it.Depth > MaxDepth || it.OldID == "" || len(it.Data) == 0 || !json.Valid(it.Data) {
 			return fmt.Errorf("%w: item %s/%s is malformed", ErrBundle, it.Kind, it.OldID)
@@ -174,9 +310,15 @@ func (b Bundle) Manifest() (Manifest, error) {
 		return a < c || a == c && items[i].OldID < items[j].OldID
 	})
 	h := sha256.New()
-	fmt.Fprintf(h, "%d\x00%s\x00%d\x00%d\x00%s\n", m.Schema, m.ID, m.SnapshotIndex, m.SnapshotAt, strings.Join(m.Dropped, ","))
+	if b.Window() {
+		m.Schema = 2
+		m.ImportCluster, m.ImportEpoch = hex.EncodeToString(b.ImportCluster[:]), b.ImportEpoch
+		fmt.Fprintf(h, "%d\x00%s\x00%d\x00%d\x00%s\x00%s\x00%d\n", m.Schema, m.ID, m.SnapshotIndex, m.SnapshotAt, strings.Join(m.Dropped, ","), m.ImportCluster, m.ImportEpoch)
+	} else {
+		fmt.Fprintf(h, "%d\x00%s\x00%d\x00%d\x00%s\n", m.Schema, m.ID, m.SnapshotIndex, m.SnapshotAt, strings.Join(m.Dropped, ","))
+	}
 	for _, it := range items {
-		e := Entry{it.Kind, it.OldID, itemDigest(it)}
+		e := Entry{it.Kind, it.OldID, itemDigest(it, b.Window())}
 		m.Entries = append(m.Entries, e)
 		h.Write([]byte(e.Kind + "\x00" + e.OldID + "\x00" + e.Digest + "\n"))
 	}
@@ -247,13 +389,23 @@ func Read(dir string) (Bundle, Manifest, error) {
 		}
 	}
 	raw, err := readLimited(filepath.Join(dir, "manifest.json"))
-	if err != nil || json.Unmarshal(raw, &m) != nil || m.Schema != 1 || m.ID == "" || len(m.Entries) > MaxItems {
+	if err != nil || json.Unmarshal(raw, &m) != nil || (m.Schema != 1 && m.Schema != 2) || m.ID == "" || len(m.Entries) > MaxItems {
 		return Bundle{}, m, fmt.Errorf("%w: manifest unreadable", ErrBundle)
 	}
 	if !slices.Equal(m.Dropped, Dropped) {
 		return Bundle{}, m, fmt.Errorf("%w: the declared dropped kinds differ", ErrBundle)
 	}
-	b := Bundle{ID: m.ID, SnapshotIndex: m.SnapshotIndex, SnapshotAt: m.SnapshotAt}
+	b := Bundle{ID: m.ID, SnapshotIndex: m.SnapshotIndex, SnapshotAt: m.SnapshotAt, ImportEpoch: m.ImportEpoch}
+	if m.ImportCluster != "" {
+		c, err := hex.DecodeString(m.ImportCluster)
+		if err != nil || len(c) != 32 || m.Schema != 2 {
+			return Bundle{}, m, fmt.Errorf("%w: manifest unreadable", ErrBundle)
+		}
+		copy(b.ImportCluster[:], c)
+	}
+	if m.Schema == 2 && !b.Window() {
+		return Bundle{}, m, fmt.Errorf("%w: manifest unreadable", ErrBundle)
+	}
 	for _, kind := range Kinds {
 		raw, err := readLimited(filepath.Join(dir, kind+".json"))
 		if err != nil {

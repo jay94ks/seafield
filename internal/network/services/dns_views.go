@@ -6,7 +6,9 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"fmt"
+	"maps"
 	"slices"
+	"time"
 
 	"github.com/jay94ks/seafield/internal/access"
 	"github.com/jay94ks/seafield/internal/network"
@@ -118,6 +120,17 @@ func (m DNSManager) clone() DNSManager {
 	}
 	return q
 }
+
+// withView copies the views and, in them, what a query changes of view id:
+// its pins and origins. Everything else is shared with m, which no holder
+// changes in place, so taking or giving back a pin costs the same however
+// much the manager holds.
+func (m DNSManager) withView(id [32]byte) (DNSManager, dnsView) {
+	m.views = maps.Clone(m.views)
+	v := m.views[id]
+	v.Origins = ownOrigins(v.Origins)
+	return m, v
+}
 func ownOrigins(in map[uint64]dnsQueryOrigin) map[uint64]dnsQueryOrigin {
 	out := map[uint64]dnsQueryOrigin{}
 	for k, v := range in {
@@ -218,14 +231,21 @@ func validClock(c Clock) bool {
 // core before forwarding. Protection is additive: deletion is not permission
 // to disclose a recently private name to an external upstream.
 func (m DNSManager) ProtectZones(zones []string) (DNSManager, error) {
-	q := m.clone()
+	var added []string
 	for _, zone := range zones {
 		name, err := Domain(zone)
 		if err != nil {
 			return m, err
 		}
-		q.protected = append(q.protected, name)
+		if _, found := slices.BinarySearch(m.protected, name); !found {
+			added = append(added, name)
+		}
 	}
+	if len(added) == 0 {
+		return m, nil
+	}
+	q := m.clone()
+	q.protected = append(q.protected, added...)
 	slices.Sort(q.protected)
 	q.protected = slices.Compact(q.protected)
 	if len(q.protected) > maxRecords {
@@ -395,8 +415,7 @@ func (m DNSManager) Acquire(c access.Catalog, n tenancy.Networks, a Authority, t
 		return m, DNSQuery{}, ErrProtocol
 	}
 	bound := dnsQueryOrigin{origin, sha256.Sum256(raw), now.Boot, now.Mono}
-	q := m.clone()
-	v = q.views[h]
+	q, v := m.withView(h)
 	q.referenceFloor = max(q.referenceFloor, a.revision)
 	v.Pins = pins.Checkpoint()
 	v.Origins[pin.Token] = bound
@@ -423,8 +442,7 @@ func (m DNSManager) Release(h DNSQuery, now Clock) (DNSManager, error) {
 	if e != nil || pins.Release(h.pin) != nil {
 		return m, ErrProtocol
 	}
-	q := m.clone()
-	v = q.views[h.view]
+	q, v := m.withView(h.view)
 	v.Pins = pins.Checkpoint()
 	delete(v.Origins, h.pin.Token)
 	v.Last = completionClock(v.Last, v.Completed, now)
@@ -464,6 +482,28 @@ func (m DNSManager) RebaseHold(view [32]byte, now Clock) (DNSManager, error) {
 	v.Hold = now
 	q.views[view] = v
 	return q, nil
+}
+
+// NextHold is how long until the first TTL hold of a retired view runs out,
+// for the retirements that wait for it. A view that still has a query of its
+// own, or whose hold already ran out, has no time to wait for.
+func (m DNSManager) NextHold(now Clock) (time.Duration, bool) {
+	var next time.Duration
+	found := false
+	if !validClock(now) {
+		return 0, false
+	}
+	for _, v := range m.views {
+		if !v.Retired || len(v.Origins) != 0 || !validClock(v.Hold) || v.Hold.Boot != now.Boot {
+			continue
+		}
+		// elapsed counts the smaller of the two clocks, in whole seconds.
+		left := int64(v.Projection.Config.TTL) - min(now.Wall-v.Hold.Wall, now.Mono-v.Hold.Mono)
+		if wait := time.Duration(left) * time.Second; left > 0 && (!found || wait < next) {
+			next, found = wait, true
+		}
+	}
+	return next, found
 }
 func (m DNSManager) Collect(view [32]byte, now Clock) (DNSManager, error) {
 	v, ok := m.views[view]

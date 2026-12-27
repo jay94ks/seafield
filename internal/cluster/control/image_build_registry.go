@@ -3,9 +3,11 @@
 package control
 
 import (
+	"fmt"
 	"slices"
 
 	"github.com/jay94ks/seafield/internal/access"
+	"github.com/jay94ks/seafield/internal/buildpermit"
 	"github.com/jay94ks/seafield/internal/cluster/state"
 	"github.com/jay94ks/seafield/internal/imagebuild"
 	"github.com/jay94ks/seafield/internal/registry"
@@ -16,12 +18,15 @@ type ImageBuildRegistryRequest struct {
 	Snapshot      [32]byte
 	Action, Image string
 	At            int64
+	// Folder replaces the job for a folder build.
+	Folder *buildpermit.Signed `json:",omitempty"`
 }
 type ImageBuildRegistryPermit struct {
 	Subject      registry.BuildSubject
 	Run          RegistryRunRef
 	Repository   string
 	Index, Epoch uint64
+	Folder       *buildpermit.Signed `json:",omitempty"`
 }
 
 // A native builder uses its retained job grant, not a refreshed user session
@@ -34,6 +39,9 @@ func (p Policy) ImageBuildRegistryPermit(s state.State, caller [32]byte, q Image
 	}
 	if !validID(q.Tenant) || !validID(q.Job) || q.Snapshot == ([32]byte{}) || q.At <= 0 || q.Action != "pull" && q.Action != "push" || q.Action == "push" && q.Image != "" || q.Action == "pull" && q.Image == "" {
 		return ImageBuildRegistryPermit{}, access.ErrInvalid
+	}
+	if q.Folder != nil {
+		return p.folderRegistryPermit(s, caller, q)
 	}
 	work, err := p.ImageBuildJobWork(s, caller, ImageBuildJobWorkQuery{Tenant: q.Tenant, ID: q.Job, At: q.At})
 	if err != nil || !work.Allowed || work.Run.Spec.Digest() != q.Snapshot || q.Action == "push" && work.Run.Phase != "running" && work.Run.Phase != "unknown" {
@@ -99,4 +107,61 @@ func (p Policy) ImageBuildRegistryPermit(s state.State, caller [32]byte, q Image
 		return ImageBuildRegistryPermit{}, access.ErrDenied
 	}
 	return ImageBuildRegistryPermit{Subject: registry.BuildSubject{Tenant: q.Tenant, Job: q.Job, Snapshot: q.Snapshot, Node: caller, Image: q.Image}, Run: entry.Active.Reference(), Repository: repository, Index: s.Index(), Epoch: s.ModuleEpoch()}, nil
+}
+
+// folderRegistryPermit is ImageBuildRegistryPermit for a folder build: a push
+// to the policy's registry under the permit's repository, or the pull of a
+// digest of an image the permit names.
+func (p Policy) folderRegistryPermit(s state.State, caller [32]byte, q ImageBuildRegistryRequest) (ImageBuildRegistryPermit, error) {
+	refuse := func(why string) (ImageBuildRegistryPermit, error) {
+		return ImageBuildRegistryPermit{}, fmt.Errorf("%w: %s", ErrBuildPermit, why)
+	}
+	permit := q.Folder.Permit
+	if permit.Tenant != q.Tenant || permit.ID != q.Job {
+		return refuse("it is for another build")
+	}
+	place, err := p.FolderPermit(s, caller, q.At, *q.Folder)
+	if err != nil {
+		return ImageBuildRegistryPermit{}, err
+	}
+	authority, repository := "", permit.Repository
+	if q.Action == "pull" {
+		image, err := access.PinImage(q.Image)
+		if err != nil || image.Reference != q.Image {
+			return ImageBuildRegistryPermit{}, access.ErrInvalid
+		}
+		named := func(reference string) bool {
+			n, err := access.ParseImage(reference)
+			return err == nil && n.Registry == image.Registry && n.Repository == image.Repository
+		}
+		if !named(place.Policy.BuilderImage) && !slices.ContainsFunc(permit.Images, named) {
+			return refuse("it does not name the image " + q.Image)
+		}
+		c, err := p.Catalog(s)
+		if err != nil {
+			return ImageBuildRegistryPermit{}, err
+		}
+		if _, err := c.CheckImageTrust(q.Tenant, q.Image); err != nil || p.imageCacheAvailable(s, place.Root.Node, q.Image) != nil {
+			return refuse("the image is not trusted or is held: " + q.Image)
+		}
+		authority, repository = image.Registry, image.Repository
+	}
+	book, err := p.Registries(s)
+	if err != nil {
+		return ImageBuildRegistryPermit{}, err
+	}
+	var selected []RegistryEntry
+	for _, entry := range book.Entries() {
+		if q.Action == "push" && entry.Spec.Tenant == q.Tenant && entry.Spec.ID == place.Policy.Registry || q.Action == "pull" && registryHoldsAuthority(entry, authority) {
+			selected = append(selected, entry)
+		}
+	}
+	if len(selected) != 1 || selected[0].Spec.Tenant != q.Tenant {
+		return refuse("no registry of the tenant holds it")
+	}
+	entry := selected[0]
+	if entry.Deleted || !entry.Spec.Enabled || entry.Active == nil || entry.Active.Draining || entry.Active.Ready == nil || entry.Active.Spec != entry.Spec {
+		return ImageBuildRegistryPermit{}, access.ErrConflict
+	}
+	return ImageBuildRegistryPermit{Subject: registry.BuildSubject{Tenant: q.Tenant, Job: q.Job, Snapshot: q.Snapshot, Node: caller, Image: q.Image}, Run: entry.Active.Reference(), Repository: repository, Index: s.Index(), Epoch: s.ModuleEpoch(), Folder: q.Folder}, nil
 }

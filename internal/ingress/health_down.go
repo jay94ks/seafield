@@ -3,6 +3,8 @@
 package ingress
 
 import (
+	"maps"
+	"slices"
 	"sort"
 	"time"
 )
@@ -86,7 +88,27 @@ func (m *Manager) CheckDownOn(node string) int {
 	return m.checkDown(true, func(_ string, b BackendSpec) bool { return b.Node == node })
 }
 
-func (m *Manager) checkDown(restart bool, allowed func(tenant string, b BackendSpec) bool) int {
+// Returned is CheckDownOn for a server whose connection to this node is back
+// after having ended. It also counts the server's backends that are not down
+// as starting again: the connection can be back before the path to a backend
+// is, and a request that fails in between must not cost a whole wait.
+// Backends still suspended, their owner not yet seen again, are among them:
+// one that a request took down is checked now too, and again at the interval.
+func (m *Manager) Returned(node string) int {
+	if node == "" {
+		return 0
+	}
+	on := func(_ string, b BackendSpec) bool { return b.Node == node }
+	now := time.Now()
+	for _, target := range m.targets(false, on) {
+		m.health.restarting(target, now)
+	}
+	return m.checkDown(true, on)
+}
+
+// targets are the health targets of the allowed backends, only the ones held
+// down when down is set.
+func (m *Manager) targets(down bool, allowed func(tenant string, b BackendSpec) bool) []string {
 	targets := map[string]bool{}
 	m.mu.Lock()
 	for _, i := range m.instances {
@@ -95,7 +117,7 @@ func (m *Manager) checkDown(restart bool, allowed func(tenant string, b BackendS
 		for _, svc := range r.Spec.Services {
 			for _, b := range r.Balances[svc.ID].Backends {
 				declared, exists := backendByID(r.Spec, b.Spec.ID, b.Spec.Generation)
-				if exists && allowed(r.Spec.Tenant, declared) && !declared.Suspended && !b.Spec.Healthy && !b.Spec.Draining {
+				if exists && allowed(r.Spec.Tenant, declared) && !(down && (declared.Suspended || b.Spec.Healthy)) && !b.Spec.Draining {
 					targets[healthTargetKey(declared)] = true
 				}
 			}
@@ -103,8 +125,12 @@ func (m *Manager) checkDown(restart bool, allowed func(tenant string, b BackendS
 		i.mu.Unlock()
 	}
 	m.mu.Unlock()
+	return slices.Collect(maps.Keys(targets))
+}
+
+func (m *Manager) checkDown(restart bool, allowed func(tenant string, b BackendSpec) bool) int {
 	now, n := time.Now(), 0
-	for t := range targets {
+	for _, t := range m.targets(true, allowed) {
 		if m.health.checkNow(t, now, restart) {
 			n++
 		}

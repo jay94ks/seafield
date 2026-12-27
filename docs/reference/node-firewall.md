@@ -77,11 +77,12 @@ typed user method다(`control.NodeFirewallOp` → `control.NodeFirewallResult`).
 {"Node":"vps1","Action":"show"}
 {"Operation":"fw-1","Node":"vps1","Action":"change","Revision":3,"Delta":{"Add":[{"Action":"allow","Proto":"tcp","Ports":"443"}],"Update":[{"ID":"r2","Action":"deny","Proto":"any","From":["198.51.100.7/32"]}],"Delete":["r1"],"Policy":"drop"}}
 {"Node":"vps1","Action":"log","After":40}
+{"Node":"vps1","Action":"gateway"}
 ```
 
 | Op 칸 | 뜻 |
 |---|---|
-| `Action` | `show`, `change`, `log` |
+| `Action` | `show`, `change`, `log`, `gateway` |
 | `Operation` | change만. 같은 ID로 다시 보내면 처음 결과를 돌려준다. 다른 내용이면 `operation-conflict` |
 | `Revision` | change만. 지금 revision이어야 한다 |
 | `Delta` | change만. `Add`(ID 없이), `Update`(ID와 바뀐 뒤의 모든 칸), `Delete`(ID), `Policy`(`inherit`·`return`·`drop`). 목록 전체를 보내지 않는다 |
@@ -112,6 +113,12 @@ typed user method다(`control.NodeFirewallOp` → `control.NodeFirewallResult`).
 | `operation-conflict` | 같은 작업 ID에 다른 내용 |
 
 노드에 연결되지 않으면 method가 `unavailable`로 끝난다. 나중에 적용되도록 쌓아 두지 않는다.
+
+## 컨테이너가 자기 gateway로 연 연결
+
+앱 컨테이너는 자기 gateway 주소로 그 서버의 모든 주소에 열린 프로그램에 닿는다. sfcd는 그런 새 연결 중 53이 아닌 포트의 것을 (컨테이너 주소, `tcp`·`udp`, 포트)로 기록한다. 기록만 하고 막지 않는다. 격리 규칙이 버린 연결은 기록하지 않는다. IPv4와 IPv6 각각 256가지까지이고, 서버가 다시 켜지면 비워진다. `firewall.managed`와 상관없이 기록한다.
+
+`sfcli node firewall show`의 `gateway` 줄로 본다. method로는 `Action: "gateway"`이고 결과는 `Gateway`(`{Container, Protocol, Port}` 목록)와 `GatewayFull`(256가지가 차서 더 있을 수 있음)이다. 이 action을 모르는 빌드의 서버는 거절하고, CLI는 그 줄을 보이지 않는다.
 
 ## 다른 방화벽 경고
 

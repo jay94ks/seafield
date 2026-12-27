@@ -4,6 +4,7 @@ package server
 
 import (
 	"bytes"
+	"context"
 	"strings"
 	"testing"
 	"time"
@@ -67,20 +68,34 @@ func TestBorrowedKeyLifetime(t *testing.T) {
 	if code, out := f.do("POST", "/api/v1/dns/domains", map[string]any{"domain": "example.com", "provider": "hsdns"}); code != 201 {
 		t.Fatalf("add domain: %d %v", code, out)
 	}
-	// (the use mark moved the accounts' revision, so the key the zone
-	// check borrowed is borrowed again once)
-	for range 3 {
-		if code, _ := f.do("GET", "/api/v1/dns/domains/example.com/records", nil); code != 200 {
-			t.Fatal("records")
+	// Unattended work (here the TXT lookup of a propagation check) borrows
+	// as the automation account and keeps the key; a person's request
+	// never keeps one.
+	unattended := func() {
+		if _, err := f.srv.TXTLookup(context.Background(), "_acme-challenge.example.com"); err != nil {
+			t.Fatalf("TXT lookup: %v", err)
 		}
 	}
+	unattended()
 	base := fake.ProviderKeysLent()
-	if code, _ := f.do("GET", "/api/v1/dns/domains/example.com/records", nil); code != 200 || fake.ProviderKeysLent() != base {
+	unattended()
+	if fake.ProviderKeysLent() != base {
 		t.Fatalf("kept key borrowed again: %d", fake.ProviderKeysLent())
 	}
-	clock = clock.Add(11 * time.Minute)
 	if code, _ := f.do("GET", "/api/v1/dns/domains/example.com/records", nil); code != 200 || fake.ProviderKeysLent() != base+1 {
-		t.Fatalf("after the lifetime: %d lent=%d", code, fake.ProviderKeysLent())
+		t.Fatalf("a person's request: %d lent=%d", code, fake.ProviderKeysLent())
+	}
+	if code, _ := f.do("GET", "/api/v1/dns/domains/example.com/records", nil); code != 200 || fake.ProviderKeysLent() != base+2 {
+		t.Fatalf("a person's key kept: %d lent=%d", code, fake.ProviderKeysLent())
+	}
+	unattended()
+	if fake.ProviderKeysLent() != base+2 {
+		t.Fatalf("the automation key was dropped: %d", fake.ProviderKeysLent())
+	}
+	clock = clock.Add(11 * time.Minute)
+	unattended()
+	if fake.ProviderKeysLent() != base+3 {
+		t.Fatalf("after the lifetime: lent=%d", fake.ProviderKeysLent())
 	}
 	// the account removed elsewhere (no web use left): the key is not used
 	if code, _ := f.do("DELETE", "/api/v1/dns/domains/example.com/provider", nil); code != 200 {

@@ -22,7 +22,7 @@ Accounts (auth: user):
   logout        Revoke the selected session or query its original outcome
 
 Cluster and tenant operations (auth: user):
-  node          list, show, add, invite, promote, demote, cordon, uncordon, drain,
+  node          list, show, add, invite, promote, demote, cordon, uncordon, pause, resume, drain,
                 isolate, restore, remove, renew, rotate-key, diagnostics, disks, tenants,
                 shell, images, storage, quota (sfcli node --help)
   cluster       status, mesh, reconnect, compact, cli-policy (sfcli cluster --help)

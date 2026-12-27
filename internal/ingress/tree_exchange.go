@@ -63,6 +63,8 @@ type treeExchange struct {
 	w                     http.ResponseWriter
 	r                     *http.Request
 	routableKind          tree.Kind
+	// chosen is the entry picked for the request, while one was.
+	chosen string
 }
 
 // routable runs the Routable the request reached. reserved is the ACME
@@ -156,11 +158,13 @@ func (x *treeExchange) Backend(b tree.ToBackend) error {
 	if limits != nil && limits.TimeoutMS > 0 {
 		timeout = time.Duration(limits.TimeoutMS) * time.Millisecond
 	}
-	deadline, cancelDeadline := context.WithTimeout(r.Context(), timeout)
-	defer cancelDeadline()
-	ctx, cancelCause := context.WithCancelCause(deadline)
+	ctx, cancelCause := context.WithCancelCause(r.Context())
 	cancel := func() { cancelCause(nil) }
 	defer cancel()
+	clock := newRouteClock(timeout, cancelCause)
+	defer clock.stop()
+	unblock := func() {}
+	defer func() { unblock() }()
 	// Limits.IdleMS ends the request when no bytes move either way.
 	var idle *idleWatch
 	if limits != nil {
@@ -184,7 +188,8 @@ func (x *treeExchange) Backend(b tree.ToBackend) error {
 	}
 	rest := x.match.Rest
 	reserved := x.routableKind.Family() == tree.KindACME.Family()
-	proxy := &httputil.ReverseProxy{Transport: x.g.manager.routableTransport(name), ErrorLog: log.New(io.Discard, "", 0), FlushInterval: -1,
+	responseCopy := &responseBuffers{large: &routableBuffers}
+	proxy := &httputil.ReverseProxy{BufferPool: responseCopy, Transport: x.g.manager.routableTransport(name), ErrorLog: log.New(io.Discard, "", 0), FlushInterval: -1,
 		Rewrite: func(p *httputil.ProxyRequest) {
 			p.Out.URL.Scheme, p.Out.URL.Host = target.Scheme, target.Host
 			if !b.KeepPath {
@@ -200,7 +205,16 @@ func (x *treeExchange) Backend(b tree.ToBackend) error {
 			if headerWait != nil {
 				headerWait.Stop()
 			}
-			if reserved {
+			responseCopy.realtime = eventStream(resp)
+			if responseCopy.realtime || resp.StatusCode == http.StatusSwitchingProtocols {
+				clock.hold()
+			}
+			if resp.StatusCode != http.StatusSwitchingProtocols {
+				unblock = unblockWrites(ctx, w, nil)
+			}
+			if resp.StatusCode == http.StatusSwitchingProtocols {
+				watchUpgrade(resp, idle)
+			} else if reserved {
 				resp.Body = http.MaxBytesReader(nil, resp.Body, acmeResponseBytes)
 			}
 			return nil
@@ -215,11 +229,14 @@ func (x *treeExchange) Backend(b tree.ToBackend) error {
 	}
 	if limits != nil {
 		r.Body = &metricBody{ReadCloser: http.MaxBytesReader(w, r.Body, limits.BodyBytes), idle: idle}
-		w = &metricResponse{ResponseWriter: w, idle: idle}
 	}
+	w = &metricResponse{ResponseWriter: w, idle: idle, clock: clock}
 	proxy.ServeHTTP(w, r.WithContext(ctx))
 	return nil
 }
+
+// routableBuffers are the copy buffers of Routable backend requests.
+var routableBuffers copyPool
 
 // routableTimeout bounds a Routable backend request without Limits.
 const routableTimeout = 60 * time.Second
@@ -333,15 +350,15 @@ func (rt *treeRouter) minimalErrors(m tree.Match) bool {
 	return false
 }
 
-func (rt *treeRouter) hasErrorRules(m tree.Match, slot string) bool {
-	return len(rt.ruleChain(m, slot)) != 0
+func (rt *treeRouter) hasErrorRules(m tree.Match, slot string, own []FileRule) bool {
+	return len(own) != 0 || len(rt.ruleChain(m, slot)) != 0
 }
 
 // findRule is the first rule, child to parent, that matches the ingress
 // failure or the status (an ingress failure also has its status, so `5xx`
 // covers an app that is down).
-func (rt *treeRouter) findRule(m tree.Match, slot, failure string, status int) *tree.ErrorRule {
-	for _, rules := range rt.ruleChain(m, slot) {
+func (rt *treeRouter) findRule(m tree.Match, slot, failure string, status int, own []FileRule) *tree.ErrorRule {
+	for _, rules := range append(rt.ruleChain(m, slot), asRules(own)) {
 		for i := range rules {
 			if ruleMatches(rules[i], failure, status) {
 				return &rules[i]
@@ -381,9 +398,13 @@ func ruleMatches(rule tree.ErrorRule, failure string, status int) bool {
 // names (by the response type, then the rule's To). It reports false when
 // no rule or target applies: the caller answers as it would have.
 func (x *treeExchange) recover(w http.ResponseWriter, r *http.Request, slot, failure string, status int, upstream http.Header) bool {
-	rule := x.rt.findRule(x.match, slot, failure, status)
+	own := x.ownRules(slot)
+	rule := x.rt.findRule(x.match, slot, failure, status, own)
 	if rule == nil {
 		return false
+	}
+	if f, ok := fileRule(own, rule.To); ok {
+		return x.answerFileRule(w, r, slot, status, upstream, f)
 	}
 	to, override := rule.To, 0
 	media := ""
@@ -412,6 +433,57 @@ func (x *treeExchange) recover(w http.ResponseWriter, r *http.Request, slot, fai
 	y := *x
 	y.override, y.replyStatus = override, status
 	y.slot(w, r, target, false)
+	return true
+}
+
+// answerFileRule answers a failed request by a rule of the app's own line. A
+// target that is not there leaves the answer to the caller, and what a
+// target answers starts no rule again.
+func (x *treeExchange) answerFileRule(w http.ResponseWriter, r *http.Request, slot string, status int, upstream http.Header, f FileRule) bool {
+	keepProtocolHeaders(w.Header(), upstream)
+	at := x.rt.view.Tree().Slots[slot]
+	switch {
+	case f.Seafield:
+		errorpage.Error(w, r, http.StatusText(status), status)
+		return true
+	case f.Static != nil:
+		at.Kind, at.Static = tree.SlotStatic, f.Static
+		serveStatic(w, r, at, 0)
+		return true
+	case f.Target != nil:
+		return x.fileStandIn(w, r, at, upstream != nil, *f.Target)
+	}
+	return false
+}
+
+// fileStandIn sends a failed request to the target of a file rule, whatever
+// holds or turns off the address it was asked for. dispatched says an app
+// already had the request: its body is gone, so the target gets none.
+func (x *treeExchange) fileStandIn(w http.ResponseWriter, r *http.Request, at tree.Slot, dispatched bool, target tree.Target) bool {
+	rt, m := x.rt, x.g.manager
+	stand := tree.Slot{ID: at.ID + "\x00errors", Address: at.Address, Kind: tree.SlotBalance,
+		Entries: []tree.Entry{{ID: tree.EntryID(target), Target: target}}}
+	// The remembered target of the address stays the app's own.
+	stand.Address.Path += "\x00errors"
+	now := uint64(time.Now().Unix())
+	binding, route, _, ok := rt.pick(m, r, stand, x.g.kind, now)
+	if !ok {
+		return false
+	}
+	if conn, ok := r.Context().Value(gatewayConnectionKey{}).(*gatewayConn); ok && !conn.assign(binding.instance, m.maxConnections(binding.spec)) {
+		errorpage.Error(w, r, "ingress connection capacity", 503)
+		return true
+	}
+	_, off := rt.disabled(x.match, at, m.slotHeld(at.ID, "", now))
+	ctx := context.WithValue(r.Context(), gatewayRequestKey{}, gatewayRequest{Gateway: x.g.kind, Route: route.ID, Tree: &route, Failure: new(string), Turned: m.turnedFileStandIn(at.ID, x.match.Chain, off)})
+	next := r.WithContext(ctx)
+	if dispatched {
+		next = r.Clone(ctx)
+		next.Body, next.ContentLength, next.TransferEncoding, next.Trailer = http.NoBody, 0, nil, nil
+		next.Header.Del("Content-Length")
+		next.Header.Del("Expect")
+	}
+	binding.instance.ServeHTTP(w, next)
 	return true
 }
 

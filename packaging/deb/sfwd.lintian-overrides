@@ -1,0 +1,2 @@
+# static like the other daemons: it must not depend on the host's libraries
+sfwd: statically-linked-binary [usr/bin/sfwd]

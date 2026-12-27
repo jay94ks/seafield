@@ -24,6 +24,8 @@ import (
 //     so they need not follow its new revision.
 //
 // Only a currently owned same-generation producer may be kept this way.
+// A run-once producer a Task waited to complete (startOnly) has nothing left
+// for the running Task: its reference is kept whatever its generation.
 // Native preparation/readiness is separate.
 func annotateStable(b *Blueprint, ctx PlanningContext) {
 	producers := map[string]Step{}
@@ -55,6 +57,7 @@ func annotateStable(b *Blueprint, ctx PlanningContext) {
 				if json.Unmarshal(producer.Goal, &wanted) != nil || !wanted.Enabled || json.Unmarshal(g.Config, &before) != nil || !before.Enabled {
 					continue
 				}
+			case b.d.RunOnceEdges && producer.Kind == "task" && consumer.Kind == "task" && startOnly(dep):
 			case producer.Kind == "task":
 				if _, attach := taskNetworkGoalChange(g, producer); !bytes.Equal(g.Config, producer.Goal) && !taskAliasOnly(g, producer) && !taskSettingsOnly(g, producer) && (!taskSocketOnly(g, producer) || !bytes.Equal(goal(g.Activation), goal(producer.Activation))) && !attach {
 					continue
@@ -67,7 +70,7 @@ func annotateStable(b *Blueprint, ctx PlanningContext) {
 				continue
 			}
 			ref := old.Dependencies[index]
-			if ref.Generation != source.Generation || ref.Generation == 0 || ref.Revision < ref.Generation || ref.Revision > source.Revision {
+			if ref.Generation != source.Generation && !(b.d.RunOnceEdges && consumer.Kind == "task" && startOnly(dep)) || ref.Generation > source.Generation || ref.Generation == 0 || ref.Revision < ref.Generation || ref.Revision > source.Revision {
 				continue
 			}
 			b.d.Steps[i].Stable = append(b.d.Steps[i].Stable, ref)
@@ -77,8 +80,9 @@ func annotateStable(b *Blueprint, ctx PlanningContext) {
 
 // stableReference reports whether consumer keeps ref, its original
 // reference to producer, through this plan.
-func stableReference(consumer Step, producer Step, ref ObjectRef) bool {
-	if !producer.BasePresent || ref.Generation != producer.Base.Generation {
+func stableReference(consumer Step, producer Step, ref ObjectRef, runOnce bool) bool {
+	once := runOnce && slices.ContainsFunc(consumer.Dependencies, func(d Dependency) bool { return d.Key == ref.Key && startOnly(d) }) && consumer.Kind == "task" && producer.Kind == "task"
+	if !producer.BasePresent || ref.Generation != producer.Base.Generation && !(once && ref.Generation < producer.Base.Generation) {
 		return false
 	}
 	switch {
@@ -90,7 +94,7 @@ func stableReference(consumer Step, producer Step, ref ObjectRef) bool {
 	return slices.Contains(consumer.Stable, ref)
 }
 
-func validStableReferences(steps []Step) bool {
+func validStableReferences(steps []Step, runOnce bool) bool {
 	producers := map[string]Step{}
 	for _, s := range steps {
 		producers[s.Key] = s
@@ -103,7 +107,7 @@ func validStableReferences(steps []Step) bool {
 		for _, ref := range s.Stable {
 			at := slices.IndexFunc(s.Dependencies, func(d Dependency) bool { return d.Key == ref.Key })
 			p := producers[ref.Key]
-			if at <= prior || ref.Generation == 0 || ref.Revision < ref.Generation || ref.Revision > p.Base.Revision || !stableReference(s, p, ref) {
+			if at <= prior || ref.Generation == 0 || ref.Revision < ref.Generation || ref.Revision > p.Base.Revision || !stableReference(s, p, ref, runOnce) {
 				return false
 			}
 			if p.Kind == "dns" {

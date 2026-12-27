@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"slices"
 	"sort"
 
 	"github.com/jay94ks/seafield/internal/cluster/control"
@@ -35,8 +36,10 @@ type ingressDownView struct {
 // ingressHealthNode is one node's answer: checked after a check,
 // unavailable when it runs no ingress, error when it could not be reached.
 type ingressHealthNode struct {
-	Node        string `json:"node"`
-	Down        int    `json:"down"`
+	Node string `json:"node"`
+	Down int    `json:"down"`
+	// Truncated: Down and the node's items are only those one answer holds.
+	Truncated   bool   `json:"truncated,omitempty"`
 	Checked     int    `json:"checked,omitempty"`
 	Unavailable bool   `json:"unavailable,omitempty"`
 	Error       string `json:"error,omitempty"`
@@ -152,9 +155,50 @@ func ingressHealthNodeParam(w http.ResponseWriter, node string) bool {
 	return true
 }
 
+// readIngressHealth reads the down backends of node, or of every node, into v
+// and answers the node names it covered. Every node is read in one call where
+// the cluster has ingress-health-list.
+func (s *Server) readIngressHealth(ctx context.Context, c sfc.Conn, node string, v *ingressHealthView) (nodes []string, limited bool, err error) {
+	if node == "" {
+		q := control.IngressHealthListQuery{}
+		for {
+			list, err := c.QueryIngressHealthList(ctx, q)
+			if errors.Is(err, sfc.ErrNoHealthList) && q.After == "" {
+				break
+			}
+			if err != nil {
+				return nil, limited, err
+			}
+			limited = list.Limited
+			for _, res := range list.Nodes {
+				nodes = append(nodes, res.Node)
+				v.add(res)
+				v.Nodes[len(v.Nodes)-1].Truncated = slices.Contains(list.Truncated, res.Node)
+			}
+			for _, silent := range list.Silent {
+				if !limited {
+					nodes = append(nodes, silent.Node)
+					v.Nodes = append(v.Nodes, ingressHealthNode{Node: silent.Node, Error: "unreachable"})
+				}
+			}
+			if list.Next == "" || list.Next <= q.After {
+				slices.Sort(nodes)
+				v.sort()
+				return nodes, limited, nil
+			}
+			q.After = list.Next
+		}
+	}
+	nodes, limited, err = s.healthNodes(ctx, c, node)
+	if err != nil {
+		return nil, limited, err
+	}
+	return nodes, limited, ingressHealthList(ctx, c, nodes, limited, v)
+}
+
 // GET /ingress/health?node= → {items:[{node, key, tenant?, app?, service,
 // backend, generation, at?, recheckAt?, lateAt?}], nodes:[{node, down,
-// unavailable?, error?}]}: the backends each active node (or node) holds
+// truncated?, unavailable?, error?}]}: the backends each active node (or node) holds
 // down now that the session may see. Times are Unix milliseconds.
 func (s *Server) handleIngressHealth(w http.ResponseWriter, r *http.Request, ws *webSession) {
 	node := r.URL.Query().Get("node")
@@ -163,11 +207,8 @@ func (s *Server) handleIngressHealth(w http.ResponseWriter, r *http.Request, ws 
 	}
 	read(s, w, r, ws, func(ctx context.Context, c sfc.Conn) (ingressHealthView, error) {
 		v := newIngressHealthView()
-		nodes, limited, err := s.healthNodes(ctx, c, node)
-		if err != nil {
-			return v, err
-		}
-		return v, ingressHealthList(ctx, c, nodes, limited, &v)
+		_, _, err := s.readIngressHealth(ctx, c, node, &v)
+		return v, err
 	})
 }
 
@@ -184,11 +225,7 @@ func (s *Server) handleIngressHealthCheck(w http.ResponseWriter, r *http.Request
 	}
 	read(s, w, r, ws, func(ctx context.Context, c sfc.Conn) (ingressHealthView, error) {
 		before := newIngressHealthView()
-		nodes, limited, err := s.healthNodes(ctx, c, req.Node)
-		if err != nil {
-			return before, err
-		}
-		if err := ingressHealthList(ctx, c, nodes, limited, &before); err != nil {
+		if _, _, err := s.readIngressHealth(ctx, c, req.Node, &before); err != nil {
 			return before, err
 		}
 		checked := map[string]int{}
@@ -210,7 +247,7 @@ func (s *Server) handleIngressHealthCheck(w http.ResponseWriter, r *http.Request
 			}
 		}
 		v := newIngressHealthView()
-		if err := ingressHealthList(ctx, c, nodes, limited, &v); err != nil {
+		if _, _, err := s.readIngressHealth(ctx, c, req.Node, &v); err != nil {
 			return v, err
 		}
 		for i := range v.Nodes {

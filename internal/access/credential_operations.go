@@ -181,3 +181,39 @@ func (c Catalog) ExplicitOperation(session Session, operation string) error {
 	}
 	return ErrDenied
 }
+
+// ProviderKeyCarrier finds the credential whose key vouches that a provider
+// key lent to another session goes only to the process that holds it (the
+// web's borrow key, devel/design/provider-accounts.md §4.1): an enabled
+// private-key credential with public key pub that lists operation by name,
+// on an enabled account whose own ceiling (if any) lists it too. It answers
+// the account and credential IDs.
+func (c Catalog) ProviderKeyCarrier(pub [32]byte, operation string) (user, credential string, ok bool) {
+	if pub == ([32]byte{}) {
+		return "", "", false
+	}
+	for id, u := range c.users {
+		if !u.Enabled || u.Operations != nil && !slices.Contains(u.Operations, operation) {
+			continue
+		}
+		for _, v := range u.Credentials {
+			if v.Enabled && v.Method == PrivateKey && v.PublicKey == pub && v.Operations != nil && slices.Contains(v.Operations, operation) {
+				return id, v.ID, true
+			}
+		}
+	}
+	return "", "", false
+}
+
+// TenantRole is the enabled role of actor in an enabled, live tenant.
+func (c Catalog) TenantRole(actor, tenant string) (Role, bool) {
+	m, exists := c.members[memberKey(tenant, actor)]
+	t, found := c.tenants[tenant]
+	if !exists || !found || !m.Enabled || !t.Enabled || t.Phase == TenantDeleted {
+		return "", false
+	}
+	return m.Role, true
+}
+
+// ValidTenantID reports whether id has the tenant identifier form.
+func ValidTenantID(id string) bool { return identifier(id) }

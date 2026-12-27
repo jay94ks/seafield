@@ -111,7 +111,7 @@ func (r *Runtime) maintenanceStore(run control.RegistryRunRef) (*registry.Store,
 	if err != nil {
 		return nil, err
 	}
-	if _, err = directory.Root.Lstat("registry/registry.db"); err != nil {
+	if _, err = directory.Root.Lstat(control.RegistryDataDir(row.Life) + "/registry.db"); err != nil {
 		_ = directory.Close()
 		return nil, err
 	}
@@ -119,7 +119,7 @@ func (r *Runtime) maintenanceStore(run control.RegistryRunRef) (*registry.Store,
 		_ = directory.Close()
 		return nil, err
 	}
-	store, err := registry.OpenStoreShared(r.ctx, filepath.Join(directory.Path(), "registry"), registry.Scope{Schema: 1, Cluster: row.Cluster, Node: row.DataOwner, Tenant: row.Spec.Tenant, Registry: row.Spec.ID}, row.Spec.Metadata, row.Spec.Blobs, r.sharedImages())
+	store, err := registry.OpenStoreShared(r.ctx, filepath.Join(directory.Path(), control.RegistryDataDir(row.Life)), registry.Scope{Schema: 1, Cluster: row.Cluster, Node: row.DataOwner, Tenant: row.Spec.Tenant, Registry: row.Spec.ID}, row.Spec.Metadata, row.Spec.Blobs, r.sharedImages())
 	if err != nil {
 		_ = directory.Close()
 		return nil, err

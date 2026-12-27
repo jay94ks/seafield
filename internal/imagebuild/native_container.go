@@ -5,9 +5,12 @@ package imagebuild
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
+	"log/slog"
 	"reflect"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/jay94ks/seafield/internal/engine"
@@ -17,7 +20,20 @@ import (
 	"github.com/moby/moby/client"
 )
 
-func nativeFailure(ctx context.Context) error { return errors.Join(ErrStorage, ctx.Err()) }
+// nativeFailure is a failed engine call of a build: the reason names what was
+// asked and the kind of failure. The engine's answer can hold host paths and
+// response bodies, so it stays in this server's log. Only a full disk is a
+// storage failure.
+func nativeFailure(ctx context.Context, step string, cause error) error {
+	kind := ErrEngine
+	if cause != nil {
+		slog.Warn("image build: an engine call failed", "step", step, "error", cause)
+		if strings.Contains(cause.Error(), "no space left on device") {
+			kind = ErrStorage
+		}
+	}
+	return errors.Join(fmt.Errorf("%w to %s", kind, step), ctx.Err())
+}
 func nativeStarted(s *container.State) bool {
 	if s == nil {
 		return false
@@ -25,8 +41,8 @@ func nativeStarted(s *container.State) bool {
 	at, err := time.Parse(time.RFC3339Nano, s.StartedAt)
 	return err == nil && !at.IsZero()
 }
-func matchNativeContainer(got container.InspectResponse, r NativeRecord, p NativePlan) bool {
-	want, err := p.createOptionsWithTLS(r.Spec, r.Solve != nil, r.Solve != nil && r.Solve.TLS)
+func (n *NativeJobs) matchNativeContainer(got container.InspectResponse, r NativeRecord, p NativePlan) bool {
+	_, want, err := n.wantedOptions(r.Spec, r.Solve != nil, r.Solve != nil && r.Solve.TLS)
 	return err == nil && matchNativeContainerOptions(got, p.Container, r.ImageID, r.NativeID, want)
 }
 func matchNativeContainerOptions(got container.InspectResponse, identity engine.Identity, imageID, native string, want client.ContainerCreateOptions) bool {
@@ -83,7 +99,12 @@ func (n *NativeJobs) Create(ctx context.Context, spec JobSpec) error {
 	if err != nil {
 		return err
 	}
-	options, err := p.createOptionsWithTLS(spec, r.Solve != nil, r.Solve != nil && r.Solve.TLS)
+	if n.networks != nil {
+		if _, err := n.networks.Attach(ctx, spec); err != nil {
+			return err
+		}
+	}
+	_, options, err := n.wantedOptions(spec, r.Solve != nil, r.Solve != nil && r.Solve.TLS)
 	if err != nil {
 		return err
 	}
@@ -136,9 +157,9 @@ func (n *NativeJobs) stage(ctx context.Context, spec JobSpec, controls bool, enc
 	}
 	got, err := n.docker.ContainerInspect(ctx, r.NativeID)
 	if err != nil {
-		return nativeFailure(ctx)
+		return nativeFailure(ctx, "look at the build container", err)
 	}
-	if !matchNativeContainer(got.Container, r, p) || nativeStarted(got.Container.State) || !engine.ContainerStartable(got.Container.State) {
+	if !n.matchNativeContainer(got.Container, r, p) || nativeStarted(got.Container.State) || !engine.ContainerStartable(got.Container.State) {
 		return engine.ErrOwnership
 	}
 	files, err := n.openWorkspace(r)
@@ -168,6 +189,16 @@ func (n *NativeJobs) stage(ctx context.Context, spec JobSpec, controls bool, enc
 		r.ContextDone = true
 	}
 	return n.save(r)
+}
+
+// StageFolder stages the context of a folder job from its completed transfer.
+func (n *NativeJobs) StageFolder(ctx context.Context, spec JobSpec, folder *FolderReceive) error {
+	if spec.Folder == nil || folder == nil {
+		return ErrInvalid
+	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return n.stage(ctx, spec, false, func(w io.Writer) error { return folder.WriteContextTAR(ctx, *spec.Folder, w) })
 }
 func (n *NativeJobs) StageContext(ctx context.Context, spec JobSpec, body io.ReaderAt) error {
 	n.mu.Lock()
@@ -239,7 +270,7 @@ func (n *NativeJobs) Start(ctx context.Context, spec JobSpec) error {
 	if err != nil {
 		return err
 	}
-	options, err := p.createOptionsWithTLS(spec, r.Solve != nil, r.Solve != nil && r.Solve.TLS)
+	_, options, err := n.wantedOptions(spec, r.Solve != nil, r.Solve != nil && r.Solve.TLS)
 	if err != nil {
 		return err
 	}
@@ -279,7 +310,7 @@ func (n *NativeJobs) ObserveExit(ctx context.Context, spec JobSpec, cancel bool)
 	if err != nil {
 		return err
 	}
-	opts, err := p.createOptionsWithTLS(spec, r.Solve != nil, r.Solve != nil && r.Solve.TLS)
+	_, opts, err := n.wantedOptions(spec, r.Solve != nil, r.Solve != nil && r.Solve.TLS)
 	if err != nil {
 		return err
 	}
@@ -302,12 +333,18 @@ func (n *NativeJobs) Remove(ctx context.Context, spec JobSpec) error {
 	if err != nil {
 		return err
 	}
-	opts, err := p.createOptionsWithTLS(spec, r.Solve != nil, r.Solve != nil && r.Solve.TLS)
+	_, opts, err := n.wantedOptions(spec, r.Solve != nil, r.Solve != nil && r.Solve.TLS)
 	if err != nil {
 		return err
 	}
 	receipt := r.containerReceipt()
-	return n.removeNativeContainer(ctx, p.Container, opts, &receipt, func(v nativeContainerReceipt) error { r.setContainerReceipt(v); return n.save(r) })
+	if err := n.removeNativeContainer(ctx, p.Container, opts, &receipt, func(v nativeContainerReceipt) error { r.setContainerReceipt(v); return n.save(r) }); err != nil {
+		return err
+	}
+	if n.networks == nil {
+		return nil
+	}
+	return n.networks.Release(ctx, spec)
 }
 
 // Build failure (including OOM) is a completed process too. This receipt is

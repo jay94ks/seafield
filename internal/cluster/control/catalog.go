@@ -187,7 +187,8 @@ func (p Policy) ValidateStage(before, after state.State, command state.Command) 
 	return stage, err
 }
 
-func (p Policy) checkpoint(s state.State, c access.Catalog) (map[string][]byte, state.Code) {
+// reused names a tenant that c creates over a deleted one.
+func (p Policy) checkpoint(s state.State, c access.Catalog, reused ...string) (map[string][]byte, state.Code) {
 	writes, code := p.catalogRowWrites(s, c)
 	if code != state.Applied {
 		return writes, code
@@ -213,7 +214,15 @@ func (p Policy) checkpoint(s state.State, c access.Catalog) (map[string][]byte, 
 	if err != nil {
 		return nil, state.Invalid
 	}
-	if networks.Revision() == resources.Networks.Revision() {
+	changed := networks.Revision() != resources.Networks.Revision()
+	for _, id := range reused {
+		quotas, dropped, err := resources.Quotas.WithoutTenant(id)
+		if err != nil {
+			return nil, state.Invalid
+		}
+		resources.Quotas, changed = quotas, changed || dropped
+	}
+	if !changed {
 		return writes, code
 	}
 	resources.Networks = networks
@@ -244,6 +253,9 @@ func currentUserKey(c access.Catalog, id string, key [32]byte) bool {
 // user key admission use the original authenticated Command.Actor, never a
 // user/role string copied unchecked from Change.Payload.
 func (p Policy) Reduce(s state.State, command state.Command) (map[string][]byte, state.Code) {
+	if reason := p.signedBeforeTenant(s, command); reason != "" {
+		return state.Refuse(reason)
+	}
 	if book, ok := bookFor(command.Key); ok {
 		return book.Reduce(p, s, command)
 	}
@@ -301,6 +313,18 @@ func (p Policy) reduceCatalog(s state.State, command state.Command) (map[string]
 		// The feature is the proof that every member checks the setting.
 		return nil, state.Forbidden
 	}
+	if p.reusesTenantName(c, command, change) {
+		var v TenantID
+		_ = canonical(change.Payload, &v)
+		return p.recreateTenant(s, c, change, v.ID, op.At)
+	}
+	if change.Action == VPSCreateTimeoutAction && !vpsCreateTimeoutFeature(command) {
+		// The feature is the proof that every member checks the setting.
+		return nil, state.Forbidden
+	}
+	if vpnKeyRefused(change.Action, command) {
+		return nil, state.Forbidden
+	}
 	return p.applyChange(s, c, change, selfPassword, [32]byte{}, &op)
 }
 
@@ -330,6 +354,12 @@ func (p Policy) applyChange(s state.State, c access.Catalog, change Change, self
 			return nil, state.Forbidden
 		}
 		c, err = c.SetExportable(change.Principal, change.Expected, v.On)
+	case VPSCreateTimeoutAction:
+		var v access.VPSPolicyChange
+		if key != ([32]byte{}) || canonical(change.Payload, &v) != nil {
+			return nil, state.Forbidden
+		}
+		c, err = c.SetVPSCreateMinutes(change.Principal, change.Expected, v.CreateMinutes)
 	case AccessPolicyAction:
 		var v access.AccessPolicyChange
 		if key != ([32]byte{}) || canonical(change.Payload, &v) != nil {
@@ -421,6 +451,24 @@ func (p Policy) applyChange(s state.State, c access.Catalog, change Change, self
 			return nil, state.Invalid
 		}
 		c, err = c.AddCompatToken(change.Principal, change.Expected, origin[0].At, v)
+	case AddVPNKeyAction:
+		var v access.VPNKeyChange
+		if key != ([32]byte{}) || len(origin) != 1 || origin[0] == nil {
+			return nil, state.Forbidden
+		}
+		if canonical(change.Payload, &v) != nil {
+			return nil, state.Invalid
+		}
+		c, err = c.AddVPNKey(change.Principal, change.Expected, origin[0].At, v)
+	case DeleteVPNKeyAction:
+		var v access.VPNKeyDelete
+		if key != ([32]byte{}) {
+			return nil, state.Forbidden
+		}
+		if canonical(change.Payload, &v) != nil {
+			return nil, state.Invalid
+		}
+		c, err = c.DeleteVPNKey(change.Principal, change.Expected, v)
 	case AddCompatFederationAction:
 		var v access.CompatFederationChange
 		if key != ([32]byte{}) || len(origin) != 1 || origin[0] == nil {
@@ -573,6 +621,14 @@ func (p Policy) applyChange(s state.State, c access.Catalog, change Change, self
 			writes[key] = value
 		}
 	}
+	rows, rowsCode := p.vpnCleanup(s, change, origin)
+	if rowsCode != state.Applied {
+		// The writes of a refusal carry its reason.
+		return rows, rowsCode
+	}
+	for key, value := range rows {
+		writes[key] = value
+	}
 	return writes, code
 }
 
@@ -582,10 +638,11 @@ var catalogBook = Book{
 	// Actions are the ones applyChange reduces; an unbooked action still
 	// defaults to this root (CommandKey) and applyChange refuses it.
 	Actions: []string{
-		"set-node-cli-policy", ClockSkewAction, AccessPolicyAction, ExportableAction, "enroll", "add-credential", "disable-credential", "volume-file-grant",
+		"set-node-cli-policy", ClockSkewAction, AccessPolicyAction, ExportableAction, VPSCreateTimeoutAction, "enroll", "add-credential", "disable-credential", "volume-file-grant",
 		"volume-file-revoke", "put-user", "set-account-scope", "issue-initial-credential", "create-tenant",
 		"begin-tenant-retirement", "finish-tenant-retirement", "set-nodes", "set-membership", "set-trust",
 		"revoke-session", SetCompatPasswordAction, DeleteCompatCredentialAction, AddCompatTokenAction, AddCompatFederationAction, ChangeCompatFederationKeysAction, DeleteUserAction,
+		AddVPNKeyAction, DeleteVPNKeyAction,
 	},
 	AdmitReport: Policy.admitCatalogReport,
 	ReportOnly:  true,

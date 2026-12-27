@@ -268,12 +268,18 @@ func (s *Server) cdEvent(e webEvent) {
 	}
 }
 
-// background runs fn with a bounded context, counted for tests.
+// background runs fn with a bounded context, counted for tests. It is
+// automatic work: it runs only on the writer and ends with its turn.
 func (s *Server) background(fn func(ctx context.Context)) {
+	turn, release, ok := s.automatic()
+	if !ok {
+		return
+	}
 	s.hooks.wg.Add(1)
 	go func() {
 		defer s.hooks.wg.Done()
-		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
+		defer release()
+		ctx, cancel := context.WithTimeout(turn, 15*time.Minute)
 		defer cancel()
 		fn(ctx)
 	}()

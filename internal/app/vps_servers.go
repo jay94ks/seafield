@@ -28,10 +28,6 @@ import (
 
 const (
 	vpsTick = 15 * time.Second
-	// vpsCreateTimeout bounds creating: an instance that is not running
-	// with a public address by then is reported failed (it may still be
-	// billed; deleting it is the user's step).
-	vpsCreateTimeout = 30 * time.Minute
 )
 
 // vpsCredential opens account's sealed key pair. Only a voter holding the
@@ -187,8 +183,17 @@ func (r *Runtime) vpsStep(ctx context.Context, sshTried map[string]time.Time, me
 			}
 			continue
 		}
+		// Both what follows hang on the wait; unread, this round does
+		// neither.
+		wait, err := r.controlPolicy.VPSCreateWait(v.State)
+		if err != nil {
+			if r.vps.noteChanged("create-wait", err.Error()) {
+				logsub.Warnf(logsub.Members, "vps: creates and deletes wait: %v", err)
+			}
+			return nil
+		}
 		if server.Phase == control.VPSDeleting {
-			outcome := deleteVPSInstance(ctx, p, server, time.Now(), r.vps.createdID(vpsCreatedKey(server)), vpsTakenIDs(catalog, string(server.Name)))
+			outcome := deleteVPSInstance(ctx, p, server, time.Now(), r.vps.createdID(vpsCreatedKey(server)), vpsTakenIDs(catalog, string(server.Name)), wait)
 			if outcome.Note != "" && r.vps.noteChanged("delete/"+string(server.Name), outcome.Note) {
 				logsub.Warnf(logsub.Members, "vps: %s: still deleting: %s", server.Name, outcome.Note)
 			}
@@ -197,7 +202,7 @@ func (r *Runtime) vpsStep(ctx context.Context, sshTried map[string]time.Time, me
 			}
 			continue
 		}
-		outcome := lookupVPSCreate(ctx, p, server, time.Now(), r.vps.createdID(vpsCreatedKey(server)), vpsTakenIDs(catalog, string(server.Name)))
+		outcome := lookupVPSCreate(ctx, p, server, time.Now(), r.vps.createdID(vpsCreatedKey(server)), vpsTakenIDs(catalog, string(server.Name)), wait)
 		if outcome.Note != "" && r.vps.noteChanged(vpsCreatedKey(server), outcome.Note) {
 			logsub.Infof(logsub.Members, "vps: %s: still creating: %s", server.Name, outcome.Note)
 		}
@@ -311,12 +316,12 @@ type vpsOutcome struct {
 // name, zone or description is ever used to find an instance. A Create
 // whose answer was lost leaves no ID: the record fails with TIMEOUT at the
 // deadline and the leader's log says to check the vendor console.
-func lookupVPSCreate(ctx context.Context, p vps.ManagedProvider, server control.VPSServer, now time.Time, known string, taken []string) vpsOutcome {
+func lookupVPSCreate(ctx context.Context, p vps.ManagedProvider, server control.VPSServer, now time.Time, known string, taken []string, wait time.Duration) vpsOutcome {
 	since := server.CreatedAt
 	if server.CreateSentAt != 0 {
 		since = server.CreateSentAt
 	}
-	late := now.Sub(time.Unix(since, 0)) > vpsCreateTimeout
+	late := now.Sub(time.Unix(since, 0)) > wait
 	if server.CreateSentAt == 0 {
 		if late {
 			return vpsOutcome{Action: control.VPSFailed, Failure: "TIMEOUT"}
@@ -468,7 +473,7 @@ func vpsJoined(server vpsTarget, members membership.Directory) bool {
 // it is not searched for by name here (a delete is final, and a person's
 // same-named instance must stay), so after the create timeout the record
 // goes with a warning to check the vendor console.
-func deleteVPSInstance(ctx context.Context, p vps.ManagedProvider, server control.VPSServer, now time.Time, known string, taken []string) vpsOutcome {
+func deleteVPSInstance(ctx context.Context, p vps.ManagedProvider, server control.VPSServer, now time.Time, known string, taken []string, wait time.Duration) vpsOutcome {
 	id := server.InstanceID
 	if id == "" && known != "" && !slices.Contains(taken, known) {
 		id = known // Create answered it, but the delete came before instance-created
@@ -482,7 +487,7 @@ func deleteVPSInstance(ctx context.Context, p vps.ManagedProvider, server contro
 			// was made, so nothing can turn up late.
 			return vpsOutcome{Action: control.VPSDeleted}
 		}
-		if now.Sub(time.Unix(server.CreateSentAt, 0)) <= vpsCreateTimeout {
+		if now.Sub(time.Unix(server.CreateSentAt, 0)) <= wait {
 			return vpsOutcome{} // a late instance may still get its ID recorded
 		}
 		logsub.Warnf(logsub.Members, "vps: %s: deleted without an instance ID (the create reply was lost); check the vendor console for an instance named %s in %s", server.Name, server.Name, server.Zone)

@@ -8,10 +8,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
+	"os"
 	"time"
 
 	"github.com/jay94ks/seafield/internal/cluster/control"
 	"github.com/jay94ks/seafield/internal/cluster/state"
+	"github.com/jay94ks/seafield/internal/nodestorage"
+	"github.com/jay94ks/seafield/internal/observability"
 	"github.com/jay94ks/seafield/internal/reconcile"
 	"github.com/jay94ks/seafield/internal/schema"
 	"github.com/jay94ks/seafield/internal/sfcp"
@@ -156,6 +160,12 @@ func (r *Runtime) cancelOriginalCreation(ctx context.Context, work control.Volum
 
 func (r *Runtime) reconcileVolumeCreations(ctx context.Context, v control.Volumes) error {
 	var failed error
+	var missing []observability.VolumeWait
+	defer func() {
+		r.mu.Lock()
+		r.missingFolders = missing
+		r.mu.Unlock()
+	}()
 	for _, j := range v.Creations() {
 		if j.Spec.NodeKey != r.Identity.Public || j.Phase != "Reserved" && j.Phase != "Creating" && j.Phase != "Cancelling" {
 			continue
@@ -193,6 +203,9 @@ func (r *Runtime) reconcileVolumeCreations(ctx context.Context, v control.Volume
 				}
 			}
 		}
+		if j.Phase != "Cancelling" && j.Spec.Scope.Tenant != "" && folderMissing(j.Fixed, j.Spec.Scope.Tenant) {
+			missing = append(missing, observability.VolumeWait{Tenant: j.Spec.Scope.Tenant, Volume: j.Spec.Scope.ID, Code: observability.VolumeNoFolder})
+		}
 		if err != nil {
 			failed = errors.Join(failed, fmt.Errorf("volume create %s: %w", j.Phase, err))
 		}
@@ -201,4 +214,14 @@ func (r *Runtime) reconcileVolumeCreations(ctx context.Context, v control.Volume
 		}
 	}
 	return failed
+}
+
+// folderMissing reports a registration that names a folder this server does
+// not have. A path under the tenant's own directory is made on first use.
+func folderMissing(selection *nodestorage.FixedSelection, tenant string) bool {
+	if selection == nil || nodestorage.InTenantRegisterDir(selection.Root.Root.Path, tenant, selection.Path) {
+		return false
+	}
+	_, err := os.Stat(selection.Path)
+	return errors.Is(err, fs.ErrNotExist)
 }

@@ -19,7 +19,8 @@ var (
 
 // Permission describes only the operation on this already-fixed server. The
 // authorizer receives neither a caller-supplied tenant nor a filesystem path.
-type Permission struct{ Repository, Action string }
+// Tag is set for a manifest that is put under a tag.
+type Permission struct{ Repository, Action, Tag string }
 
 func (p Permission) Scope() string {
 	if p.Action == "login" {
@@ -78,7 +79,7 @@ func requestPermission(r *http.Request) (Permission, error) {
 	if len(parts) < 3 {
 		return Permission{}, ErrForbidden
 	}
-	var repo, action string
+	var repo, action, tag string
 	n := len(parts)
 	switch {
 	case n >= 4 && parts[n-3] == "blobs" && parts[n-2] == "uploads":
@@ -101,6 +102,9 @@ func requestPermission(r *http.Request) (Permission, error) {
 			action = "pull"
 		case http.MethodPut:
 			action = "push"
+			if !strings.Contains(parts[n-1], ":") {
+				tag = parts[n-1]
+			}
 		default:
 			return Permission{}, ErrForbidden
 		}
@@ -130,5 +134,5 @@ func requestPermission(r *http.Request) (Permission, error) {
 			return Permission{}, ErrForbidden
 		}
 	}
-	return Permission{repo, action}, nil
+	return Permission{repo, action, tag}, nil
 }

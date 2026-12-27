@@ -250,6 +250,9 @@ func changeState(r state.Result, async bool) (cli.State, string) {
 		detail = fmt.Sprintf("rejected: code %d", r.Code)
 	}
 	if r.Reason != "" {
+		if code := userauth.ReasonCode(r); code != "" {
+			detail += " [" + code + "]"
+		}
 		detail += ": " + r.Reason
 	}
 	if retryable(r) {

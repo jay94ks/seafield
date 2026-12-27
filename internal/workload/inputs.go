@@ -29,6 +29,9 @@ type InputFile struct {
 	UID, GID, Mode uint32
 	Kind           string
 	Reference      string // Public winning Secret/key identity, never a value.
+	// Lost says the value went with an earlier boot. Only a lease for
+	// stopping a container has such files.
+	Lost bool
 }
 type InputLease struct {
 	Ref   InputRef

@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"math/rand/v2"
 	"net/http"
 	"net/url"
 	"strings"
@@ -354,93 +355,77 @@ func TestIncidentActions(t *testing.T) {
 	}
 }
 
-// a zip over 8 MiB in web chunks of 128 parts of 32 KiB.
+// a zip over 8 MiB, sent in order from where the builder node is.
 func TestBuildZipChunkedUpload(t *testing.T) {
 	f, _ := newFakeFixture(t)
 	op := opSeq("cd47aaaa")
 	fakeLogin(t, f, "alice")
-	zip := storedZip(t, map[string]string{"Dockerfile": "FROM docker.io/library/busybox:1.36\nCOPY big /big\n", "big": strings.Repeat("청크-올리기-시험-", 1<<18)})
-	if len(zip) <= maxZipChunkBytes {
-		t.Fatalf("zip of %d bytes is one chunk", len(zip))
-	}
+	big := make([]byte, maxZipChunkBytes+3<<20)
+	rand.NewChaCha8([32]byte{7}).Read(big)
+	zip := storedZip(t, map[string]string{"Dockerfile": "FROM docker.io/library/busybox:1.36\nCOPY big /big\n", "big": "청크-올리기-시험-" + string(big)})
+	size := len(zip)
 	sum := sha256.Sum256(zip)
-	begin := op()
-	if code, out := f.do("POST", "/api/v1/t/shop/build-contexts/worker/zip-uploads", map[string]any{"opId": begin, "length": len(zip), "digest": hex.EncodeToString(sum[:])}); opState(t, code, out) != "applied" {
-		t.Fatalf("begin: %d %v", code, out)
+	upload := "web-" + op()
+	query := fmt.Sprintf("?length=%d&digest=%s", size, hex.EncodeToString(sum[:]))
+	base := "/api/v1/t/shop/build-contexts/worker/zip-uploads/" + upload
+	held := func(code int, out map[string]any) int {
+		t.Helper()
+		if code != 200 || out["chunkBytes"] != float64(maxZipChunkBytes) {
+			t.Fatalf("upload: %d %v", code, out)
+		}
+		return int(out["held"].(float64))
 	}
-	base := "/api/v1/t/shop/build-contexts/worker/zip-uploads/web-" + begin
-	code, view := f.do("GET", base, nil)
-	chunks := int(view["chunks"].(float64))
-	cb := int(view["chunkBytes"].(float64))
-	if code != 200 || chunks < 2 || cb != 4<<20 || view["partBytes"] != float64(32<<10) || len(view["missingChunks"].([]any)) != chunks || view["complete"] != false {
-		t.Fatalf("view: %d %v", code, view)
+	put := func(offset, end int) int {
+		t.Helper()
+		code, out := f.send("PUT", fmt.Sprintf("%s%s&offset=%d", base, query, offset), zip[offset:end], nil)
+		return held(code, out)
 	}
-	if code, out := f.do("POST", base+"/finish", map[string]any{"opId": op()}); code != 409 || errCode(out) != "incomplete" {
+	if n := held(f.do("GET", base+query, nil)); n != 0 {
+		t.Fatal("new upload holds", n)
+	}
+	finish := func(opID string) (int, map[string]any) {
+		return f.do("POST", base+"/finish", map[string]any{"opId": opID, "length": size, "digest": hex.EncodeToString(sum[:])})
+	}
+	if code, out := finish(op()); code != 409 || errCode(out) != "incomplete" {
 		t.Fatalf("finish early: %d %v", code, out)
 	}
-	put := func(n int, data []byte) (int, map[string]any) {
-		return f.send("PUT", fmt.Sprintf("%s/chunks/%d", base, n), data, nil)
+	if code, out := f.send("PUT", base+query+"&offset=0", zip, nil); code != 422 {
+		t.Fatalf("body over one request: %d %v", code, out)
 	}
-	chunk := func(n int) []byte { return zip[n*cb : min(len(zip), (n+1)*cb)] }
-	if code, out := put(0, chunk(0)[1:]); code != 422 {
-		t.Fatalf("short chunk: %d %v", code, out)
+	if n := put(0, maxZipChunkBytes); n != maxZipChunkBytes {
+		t.Fatal("first request", n)
 	}
-	// last chunk first, then the rest; chunk 0 twice (a lost answer)
-	for _, n := range append([]int{chunks - 1}, func() []int {
-		var o []int
-		for i := 0; i < chunks-1; i++ {
-			o = append(o, i)
-		}
-		return o
-	}()...) {
-		if code, out := put(n, chunk(n)); code != 200 {
-			t.Fatalf("chunk %d: %d %v", n, code, out)
-		}
+	// a reload asks where the node is; a repeated request moves nothing
+	if n := held(f.do("GET", base+query, nil)); n != maxZipChunkBytes || put(0, maxZipChunkBytes) != n {
+		t.Fatal("after a reload", n)
 	}
-	if code, out := put(0, chunk(0)); code != 200 || out["complete"] != true {
-		t.Fatalf("chunk again: %d %v", code, out)
+	if n := put(maxZipChunkBytes, size); n != size {
+		t.Fatal("last request", n)
 	}
-	if code, out := f.do("POST", base+"/finish", map[string]any{"opId": op()}); opState(t, code, out) != "applied" {
+	finished := op()
+	if code, out := finish(finished); opState(t, code, out) != "applied" {
 		t.Fatalf("finish: %d %v", code, out)
 	}
-	if code, _ := f.do("GET", base, nil); code != 404 {
-		t.Fatalf("upload kept after finish: %d", code)
+	// the answer was lost: the same request again is the same one change
+	if code, out := finish(finished); opState(t, code, out) != "applied" {
+		t.Fatalf("finish again: %d %v", code, out)
 	}
-	assertNowhere(t, f, "청크-올리기-시험-청크-올리기-시험-")
+	assertNowhere(t, f, "청크-올리기-시험-")
 
-	// abort; a wrong digest is refused at the last part
-	bad := op()
-	if code, out := f.do("POST", "/api/v1/t/shop/build-contexts/worker/zip-uploads", map[string]any{"opId": op(), "length": len(zip), "digest": strings.Repeat("00", 32)}); code != 422 {
-		t.Fatalf("zero digest: %d %v", code, out)
-	}
-	if code, out := f.do("POST", "/api/v1/t/shop/build-contexts/worker/zip-uploads", map[string]any{"opId": bad, "length": len(zip), "digest": strings.Repeat("ab", 32)}); opState(t, code, out) != "applied" {
-		t.Fatalf("begin bad: %d %v", code, out)
-	}
-	badBase := "/api/v1/t/shop/build-contexts/worker/zip-uploads/web-" + bad
-	for n := 0; n < chunks; n++ {
-		code, out := f.send("PUT", fmt.Sprintf("%s/chunks/%d", badBase, n), chunk(n), nil)
-		if n < chunks-1 && code != 200 || n == chunks-1 && (code != 422 || errCode(out) != "part-refused") {
-			t.Fatalf("bad digest chunk %d: %d %v", n, code, out)
-		}
-	}
-	if code, out := f.do("DELETE", badBase, map[string]any{"opId": op()}); opState(t, code, out) != "applied" {
-		t.Fatalf("abort: %d %v", code, out)
-	}
-	// not a zip: every part is taken, the seal refuses it
 	junk := []byte(strings.Repeat("not a zip ", 100))
 	js := sha256.Sum256(junk)
-	jop := op()
-	if code, out := f.do("POST", "/api/v1/t/shop/build-contexts/worker/zip-uploads", map[string]any{"opId": jop, "length": len(junk), "digest": hex.EncodeToString(js[:])}); opState(t, code, out) != "applied" {
-		t.Fatalf("begin junk: %d %v", code, out)
+	jBase := "/api/v1/t/shop/build-contexts/worker/zip-uploads/web-" + op()
+	jq := fmt.Sprintf("?length=%d&digest=%s", len(junk), hex.EncodeToString(js[:]))
+	if code, out := f.send("PUT", jBase+jq+"&offset=0", junk, nil); code != 200 {
+		t.Fatalf("junk: %d %v", code, out)
 	}
-	jBase := "/api/v1/t/shop/build-contexts/worker/zip-uploads/web-" + jop
-	if code, out := f.send("PUT", jBase+"/chunks/0", junk, nil); code != 200 || out["complete"] != true {
-		t.Fatalf("junk chunk: %d %v", code, out)
-	}
-	if code, out := f.do("POST", jBase+"/finish", map[string]any{"opId": op()}); code != 422 || errCode(out) != "part-refused" {
+	if code, out := f.do("POST", jBase+"/finish", map[string]any{"opId": op(), "length": len(junk), "digest": hex.EncodeToString(js[:])}); code != 422 || errCode(out) != "bad-zip" {
 		t.Fatalf("junk finish: %d %v", code, out)
 	}
-	if code, _ := f.do("POST", "/api/v1/t/shop/build-contexts/cron/zip-uploads", map[string]any{"opId": op(), "length": 10, "digest": strings.Repeat("ab", 32)}); code != 409 {
-		t.Fatalf("inline context: %d", code)
+	if code, out := f.do("GET", base+"?length=10&digest="+strings.Repeat("00", 32), nil); code != 422 {
+		t.Fatalf("zero digest: %d %v", code, out)
+	}
+	if code, out := f.do("GET", "/api/v1/t/shop/build-contexts/cron/zip-uploads/web-x?length=10&digest="+strings.Repeat("ab", 32), nil); code != 409 || errCode(out) != "not-upload" {
+		t.Fatalf("inline context: %d %v", code, out)
 	}
 }

@@ -25,6 +25,8 @@ type SealExportBox struct {
 	OldID       string
 	OldRevision uint64
 	Box         []byte
+	// Tag is the content tag of the sealed value.
+	Tag string
 }
 
 // SealExportReply lists exactly one box per requested item, in no set order.

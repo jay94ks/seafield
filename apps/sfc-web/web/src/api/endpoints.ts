@@ -67,6 +67,7 @@ export function fromSummary(s: D.DNodeSummary): V.NodeView {
     admitsWork: s.admitsWork,
     forwardBlocks: s.forwardBlocks,
     failureCauses: causesOf(s.failureCauses),
+    appStepFailed: s.reason === 'APP_STEP_FAILED' || undefined,
   };
 }
 
@@ -202,6 +203,12 @@ export function mergeNodes(members: D.DMember[], summaries: D.DNodeSummary[]): V
     n.failingSince = unix(s?.failingSince);
   }
   return out;
+}
+
+/** 노드 이름만 채운다(앱 셸). 요약 한 번이면 되어 구성원 목록은 읽지 않는다 */
+export async function loadNodeNames(signal?: AbortSignal, tenant?: string): Promise<void> {
+  const sums = await pagedRows<D.DNodeSummary>(`/nodes/summary${tenant ? tenantQ(tenant) : ''}`, signal);
+  rememberNodeNames(sums.map(fromSummary));
 }
 
 /** tenant를 주면 그 테넌트 보기(관리자가 아닐 때). 가입 정보(/nodes)는 시스템 관리자만이라 그때는 요약 행만 쓴다 */
@@ -352,6 +359,56 @@ export async function nodeDirs(node: string, path: string, after?: string, signa
   const q = new URLSearchParams({ path, ...(after ? { after } : {}) });
   const r = await api.get<DNodeDirs>(`/nodes/${enc(node)}/dirs?${q}`, signal);
   return { ...r, dirs: r.dirs ?? [] };
+}
+export interface DEngineSettings {
+  build: boolean;
+  quiet: string;
+  wait: string;
+  logSize: number;
+}
+/** 노드 엔진 하나를 지금 읽은 값 (시스템 관리자). 압박 -1은 커널이 알려 주지 않음 */
+export interface DNodeEngine {
+  name: string;
+  version: string;
+  api: string;
+  boot?: string;
+  event: number;
+  behind: number;
+  gaps: number;
+  settings: DEngineSettings;
+  applied: DEngineSettings;
+  restartNeeded?: boolean;
+  fileUnread?: boolean;
+  restartUnknown?: string;
+  containers: { id: string; name: string; oomKills: number; lastOom?: number; cpu: number; memory: number; io: number }[];
+  truncated?: boolean;
+  images: number;
+  volumes: number;
+  networks: number;
+  disk?: { images: number; containers: number; volumes: number; buildCache: number };
+  diskFailed?: boolean;
+  /** node.yaml의 SHA-256. 저장할 때 그대로 보낸다. 모든 노드가 바꾸기를 알 때만 온다 */
+  fileDigest?: string;
+}
+export interface DEngineChange {
+  action: 'save' | 'plan' | 'restart' | 'status';
+  digest?: string;
+  build?: boolean;
+  quiet?: string;
+  wait?: string;
+  size?: string;
+}
+export interface DEngineChangeResult {
+  code?: string;
+  reason?: string;
+  builds: number;
+  sessions: number;
+  restarting?: boolean;
+}
+export const changeNodeEngine = (node: string, body: DEngineChange) => api.post<DEngineChangeResult>(`/nodes/${enc(node)}/engine`, body);
+export async function nodeEngine(node: string, disk: boolean, signal?: AbortSignal): Promise<DNodeEngine> {
+  const r = await api.get<DNodeEngine>(`/nodes/${enc(node)}/engine${disk ? '?disk=1' : ''}`, signal);
+  return { ...r, containers: r.containers ?? [] };
 }
 const tenantQ = (tenant?: string) => (tenant ? `?${new URLSearchParams({ tenant })}` : '');
 /** 노드 장치 목록 (#689): 시스템 관리자가 tenant 없이 노드 하나를 물을 때 첫 페이지의 devices. 옛 데몬은 없음(undefined) */
@@ -511,6 +568,22 @@ export function healthReasonText(r?: D.DHealthReason): string | undefined {
   return r.node ? `${base} · ${nodeName(r.node)}` : base;
 }
 
+/** 작업 조회의 실패 줄. 노드가 실패한 단계 줄은 화면 말로, 나머지는 sfcd 문장 그대로 */
+export function failureLine(line: string): string {
+  const m = /^server (\S+) fails on step (.+?): (.+)$/.exec(line);
+  if (!m) return line;
+  const why = m[3].startsWith('no code') ? tr('사유는 그 노드 로그에 있습니다') : m[3];
+  return tr('{node}에서 {step} 단계 실패 · {why}', { node: nodeName(m[1]), step: m[2], why });
+}
+export type AppOpLines = { failures: string[]; waiting: string[] };
+/** 진행 중인 작업의 Steps는 sfcd가 지금 기다리는 것을 적은 줄입니다 */
+export const opLines = (d: { Status?: string; status?: string; Steps?: string[] | null; Failures?: string[] | null }): AppOpLines => {
+  const st = d.Status ?? d.status;
+  return { failures: d.Failures ?? [], waiting: st === 'pending' || st === 'running' ? (d.Steps ?? []) : [] };
+};
+export const appOpLines = async (tenant: string, app: string, operation: string, signal?: AbortSignal): Promise<AppOpLines> =>
+  opLines(await api.get<Parameters<typeof opLines>[0]>(`/t/${enc(tenant)}/apps/${enc(app)}/operations/${enc(operation)}`, signal));
+
 export function toApp(a: D.DAppView): V.AppView {
   const st = a.operation?.status ?? '';
   const running = st === 'pending' || st === 'running';
@@ -524,6 +597,7 @@ export function toApp(a: D.DAppView): V.AppView {
     reason: health === 'degraded' || health === 'unhealthy' || health === 'unknown' ? healthReasonText(a.healthReason) : undefined,
     retiring: !!a.retiring,
     claims: a.claims,
+    startTries: a.startTries,
     lastOp: a.operation?.id ? { id: a.operation.id, status: st, failed: !!a.operation.failed, at: unix(a.operation.completedAt), submitter: a.operation.submitter } : undefined,
     cd: a.cd ? { repository: a.cd.repository, branch: a.cd.branch, mode: a.cd.mode, paused: a.cd.paused, running: a.cd.running, sourceError: a.cd.sourceError, candidate: a.cd.candidate || undefined, candidateDigest: a.cd.candidateDigest || undefined } : undefined,
     observedAt: unix(a.observedAt),
@@ -579,8 +653,8 @@ export function parseDiff(text: string): V.DiffLine[] {
     .map((l) => (l.startsWith('+') ? { op: '+', text: l.slice(1) } : l.startsWith('-') ? { op: '-', text: l.slice(1) } : { op: ' ', text: l.startsWith(' ') ? l.slice(1) : l }));
 }
 
-export async function plan(tenant: string, yaml: string, deployment?: string, replaceAll?: boolean): Promise<V.PlanReply> {
-  const p = await api.post<D.DAppPlan>(`/t/${enc(tenant)}/apps/plan`, { yaml, diff: true, ...(deployment ? { deployment } : {}), ...(replaceAll ? { replaceAll: true } : {}) });
+export async function plan(tenant: string, yaml: string, deployment?: string, replaceAll?: boolean, prune?: boolean): Promise<V.PlanReply> {
+  const p = await api.post<D.DAppPlan>(`/t/${enc(tenant)}/apps/plan`, { yaml, diff: true, ...(deployment ? { deployment } : {}), ...(replaceAll ? { replaceAll: true } : {}), ...(prune ? { prune: true } : {}) });
   const services = arr(p.services);
   return {
     app: p.app,
@@ -596,6 +670,7 @@ export async function plan(tenant: string, yaml: string, deployment?: string, re
     diff: p.diff ? parseDiff(p.diff) : [],
     changes: arr(p.changes).map((c) => ({ action: c.action, key: c.key, reason: c.reason || undefined, interruption: c.interruption || undefined })),
     waitingHosts: arr(p.waitingHosts),
+    followsGit: p.followsGit || undefined,
     replacement: p.replacement?.required ? { all: p.replacement.all || undefined, blockedCode: p.replacement.blockedCode || undefined, blocker: p.replacement.blocker || undefined, waves: arr(p.replacement.waves).map((w) => ({ node: w.node, tasks: arr(w.tasks) })) } : undefined,
     ingressSlots: arr(p.ingressSlots).map((s) => ({ change: s.change, host: s.address.host, ports: arr(s.address.ports), path: s.address.path || '/', entries: arr(s.entries).map(toSlotEntry), before: arr(s.before).map(toSlotEntry), manual: !!s.manual })),
   };
@@ -622,6 +697,21 @@ export const limitPath = (t: string, node: string) => `/t/${enc(t)}/limits/${enc
 export async function tenantList(signal?: AbortSignal): Promise<V.TenantAccess[]> {
   const r = await api.get<D.ListPage<D.DTenantView> | D.DTenantView[]>('/tenants', signal);
   return Array.isArray(r) ? r : arr(r.items);
+}
+export interface TenantSummary {
+  id: string;
+  phase: string;
+  enabled: boolean;
+  members: number;
+  nodes: number;
+  apps: number;
+  networks: number;
+  volumes: number;
+}
+/** 테넌트별 개수. unsupported면 이 서버의 sfcd가 세지 않는다 */
+export async function tenantSummaries(signal?: AbortSignal): Promise<{ items: TenantSummary[]; unsupported?: boolean }> {
+  const r = await api.get<{ items: TenantSummary[] | null; unsupported?: boolean }>('/tenant-summaries', signal);
+  return { unsupported: r.unsupported, items: arr(r.items) };
 }
 export const tenantMembers = async (t: string, signal?: AbortSignal) =>
   page(await api.get<D.ListPage<D.DTenantMember>>(`/tenants/${enc(t)}/members`, signal), (m): V.TenantMember => ({ user: m.user, username: m.username, role: m.role, enabled: m.enabled, revision: m.revision }));
@@ -737,10 +827,23 @@ const usersOf = async (path: string, signal?: AbortSignal) => {
 export const networkUsers = (t: string, name: string, signal?: AbortSignal) => usersOf(`${networkPath(t, name)}/users`, signal);
 /** 저장소를 붙인 앱 서비스·단독 컨테이너 */
 export const volumeUsers = (t: string, name: string, app: string | undefined, signal?: AbortSignal) => usersOf(`${volumePath(t, name)}/users${app ? `?app=${enc(app)}` : ''}`, signal);
+export interface VolumeMountRow {
+  node: string;
+  consumers: number;
+  writable: boolean;
+  state: 'attached' | 'detached' | 'no-answer' | 'unknown';
+  error?: string;
+}
+/** 다른 노드에서 저장소를 쓰는 노드. 읽을 때마다 노드에 묻는다 */
+export const volumeMounts = async (t: string, name: string, app: string | undefined, signal?: AbortSignal) => {
+  const d = await api.get<{ nodes?: VolumeMountRow[]; unsupported?: boolean }>(`${volumePath(t, name)}/mounts${app ? `?app=${enc(app)}` : ''}`, signal);
+  return { nodes: arr(d.nodes), unsupported: !!d.unsupported };
+};
 export const backupLimits = async (t: string, node: string, signal?: AbortSignal) => arr((await api.get<{ items: D.DBackupLimit[] }>(`/t/${enc(t)}/backup-limits?node=${enc(node)}`, signal)).items);
 export const backupLimitPath = (t: string, node: string) => `/t/${enc(t)}/backup-limits/${enc(node)}`;
-const toVolume = (v: D.DVolume): V.VolumeView => ({ key: v.key, name: v.name, kind: v.kind, node: v.node, storage: v.storage, app: v.app, consumers: v.consumers, capacityBytes: v.capacityBytes, usedBytes: v.usedBytes ?? undefined, usageObservedAt: v.usageObservedAt ? new Date(v.usageObservedAt).toISOString() : undefined, retain: v.retain, revision: v.revision, phase: v.phase, movePhase: v.movePhase, targetNode: v.targetNode, moveId: v.moveID, retained: arr(v.retained), writer: v.writer, archiveId: v.archiveID, archivePhase: v.archivePhase });
-export const volumes = async (t: string, signal?: AbortSignal) => page(await api.get<D.ListPage<D.DVolume>>(`/t/${enc(t)}/volumes`, signal), toVolume);
+const toVolume = (v: D.DVolume): V.VolumeView => ({ key: v.key, name: v.name, kind: v.kind, node: v.node, storage: v.storage, app: v.app, consumers: v.consumers, capacityBytes: v.capacityBytes, usedBytes: v.usedBytes ?? undefined, usageObservedAt: v.usageObservedAt ? new Date(v.usageObservedAt).toISOString() : undefined, retain: v.retain, revision: v.revision, phase: v.phase, movePhase: v.movePhase, targetNode: v.targetNode, moveId: v.moveID, retained: arr(v.retained), writer: v.writer, archiveId: v.archiveID, archivePhase: v.archivePhase, mode: v.mode, shareRevision: v.shareRevision });
+/** writer: 그 저장소 하나의 쓰는 주체만 묻는다(저장소 화면). 다른 줄의 writer는 비어 온다 */
+export const volumes = async (t: string, signal?: AbortSignal, writer?: string) => page(await api.get<D.ListPage<D.DVolume>>(`/t/${enc(t)}/volumes${writer ? `?writer=${enc(writer)}` : ''}`, signal), toVolume);
 export const routes = async (t: string, signal?: AbortSignal) => {
   const r = await api.get<D.DRoutesPage>(`/t/${enc(t)}/routes`, signal);
   return { items: arr(r.items).map((x) => ({ ...x, ports: arr(x.ports), approvals: arr(x.approvals) })), networksRevision: r.networksRevision };
@@ -1029,6 +1132,8 @@ export const putNotifyPrefs = (prefs: D.DNotifyPrefs) => api.put<{ prefs: D.DNot
 
 // ── 웹 앱 설정 · 설정 변경 기록 ──
 export const webSettings = (signal?: AbortSignal) => api.get<D.DSettingsReply>('/system/settings', signal);
+/** 웹 데이터 되살리기가 대기 중인지만 (앱 셸의 띠) */
+export const restorePending = (signal?: AbortSignal) => api.get<Pick<D.DSettingsReply, 'info'>>('/system/settings?only=restore', signal).then((r) => !!r.info.restorePending);
 /** 공급자 진단 로그 (UI-C1). 시스템 관리자만(아니면 403), 로그가 없는 빌드는 409 not-supported */
 export const providerLogState = (signal?: AbortSignal) => api.get<D.DProviderLogState>('/diag/provider-log/state', signal);
 export const providerLogEnable = () => api.post<D.DProviderLogEnable>('/diag/provider-log/enable');
@@ -1049,6 +1154,8 @@ export async function auditLog(tenant: string | undefined, before: string | unde
 }
 
 /** GET /users/{username} */
+export const nodeCliPolicy = (signal?: AbortSignal) =>
+  api.get<{ revision: number; disable_node_cli_operation: boolean }>('/node-cli-policy', signal).then((p) => ({ revision: p.revision, disableNodeCliOperation: p.disable_node_cli_operation }));
 export const rawUser = (u: string, signal?: AbortSignal) => api.get<D.DUserRecord>(`/users/${enc(u)}`, signal);
 const hexBytes = (h?: string) => (h ? (h.match(/../g) ?? []).map((x) => parseInt(x, 16)) : undefined);
 /** 있는 계정의 put-user는 계정 자체의 칸(Username·Enabled·SystemAdmin)만 보낸다.
@@ -1494,6 +1601,10 @@ export function scopeDelta(cur: AccountScope, actions: string[], keyOnly: boolea
 // ── 자동 작업 계정 (REQ-9, 웹 데몬) ──
 /** 개인키는 웹 봉인 파일에만 있고 여기에는 공개키·지문만 온다 */
 export type AutomationView = {
+  /** 보통 키를 등록할 때 거는 허용 동작 목록 */
+  operations?: string[];
+  /** 지금 등록된 보통 키 (GET만) */
+  key?: { registered: boolean; unrestricted: boolean; missing?: string[]; systemAdmin: boolean };
   configured: boolean;
   sealReady: boolean;
   username?: string;
@@ -1526,7 +1637,7 @@ export function withAutomationKey(u: D.DUserRecord, publicKey: string, opt: { ba
 }
 /** 자동 작업 계정에 등록할 키들: 보통 키와 빌리기 키(Operations 포함). 이미 있는 키는 뺀다 */
 export function automationKeyAdds(u: D.DUserRecord, v: AutomationView) {
-  const main = withAutomationKey(u, v.publicKey ?? '');
+  const main = withAutomationKey(u, v.publicKey ?? '', { operations: v.operations });
   const borrow = withAutomationKey(u, v.borrowPublicKey ?? '', { base: 'web-borrow', operations: v.borrowOperations, taken: main ? [main.id] : [] });
   return [main && { ...main, fingerprint: v.fingerprint, borrow: false }, borrow && { ...borrow, fingerprint: v.borrowFingerprint, borrow: true }].filter((x): x is NonNullable<typeof x> => !!x);
 }
@@ -1553,10 +1664,15 @@ export const nodeActionPath = (node: string, action: 'drain' | 'demote' | 'rotat
 export const nodeDiagnosticsUrl = (node: string) => `/api/v1/nodes/${enc(node)}/diagnostics`;
 
 // ── 빌드 컨텍스트 zip 조각 올리기 ──
-export type ZipUploadView = { upload: string; context: string; length: number; digest: string; revision: number; partBytes: number; chunkBytes: number; chunks: number; missingChunks: number[] | null; complete: boolean; expiresAt?: string };
+export type ZipUploadView = { upload: string; length: number; held: number; chunkBytes: number };
+export type ZipUploadId = { upload: string; length: number; digest: string };
 export const zipUploadsPath = (t: string, id: string) => contextPath(t, id, '/zip-uploads');
-export const zipUpload = (t: string, id: string, upload: string, signal?: AbortSignal) => api.get<ZipUploadView>(`${zipUploadsPath(t, id)}/${enc(upload)}`, signal);
-export const putZipChunk = (t: string, id: string, upload: string, n: number, blob: Blob) => api.raw<ZipUploadView>('PUT', `${zipUploadsPath(t, id)}/${enc(upload)}/chunks/${n}`, blob);
+const zipRangePath = (t: string, id: string, u: ZipUploadId) => `${zipUploadsPath(t, id)}/${enc(u.upload)}?length=${u.length}&digest=${enc(u.digest)}`;
+export const zipUpload = (t: string, id: string, u: ZipUploadId, signal?: AbortSignal) => api.get<ZipUploadView>(zipRangePath(t, id, u), signal);
+export const putZipRange = (t: string, id: string, u: ZipUploadId, offset: number, blob: Blob) => api.raw<ZipUploadView>('PUT', `${zipRangePath(t, id, u)}&offset=${offset}`, blob);
+export type ZipPartsView = { upload: string; context: string; length: number; digest: string; revision: number; partBytes: number; chunkBytes: number; chunks: number; missingChunks: number[] | null; complete: boolean; expiresAt?: string };
+export const zipParts = (t: string, id: string, upload: string, signal?: AbortSignal) => api.get<ZipPartsView>(`${zipUploadsPath(t, id)}/${enc(upload)}`, signal);
+export const putZipChunk = (t: string, id: string, upload: string, n: number, blob: Blob) => api.raw<ZipPartsView>('PUT', `${zipUploadsPath(t, id)}/${enc(upload)}/chunks/${n}`, blob);
 
 // ── 합의 로그 수동 압축 ──
 export interface RaftCompactNode {

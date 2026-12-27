@@ -100,6 +100,14 @@ func (p Policy) VolumeShares(s state.State) (VolumeShares, error) {
 	return out, nil
 }
 
+// AttachShares fills each row's remote access setting.
+func (b VolumeShares) AttachShares(rows []VolumeView) {
+	for i := range rows {
+		share, _ := b.Share(rows[i].Scope)
+		rows[i].Mode, rows[i].ShareRevision = share.Mode, &share.Revision
+	}
+}
+
 // planning lists tenant's records for the app planner.
 func (b VolumeShares) planning(tenant string) map[string]deployment.VolumeShare {
 	out := map[string]deployment.VolumeShare{}
@@ -178,6 +186,40 @@ func (p Policy) VolumeRemoteGrant(s state.State, home, peer [32]byte, scope volu
 		return g.Consumer, e.Native, nil
 	}
 	return volumes.Consumer{}, volumes.NativeReady{}, access.ErrDenied
+}
+
+// VolumeRemoteUsers is the Volume generation q names and its consumers that
+// run away from its home, for a session that may read the tenant. It does not
+// need the home to be ready.
+func (p Policy) VolumeRemoteUsers(s state.State, session access.Session, at int64, tenant string, q VolumeSelector) (volumes.Scope, []volumes.Consumer, error) {
+	policy, err := p.Current(s)
+	if err != nil {
+		return volumes.Scope{}, nil, err
+	}
+	p = policy
+	c, err := p.Catalog(s)
+	if err != nil || tenant == "" || !q.Named() || c.AuthorizeSession(session, p.Cluster, p.Issuer(session.Issuer), at, tenant, access.Read, "") != nil {
+		return volumes.Scope{}, nil, access.ErrDenied
+	}
+	v, err := p.Volumes(s)
+	if err != nil {
+		return volumes.Scope{}, nil, err
+	}
+	key := tenant + "/" + q.App + "/" + q.ID
+	if q.App == "" {
+		key = volumeKey(volumes.Scope{Tenant: tenant, ID: q.ID})
+	}
+	e, ok := v.entries[key]
+	if !ok || e.State.Deleted() {
+		return volumes.Scope{}, nil, ErrNoSuchVolume
+	}
+	var remote []volumes.Consumer
+	for _, consumer := range e.State.Consumers() {
+		if consumer.Remote() {
+			remote = append(remote, consumer)
+		}
+	}
+	return e.State.Scope(), remote, nil
 }
 
 // volumeRemoteAuthorized: changing where a Volume may be used is managing

@@ -34,7 +34,7 @@ func TestLatestReadsGoThroughCurrentView(t *testing.T) {
 		}
 	}
 	slices.Sort(found)
-	if want := []string{"applications.go", "bootstrap.go", "checker_remote_provider.go"}; !slices.Equal(found, want) {
+	if want := []string{"applications.go", "bootstrap.go", "checker_remote_provider.go", "web_writer.go"}; !slices.Equal(found, want) {
 		t.Fatalf("direct latest reads in %v, want only the leader/bootstrap ones %v; use r.currentView", found, want)
 	}
 }

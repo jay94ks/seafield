@@ -213,3 +213,61 @@ func TestDNSOwnerLimitsStayAsJournalled(t *testing.T) {
 		t.Fatal("DNS owner limits are recorded in node journals; changing them breaks starting upgraded nodes")
 	}
 }
+
+// A cached policy is handed to every query of its view as it is: the cost of
+// a query does not grow with the size of the policy, and the cache's own copy
+// is the one clone made when the policy was resolved.
+func TestDNSPolicyHitDoesNotCloneThePolicy(t *testing.T) {
+	var c dnsPolicyCache
+	view := policyView(1)
+	name := dnsPolicyName{"t", "a"}
+	big := services.DNSOwnerPolicy{ProtectedZones: make([]string, 500), Unavailable: make([]services.DNSAddressReference, 500)}
+	big.Config.Names = make([]services.DNSName, 500)
+	big.Config.Leases = make([]services.DNSLeaseName, 500)
+	big.Config.Members = []string{"a"}
+	resolve := func() (services.DNSOwnerPolicy, error) { return big, nil }
+	first, err := c.current(context.Background(), view, name, resolve)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if &first.Config.Names[0] == &big.Config.Names[0] {
+		t.Fatal("the cache kept the resolver's own slices instead of a copy")
+	}
+	allocs := testing.AllocsPerRun(100, func() {
+		p, err := c.current(context.Background(), view, name, resolve)
+		if err != nil || len(p.Config.Names) != 500 {
+			t.Fatalf("hit: %v", err)
+		}
+	})
+	if allocs > 2 {
+		t.Fatalf("a hit made %v allocations for a policy of 1500 rows", allocs)
+	}
+	second, _ := c.current(context.Background(), view, name, resolve)
+	if &second.Config.Names[0] != &first.Config.Names[0] {
+		t.Fatal("two hits of one view should read the same cached rows")
+	}
+}
+
+// The serving filter is reused within one second without a copy either.
+func TestDNSUnavailableHitDoesNotClone(t *testing.T) {
+	var c dnsPolicyCache
+	view := policyView(1)
+	name := dnsPolicyName{"t", "a"}
+	refs := make([]services.DNSAddressReference, 300)
+	for i := range refs {
+		refs[i] = services.DNSAddressReference{Endpoint: "e", Generation: uint64(i + 1)}
+	}
+	compute := func() ([]services.DNSAddressReference, error) { return refs, nil }
+	if _, err := c.unavailable(context.Background(), view, name, 5, compute); err != nil {
+		t.Fatal(err)
+	}
+	allocs := testing.AllocsPerRun(100, func() {
+		got, err := c.unavailable(context.Background(), view, name, 5, compute)
+		if err != nil || len(got) != 300 {
+			t.Fatalf("hit: %v", err)
+		}
+	})
+	if allocs > 0 {
+		t.Fatalf("a hit made %v allocations", allocs)
+	}
+}

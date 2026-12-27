@@ -62,7 +62,7 @@ func TestStopPolicyAndDispatchSurviveLostResponseWithoutReturningWriterPins(t *t
 	if err := s.RetireAll(ctx, refs); err == nil {
 		t.Fatal("lost Stop response became closure")
 	}
-	if f.http.stops != 1 || f.http.stopGrace != "120" || f.http.stopSignal != "SIGQUIT" {
+	if _, stops, _, grace, signal := f.http.seen(); stops != 1 || grace != "120" || signal != "SIGQUIT" {
 		t.Fatal("declared original Stop was not sent exactly once")
 	}
 	_ = s.Close()
@@ -112,5 +112,38 @@ func TestShortOuterBudgetDoesNotDispatchStopOrRecordSent(t *testing.T) {
 	// Same original operation may make its FIRST Stop with sufficient budget.
 	if err := s.RetireAll(context.Background(), refs); err != nil || f.http.stops != 1 {
 		t.Fatal("budget preflight consumed original Stop", err)
+	}
+}
+
+// A stop whose call failed, or whose process ended between the mark and the
+// call, goes again once the grace period and the margin have passed, also
+// after a restart, and never before.
+func TestAStopOfAContainerWithVolumesIsSentAgain(t *testing.T) {
+	for _, restart := range []bool{false, true} {
+		f, refs := stopPolicyBatch(t)
+		s := f.open(t)
+		ctx := context.Background()
+		if err := s.ActivateAll(ctx, refs); err != nil {
+			t.Fatal(err)
+		}
+		f.http.loseStop, f.http.keepRunningOnStop = true, true
+		if err := s.RetireAll(ctx, refs); err == nil {
+			t.Fatal("a lost stop closed the container")
+		}
+		if restart {
+			_ = s.Close()
+			s = f.open(t)
+		}
+		clock := time.Now().Add(120*time.Second + engine.StopResendMargin - 2*time.Second)
+		s.now = func() time.Time { return clock }
+		if err := s.RetireAll(ctx, refs); !errors.Is(err, reconcile.ErrPending) || f.http.stops != 1 {
+			t.Fatal("the stop went again inside its grace period", err, f.http.stops)
+		}
+		clock = clock.Add(3 * time.Second)
+		f.http.keepRunningOnStop = false
+		if err := s.RetireAll(ctx, refs); err != nil || f.http.stops != 2 || f.http.removes != 1 {
+			t.Fatal("the stop did not go again", err, f.http.stops, f.http.removes)
+		}
+		_ = s.Close()
 	}
 }

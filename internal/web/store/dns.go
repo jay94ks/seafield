@@ -83,11 +83,14 @@ type DNSHistory struct {
 	Error    string      `json:"error,omitempty"`
 	Snapshot string      `json:"snapshot,omitempty"` // provider snapshot before the change
 	RevertOf string      `json:"revertOf,omitempty"`
+	// Earlier marks a change made for an earlier tenant of the name; not
+	// stored.
+	Earlier bool `json:"earlierTenant,omitempty"`
 }
 
 // PutDNSProvider creates or replaces a provider row.
 func (s *Store) PutDNSProvider(p *DNSProvider) error {
-	err := s.db.Update(func(tx *bolt.Tx) error { return putJSON(tx.Bucket(bucketDNSProv), []byte(p.ID), p) })
+	err := s.update(func(tx *bolt.Tx) error { return putJSON(tx.Bucket(bucketDNSProv), []byte(p.ID), p) })
 	s.changed(err, Change{Kind: "dns-provider", ID: p.ID})
 	return err
 }
@@ -121,7 +124,7 @@ func (s *Store) ListDNSProviders() ([]*DNSProvider, error) {
 // DeleteDNSProvider removes a provider row. It fails with ErrConflict while a
 // domain uses it.
 func (s *Store) DeleteDNSProvider(id string) error {
-	err := s.db.Update(func(tx *bolt.Tx) error {
+	err := s.update(func(tx *bolt.Tx) error {
 		if tx.Bucket(bucketDNSProv).Get([]byte(id)) == nil {
 			return ErrNotFound
 		}
@@ -144,7 +147,7 @@ func (s *Store) DeleteDNSProvider(id string) error {
 
 // CreateDNSDomain adds a domain; ErrConflict if it is already connected.
 func (s *Store) CreateDNSDomain(d *DNSDomain) error {
-	err := s.db.Update(func(tx *bolt.Tx) error {
+	err := s.update(func(tx *bolt.Tx) error {
 		b := tx.Bucket(bucketDNSDomains)
 		if b.Get([]byte(d.Domain)) != nil {
 			return ErrConflict
@@ -185,7 +188,7 @@ func (s *Store) domainChanged(err error, domain string, tenants []string, delete
 // PutDNSDomain replaces an existing domain row.
 func (s *Store) PutDNSDomain(d *DNSDomain) error {
 	var tenants []string
-	err := s.db.Update(func(tx *bolt.Tx) error {
+	err := s.update(func(tx *bolt.Tx) error {
 		b := tx.Bucket(bucketDNSDomains)
 		if b.Get([]byte(d.Domain)) == nil {
 			return ErrNotFound
@@ -233,7 +236,7 @@ func (s *Store) ListDNSDomains() ([]*DNSDomain, error) {
 // the provider's records stay.
 func (s *Store) DeleteDNSDomain(domain string) error {
 	var tenants []string
-	err := s.db.Update(func(tx *bolt.Tx) error {
+	err := s.update(func(tx *bolt.Tx) error {
 		if tx.Bucket(bucketDNSDomains).Get([]byte(domain)) == nil {
 			return ErrNotFound
 		}
@@ -285,7 +288,7 @@ func (s *Store) ListDNSManaged(domain string) (map[string]*DNSManaged, error) {
 // ApplyDNSManaged sets and removes managed marks in one transaction.
 func (s *Store) ApplyDNSManaged(domain string, set []*DNSManaged, remove [][2]string) error {
 	var tenants []string
-	err := s.db.Update(func(tx *bolt.Tx) error {
+	err := s.update(func(tx *bolt.Tx) error {
 		tenants = domainTenants(tx, domain)
 		b := tx.Bucket(bucketDNSManaged)
 		for _, r := range remove {
@@ -311,7 +314,7 @@ func dnsHistKey(domain string, at time.Time, id string) []byte {
 // PutDNSHistory creates or replaces a history entry.
 func (s *Store) PutDNSHistory(h *DNSHistory) error {
 	var tenants []string
-	err := s.db.Update(func(tx *bolt.Tx) error {
+	err := s.update(func(tx *bolt.Tx) error {
 		tenants = domainTenants(tx, h.Domain)
 		return putJSON(tx.Bucket(bucketDNSHistory), dnsHistKey(h.Domain, h.At, h.ID), h)
 	})
@@ -370,7 +373,7 @@ func (s *Store) DeleteDNSHistory(domain, id string) error {
 		return err
 	}
 	var tenants []string
-	err = s.db.Update(func(tx *bolt.Tx) error {
+	err = s.update(func(tx *bolt.Tx) error {
 		tenants = domainTenants(tx, domain)
 		return tx.Bucket(bucketDNSHistory).Delete(dnsHistKey(domain, h.At, h.ID))
 	})

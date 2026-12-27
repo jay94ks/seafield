@@ -5,7 +5,7 @@
 # the engine's third-party notices into OUT/ENGINE_NOTICES. Runs inside the
 # packaging/builder image with the source tree as the working directory
 # (make packages does that), for the image's own architecture.
-#   OUT/bin: sfcd sfcli sfed sfe-runc sfe-init containerd containerd-shim-runc-v2 runc
+#   OUT/bin: sfcd sfcli sfwd (with a web UI build) sfed sfe-runc sfe-init containerd containerd-shim-runc-v2 runc
 set -euo pipefail
 out=${1:?usage: build.sh OUT VERSION}
 version=${2:?usage: build.sh OUT VERSION}
@@ -23,6 +23,14 @@ flags=$(go run ./tools/buildversion "$version")
 for b in sfcd sfcli; do
 	CGO_ENABLED=0 go build -trimpath -ldflags "-s -w $flags" -o "$out/bin/$b" "./cmd/$b"
 done
+
+# sfwd embeds the web UI: it is built when the UI build has been copied to
+# apps/sfc-web/ui/dist.
+if [ -f apps/sfc-web/ui/dist/index.html ]; then
+	CGO_ENABLED=0 go build -trimpath -ldflags "-s -w $flags" -o "$out/bin/sfwd" ./cmd/sfwd
+else
+	echo "build.sh: no web UI in apps/sfc-web/ui/dist: sfwd is not built" >&2
+fi
 
 # Seafield Engine: upstream tag + prune + patches, then sfed and sfe-runc.
 "$src/seafield/prepare.sh" "$work/seafield"

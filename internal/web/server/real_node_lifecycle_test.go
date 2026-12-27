@@ -33,12 +33,12 @@ func TestRealServerNodeLifecycle(t *testing.T) {
 	if code, out := keyLogin(f, "alice", alice.Private); code != 200 {
 		t.Fatalf("alice login: %d %v", code, out)
 	}
-	for _, p := range []string{"/api/v1/nodes/node-1/remove-plan", "/api/v1/nodes/node-1/drain-plan", "/api/v1/nodes/node-1/voter-plan"} {
+	for _, p := range []string{"/api/v1/nodes/" + srv1 + "/remove-plan", "/api/v1/nodes/" + srv1 + "/drain-plan", "/api/v1/nodes/" + srv1 + "/voter-plan"} {
 		if code, out := f.do("GET", p, nil); code != 403 {
 			t.Fatalf("alice %s: %d %v", p, code, out)
 		}
 	}
-	if code, out := f.do("POST", "/api/v1/nodes/node-1/remove", map[string]any{"opId": op()}); code != 403 {
+	if code, out := f.do("POST", "/api/v1/nodes/"+srv1+"/remove", map[string]any{"opId": op()}); code != 403 {
 		t.Fatalf("alice remove: %d %v", code, out)
 	}
 
@@ -58,15 +58,15 @@ func TestRealServerNodeLifecycle(t *testing.T) {
 
 	// Diagnostics: a gzip download from node-1, relayed. A system
 	// administrator needs a diagnostics-read grant too.
-	if code, _ := f.do("GET", "/api/v1/nodes/node-1/diagnostics", nil); code != 403 {
+	if code, _ := f.do("GET", "/api/v1/nodes/"+srv1+"/diagnostics", nil); code != 403 {
 		t.Fatalf("diagnostics without a grant: %d", code)
 	}
-	c.Change(0, "diag-admin", control.DiagnosticsReadAction, 0, control.DiagnosticsReadDelta{Grant: []control.DiagnosticsReadGrant{{User: "u-admin", Nodes: []string{"node-1"}}}})
-	resp, err := f.hc.Get(f.http.URL + "/api/v1/nodes/node-1/diagnostics")
+	c.Change(0, "diag-admin", control.DiagnosticsReadAction, 0, control.DiagnosticsReadDelta{Grant: []control.DiagnosticsReadGrant{{User: "u-admin", Nodes: []string{srv1}}}})
+	resp, err := f.hc.Get(f.http.URL + "/api/v1/nodes/" + srv1 + "/diagnostics")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if resp.StatusCode != 200 || resp.Header.Get("Content-Type") != "application/gzip" || !strings.HasPrefix(resp.Header.Get("Content-Disposition"), `attachment; filename="sfcd-diag-node-1-`) || len(resp.Header.Get("X-Sfc-Digest")) != 64 {
+	if resp.StatusCode != 200 || resp.Header.Get("Content-Type") != "application/gzip" || !strings.HasPrefix(resp.Header.Get("Content-Disposition"), `attachment; filename="sfcd-diag-`+srv1+`-`) || len(resp.Header.Get("X-Sfc-Digest")) != 64 {
 		t.Fatalf("diagnostics: %d %v", resp.StatusCode, resp.Header)
 	}
 	zr, err := gzip.NewReader(resp.Body)
@@ -79,104 +79,104 @@ func TestRealServerNodeLifecycle(t *testing.T) {
 	}
 
 	// Isolate and restore node-1.
-	if code, out := f.do("POST", "/api/v1/nodes/node-1/restore", map[string]any{"opId": op()}); code != 409 || errCode(out) != "unchanged" {
+	if code, out := f.do("POST", "/api/v1/nodes/"+srv1+"/restore", map[string]any{"opId": op()}); code != 409 || errCode(out) != "unchanged" {
 		t.Fatalf("restore active: %d %v", code, out)
 	}
-	if code, out := f.do("POST", "/api/v1/nodes/node-1/isolate", map[string]any{"opId": op()}); opState(t, code, out) != "applied" {
+	if code, out := f.do("POST", "/api/v1/nodes/"+srv1+"/isolate", map[string]any{"opId": op()}); opState(t, code, out) != "applied" {
 		t.Fatalf("isolate: %d %v", code, out)
 	}
-	c.Wait("isolated", func() bool { return node("node-1")["phase"] == "isolated" })
-	if m := node("node-1"); m["admitsWork"] != false {
+	c.Wait("isolated", func() bool { return node(srv1)["phase"] == "isolated" })
+	if m := node(srv1); m["admitsWork"] != false {
 		t.Fatalf("isolated row: %v", m)
 	}
-	if code, out := f.do("POST", "/api/v1/nodes/node-1/isolate", map[string]any{"opId": op()}); code != 409 {
+	if code, out := f.do("POST", "/api/v1/nodes/"+srv1+"/isolate", map[string]any{"opId": op()}); code != 409 {
 		t.Fatalf("isolate twice: %d %v", code, out)
 	}
-	if code, out := f.do("POST", "/api/v1/nodes/node-1/restore", map[string]any{"opId": op(), "operation": "restore-b"}); opState(t, code, out) != "applied" {
+	if code, out := f.do("POST", "/api/v1/nodes/"+srv1+"/restore", map[string]any{"opId": op(), "operation": "restore-b"}); opState(t, code, out) != "applied" {
 		t.Fatalf("restore: %d %v", code, out)
 	}
-	c.Wait("restored", func() bool { return node("node-1")["phase"] == "active" })
+	c.Wait("restored", func() bool { return node(srv1)["phase"] == "active" })
 
 	// Demote node-2, then remove it.
-	if code, vp := f.do("GET", "/api/v1/nodes/node-2/voter-plan", nil); code != 200 || vp["votersAfter"] != 2.0 || vp["faultToleranceAfter"] != 0.0 || vp["code"] != nil || vp["demotable"] != true {
+	if code, vp := f.do("GET", "/api/v1/nodes/"+srv2+"/voter-plan", nil); code != 200 || vp["votersAfter"] != 2.0 || vp["faultToleranceAfter"] != 0.0 || vp["code"] != nil || vp["demotable"] != true {
 		t.Fatalf("voter plan: %d %v", code, vp)
 	}
-	if code, out := f.do("POST", "/api/v1/nodes/node-2/demote", map[string]any{"opId": op()}); opState(t, code, out) != "applied" {
+	if code, out := f.do("POST", "/api/v1/nodes/"+srv2+"/demote", map[string]any{"opId": op()}); opState(t, code, out) != "applied" {
 		t.Fatalf("demote: %d %v", code, out)
 	}
-	c.Wait("demoted", func() bool { return node("node-2")["voter"] == false })
+	c.Wait("demoted", func() bool { return node(srv2)["voter"] == false })
 	// sfcd gives no voter plan for a server that is not a voter
-	if code, out := f.do("GET", "/api/v1/nodes/node-2/voter-plan", nil); code != 403 {
+	if code, out := f.do("GET", "/api/v1/nodes/"+srv2+"/voter-plan", nil); code != 403 {
 		t.Fatalf("non-voter plan: %d %v", code, out)
 	}
 	// node-0 is the one answering: it cannot force itself out
-	if code, fp := f.do("GET", "/api/v1/nodes/node-0/force-remove-plan", nil); code != 200 || fp["code"] != "SELF_REMOVAL" || fp["forceable"] != false {
-		t.Fatalf("force plan node-0: %d %v", code, fp)
+	if code, fp := f.do("GET", "/api/v1/nodes/"+srv0+"/force-remove-plan", nil); code != 200 || fp["code"] != "SELF_REMOVAL" || fp["forceable"] != false {
+		t.Fatalf("force plan "+srv0+": %d %v", code, fp)
 	}
-	code, p := f.do("GET", "/api/v1/nodes/node-2/remove-plan", nil)
+	code, p := f.do("GET", "/api/v1/nodes/"+srv2+"/remove-plan", nil)
 	if code != 200 || p["removable"] != true || p["votersBefore"] != 2.0 || p["votersAfter"] != 2.0 || p["epoch"] == nil || p["expected"] == nil {
 		t.Fatalf("remove plan: %d %v", code, p)
 	}
 	if code, out := f.do("GET", "/api/v1/nodes/node-zz/remove-plan", nil); code != 403 {
 		t.Fatalf("unknown node plan: %d %v", code, out)
 	}
-	if code, out := f.do("POST", "/api/v1/nodes/node-2/remove", map[string]any{"opId": op(), "operation": "Bad_ID"}); code != 422 {
+	if code, out := f.do("POST", "/api/v1/nodes/"+srv2+"/remove", map[string]any{"opId": op(), "operation": "Bad_ID"}); code != 422 {
 		t.Fatalf("bad operation: %d %v", code, out)
 	}
 	if code, out := f.do("POST", "/api/v1/nodes/node-zz/remove", map[string]any{"opId": op()}); code != 404 {
 		t.Fatalf("unknown node: %d %v", code, out)
 	}
 	rm := op()
-	if code, out := f.do("POST", "/api/v1/nodes/node-2/remove", map[string]any{"opId": rm}); opState(t, code, out) != "applied" {
+	if code, out := f.do("POST", "/api/v1/nodes/"+srv2+"/remove", map[string]any{"opId": rm}); opState(t, code, out) != "applied" {
 		t.Fatalf("remove: %d %v", code, out)
 	}
-	if code, out := f.do("POST", "/api/v1/nodes/node-2/remove", map[string]any{"opId": rm}); code != 200 {
+	if code, out := f.do("POST", "/api/v1/nodes/"+srv2+"/remove", map[string]any{"opId": rm}); code != 200 {
 		t.Fatalf("same opId again: %d %v", code, out)
 	}
-	c.Wait("removed", func() bool { return node("node-2")["phase"] == "removed" })
+	c.Wait("removed", func() bool { return node(srv2)["phase"] == "removed" })
 	// Drain node-1 (nothing runs there).
-	code, dp := f.do("GET", "/api/v1/nodes/node-1/drain-plan", nil)
+	code, dp := f.do("GET", "/api/v1/nodes/"+srv1+"/drain-plan", nil)
 	if code != 200 || len(dp["plan"].(string)) != 64 || !strings.HasPrefix(dp["operation"].(string), "drain-") {
 		t.Fatalf("drain plan: %d %v", code, dp)
 	}
-	if code, out := f.do("POST", "/api/v1/nodes/node-1/drain", map[string]any{"opId": op(), "plan": strings.Repeat("ab", 32), "operation": dp["operation"]}); code != 409 || errCode(out) != "plan-changed" {
+	if code, out := f.do("POST", "/api/v1/nodes/"+srv1+"/drain", map[string]any{"opId": op(), "plan": strings.Repeat("ab", 32), "operation": dp["operation"]}); code != 409 || errCode(out) != "plan-changed" {
 		t.Fatalf("stale drain: %d %v", code, out)
 	}
-	if code, out := f.do("POST", "/api/v1/nodes/node-1/drain", map[string]any{"opId": op(), "plan": dp["plan"], "operation": dp["operation"]}); opState(t, code, out) != "applied" {
+	if code, out := f.do("POST", "/api/v1/nodes/"+srv1+"/drain", map[string]any{"opId": op(), "plan": dp["plan"], "operation": dp["operation"]}); opState(t, code, out) != "applied" {
 		t.Fatalf("drain: %d %v", code, out)
 	}
 	c.Wait("drained", func() bool {
-		_, st := f.do("GET", "/api/v1/nodes/node-1/drain-status?operation="+dp["operation"].(string), nil)
+		_, st := f.do("GET", "/api/v1/nodes/"+srv1+"/drain-status?operation="+dp["operation"].(string), nil)
 		return st["state"] == "Succeeded" && st["operation"] == dp["operation"]
 	})
-	if d, _ := node("node-1")["drain"].(map[string]any); d == nil || d["operation"] != dp["operation"] || d["state"] != "Succeeded" || node("node-1")["cordoned"] != true {
-		t.Fatalf("node row drain: %v", node("node-1"))
+	if d, _ := node(srv1)["drain"].(map[string]any); d == nil || d["operation"] != dp["operation"] || d["state"] != "Succeeded" || node(srv1)["cordoned"] != true {
+		t.Fatalf("node row drain: %v", node(srv1))
 	}
-	if code, st := f.do("GET", "/api/v1/nodes/node-1/drain-status", nil); code != 200 || st["operation"] != dp["operation"] {
+	if code, st := f.do("GET", "/api/v1/nodes/"+srv1+"/drain-status", nil); code != 200 || st["operation"] != dp["operation"] {
 		t.Fatalf("last drain status: %d %v", code, st)
 	}
 	// a server that has no drain: 404 missing, not a permission error
-	if code, out := f.do("GET", "/api/v1/nodes/node-0/drain-status", nil); code != 404 {
+	if code, out := f.do("GET", "/api/v1/nodes/"+srv0+"/drain-status", nil); code != 404 {
 		t.Fatalf("no drain: %d %v", code, out)
 	}
 	// uncordon it again so it admits work
-	if code, out := f.do("POST", "/api/v1/nodes/node-1/uncordon", map[string]any{"opId": op()}); opState(t, code, out) != "applied" {
+	if code, out := f.do("POST", "/api/v1/nodes/"+srv1+"/uncordon", map[string]any{"opId": op()}); opState(t, code, out) != "applied" {
 		t.Fatalf("uncordon: %d %v", code, out)
 	}
-	c.Wait("uncordoned", func() bool { return node("node-1")["cordoned"] == false && node("node-1")["admitsWork"] == true })
+	c.Wait("uncordoned", func() bool { return node(srv1)["cordoned"] == false && node(srv1)["admitsWork"] == true })
 
 	// Identity rotation of node-1.
-	if code, out := f.do("POST", "/api/v1/nodes/node-1/rotate-identity", map[string]any{"opId": op(), "operation": "Bad"}); code != 422 {
+	if code, out := f.do("POST", "/api/v1/nodes/"+srv1+"/rotate-identity", map[string]any{"opId": op(), "operation": "Bad"}); code != 422 {
 		t.Fatalf("bad operation: %d %v", code, out)
 	}
-	if code, out := f.do("POST", "/api/v1/nodes/node-1/rotate-identity", map[string]any{"opId": op()}); opState(t, code, out) != "applied" {
+	if code, out := f.do("POST", "/api/v1/nodes/"+srv1+"/rotate-identity", map[string]any{"opId": op()}); opState(t, code, out) != "applied" {
 		t.Fatalf("rotate: %d %v", code, out)
 	}
 	// sfcd accepts the rotation and shows it on the row; in this fixture it
 	// stays Preparing (node-1 does not install a new key here), and the
 	// server's other changes wait for it.
 	c.Wait("rotation on the row", func() bool {
-		m := node("node-1")
+		m := node(srv1)
 		id, _ := m["identity"].(map[string]any)
 		return id != nil && strings.HasPrefix(id["operation"].(string), "rotate-") && id["phase"] != "" && m["identityRotatedAt"] != nil
 	})

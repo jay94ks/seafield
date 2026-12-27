@@ -3,261 +3,131 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"slices"
 	"strconv"
+	"time"
 
 	"github.com/jay94ks/seafield/internal/cluster/control"
+	"github.com/jay94ks/seafield/internal/cluster/lifecycle"
 	"github.com/jay94ks/seafield/internal/imagebuild"
+	"github.com/jay94ks/seafield/internal/userauth"
 	"github.com/jay94ks/seafield/internal/web/sfc"
 )
 
-// Context zip uploads (upload kind) on sfcd's real REQ-47 contract
-// (docs/reference/image-build-contexts.md 'ZIP 전송과 버전 생성'). The
-// bytes never go through submit:
-//
-//  1. begin-build-zip-upload {Tenant, Context, Upload, Length, Digest,
-//     ExpiresAt}, Expected 0; sfcd fixes the upload scope, read back from
-//     image-builds Part uploads.
-//  2. per part: the Conn sends it over build-zip-transfer as a Record part
-//     (signed with the session key); the owner records the slot and
-//     answers Recorded with the upload revision the next part expects. No
-//     operation per part: begin and consume are the only ones.
-//  3. finish: SealBuildZIP gives the SealReceipt; upload-build-zip {Tenant,
-//     ID, Upload, Fact} (Expected = the upload revision) makes the version.
-//
-// New uploads use 32 KiB parts (ChunkBytes = imagebuild.UploadPartBytes);
-// an upload begun with the old 24 KiB parts keeps them (the part size is
-// fixed in its scope). The browser sends web chunks of about 4 MiB: whole
-// parts, zipChunkParts of them. Part ops are
-// not kept in web bbolt (a 500 MB zip has ~20,000 parts): a part is the
-// same bytes at the same index, so a lost answer is settled by reading the
-// upload's missing parts and sending that chunk again. begin, finish and
-// abort are ordinary web ops. Zip bytes only pass through.
+// Context zip uploads (upload kind) go to the context's builder node over the
+// folder transfer (docs/reference/image-build-contexts.md). The browser
+// names the upload, sends the file's size and SHA-256 with every request and
+// sends its bytes in order, at most 8 MiB a request. Each request opens one
+// transfer and streams its body through in 1 MiB pieces; the answer's held
+// is where the next request starts, whatever the browser believes it sent.
+// The daemon keeps nothing between requests. finish commits the file on the
+// builder node and publishes the saved evidence; repeating it gives the same
+// one version.
 
-// maxZipChunkBytes bounds a web chunk body before the scope is read.
-const maxZipChunkBytes = 4 << 20
+// maxZipChunkBytes bounds one upload request body.
+const maxZipChunkBytes = 8 << 20
 
-// zipChunkParts: 128 × 32 KiB = 4 MiB, or 170 × 24 KiB ≈ 4 MiB.
-func zipChunkParts(s imagebuild.UploadScope) int {
-	return maxZipChunkBytes / int(s.PartSize())
-}
-
-func zipChunkBytes(s imagebuild.UploadScope) int64 {
-	return int64(zipChunkParts(s)) * s.PartSize()
-}
+const zipTransferTimeout = 2 * time.Minute
 
 type zipUploadView struct {
-	Upload        string `json:"upload"`
-	Context       string `json:"context"`
-	Length        int64  `json:"length"`
-	Digest        string `json:"digest"`
-	Revision      uint64 `json:"revision"`
-	ExpiresAt     string `json:"expiresAt"`
-	PartBytes     int    `json:"partBytes"`
-	ChunkBytes    int    `json:"chunkBytes"`
-	Chunks        int    `json:"chunks"`
-	MissingChunks []int  `json:"missingChunks"`
-	Complete      bool   `json:"complete"`
+	Upload     string `json:"upload"`
+	Length     int64  `json:"length"`
+	Held       int64  `json:"held"`
+	ChunkBytes int    `json:"chunkBytes"`
 }
 
-// zipUpload is the caller's open upload with its missing parts.
-type zipUpload struct {
-	control.ImageBuildUploadView
-	Missing []uint32
+// zipFile names the file of one upload.
+type zipFile struct {
+	upload string
+	length int64
+	digest [32]byte
 }
 
-func (u zipUpload) view() zipUploadView {
-	s := u.Scope
-	cb := zipChunkBytes(s)
-	v := zipUploadView{Upload: s.Upload, Context: s.Context, Length: s.Length, Digest: hex.EncodeToString(s.Digest[:]), Revision: u.Revision, ExpiresAt: rfcU(s.ExpiresAt),
-		PartBytes: int(s.PartSize()), ChunkBytes: int(cb), Chunks: int((s.Length + cb - 1) / cb), MissingChunks: []int{}}
-	for _, p := range u.Missing {
-		if n := int(p) / zipChunkParts(s); !slices.Contains(v.MissingChunks, n) {
-			v.MissingChunks = append(v.MissingChunks, n)
-		}
+func newZipFile(upload string, length int64, digest string) (zipFile, error) {
+	dg, ok := parseHex32(digest)
+	if !lifecycle.ValidID(upload) || length <= 0 || length > imagebuild.MaxZIPBytes || !ok || dg == ([32]byte{}) {
+		return zipFile{}, invalid("upload: an ID, length (1 byte to 500 MB) and digest (sha256 of the whole zip, 64 hex)")
 	}
-	v.Complete = len(u.Missing) == 0
-	return v
+	return zipFile{upload, length, dg}, nil
 }
 
-// readZipUpload reads the caller's upload (image-builds Part uploads, then
-// its missing parts) and checks it is open and belongs to the context; ok
-// is false when there is no such upload.
-func readZipUpload(ctx context.Context, c sfc.Conn, tenant, buildCtx, upload string) (zipUpload, bool, error) {
-	var out zipUpload
-	p, err := c.ImageBuilds(ctx, tenant, control.ImageBuildQuery{Part: "uploads", Upload: upload}, "")
+// sendZipRange sends one stretch of f to the builder node of the context.
+func sendZipRange(ctx context.Context, c sfc.Conn, tenant, buildCtx string, f zipFile, offset, length int64, data io.Reader, commit bool) (userauth.ZIPRangeSent, error) {
+	var none userauth.ZIPRangeSent
+	p, err := c.ImageBuilds(ctx, tenant, control.ImageBuildQuery{Part: "contexts", ID: buildCtx}, "")
 	if err != nil {
-		return out, false, err
+		return none, err
 	}
-	i := slices.IndexFunc(p.Uploads, func(u control.ImageBuildUploadView) bool { return u.Scope.Upload == upload })
-	if i < 0 || p.Uploads[i].Scope.Context != buildCtx || p.Uploads[i].Closed {
-		return out, false, nil
+	i := slices.IndexFunc(p.Contexts, func(x control.ImageBuildContextView) bool { return x.Spec.ID == buildCtx && !x.Deleted })
+	if i < 0 {
+		return none, &httpErr{http.StatusNotFound, "not-found", "no such build context"}
 	}
-	out.ImageBuildUploadView = p.Uploads[i]
-	after := ""
-	for range 1024 { // 256 indexes a page: 500 MB is ~80 pages
-		m, err := c.ImageBuilds(ctx, tenant, control.ImageBuildQuery{Part: "missing", Upload: upload}, after)
-		if err != nil {
-			return out, false, err
-		}
-		out.Missing = append(out.Missing, m.Missing...)
-		if m.UploadRevision != 0 {
-			out.Revision = m.UploadRevision
-		}
-		if m.Next == "" {
-			break
-		}
-		after = m.Next
+	spec := p.Contexts[i].Spec
+	if spec.Kind != "upload" {
+		return none, &httpErr{http.StatusConflict, "not-upload", "this context does not take a zip"}
 	}
-	return out, true, nil
+	sent, err := c.SendZIPRange(ctx, userauth.FolderBuildBegin{Tenant: tenant, ID: f.upload, Context: buildCtx, Node: spec.Root.Node},
+		userauth.ZIPRange{Size: f.length, Digest: f.digest, Offset: offset, Length: length, Data: data, Commit: commit})
+	return sent, zipRefusal(err)
 }
 
-func mustZipUpload(ctx context.Context, c sfc.Conn, tenant, buildCtx, upload string) (zipUpload, error) {
-	u, ok, err := readZipUpload(ctx, c, tenant, buildCtx, upload)
-	if err == nil && !ok {
-		err = &httpErr{http.StatusNotFound, "not-found", "no such open upload for this build context"}
+// zipRefusal words a builder node's refusal; the codes are the upload's.
+func zipRefusal(err error) error {
+	var refused *userauth.FolderBuildError
+	if !errors.As(err, &refused) {
+		return err
 	}
-	return u, err
+	switch refused.Code {
+	case "busy":
+		return &httpErr{http.StatusConflict, "busy", "this upload is already being sent, perhaps from another tab"}
+	case "id-used":
+		return &httpErr{http.StatusConflict, "id-used", "this upload ID already names another file or a saved version"}
+	case "stale-id":
+		return &httpErr{http.StatusConflict, "stale-id", "the context or build policy changed, or the upload expired; upload the zip again"}
+	case "context-changed":
+		return &httpErr{http.StatusConflict, "conflict", "the build context or policy changed while the zip was sent"}
+	case "bad-zip":
+		return &httpErr{http.StatusUnprocessableEntity, "bad-zip", "not a context zip: a path leads outside, the Dockerfile is missing or a file is damaged"}
+	case "too-large":
+		return &httpErr{http.StatusRequestEntityTooLarge, "too-large", "the zip does not fit the build policy's cache size, or unpacks to more than the build workspace"}
+	case "digest":
+		return &httpErr{http.StatusUnprocessableEntity, "digest", "the zip did not arrive as its digest says"}
+	case "denied":
+		return &httpErr{http.StatusForbidden, "denied", "not allowed to upload to this context"}
+	case "no-policy", "not-builder":
+		return &httpErr{http.StatusConflict, "conflict", "the tenant's build policy does not build on this context's node"}
+	case "storage":
+		return &httpErr{http.StatusServiceUnavailable, "storage-unavailable", "the builder node cannot store the zip now; try again"}
+	}
+	return &httpErr{http.StatusServiceUnavailable, "unavailable", "the builder node cannot take the zip now; try again"}
 }
 
-// zipBegin checks the request and builds begin-build-zip-upload.
-func zipBegin(ctx context.Context, c sfc.Conn, now uint64, tenant, id, upload string, length int64, digest [32]byte) (control.ImageBuildUploadBegin, error) {
-	if length <= 0 || length > imagebuild.MaxZIPBytes {
-		return control.ImageBuildUploadBegin{}, invalid("length: 1 byte to 500 MB")
-	}
-	x, err := realContext(ctx, c, tenant, id)
+// publishZip commits a completely sent file and gives the change that makes
+// it the context's next version.
+func publishZip(ctx context.Context, c sfc.Conn, tenant, buildCtx string, f zipFile) (control.ImageBuildZIPPublish, uint64, error) {
+	var q control.ImageBuildZIPPublish
+	sent, err := sendZipRange(ctx, c, tenant, buildCtx, f, f.length, 0, nil, true)
 	if err != nil {
-		return control.ImageBuildUploadBegin{}, err
+		return q, 0, err
 	}
-	if x == nil {
-		return control.ImageBuildUploadBegin{}, &httpErr{http.StatusNotFound, "not-found", "no such build context"}
+	if sent.Saved == nil {
+		return q, 0, &httpErr{http.StatusConflict, "incomplete", fmt.Sprintf("the builder node holds %d of %d bytes", sent.Held, f.length)}
 	}
-	if x.Spec.Kind != "upload" {
-		return control.ImageBuildUploadBegin{}, &httpErr{http.StatusConflict, "not-upload", "only an upload context takes a zip"}
-	}
-	// a little under sfcd's 24 h so clock skew between the hosts cannot
-	// push it over
-	return control.ImageBuildUploadBegin{Tenant: tenant, Context: id, Upload: upload, Length: length, Digest: digest, ExpiresAt: now + imagebuild.MaxUploadLifetime - 600,
-		ChunkBytes: imagebuild.UploadPartBytes}, nil
-}
-
-// submitUnstored signs and sends one original that web bbolt does not keep
-// (zip parts; the one-change zip's begin), checked by the product decoder.
-// These are the exceptions to "store the signed original before sending":
-// a part is the same bytes at the same index, and the one-change begin
-// opens the upload "web-<opId>", which a retry with the same opId finds
-// and carries on with (sfcd never opens one ID twice). Either way a lost
-// answer is settled by reading the upload, not by the stored op.
-func submitUnstored(ctx context.Context, c sfc.Conn, ws *webSession, action string, expected uint64, payload any) (sfc.ResultCode, error) {
-	raw, _ := json.Marshal(payload)
-	doc, _ := json.Marshal(control.ChangeDocument{Schema: 1, Action: action, Expected: expected, Payload: raw})
-	ch, err := control.InputChange(doc, ws.user.ID)
-	if err != nil {
-		return 0, &httpErr{http.StatusUnprocessableEntity, "invalid", action + ": the values do not make a valid request"}
-	}
-	who, err := c.Whoami(ctx)
-	if err != nil {
-		return 0, err
-	}
-	op, err := c.Prepare(ctx, ch, who.RootFor(action))
-	if err != nil {
-		return 0, err
-	}
-	res, err := c.Submit(ctx, op)
-	if err != nil {
-		return 0, err
-	}
-	return res.Code, nil
-}
-
-// ioRefused maps a build-zip-transfer code other than OK and CONFLICT.
-func ioRefused(what, code string) error {
-	switch code {
-	case "DIGEST_MISMATCH", "INVALID_ZIP":
-		return &httpErr{http.StatusUnprocessableEntity, "part-refused", what + " was refused (" + code + "); check the zip and its digest"}
-	case "STORAGE_UNAVAILABLE":
-		return &httpErr{http.StatusServiceUnavailable, "storage-unavailable", "the build root cannot take the upload now; try again"}
-	}
-	return &httpErr{http.StatusBadGateway, "transfer", what + ": " + code}
-}
-
-// sendZipParts sends the parts from index first whose bytes are in data
-// (data starts at part first) and that are still missing, in order, as
-// Record parts: the owner confirms each slot itself (Recorded, no per-part
-// operation, so a 500 MB zip stays within the user's ledger budget) and
-// its UploadRevision is the next part's Expected. An owner that only
-// stages (Recorded false) gets the part's receipt as put-build-zip-part.
-// A conflict is an error, never retried with another revision here: the
-// browser sends the chunk again, which reads the upload afresh.
-func sendZipParts(ctx context.Context, c sfc.Conn, ws *webSession, u zipUpload, first uint32, data []byte) (zipUpload, error) {
-	s := u.Scope
-	size := int(s.PartSize())
-	for i := first; i < s.Parts() && int(i-first)*size < len(data); i++ {
-		if !slices.Contains(u.Missing, i) {
-			continue
-		}
-		off := int(i-first) * size
-		part := data[off:min(len(data), off+size)]
-		tr, err := c.PutBuildZIPPart(ctx, s, u.Revision, i, part, true)
-		if err != nil {
-			return u, err
-		}
-		switch {
-		case tr.Code == "CONFLICT":
-			return u, &httpErr{http.StatusConflict, "conflict", fmt.Sprintf("part %d: the upload changed or no longer matches its context; send the chunk again", i)}
-		case tr.Code != "OK" || tr.Part == nil:
-			return u, ioRefused(fmt.Sprintf("part %d", i), tr.Code)
-		case tr.Recorded:
-			u.Revision = tr.UploadRevision
-		default:
-			code, err := submitUnstored(ctx, c, ws, sfc.ActionPutBuildZipPart, u.Revision, control.ImageBuildUploadPart{Tenant: s.Tenant, Upload: s.Upload, Receipt: *tr.Part})
-			if err != nil {
-				return u, err
-			}
-			if code == sfc.ResultConditionFailed {
-				return u, &httpErr{http.StatusConflict, "conflict", fmt.Sprintf("part %d: the upload changed; send the chunk again", i)}
-			}
-			if code != sfc.ResultApplied {
-				return u, &httpErr{http.StatusUnprocessableEntity, "part-refused", fmt.Sprintf("part %d was refused (result %d)", i, code)}
-			}
-			u.Revision++
-		}
-		u.Missing = slices.DeleteFunc(u.Missing, func(m uint32) bool { return m == i })
-	}
-	return u, nil
-}
-
-// sealZip asks for the seal receipt of a complete upload and builds
-// upload-build-zip.
-func sealZip(ctx context.Context, c sfc.Conn, u zipUpload) (control.ImageBuildZIPConsume, error) {
-	if len(u.Missing) > 0 {
-		return control.ImageBuildZIPConsume{}, &httpErr{http.StatusConflict, "incomplete", fmt.Sprintf("%d parts are still missing", len(u.Missing))}
-	}
-	tr, err := c.SealBuildZIP(ctx, u.Scope, u.Revision)
-	if err != nil {
-		return control.ImageBuildZIPConsume{}, err
-	}
-	if tr.Code == "CONFLICT" {
-		return control.ImageBuildZIPConsume{}, &httpErr{http.StatusConflict, "conflict", "the upload changed or no longer matches its context; read it again"}
-	}
-	if tr.Code != "OK" || tr.Seal == nil {
-		return control.ImageBuildZIPConsume{}, ioRefused("the zip", tr.Code)
-	}
-	return control.ImageBuildZIPConsume{Tenant: u.Scope.Tenant, ID: u.Scope.Context, Upload: u.Scope.Upload, Fact: *tr.Seal}, nil
+	q = control.ImageBuildZIPPublish{Tenant: tenant, Context: buildCtx, Saved: *sent.Saved}
+	return q, sent.Saved.Plan.ContextRevision, nil
 }
 
 // PUT /t/{t}/build-contexts/{id}/zip?opId= with the zip as the body
-// (application/zip, at most 8 MiB) → a new version. The daemon begins the
-// upload "web-<opId>", sends its parts and seals it directly; only the
-// final upload-build-zip is a stored op, so a retry with the same opId
-// carries on with the same upload.
+// (application/zip, at most 8 MiB) → a new version. The upload is
+// "web-<opId>", so a retry with the same opId carries on with it.
 func (s *Server) handleUploadBuildZip(w http.ResponseWriter, r *http.Request, ws *webSession) {
 	zip, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBuildZipWeb))
 	if err != nil {
@@ -273,45 +143,58 @@ func (s *Server) handleUploadBuildZip(w http.ResponseWriter, r *http.Request, ws
 	body := struct{ Zip string }{hex.EncodeToString(sum[:])}
 	tenant, id := r.PathValue("t"), r.PathValue("id")
 	s.sharedCreate(w, r, ws, opID, body, func(ctx context.Context, c sfc.Conn, _ sfc.Session) (string, any, uint64, string, error) {
-		upload := "web-" + opID
-		u, ok, err := readZipUpload(ctx, c, tenant, id, upload)
+		f := zipFile{"web-" + opID, int64(len(zip)), sum}
+		sent, err := sendZipRange(ctx, c, tenant, id, f, 0, f.length, bytes.NewReader(zip), false)
 		if err != nil {
 			return "", nil, 0, "", err
 		}
-		if !ok {
-			q, err := zipBegin(ctx, c, uint64(s.now().Unix()), tenant, id, upload, int64(len(zip)), sum)
-			if err != nil {
-				return "", nil, 0, "", err
-			}
-			code, err := submitUnstored(ctx, c, ws, sfc.ActionBeginBuildZipUpload, 0, q)
-			if err != nil {
-				return "", nil, 0, "", err
-			}
-			if code != sfc.ResultApplied {
-				return "", nil, 0, "", &httpErr{http.StatusConflict, "upload-refused", fmt.Sprintf("sfcd did not open the upload (result %d): check the build policy, its space and open uploads", code)}
-			}
-			if u, err = mustZipUpload(ctx, c, tenant, id, upload); err != nil {
-				return "", nil, 0, "", err
-			}
+		if sent.Held != f.length {
+			return "", nil, 0, "", &httpErr{http.StatusBadGateway, "transfer", "the builder node did not take the whole zip; try again"}
 		}
-		if u.Scope.Length != int64(len(zip)) || u.Scope.Digest != sum {
-			return "", nil, 0, "", &httpErr{http.StatusConflict, "op-conflict", "this opId was already used for a different zip"}
-		}
-		if u, err = sendZipParts(ctx, c, ws, u, 0, zip); err != nil {
-			return "", nil, 0, "", err
-		}
-		q, err := sealZip(ctx, c, u)
-		if err != nil {
-			return "", nil, 0, "", err
-		}
-		return sfc.ActionUploadBuildZip, q, u.Revision, "build-context/" + id, nil
+		q, revision, err := publishZip(ctx, c, tenant, id, f)
+		return sfc.ActionPublishBuildZip, q, revision, "build-context/" + id, err
 	})
 }
 
-// POST /t/{t}/build-contexts/{id}/zip-uploads {opId, length, digest} →
-// begin-build-zip-upload (upload kind contexts, at most 500 MB, open 24 h).
-// The upload's ID is "web-<opId>"; then PUT its chunks, then finish.
-func (s *Server) handleBeginZipUpload(w http.ResponseWriter, r *http.Request, ws *webSession) {
+// GET  /t/{t}/build-contexts/{id}/zip-uploads/{upload}?length=&digest=
+// PUT  the same with &offset= and the bytes from there as the body
+// → {upload, length, held, chunkBytes}. held is where to send from next.
+func (s *Server) handleZipUpload(w http.ResponseWriter, r *http.Request, ws *webSession) {
+	query := r.URL.Query()
+	length, _ := strconv.ParseInt(query.Get("length"), 10, 64)
+	f, err := newZipFile(r.PathValue("upload"), length, query.Get("digest"))
+	var offset, size int64
+	var data io.Reader
+	if err == nil && r.Method == http.MethodPut {
+		offset, err = strconv.ParseInt(query.Get("offset"), 10, 64)
+		size = r.ContentLength
+		if err != nil || offset < 0 || size <= 0 || size > maxZipChunkBytes || offset > f.length-size {
+			err = invalid(fmt.Sprintf("offset and body: a stretch of the file of at most %d bytes", maxZipChunkBytes))
+		}
+		data = http.MaxBytesReader(w, r.Body, size)
+	}
+	if err != nil {
+		s.writeOpOutcome(w, ws, nil, 0, err)
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), zipTransferTimeout)
+	defer cancel()
+	var sent userauth.ZIPRangeSent
+	err = ws.do(ctx, func(ctx context.Context, c sfc.Conn) error {
+		sent, err = sendZipRange(ctx, c, r.PathValue("t"), r.PathValue("id"), f, offset, size, data, false)
+		return err
+	})
+	if err != nil {
+		s.writeOpOutcome(w, ws, nil, 0, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, zipUploadView{Upload: f.upload, Length: f.length, Held: sent.Held, ChunkBytes: maxZipChunkBytes})
+}
+
+// POST /t/{t}/build-contexts/{id}/zip-uploads/{upload}/finish {opId, length,
+// digest} → the context's new version (409 incomplete while the builder node
+// lacks bytes).
+func (s *Server) handleFinishZipUpload(w http.ResponseWriter, r *http.Request, ws *webSession) {
 	var req struct {
 		OpID   string `json:"opId"`
 		Length int64  `json:"length"`
@@ -322,111 +205,11 @@ func (s *Server) handleBeginZipUpload(w http.ResponseWriter, r *http.Request, ws
 	}
 	tenant, id := r.PathValue("t"), r.PathValue("id")
 	s.sharedCreate(w, r, ws, req.OpID, req, func(ctx context.Context, c sfc.Conn, _ sfc.Session) (string, any, uint64, string, error) {
-		dg, ok := parseHex32(req.Digest)
-		if !ok || dg == ([32]byte{}) {
-			return "", nil, 0, "", invalid("digest: sha256 of the whole zip (64 hex)")
-		}
-		q, err := zipBegin(ctx, c, uint64(s.now().Unix()), tenant, id, "web-"+req.OpID, req.Length, dg)
+		f, err := newZipFile(r.PathValue("upload"), req.Length, req.Digest)
 		if err != nil {
 			return "", nil, 0, "", err
 		}
-		return sfc.ActionBeginBuildZipUpload, q, 0, "build-context/" + id, nil
-	})
-}
-
-// GET /t/{t}/build-contexts/{id}/zip-uploads/{upload} → {upload, context,
-// length, digest, revision, expiresAt, partBytes, chunkBytes, chunks,
-// missingChunks, complete} (the uploader only; 404 once finished or aborted).
-func (s *Server) handleZipUpload(w http.ResponseWriter, r *http.Request, ws *webSession) {
-	read(s, w, r, ws, func(ctx context.Context, c sfc.Conn) (zipUploadView, error) {
-		u, err := mustZipUpload(ctx, c, r.PathValue("t"), r.PathValue("id"), r.PathValue("upload"))
-		return u.view(), err
-	})
-}
-
-// PUT /t/{t}/build-contexts/{id}/zip-uploads/{upload}/chunks/{n} with the
-// chunk as the body (exactly chunkBytes, the last one the rest) → the
-// upload view. Chunks go in any order and again after a lost answer; the
-// last missing part makes sfcd check the whole zip's digest (422
-// part-refused).
-func (s *Server) handleZipUploadChunk(w http.ResponseWriter, r *http.Request, ws *webSession) {
-	n, err := strconv.Atoi(r.PathValue("n"))
-	if err != nil || n < 0 {
-		writeError(w, http.StatusBadRequest, "bad-request", "chunk: a number from 0")
-		return
-	}
-	data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxZipChunkBytes))
-	if err != nil {
-		writeError(w, http.StatusRequestEntityTooLarge, "too-large", fmt.Sprintf("a chunk is at most %d bytes", maxZipChunkBytes))
-		return
-	}
-	tenant, id, upload := r.PathValue("t"), r.PathValue("id"), r.PathValue("upload")
-	ctx, cancel := s.callCtx(r)
-	defer cancel()
-	var view zipUploadView
-	err = ws.do(ctx, func(ctx context.Context, c sfc.Conn) error {
-		u, err := mustZipUpload(ctx, c, tenant, id, upload)
-		if err != nil {
-			return err
-		}
-		cb := zipChunkBytes(u.Scope)
-		start := int64(n) * cb
-		if start >= u.Scope.Length || int64(len(data)) != min(cb, u.Scope.Length-start) {
-			return invalid(fmt.Sprintf("chunk %d: expected %d bytes", n, max(0, min(cb, u.Scope.Length-start))))
-		}
-		if u, err = sendZipParts(ctx, c, ws, u, uint32(n*zipChunkParts(u.Scope)), data); err != nil {
-			return err
-		}
-		view = u.view()
-		return nil
-	})
-	if err != nil {
-		s.writeOpOutcome(w, ws, nil, 0, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, view)
-}
-
-// POST /t/{t}/build-contexts/{id}/zip-uploads/{upload}/finish {opId} → the
-// daemon seals the upload (sfcd checks the zip: 422 part-refused when it
-// is not a context zip), then upload-build-zip: the context's new version
-// (409 incomplete while parts are missing).
-func (s *Server) handleFinishZipUpload(w http.ResponseWriter, r *http.Request, ws *webSession) {
-	var req struct {
-		OpID string `json:"opId"`
-	}
-	if !readJSON(w, r, &req) {
-		return
-	}
-	tenant, id, upload := r.PathValue("t"), r.PathValue("id"), r.PathValue("upload")
-	s.sharedCreate(w, r, ws, req.OpID, req, func(ctx context.Context, c sfc.Conn, _ sfc.Session) (string, any, uint64, string, error) {
-		u, err := mustZipUpload(ctx, c, tenant, id, upload)
-		if err != nil {
-			return "", nil, 0, "", err
-		}
-		q, err := sealZip(ctx, c, u)
-		if err != nil {
-			return "", nil, 0, "", err
-		}
-		return sfc.ActionUploadBuildZip, q, u.Revision, "build-context/" + id, nil
-	})
-}
-
-// DELETE /t/{t}/build-contexts/{id}/zip-uploads/{upload} {opId} →
-// abort-build-zip-upload (Expected = the upload revision).
-func (s *Server) handleAbortZipUpload(w http.ResponseWriter, r *http.Request, ws *webSession) {
-	var req struct {
-		OpID string `json:"opId"`
-	}
-	if !readJSON(w, r, &req) {
-		return
-	}
-	tenant, id, upload := r.PathValue("t"), r.PathValue("id"), r.PathValue("upload")
-	s.sharedCreate(w, r, ws, req.OpID, req, func(ctx context.Context, c sfc.Conn, _ sfc.Session) (string, any, uint64, string, error) {
-		u, err := mustZipUpload(ctx, c, tenant, id, upload)
-		if err != nil {
-			return "", nil, 0, "", err
-		}
-		return sfc.ActionAbortBuildZipUpload, control.ImageBuildUploadSelection{Tenant: tenant, Upload: upload}, u.Revision, "build-context/" + id, nil
+		q, revision, err := publishZip(ctx, c, tenant, id, f)
+		return sfc.ActionPublishBuildZip, q, revision, "build-context/" + id, err
 	})
 }

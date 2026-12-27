@@ -88,7 +88,7 @@ func (s *Store) GetGuideVersion(scope string, v uint64) (*Guide, error) {
 // version is expected (0 = none yet); ErrConflict otherwise.
 func (s *Store) SaveGuide(g *Guide, expected uint64) (err error) {
 	defer func() { s.changed(err, Change{Kind: "guide", Tenant: g.Tenant, ID: g.Scope}) }()
-	return s.db.Update(func(tx *bolt.Tx) error {
+	return s.update(func(tx *bolt.Tx) error {
 		b := tx.Bucket(bucketGuides)
 		var cur Guide
 		v := uint64(0)
@@ -149,7 +149,7 @@ func (s *Store) DeleteGuide(scope string) (err error) {
 	defer func() {
 		s.changed(err, Change{Kind: "guide", Tenant: guideScopeTenant(scope), ID: scope, Deleted: true})
 	}()
-	return s.db.Update(func(tx *bolt.Tx) error {
+	return s.update(func(tx *bolt.Tx) error {
 		b := tx.Bucket(bucketGuides)
 		if b.Get(guideKey(scope)) == nil {
 			return ErrNotFound

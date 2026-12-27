@@ -57,6 +57,20 @@ func ErrorDetail(err error) string {
 	return err.Error()
 }
 
+// sanitizeUpload is Sanitize for a request that stores into a registry: only
+// there does the refusal for a full record limit have its own code.
+func sanitizeUpload(err error) error {
+	var remoteError *registrytransport.Error
+	if errors.As(err, &remoteError) {
+		for _, d := range remoteError.Errors {
+			if strings.Contains(d.Message, RecordsFullMessage) {
+				return &Error{Code: "RECORDS_FULL"}
+			}
+		}
+	}
+	return Sanitize(err)
+}
+
 func Sanitize(err error) error {
 	if err == nil {
 		return nil

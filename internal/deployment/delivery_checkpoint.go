@@ -121,7 +121,7 @@ func (d Delivery) validate() error {
 	if active != (r.Running != nil) {
 		return ErrInputs
 	}
-	if active && (r.Inventory.Active.Operation != r.Running.Operation || r.Inventory.Active.Submitter != r.Running.Submitter || r.Inventory.Active.Epoch != r.Running.Epoch || (Blueprint{r.Inventory.Active.Plan}).Digest() != (Blueprint{r.Running.Candidate.Plan}).Digest()) {
+	if active && (r.Inventory.Active.Operation != r.Running.Operation || r.Inventory.Active.Submitter != r.Running.Submitter || r.Inventory.Active.Epoch != r.Running.Epoch || (Execution{d: *r.Inventory.Active}).PlanID() != (Blueprint{r.Running.Candidate.Plan}).Digest()) {
 		return ErrInputs
 	}
 	if r.LastSuccess != nil && !d.recordedSelection(*r.LastSuccess, "Succeeded") {
@@ -131,7 +131,7 @@ func (d Delivery) validate() error {
 		return ErrInputs
 	}
 	switch r.SourceError {
-	case "", "fetch", "missing", "invalid", "scope", "policy", "name-conflict", "alias-conflict":
+	case "", "fetch", "missing", "invalid", "scope", "policy", "name-conflict", "alias-conflict", "requests-limit":
 	default:
 		return ErrInputs
 	}
@@ -139,8 +139,8 @@ func (d Delivery) validate() error {
 }
 func (d Delivery) recordedSelection(s deliverySelection, status string) bool {
 	plan := (Blueprint{s.Candidate.Plan}).Digest()
-	if active := d.d.Inventory.Active; active != nil && active.Operation == s.Operation && active.Submitter == s.Submitter && active.Epoch == s.Epoch && (Blueprint{active.Plan}).Digest() == plan {
-		e := Execution{*active}
+	if active := d.d.Inventory.Active; active != nil && active.Operation == s.Operation && active.Submitter == s.Submitter && active.Epoch == s.Epoch && (Execution{d: *active}).PlanID() == plan {
+		e := Execution{d: *active}
 		if e.Status() == status || status == "Succeeded" && e.d.CompletedAt != 0 {
 			return true
 		}

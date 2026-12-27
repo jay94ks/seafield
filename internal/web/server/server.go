@@ -33,6 +33,9 @@ import (
 type Options struct {
 	Client sfc.Client
 	Store  *store.Store
+	// Writer, when set, says whether this server may run the automatic work
+	// and write (webd.Writer.Hold).
+	Writer func(context.Context) (context.Context, context.CancelFunc, bool)
 	Static fs.FS // UI build (index.html at root); nil serves a notice
 	// TrustedProxies: connections from these addresses (the ingress) may
 	// say by X-Forwarded-Proto that the browser's request was HTTPS.
@@ -86,6 +89,7 @@ type Server struct {
 	sessions      *sessions
 	mux           *routeMux
 	log           *slog.Logger
+	seen          tenantSeen
 	now           func() time.Time
 	cur           atomic.Pointer[store.Settings] // saved web settings (nil: defaults)
 	acme          acmeRunner
@@ -97,12 +101,26 @@ type Server struct {
 	acmeHTTP      acmeHTTPState
 	providerKeys  providerKeyCache // provider_keys.go
 	live          liveState
-	mcpOAuth      mcpOAuthState
-	images        imageCache // registry catalog pages (memory only)
-	uploads       uploadSet  // image archive uploads (data folder)
-	backup        autoBackupState
-	aiLive        aiLive // coordinator transcripts (memory only)
-	watch         incidentWatch
+	flights       flights // flight.go
+	// homeWait is homeSectionWait (shorter in tests).
+	homeWait time.Duration
+	// readDone, when set (tests), is told each read's sfcd call count.
+	readDone func(route string, calls int)
+	mcpOAuth mcpOAuthState
+	images   imageCache // registry catalog pages (memory only)
+	uploads  uploadSet  // image archive uploads (data folder)
+	backup   autoBackupState
+	aiLive   aiLive // coordinator transcripts (memory only)
+	watch    incidentWatch
+	// Only the watcher's rounds use these (start_tries.go).
+	incidentsWereOff, startTriesRead bool
+	startWaits                       map[string]bool // tenants with a waiting start
+	startWaitsChecked                time.Time
+	// look: what of the present state could not be read yet.
+	look presentLook
+	// startWaitsOff: tenants whose waits were checked while incident
+	// response was off and not yet read since it is on.
+	startWaitsOff map[string]bool
 	alerts        opsAlertState
 	hooks         webhookState
 }
@@ -124,7 +142,7 @@ func New(opt Options) *Server {
 	if opt.CallTimeout == 0 {
 		opt.CallTimeout = 30 * time.Second
 	}
-	s := &Server{opt: opt, log: opt.Logger, now: opt.Now, mux: newRouteMux()}
+	s := &Server{opt: opt, log: opt.Logger, now: opt.Now, mux: newRouteMux(), homeWait: homeSectionWait}
 	s.sessions = newSessions(opt.Store, opt.Now, opt.LoginTTL)
 	s.loadSettings()
 	s.sessions.limits = s.sessionLimits
@@ -143,6 +161,8 @@ func (s *Server) Run(ctx context.Context) {
 	t := time.NewTicker(5 * time.Second)
 	defer t.Stop()
 	lastPrune := time.Time{}
+	held := s.writerTurn(ctx)
+	defer held.stop()
 	for {
 		select {
 		case <-ctx.Done():
@@ -151,14 +171,24 @@ func (s *Server) Run(ctx context.Context) {
 			return
 		case <-t.C:
 			s.sessions.sweep()
-			s.autoBackupTick()
-			s.incidentTick(ctx)
-			if s.now().Sub(lastPrune) > time.Hour {
+			work, ok := held.next()
+			hourly := s.now().Sub(lastPrune) > time.Hour
+			if hourly {
 				lastPrune = s.now()
+				s.aiLive.sweep(s.now())
+			}
+			if !ok {
+				if hourly {
+					s.pruneReaders()
+				}
+				continue
+			}
+			s.autoBackupTick()
+			s.incidentTick(work)
+			if hourly {
 				s.prune()
 				s.acmeTick()
-				s.aiCatalogTick(ctx)
-				s.aiLive.sweep(s.now())
+				s.aiCatalogTick(work)
 			}
 		}
 	}
@@ -266,6 +296,9 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 }
 
 func writeError(w http.ResponseWriter, status int, code, msg string) {
+	if strings.Contains(msg, store.ErrNotWriter.Error()) {
+		status, code, msg = http.StatusServiceUnavailable, "not-writer", "cannot be saved now, try again shortly: "+msg
+	}
 	writeJSON(w, status, map[string]apiError{"error": {Code: code, Message: msg}})
 }
 
@@ -326,6 +359,8 @@ func (s *Server) backendError(ws *webSession, err error) (int, apiError) {
 			code = "disconnected"
 		case sfc.CodeTransport:
 			code = "disconnected"
+		case sfc.CodeReadWait:
+			return http.StatusGatewayTimeout, apiError{Code: "timeout", Message: me.Detail}
 		}
 		return statusOf(code), apiError{Code: code, InputCode: me.InputCode, Leader: me.Leader, Message: me.Detail}
 	}
@@ -353,10 +388,11 @@ func readJSON(w http.ResponseWriter, r *http.Request, v any) bool {
 	return true
 }
 
-// callCtx bounds one sfcd call. A read does not follow the browser's
-// cancellation: a login's calls share one sfcd connection, and a call
-// cancelled mid-way closes it for every call behind it, so a read runs to
-// its answer or CallTimeout. A write still stops when the request does.
+// callCtx bounds one request's sfcd calls. A read does not follow the
+// browser's cancellation: a call cancelled mid-way closes its sfcd
+// connection for every call behind it, so a call on the wire runs to its
+// answer or CallTimeout (flight.go keeps further ones from starting). A
+// write still stops when the request does.
 func (s *Server) callCtx(r *http.Request) (context.Context, context.CancelFunc) {
 	parent := r.Context()
 	if r.Method == http.MethodGet || r.Method == http.MethodHead {

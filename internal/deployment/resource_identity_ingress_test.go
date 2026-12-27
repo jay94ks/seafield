@@ -12,7 +12,7 @@ import (
 
 func TestReplacementIdentityKeepsOriginalIngressOwnerForNewAppPlan(t *testing.T) {
 	f, input, ctx := managedNetworkFixture(t)
-	declaration := &IngressDeclaration{Node: "node-b", Host: "app.test", Listeners: []ListenerDeclaration{{Address: "192.0.2.12:8080"}}, Runtime: IngressRuntime{MaxRequests: 2, MaxConnections: 8, MaxHeaderBytes: 4096, MaxBodyBytes: 1 << 20, BufferBytes: 128 << 10, RequestTimeoutMS: 30000, DialTimeoutMS: 1000, ResponseHeaderTimeoutMS: 2000, HealthIntervalMS: 100}}
+	declaration := &IngressDeclaration{Node: srvB, Host: "app.test", Listeners: []ListenerDeclaration{{Address: "192.0.2.12:8080"}}, Runtime: IngressRuntime{MaxRequests: 2, MaxConnections: 8, MaxHeaderBytes: 4096, MaxBodyBytes: 1 << 20, BufferBytes: 128 << 10, RequestTimeoutMS: 30000, DialTimeoutMS: 1000, ResponseHeaderTimeoutMS: 2000, HealthIntervalMS: 100}}
 	declaration.Backend.Service, declaration.Backend.Port, declaration.Backend.HealthPath = "web", 8080, "/readyz"
 	input.Sfc.Ingress = declaration
 	original, err := CompileApp(input, f.c, ctx)
@@ -22,10 +22,10 @@ func TestReplacementIdentityKeepsOriginalIngressOwnerForNewAppPlan(t *testing.T)
 	ctx.Current = frozenManagedGoals(t, original, ctx.Current)
 	objects := maps.Clone(ctx.Current)
 	nextKey := private(75)
-	node := ctx.Nodes["node-b"]
+	node := ctx.Nodes[srvB]
 	node.Key = public(nextKey)
-	node.ResourceKeys = replacementResourceKey(t, f.cluster, "node-b", f.nb, nextKey)
-	ctx.Nodes["node-b"] = node
+	node.ResourceKeys = replacementResourceKey(t, f.cluster, srvB, f.nb, nextKey)
+	ctx.Nodes[srvB] = node
 	next, err := CompileApp(input, f.c, ctx)
 	if err != nil {
 		t.Fatal("new plan lost original listener", err)
@@ -51,7 +51,7 @@ func TestReplacementIdentityKeepsOriginalIngressOwnerForNewAppPlan(t *testing.T)
 			changed := ctx
 			changed.Nodes = maps.Clone(ctx.Nodes)
 			changed.Current = maps.Clone(ctx.Current)
-			n := changed.Nodes["node-b"]
+			n := changed.Nodes[srvB]
 			n.ResourceKeys = lifecycle.OwnIdentityTransitions(n.ResourceKeys)
 			var g GoalCommand
 			object := changed.Current[ingressKey]
@@ -68,9 +68,9 @@ func TestReplacementIdentityKeepsOriginalIngressOwnerForNewAppPlan(t *testing.T)
 			case "other-app":
 				g.App = "foreign"
 			case "other-node":
-				g.Node = "node-a"
+				g.Node = srvA
 			}
-			changed.Nodes["node-b"] = n
+			changed.Nodes[srvB] = n
 			body, _ := json.Marshal(g)
 			object.Value = string(body)
 			changed.Current[ingressKey] = object

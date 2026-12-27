@@ -3,9 +3,11 @@
 package enginefake
 
 import (
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
+	"os"
 	"os/exec"
 	"runtime"
 	"slices"
@@ -109,7 +111,51 @@ func (e *Engine) createBridgeLink(n *netw) error {
 		_ = h.LinkDel(link)
 		return err
 	}
+	if err := e.forwardIPv4(); err != nil {
+		_ = h.LinkDel(link)
+		return err
+	}
 	return nil
+}
+
+// forwardIPv4 turns packet forwarding on in the node's namespace, as the
+// engine does for its bridges: without it a container is unreachable from
+// another node. The test's own namespace is left as it is.
+func (e *Engine) forwardIPv4() error {
+	if e.hostNetNS == "" {
+		return nil
+	}
+	ns, err := netns.GetFromPath(e.hostNetNS)
+	if err != nil {
+		return err
+	}
+	defer ns.Close()
+	done := make(chan error, 1)
+	go func() {
+		runtime.LockOSThread()
+		orig, err := netns.Get()
+		if err != nil {
+			runtime.UnlockOSThread()
+			done <- err
+			return
+		}
+		defer orig.Close()
+		if err = netns.Set(ns); err != nil {
+			runtime.UnlockOSThread()
+			done <- err
+			return
+		}
+		err = os.WriteFile("/proc/sys/net/ipv4/ip_forward", []byte("1\n"), 0o644)
+		// The thread must not end here: child nodes die with the thread that
+		// started them (Pdeathsig). It stays locked only if it cannot return.
+		if back := netns.Set(orig); back != nil {
+			done <- back
+			return
+		}
+		runtime.UnlockOSThread()
+		done <- err
+	}()
+	return <-done
 }
 
 func (e *Engine) deleteBridgeLink(n *netw) {
@@ -195,6 +241,13 @@ func (e *Engine) connectSandbox(c *ctr, n *netw, es *apinetwork.EndpointSettings
 	host, peer := "ve"+c.ID[:10]+strconv.Itoa(index), "vc"+c.ID[:10]+strconv.Itoa(index)
 	attrs := netlink.NewLinkAttrs()
 	attrs.Name, attrs.MasterIndex, attrs.MTU = host, bridge.Attrs().Index, bridge.Attrs().MTU
+	// The veth of this container's last run goes with its namespace, which
+	// the kernel tears down on its own time.
+	if old, err := h.LinkByName(host); err == nil {
+		if err = h.LinkDel(old); err != nil && !errors.As(err, &netlink.LinkNotFoundError{}) {
+			return err
+		}
+	}
 	if err = h.LinkAdd(&netlink.Veth{LinkAttrs: attrs, PeerName: peer}); err != nil {
 		return err
 	}
@@ -220,6 +273,11 @@ func (e *Engine) connectSandbox(c *ctr, n *netw, es *apinetwork.EndpointSettings
 	name := "eth" + strconv.Itoa(index)
 	if err = ch.LinkSetName(inner, name); err == nil {
 		err = ch.AddrAdd(inner, &netlink.Addr{IPNet: &ip})
+	}
+	// The MAC follows the address, so a container that starts again is the
+	// same neighbor to the hosts that still hold its ARP entry.
+	if err == nil {
+		err = ch.LinkSetHardwareAddr(inner, append(net.HardwareAddr{0x02, 0x42}, ip.IP.To4()...))
 	}
 	if err == nil {
 		err = ch.LinkSetUp(inner)

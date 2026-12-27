@@ -6,3 +6,4 @@ User typed method `volume-usage`의 `Params:{Tenant,Volume:{App,ID}}`는 논리 
 
 node별 관측은 동시1개·100,000 entry·깊이64·원 요청 context 기한을 사용한다. field/body/stream 한도와 peer admission은 기존 Management/User 계약이다. 사용량은 읽기 전용이며 writer Start 허가·pin 반환·일관된 backup·물리 quota를 만들지 않는다. actual owner 관측이 없으면 cached/default0 응답으로 fallback하지 않는다.
 
+User typed method `volume-mounts`는 같은 `Params`를 받고 current session/tenant Read를 확인한 뒤, 확정 상태에서 그 Volume의 원격 consumer를 고른다. home 노드의 준비 여부는 보지 않는다. consumer의 runner마다 Management `volume-mounts-observe`(current member/read, Latest=false, 입력은 Volume Scope, 2초 상한)로 그 노드의 mount 상태를 묻는다. 관측은 저장하지 않는다. 이 method를 모르는 노드는 `unknown`, 닿지 않는 노드는 `no-answer`로 나온다.

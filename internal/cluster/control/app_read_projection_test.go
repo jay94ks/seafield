@@ -17,7 +17,7 @@ func TestAppsReadProjectionReturnsOwnedResults(t *testing.T) {
 	// Binding the Task changes the managed DNS projection. Publish that exact
 	// current view too; an older empty projection must remain insufficient.
 	applyDNSCoreReport(t, f, managedDNSCoreReport(t, f, f.node), state.Applied)
-	permitAppsDecoded.Store(nil)
+	resetPermitAppsDecodes()
 	first, err := f.p.ProjectResources(f.s)
 	if err != nil {
 		t.Fatal(err)

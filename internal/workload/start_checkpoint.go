@@ -63,3 +63,22 @@ func (d *DockerDriver) ExecuteCheckpoint(ctx context.Context, key string, op rec
 	local.saveStart = save
 	return local.Execute(ctx, key, op)
 }
+
+// RecoverCheckpoint recovers an Apply that has no Start checkpoint. The
+// checkpoint is saved before every Start, so its absence proves that no Start
+// was sent for op. A created container is started now, once, under a
+// checkpoint of its own. A missing one is created again: its name is unique in
+// the engine, so a create whose answer was lost cannot make a second one. A
+// container with volumes keeps the volumes' own create and start records.
+func (d *DockerDriver) RecoverCheckpoint(ctx context.Context, key string, op reconcile.Operation, save func([]byte) error) (reconcile.Outcome, error) {
+	local := *d
+	local.saveStart = save
+	s, _, err := local.parameters(key, op)
+	if err != nil {
+		return reconcile.EffectUnknown, err
+	}
+	if len(s.Volumes) > 0 {
+		return local.Recover(ctx, key, op)
+	}
+	return local.Execute(ctx, key, op)
+}

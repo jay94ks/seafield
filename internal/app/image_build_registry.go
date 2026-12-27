@@ -19,7 +19,7 @@ import (
 )
 
 func (r *Runtime) imageBuildRegistryPermit(ctx context.Context, spec imagebuild.JobSpec, action, image string) (control.ImageBuildRegistryPermit, error) {
-	if spec.Validate() != nil || spec.Cluster != r.controlPolicy.Cluster || spec.Scope.Root.Key != r.Identity.Public {
+	if spec.Validate() != nil || spec.Cluster != r.controlPolicy.Cluster || spec.Root().Key != r.Identity.Public {
 		return control.ImageBuildRegistryPermit{}, sfcp.ErrAdmission
 	}
 	q := control.ImageBuildRegistryRequest{Tenant: spec.Tenant, Job: spec.ID, Snapshot: spec.Digest(), Action: action, Image: image, At: time.Now().Unix()}
@@ -32,6 +32,22 @@ func (r *Runtime) imageBuildRegistryPermit(ctx context.Context, spec imagebuild.
 			return control.ImageBuildRegistryPermit{}, fmt.Errorf("%w: registry %s permit: %s: %v", sfcp.ErrAdmission, action, what, cause)
 		}
 		return control.ImageBuildRegistryPermit{}, fmt.Errorf("%w: registry %s permit: %s", sfcp.ErrAdmission, action, what)
+	}
+	if spec.Folder != nil {
+		entry, found := r.folderRunOf(spec)
+		if !found || entry.permit == nil {
+			return refuse("the folder build is not running", nil)
+		}
+		view, err := r.currentView(ctx)
+		if err != nil || view.Local {
+			return refuse("the cluster state is not current", err)
+		}
+		q.Folder = entry.permit
+		permit, err := r.controlPolicy.ImageBuildRegistryPermit(view.State, r.Identity.Public, q)
+		if err != nil {
+			return refuse("this server's state refuses it", err)
+		}
+		return permit, nil
 	}
 	reply, err := r.appCall(ctx, "image-build-registry-permit", raw)
 	if err != nil {
@@ -122,6 +138,9 @@ func (r *Runtime) imageBuildRegistryLogin(ctx context.Context, spec imagebuild.J
 	}
 	now := time.Now().Unix()
 	grant := registry.Grant{Cluster: spec.Cluster, Tenant: spec.Tenant, Registry: permit.Run.Spec.ID, Authority: permit.Run.Spec.Authority, Repository: repository, Actions: actions, Subject: registry.Subject{Build: &permit.Subject}, IssuedAt: now, ExpiresAt: min(now+int64(permit.Run.Spec.TokenSeconds), int64(spec.CreatedAt+spec.Policy.Seconds))}
+	if permit.Folder != nil {
+		grant.Subject = registry.Subject{Folder: permit.Folder}
+	}
 	credential, err := registry.IssueLogin(grant, r.Identity.Private)
 	if err != nil {
 		return control.ImageBuildRegistryPermit{}, nil, err

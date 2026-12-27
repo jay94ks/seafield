@@ -170,3 +170,27 @@ func TestBlockedRetryAfter(t *testing.T) {
 		t.Fatal("temporary denial lacks retry delay", response)
 	}
 }
+
+// Ingress on with no gateways set (a server that joined with the engine,
+// A716) opens no port, whatever the tree holds.
+func TestNoGatewaysOpenNoPort(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	m, err := Open(ctx, filepath.Join(t.TempDir(), "ingress.db"), boundaryDependencies{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+	if err = m.ConfigureGateways(GatewayConfiguration{}, nil); err != nil {
+		t.Fatal(err)
+	}
+	m.SetTree(1, treeApply(t, tree.Tree{},
+		treeOp(t, tree.OpDomainAdd, "a.test", tree.DomainValue{}),
+		treeOp(t, tree.OpSlotAdd, "a.test:443/", tree.SlotValue{Kind: tree.SlotStatic, Static: &tree.Static{Status: 200}}),
+	), treeTestResolver)
+	m.OpenTree()
+	m.SettleGateways()
+	if got := m.ListenEndpoints(); len(got) != 0 || len(m.Gateways()) != 0 {
+		t.Fatal("listens without a gateway", got)
+	}
+}

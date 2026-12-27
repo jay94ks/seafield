@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jay94ks/seafield/internal/deployment"
 	"github.com/jay94ks/seafield/internal/engine"
 	"github.com/jay94ks/seafield/internal/logstore"
 	"github.com/jay94ks/seafield/internal/sfcp"
@@ -191,10 +192,8 @@ func (e engineLogs) Ack(ctx context.Context, container string, upto uint64) erro
 func logMeta(id string, attrs map[string]string) logstore.Meta {
 	key := attrs["org.sfc.key"]
 	m := logstore.Meta{Container: id, Name: strings.TrimPrefix(attrs["name"], "/"), Key: key}
-	// workload/task/TENANT/APP/SERVICE, or .../SERVICE/NODE/rN for a
-	// replica (deployment.TaskInstance.ResourceID).
-	if parts := strings.Split(key, "/"); (len(parts) == 5 || len(parts) == 7) && parts[0] == "workload" && parts[1] == "task" {
-		m.Tenant, m.App, m.Service = parts[2], parts[3], parts[4]
+	if tenant, app, instance, err := deployment.TaskFromKey(key); err == nil {
+		m.Tenant, m.App, m.Service = tenant, app, instance.Service
 	}
 	return m
 }
