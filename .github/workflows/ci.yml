@@ -60,19 +60,50 @@ jobs:
       # runner's Docker with a memory reservation, memory.low read back from its
       # cgroup (and after an in-place update). The image is pinned by digest
       # (registry.k8s.io/pause 3.10) and pulled by the test.
-      - run: sudo --preserve-env=GOCACHE,GOMODCACHE,GOPATH,GOFLAGS,SFC_TEST_REAL_ENGINE,SFC_TEST_REAL_IMAGE,SFC_TEST_VPN,SFC_TEST_KERNEL env "PATH=$PATH" go test -p 2 -timeout 50m ./...
+      # tests/clusterfixture runs in the cluster-test job.
+      - run: sudo --preserve-env=GOCACHE,GOMODCACHE,GOPATH,GOFLAGS,SFC_TEST_REAL_ENGINE,SFC_TEST_REAL_IMAGE,SFC_TEST_KERNEL env "PATH=$PATH" go test -p 2 -timeout 50m $(go list ./... | grep -v '/tests/clusterfixture$')
         env:
           GOCACHE: /tmp/go-cache
           GOMODCACHE: /tmp/go-mod
           SFC_TEST_REAL_ENGINE: "1"
-          # tests/clusterfixture VPN tests: fail, not skip, when this runner
-          # cannot run them (root, /dev/net/tun, nft).
-          SFC_TEST_VPN: "1"
           # internal/network TestRealBoundaryKernelLearnsTheRelayPathLimit...:
           # a TUN in its own network namespace, the kernel reads our ICMP
           # answer; fails, not skips, without root or /dev/net/tun.
           SFC_TEST_KERNEL: "1"
           SFC_TEST_REAL_IMAGE: registry.k8s.io/pause@sha256:ee6521f290b2168b6e0935a181d4cff9be1ac3f505666ef0e3c98fae8199917a
+
+  # The cluster tests start several nodes each and take over an hour in one
+  # run, so they are dealt out over four runners.
+  cluster-test:
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Prepare the root test environment
+        run: |
+          chmod o+x /home/runner /home/runner/work "$(dirname "$GITHUB_WORKSPACE")"
+          chmod -R o+rX "$GITHUB_WORKSPACE"
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq nftables
+      - name: Run this runner's share of the cluster tests
+        run: |
+          tests=$(go test -list '^Test' ./tests/clusterfixture | grep '^Test' | awk 'NR % 4 == ${{ matrix.shard }}' | paste -sd '|')
+          test -n "$tests"
+          sudo --preserve-env=GOCACHE,GOMODCACHE,GOPATH,GOFLAGS,SFC_TEST_VPN env "PATH=$PATH" go test -count=1 -timeout 50m -run "^($tests)\$" ./tests/clusterfixture
+        env:
+          GOCACHE: /tmp/go-cache
+          GOMODCACHE: /tmp/go-mod
+          # VPN tests: fail, not skip, when this runner cannot run them (root,
+          # /dev/net/tun, nft).
+          SFC_TEST_VPN: "1"
 
   web:
     if: github.event_name != 'pull_request'
