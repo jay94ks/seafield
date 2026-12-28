@@ -385,8 +385,19 @@ func TestTakeoverKeepsAServingGenerationUntilEveryListenerLeftTheOlder(t *testin
 // off: with it the kept generation keeps its private inputs.
 func takeoverKeepsAServingGeneration(t *testing.T, inputs bool) {
 	t.Helper()
+	servingTakeover(t, inputs, nil, nil)
+}
+
+// servingTakeover is takeoverKeepsAServingGeneration with services added by
+// add. With stop set it returns the fixture and the kept Task as soon as the
+// first takeover is admitted, before stop's caller sends anything of it.
+func servingTakeover(t *testing.T, inputs bool, add func(*Compose), stop func(*inventoryFixture, string)) {
+	t.Helper()
 	x := redeployedFixtureBegin(t, func(_ *fixture, input *Compose, _ *PlanningContext) {
 		runtime := IngressRuntime{MaxRequests: 2, MaxConnections: 8, MaxHeaderBytes: 4096, MaxBodyBytes: 1 << 20, BufferBytes: 128 << 10, RequestTimeoutMS: 30000, DialTimeoutMS: 1000, ResponseHeaderTimeoutMS: 2000, HealthIntervalMS: 100}
+		if add != nil {
+			add(input)
+		}
 		input.Sfc.Ingress = &IngressDeclaration{Node: srvA, Listeners: []ListenerDeclaration{{Shared: "https"}}, Runtime: runtime, Routes: []IngressRouteDeclaration{
 			{ID: "a", Host: "a.test", Path: "/", Service: "web", Network: "app", Port: 8080, HealthPath: "/readyz", Node: srvA},
 			{ID: "b", Host: "b.test", Path: "/", Service: "web", Network: "app", Port: 8080, HealthPath: "/readyz", Node: srvB},
@@ -438,6 +449,10 @@ func takeoverKeepsAServingGeneration(t *testing.T, inputs bool) {
 	}
 	x.keep(next, nil)
 	x.b = b
+	if stop != nil {
+		stop(x, first)
+		return
+	}
 	x.e, _ = x.a.Execution()
 	stage, _ = x.e.Stage(first)
 	if stage.Previous == nil || stage.Previous.Result != *served.Result || stage.Abandoned == nil || stage.Abandoned.Result.Generation != original.Generation {

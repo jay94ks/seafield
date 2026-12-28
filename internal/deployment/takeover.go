@@ -227,8 +227,10 @@ func (a Inventory) takingOver(e Execution) (Inventory, error) {
 
 // promotedSources are the taken over rollouts the originals of plan come
 // from, beside Previous: old itself when its new generation became an
-// original, and those old already kept.
-func (a Inventory) promotedSources(old Execution, plan ReplacementPlan) ([]*executionRecord, error) {
+// original, and those old already kept. With every, a container the plan
+// leaves alone keeps its record too, for a later takeover that replaces it:
+// at most one record per claim.
+func (a Inventory) promotedSources(old Execution, plan ReplacementPlan, previous Execution, every bool) ([]*executionRecord, error) {
 	stripped := func(source Execution) *executionRecord {
 		record := source.d
 		record.Replacement = nil
@@ -243,6 +245,23 @@ func (a Inventory) promotedSources(old Execution, plan ReplacementPlan) ([]*exec
 		candidates = append(candidates, old.d.Replacement.Promoted...)
 	}
 	var out []*executionRecord
+	if every {
+		keep := map[*executionRecord]bool{}
+		for _, claim := range a.d.Claims {
+			if claim.Removed || previous.ran(claim) {
+				continue
+			}
+			if at := slices.IndexFunc(candidates, func(record *executionRecord) bool { return (Execution{d: *record}).sent(claim) }); at >= 0 {
+				keep[candidates[at]] = true
+			}
+		}
+		for _, record := range candidates {
+			if keep[record] {
+				out = append(out, record)
+			}
+		}
+		return out, nil
+	}
 	for _, record := range candidates {
 		source := Execution{d: *record}
 		used := slices.ContainsFunc(plan.Waves, func(w ReplacementWave) bool {
@@ -256,6 +275,40 @@ func (a Inventory) promotedSources(old Execution, plan ReplacementPlan) ([]*exec
 		}
 	}
 	return out, nil
+}
+
+// sent reports whether e sent the command of claim.
+func (e Execution) sent(claim Claim) bool {
+	at := e.index(claim.Step.Key)
+	return at >= 0 && e.d.Stages[at].Command != nil && *e.d.Stages[at].Command == claim.Command
+}
+
+// ran reports whether e ran claim's step and applied what claim holds: what
+// the source of an original has to show. The command may be a later request
+// than the claim's, of a deploy that left the step as it was.
+func (e Execution) ran(claim Claim) bool {
+	at := e.index(claim.Step.Key)
+	if at < 0 {
+		return false
+	}
+	actual, original := e.d.Stages[at], e.d.Plan.Steps[at]
+	return actual.Command != nil && actual.Result != nil && actual.Result.Code == state.Applied && actual.Command.Value == claim.Command.Value && actual.Result.Revision == claim.Result.Revision && actual.Result.Generation == claim.Result.Generation && original.Kind == claim.Step.Kind && original.Node == claim.Step.Node && original.Owner == claim.Step.Owner && bytes.Equal(original.Goal, claim.Step.Goal)
+}
+
+// lostSource is the key of a replaced original whose record this rollout does
+// not have: neither Previous nor a kept one sent it.
+func (e Execution) lostSource() (string, bool) {
+	r := e.d.Replacement
+	old := Execution{d: *r.Previous}
+	for _, stage := range e.d.Stages {
+		if stage.Previous == nil || stage.Previous.Removed || r.claimed(old, stage.Key) {
+			continue
+		}
+		if source := e.originalSource(e.index(stage.Key)); !source.ran(*stage.Previous) {
+			return stage.Key, true
+		}
+	}
+	return "", false
 }
 
 // older is the generation behind a promoted original while it is not let go:
@@ -338,6 +391,10 @@ func abandonedBy(e Execution) map[string]AbandonedGeneration {
 // FeatureTakeoverInputs is the PlanningContext feature of an entry that uses
 // buildinfo.AppTakeoverInputsV1.
 const FeatureTakeoverInputs = "app-takeover-inputs"
+
+// FeatureTakeoverSources is the PlanningContext feature of an entry that uses
+// buildinfo.AppTakeoverSourcesV1.
+const FeatureTakeoverSources = "app-takeover-sources"
 
 // WithTakeoverInputs returns a with the app-takeover-inputs verdict on or
 // off: a takeover keeps the private inputs of a generation it keeps.

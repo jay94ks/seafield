@@ -89,7 +89,7 @@ func open(t *testing.T, mutate func(*Config)) (*Endpoint, *values) {
 	anchor := peercred.Process{PID: os.Getpid(), FD: fd}
 	defer anchor.Close()
 	v := &values{snap: Snapshot{Revision: "r1", Values: map[string]string{"db": "one", "token": "t1"}}}
-	cfg := Config{Name: "test", Dir: t.TempDir(), Anchor: anchor, UID: uint32(os.Getuid()), GID: uint32(os.Getgid()), Fetch: v.fetch, Logf: t.Logf}
+	cfg := Config{Name: "test", Dir: t.TempDir(), Anchor: anchor, UID: uint32(os.Getuid()), GID: uint32(os.Getgid()), Fetch: v.fetch, Logf: logUntilEnd(t)}
 	if mutate != nil {
 		mutate(&cfg)
 	}
@@ -103,6 +103,21 @@ func open(t *testing.T, mutate func(*Config)) (*Endpoint, *values) {
 		t.Fatalf("socket mode = %v %v", info, err)
 	}
 	return e, v
+}
+
+// logUntilEnd is t.Logf until the test ends: a connection may still be ending
+// after its endpoint closed, and t.Logf panics then.
+func logUntilEnd(t *testing.T) func(string, ...any) {
+	var mu sync.Mutex
+	ended := false
+	t.Cleanup(func() { mu.Lock(); ended = true; mu.Unlock() })
+	return func(format string, args ...any) {
+		mu.Lock()
+		defer mu.Unlock()
+		if !ended {
+			t.Logf(format, args...)
+		}
+	}
 }
 
 func dial(t *testing.T, e *Endpoint) *client.Client {
@@ -389,7 +404,7 @@ func TestEndpointClosesWhenItsContainerEnds(t *testing.T) {
 	anchor := peercred.Process{PID: child.Process.Pid, FD: fd}
 	defer anchor.Close()
 	v := &values{snap: Snapshot{Revision: "r1", Values: map[string]string{"k": "v"}}}
-	e, err := Open(Config{Name: "test", Dir: t.TempDir(), Anchor: anchor, UID: uint32(os.Getuid()), GID: uint32(os.Getgid()), Fetch: v.fetch, Logf: t.Logf})
+	e, err := Open(Config{Name: "test", Dir: t.TempDir(), Anchor: anchor, UID: uint32(os.Getuid()), GID: uint32(os.Getgid()), Fetch: v.fetch, Logf: logUntilEnd(t)})
 	if err != nil {
 		t.Fatal(err)
 	}

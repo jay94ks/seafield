@@ -217,5 +217,5 @@ func (d *DockerDriver) retireVolumes(ctx context.Context, s ContainerSpec, key s
 	if err != nil || len(refs) == 0 {
 		return err
 	}
-	return d.Volumes.RetireAll(ctx, refs)
+	return d.Volumes.RetireAllAs(ctx, refs, op.Target.Spec)
 }

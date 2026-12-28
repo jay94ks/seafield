@@ -9,11 +9,14 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/jay94ks/seafield/internal/cluster/control"
 	"github.com/jay94ks/seafield/internal/cluster/state"
+	"github.com/jay94ks/seafield/tests/enginefake"
 )
 
 // volumeFile writes a file into the app's volume and returns a check that it
@@ -68,6 +71,51 @@ func TestLimitsOfAServiceWithAVolumeChangeInPlace(t *testing.T) {
 	p.must("limits-then-image", shape{Image: "b", Limits: true})
 	p.must("image", shape{Image: "a", Limits: true})
 	kept("the deploys after the down")
+}
+
+// An `app down` ends after the engine refused a change of a running
+// container's limits, for a service with a volume: the change away from the
+// values it was created with, and the change back to them. The volume keeps
+// its data.
+func TestDownEndsAfterRefusedLimitsOfAServiceWithAVolume(t *testing.T) {
+	p := startProd(t)
+	kept := p.volumeFile()
+	var refuse atomic.Bool
+	var refused atomic.Int32
+	for _, n := range p.c.Nodes {
+		n.Engine.SetFault(func(method, path string) enginefake.Fault {
+			if refuse.Load() && method == "POST" && strings.HasPrefix(path, "/containers/") && strings.HasSuffix(path, "/update") {
+				refused.Add(1)
+				return enginefake.FailBefore
+			}
+			return enginefake.NoFault
+		})
+	}
+	check := func(id string, s shape) {
+		t.Helper()
+		before := refused.Load()
+		refuse.Store(true)
+		if got := p.deploy(id, s, 40*time.Second); got == id+" Succeeded" {
+			t.Fatal("the deploy ended although the engine refuses the change: ", got)
+		}
+		if refused.Load() == before {
+			t.Fatal("the engine was not asked to change the container: ", id)
+		}
+		p.down("down-" + id)
+		refuse.Store(false)
+		for i, n := range p.c.Nodes {
+			if left := n.Engine.Containers(nil); len(left) != 0 {
+				t.Error("containers left after down on node ", i, left)
+			}
+		}
+		kept("down-" + id)
+	}
+	check("raised", shape{Image: "a", Limits: true})
+	p.must("again", shape{Image: "a"})
+	p.must("limits", shape{Image: "a", Limits: true})
+	check("returned", shape{Image: "a"})
+	p.must("last", shape{Image: "b"})
+	kept("the deploy after the downs")
 }
 
 // A deploy that stopped on an older build at such a change, and the `app

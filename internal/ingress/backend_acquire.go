@@ -54,7 +54,7 @@ func (i *instance) noteAcquire(svc Service, b BackendSpec, ok bool) {
 		i.unacquired[key] = true
 		i.mu.Unlock()
 		if first {
-			i.recordHealth(svc, b, false)
+			i.recordHealth(svc, b, healthResult{})
 		}
 		return
 	}
@@ -65,7 +65,7 @@ func (i *instance) noteAcquire(svc Service, b BackendSpec, ok bool) {
 	if was {
 		// Its checks ran while it was held: take the newest verdict now.
 		if r, known := i.manager.health.latest(healthTargetKey(b)); known {
-			i.recordHealth(svc, b, r.healthy)
+			i.recordHealth(svc, b, r)
 		} else {
 			i.manager.health.checkNow(healthTargetKey(b), time.Now(), false)
 		}

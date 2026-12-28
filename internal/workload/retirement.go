@@ -14,6 +14,7 @@ import (
 	"github.com/jay94ks/seafield/internal/engine"
 	"github.com/jay94ks/seafield/internal/reconcile"
 	"github.com/jay94ks/seafield/internal/schema"
+	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/client"
 )
 
@@ -69,7 +70,11 @@ func (d *DockerDriver) Retire(ctx context.Context, key string, op reconcile.Oper
 	if lookup == "" && len(s.Volumes) == 0 && d.startCheckpoint != nil {
 		c := d.startCheckpoint
 		start, decodeErr := schema.Decode[containerStart](c.Data)
-		if decodeErr != nil || start.Schema != 1 || !validStartNative(start.Native) || c.Operation == 0 || c.Target != op.Target || op.Kind == reconcile.Apply && c.Operation != op.ID || op.Kind == reconcile.Remove && c.Operation >= op.ID {
+		// An in-place settings Apply keeps the container an earlier operation
+		// started, so its checkpoint is that earlier one's.
+		inPlace := op.Kind == reconcile.Apply && c.Operation < op.ID && sameContainer(c.Target, op.Target)
+		own := c.Target == op.Target && (op.Kind == reconcile.Apply && c.Operation == op.ID || op.Kind == reconcile.Remove && c.Operation < op.ID)
+		if decodeErr != nil || start.Schema != 1 || !validStartNative(start.Native) || c.Operation == 0 || !own && !inPlace {
 			return false, engine.ErrOwnership
 		}
 		// This exact native was positively observed and synced by the original
@@ -86,6 +91,9 @@ func (d *DockerDriver) Retire(ctx context.Context, key string, op reconcile.Oper
 	}
 	got, err := d.Engine.ContainerInspect(ctx, lookup)
 	if cerrdefs.IsNotFound(err) {
+		if s, _, _, err = d.changedNetworks(ctx, s, id, op); err != nil {
+			return false, err
+		}
 		if len(s.Volumes) > 0 {
 			if err = d.retireVolumes(ctx, s, key, op); err != nil {
 				return false, err
@@ -115,7 +123,18 @@ func (d *DockerDriver) Retire(ctx context.Context, key string, op reconcile.Oper
 	if proof.NativeID != "" && got.Container.ID != proof.NativeID {
 		return false, engine.ErrOwnership
 	}
-	lease, err := d.inspectNetworks(ctx, s, id)
+	// A settings change that did not finish leaves the container with some of
+	// its earlier settings.
+	unfinished := op.Kind == reconcile.Apply && sameContainer(d.applied, op.Target)
+	compared := func(got container.InspectResponse) container.InspectResponse {
+		if unfinished {
+			return withSettingsOf(got, s)
+		}
+		return got
+	}
+	// matched is s with the networks the container is on; s keeps every
+	// network it may hold a pin on.
+	s, matched, lease, err := d.retiringNetworks(ctx, s, id, op, got.Container)
 	if err != nil {
 		return false, err
 	}
@@ -123,7 +142,7 @@ func (d *DockerDriver) Retire(ctx context.Context, key string, op reconcile.Oper
 	if err != nil {
 		return false, err
 	}
-	if !d.matchContainer(ctx, got.Container, s, id, lease, inputs.Files) {
+	if !d.matchContainer(ctx, compared(got.Container), matched, id, lease, inputs.Files) {
 		return false, engine.ErrOwnership
 	}
 	if proof.NativeID == "" {
@@ -174,7 +193,7 @@ func (d *DockerDriver) Retire(ctx context.Context, key string, op reconcile.Oper
 		}
 	}
 	observed, err := d.Engine.ContainerInspect(ctx, proof.NativeID)
-	if err != nil || !d.matchContainer(ctx, observed.Container, s, id, lease, inputs.Files) || observed.Container.ID != proof.NativeID {
+	if err != nil || !d.matchContainer(ctx, compared(observed.Container), matched, id, lease, inputs.Files) || observed.Container.ID != proof.NativeID {
 		return false, errors.Join(reconcile.ErrPending, err)
 	}
 	if observed.Container.State.Running || observed.Container.State.Paused || observed.Container.State.Restarting {

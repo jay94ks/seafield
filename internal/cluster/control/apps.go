@@ -949,6 +949,7 @@ func (p Policy) reduceApps(s state.State, cmd state.Command) (map[string][]byte,
 			ctx.Features[deployment.FeatureSecretScopePins] = true
 		}
 		ctx.Features[deployment.FeatureTakeoverInputs] = cmd.Uses(buildinfo.From(buildinfo.AppTakeoverInputsV1))
+		ctx.Features[deployment.FeatureTakeoverSources] = cmd.Uses(buildinfo.From(buildinfo.AppTakeoverSourcesV1))
 		ctx.Features[deployment.FeatureSurgeIngress] = cmd.Uses(buildinfo.From(buildinfo.AppSurgeIngressV1))
 		ctx.Features[deployment.FeatureWaveSplit] = cmd.Uses(buildinfo.From(buildinfo.AppWaveSplitV1))
 		ctx.Features[deployment.FeatureImageFirst] = cmd.Uses(buildinfo.From(buildinfo.AppImageFirstV1))

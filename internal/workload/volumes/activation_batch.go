@@ -320,6 +320,13 @@ func (s *Activations) stopAgainDue(native string, p engine.StopPolicy) bool {
 // native ID. Otherwise deleting it for the first volume could strand the next
 // volume at an unobserved absence after a crash or response loss.
 func (s *Activations) RetireAll(ctx context.Context, refs []Activation) error {
+	return s.RetireAllAs(ctx, refs, "")
+}
+
+// RetireAllAs is RetireAll of a container whose settings may have changed in
+// place: it is stopped by the policy of current, its Task's spec now, rather
+// than by the one it was created with. An empty current means the latter.
+func (s *Activations) RetireAllAs(ctx context.Context, refs []Activation, current string) error {
 	refs, err := activationBatch(refs)
 	if err != nil {
 		return err
@@ -362,7 +369,11 @@ func (s *Activations) RetireAll(ctx context.Context, refs []Activation) error {
 			if !s.completeVolumeMounts(got, refs) || nativeID != "" && nativeID != got.ID {
 				return engine.ErrOwnership
 			}
-			policy, policyErr := engine.MatchStopPolicy(row.r.Task.Spec, got.Config)
+			spec := current
+			if spec == "" {
+				spec = row.r.Task.Spec
+			}
+			policy, policyErr := engine.MatchStopPolicy(spec, got.Config)
 			if policyErr != nil || present && policy != stop {
 				return errors.Join(engine.ErrStopPolicy, policyErr)
 			}

@@ -21,7 +21,9 @@ import (
 // starting (a task coming up, or the mesh to it after this sfcd
 // started): for one wait after its first check, a failed check or
 // request retries at the check interval instead of holding it down a
-// whole wait. A target (address, port, path) is
+// whole wait. So does one whose server came back, even once a check has
+// passed: the path or a request sent before it was back can still fail.
+// A target (address, port, path) is
 // checked once per node however many instances and services name it, with
 // the shortest wait among them.
 
@@ -70,6 +72,9 @@ func (m *Manager) recheckOf(s Spec) time.Duration {
 // healthResult is one check's (or failed request's) verdict.
 type healthResult struct {
 	healthy bool
+	// request: a request that could not reach the target found it down, no
+	// check.
+	request bool
 	at      time.Time
 	seq     uint64
 }
@@ -79,10 +84,11 @@ type healthTarget struct {
 	result   healthResult
 	probed   bool
 	// startUntil ends the first check's retries (a task still starting)
-	// unless the target was seen healthy first; recheckAt is a scheduled
+	// unless the target was seen healthy first; returned: its server came
+	// back, and a healthy check does not end them; recheckAt is a scheduled
 	// recheck; awaitSince waits for a request.
 	startUntil, recheckAt, awaitSince time.Time
-	seenHealthy                       bool
+	seenHealthy, returned             bool
 	users                             map[*instance]healthUse
 }
 
@@ -186,7 +192,7 @@ func (h *healthHub) claim(t *healthTarget) healthResult {
 // target takes: the check interval (at least a second), never past the
 // wait.
 func (t *healthTarget) starting(now time.Time, wait, interval time.Duration) (time.Duration, bool) {
-	if t.seenHealthy || wait <= 0 || !now.Before(t.startUntil) {
+	if t.seenHealthy && !t.returned || wait <= 0 || !now.Before(t.startUntil) {
 		return 0, false
 	}
 	return min(max(interval, time.Second), wait), true
@@ -234,8 +240,12 @@ func (h *healthHub) down(key string, now time.Time) healthResult {
 	}
 	wait, interval := t.shortest(now)
 	h.seq++
+	if !t.probed && t.startUntil.IsZero() && wait > 0 {
+		// Its owner is back and no check has started yet.
+		t.startUntil = now.Add(wait)
+	}
 	t.probed = true
-	t.result = healthResult{healthy: false, at: now, seq: h.seq}
+	t.result = healthResult{request: true, at: now, seq: h.seq}
 	t.awaitSince = time.Time{}
 	if retry, starting := t.starting(now, wait, interval); starting {
 		t.recheckAt = now.Add(retry)
@@ -256,7 +266,7 @@ func (h *healthHub) stale(key string) {
 	if t == nil || t.inflight || !t.result.healthy {
 		return
 	}
-	t.probed, t.seenHealthy, t.startUntil = false, false, time.Time{}
+	t.probed, t.seenHealthy, t.returned, t.startUntil = false, false, true, time.Time{}
 }
 
 // forget drops what an instance named once it stops.
@@ -301,7 +311,7 @@ func (h *healthHub) checkNow(key string, now time.Time, restart bool) bool {
 	}
 	if restart {
 		if wait, _ := t.shortest(now); wait > 0 {
-			t.seenHealthy, t.startUntil = false, now.Add(wait)
+			t.seenHealthy, t.returned, t.startUntil = false, true, now.Add(wait)
 		}
 	}
 	t.awaitSince, t.recheckAt = time.Time{}, now
@@ -319,7 +329,7 @@ func (h *healthHub) restarting(key string, now time.Time) {
 		return
 	}
 	if wait, _ := t.shortest(now); wait > 0 {
-		t.seenHealthy, t.startUntil = false, now.Add(wait)
+		t.seenHealthy, t.returned, t.startUntil = false, true, now.Add(wait)
 		if t.probed && !t.result.healthy {
 			t.awaitSince, t.recheckAt = time.Time{}, now
 		}

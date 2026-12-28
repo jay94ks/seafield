@@ -12,6 +12,7 @@ import (
 
 	"github.com/jay94ks/seafield/internal/network"
 	"github.com/jay94ks/seafield/internal/reconcile"
+	"github.com/jay94ks/seafield/internal/storage"
 	"github.com/moby/moby/api/types/container"
 	dockernet "github.com/moby/moby/api/types/network"
 )
@@ -23,6 +24,8 @@ type multiBridge struct {
 	returned []string
 	fail     string // ReturnConsumer of this key fails
 	pinned   map[string]bool
+	// unknown lists the Bridges this node has no record of.
+	unknown map[string]bool
 	// otherGeneration keys hold this consumer's pin at another generation.
 	otherGeneration map[string]bool
 	consumer        string
@@ -40,6 +43,9 @@ func (b *multiBridge) View(key string) (reconcile.Record, error) {
 }
 
 func (b *multiBridge) Acquire(_ context.Context, key, consumer string, _ uint64) (network.BridgeLease, error) {
+	if b.unknown[key] {
+		return network.BridgeLease{}, storage.ErrMissing
+	}
 	l, ok := b.leases[key]
 	if !ok {
 		return l, network.ErrPolicy
@@ -53,6 +59,9 @@ func (b *multiBridge) Acquire(_ context.Context, key, consumer string, _ uint64)
 	return l, nil
 }
 func (b *multiBridge) InspectConsumer(_ context.Context, key, _ string, _ uint64) (network.BridgeLease, error) {
+	if b.unknown[key] {
+		return network.BridgeLease{}, storage.ErrMissing
+	}
 	l, ok := b.leases[key]
 	if !ok {
 		return l, network.ErrPolicy
@@ -63,6 +72,9 @@ func (b *multiBridge) InspectConsumer(_ context.Context, key, _ string, _ uint64
 	return l, nil
 }
 func (b *multiBridge) ReturnConsumer(key, _ string, _ uint64) error {
+	if b.unknown[key] {
+		return storage.ErrMissing
+	}
 	b.returned = append(b.returned, key)
 	if key == b.fail {
 		return errors.New("stuck bridge")

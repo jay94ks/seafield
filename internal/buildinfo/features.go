@@ -332,6 +332,9 @@ const (
 	// SetAppSecretScopePins is a plan with secrets of the app's own scope read
 	// again as it was stored.
 	SetAppSecretScopePins uint8 = 88
+	// SetAppTakeoverSources is a takeover that keeps the record of every
+	// earlier rollout a running container still comes from.
+	SetAppTakeoverSources uint8 = 89
 	// SetAppDownRemoved is a release-inputs report of a Task the current
 	// deploy removes.
 	SetAppDownRemoved uint8 = 38
@@ -560,6 +563,7 @@ var setNames = map[[2]uint8]string{
 	{GroupApp, SetAppSurgeReplan}:                   "app-surge-replan",
 	{GroupApp, SetAppTakeoverInputs}:                "app-takeover-inputs",
 	{GroupApp, SetAppSecretScopePins}:               "app-secret-scope-pins",
+	{GroupApp, SetAppTakeoverSources}:               "app-takeover-sources",
 	{GroupApp, SetAppFolderBuild}:                   "app-folder-build",
 	{GroupApp, SetAppOneShotWave}:                   "app-one-shot-wave",
 	{GroupApp, SetAppImageFirst}:                    "app-image-first",
@@ -934,6 +938,10 @@ var (
 	// stored plan that uses a secret of the app's own scope is read by the ID
 	// it was pinned to. Without it such a plan is refused. Not baseline.
 	AppSecretScopePinsV1 = Feature{GroupApp, SetAppSecretScopePins, 1, ""}
+	// AppTakeoverSourcesV1: a begin-app entry that names it takes a deploy
+	// over keeping, for every running container, the record of the rollout
+	// that made it, and says why when a record it needs is gone.
+	AppTakeoverSourcesV1 = Feature{GroupApp, SetAppTakeoverSources, 1, ""}
 	// AppFolderBuildV1: the folder transfer between nodes and a
 	// publish-build-zip entry. Without it `sfcli build <folder>` is refused
 	// and a ZIP is uploaded in chunks as before.
@@ -1186,6 +1194,7 @@ var featureTable = []struct {
 	{AppSurgeReplanV1, "a moved image tag or a changed connection need replaces a service side by side instead of stopping it first"},
 	{AppTakeoverInputsV1, "a deploy that takes over a stuck one leaves the secrets of the containers that keep running"},
 	{AppSecretScopePinsV1, "an app may use a secret made for it alone (sfcli secret create --app)"},
+	{AppTakeoverSourcesV1, "a deploy that replaces a stalled one also works after several stalled deploys in a row"},
 	{AppFolderBuildV1, "sfcli build builds a local folder, and a ZIP is uploaded as a stream that continues where it stopped"},
 	{AppReplicaServerIDV1, "a service placed on several servers runs on ones whose id starts with a digit, in a network with managed DNS"},
 	{AppWaveSplitV1, "a replaced service that may run twice for a while keeps doing so when another service of its server mounts a volume"},
@@ -1261,7 +1270,7 @@ var featureTable = []struct {
 // one, and nothing is refused for one.
 func Baseline(f Feature) bool {
 	f = f.Normalize()
-	if f.Postfix != "" || f.Version != 1 || f.Group == GroupNetwork && f.Set == SetNetworkTransit || f.Group == GroupMember || f.Group == GroupState && (f.Set == SetStateTombstonePurge || f.Set == SetStateLedgerRelease || f.Set == SetStateRefusalCodes) || f.Group == GroupApp && (f.Set == SetAppCarriedRelease || f.Set == SetAppIngressSharedRuntime || f.Set == SetAppIngressDomainPermit || f.Set == SetAppObservationFacts || f.Set == SetAppWorkloadMemoryBudget || f.Set == SetAppNodeMemoryOverrides || f.Set == SetAppIngressGatewayGrant || f.Set == SetAppNetworkRefOwnShare || f.Set == SetAppGatewayStepNode || f.Set == SetAppGatewayApproval || f.Set == SetAppGatewayBackendGrant || f.Set == SetAppGatewayConsumer || f.Set == SetAppFollowedAbsent || f.Set == SetAppInputsCarry || f.Set == SetAppBindingNeeds || f.Set == SetAppIngressDefaults || f.Set == SetAppIngressRouteSet || f.Set == SetAppIngressServiceSet || f.Set == SetAppIngressLineClose || f.Set == SetAppSurgeLateReport || f.Set == SetAppTagHoldPlan || f.Set == SetAppSurgeDown || f.Set == SetAppDeploymentTakeover || f.Set == SetAppFailedBase || f.Set == SetAppSurgeNeeds || f.Set == SetAppWaveSplit || f.Set == SetAppWaveSplitAdded || f.Set == SetAppRetiredBackendReport || f.Set == SetAppRegistryServerID || f.Set == SetAppReplicaServerID || f.Set == SetAppOneShotWave || f.Set == SetAppOneShotEdge || f.Set == SetAppDownRemoved || f.Set == SetAppTaskStart || f.Set == SetAppKeptTaskStart || f.Set == SetAppSurgeIngress || f.Set == SetAppReplaceAll || f.Set == SetAppTakeoverAddresses || f.Set == SetAppAbandonedFence || f.Set == SetAppDelete || f.Set == SetAppImageFirst || f.Set == SetAppMaintenance || f.Set == SetAppLostListener || f.Set == SetAppStandaloneAgain || f.Set == SetAppStartTries || f.Set == SetAppExitCheck || f.Set == SetAppSurgeDependents || f.Set == SetAppRouteRequests || f.Set == SetAppFolderBuild || f.Set == SetAppCDCarriedPlan || f.Set == SetAppIngressDefaultsKept || f.Set == SetAppWaitFor || f.Set == SetAppTenantFinishBooks || f.Set == SetAppSurgeNewListener || f.Set == SetAppHeldReplan || f.Set == SetAppTenantNameReuse || f.Set == SetAppHeldListenerDrain || f.Set == SetAppDeletedNameReuse || f.Set == SetAppPauseWait || f.Set == SetAppVolumeWait || f.Set == SetAppIngressErrorRules || f.Set == SetAppPruneRemoved || f.Set == SetAppSurgeReplan || f.Set == SetAppTakeoverInputs || f.Set == SetAppSecretScopePins || f.Set == SetAppIngressReplicaSet || f.Set == SetAppReplicaGone || f.Set == SetAppVerifyingTakeover) {
+	if f.Postfix != "" || f.Version != 1 || f.Group == GroupNetwork && f.Set == SetNetworkTransit || f.Group == GroupMember || f.Group == GroupState && (f.Set == SetStateTombstonePurge || f.Set == SetStateLedgerRelease || f.Set == SetStateRefusalCodes) || f.Group == GroupApp && (f.Set == SetAppCarriedRelease || f.Set == SetAppIngressSharedRuntime || f.Set == SetAppIngressDomainPermit || f.Set == SetAppObservationFacts || f.Set == SetAppWorkloadMemoryBudget || f.Set == SetAppNodeMemoryOverrides || f.Set == SetAppIngressGatewayGrant || f.Set == SetAppNetworkRefOwnShare || f.Set == SetAppGatewayStepNode || f.Set == SetAppGatewayApproval || f.Set == SetAppGatewayBackendGrant || f.Set == SetAppGatewayConsumer || f.Set == SetAppFollowedAbsent || f.Set == SetAppInputsCarry || f.Set == SetAppBindingNeeds || f.Set == SetAppIngressDefaults || f.Set == SetAppIngressRouteSet || f.Set == SetAppIngressServiceSet || f.Set == SetAppIngressLineClose || f.Set == SetAppSurgeLateReport || f.Set == SetAppTagHoldPlan || f.Set == SetAppSurgeDown || f.Set == SetAppDeploymentTakeover || f.Set == SetAppFailedBase || f.Set == SetAppSurgeNeeds || f.Set == SetAppWaveSplit || f.Set == SetAppWaveSplitAdded || f.Set == SetAppRetiredBackendReport || f.Set == SetAppRegistryServerID || f.Set == SetAppReplicaServerID || f.Set == SetAppOneShotWave || f.Set == SetAppOneShotEdge || f.Set == SetAppDownRemoved || f.Set == SetAppTaskStart || f.Set == SetAppKeptTaskStart || f.Set == SetAppSurgeIngress || f.Set == SetAppReplaceAll || f.Set == SetAppTakeoverAddresses || f.Set == SetAppAbandonedFence || f.Set == SetAppDelete || f.Set == SetAppImageFirst || f.Set == SetAppMaintenance || f.Set == SetAppLostListener || f.Set == SetAppStandaloneAgain || f.Set == SetAppStartTries || f.Set == SetAppExitCheck || f.Set == SetAppSurgeDependents || f.Set == SetAppRouteRequests || f.Set == SetAppFolderBuild || f.Set == SetAppCDCarriedPlan || f.Set == SetAppIngressDefaultsKept || f.Set == SetAppWaitFor || f.Set == SetAppTenantFinishBooks || f.Set == SetAppSurgeNewListener || f.Set == SetAppHeldReplan || f.Set == SetAppTenantNameReuse || f.Set == SetAppHeldListenerDrain || f.Set == SetAppDeletedNameReuse || f.Set == SetAppPauseWait || f.Set == SetAppVolumeWait || f.Set == SetAppIngressErrorRules || f.Set == SetAppPruneRemoved || f.Set == SetAppSurgeReplan || f.Set == SetAppTakeoverInputs || f.Set == SetAppSecretScopePins || f.Set == SetAppIngressReplicaSet || f.Set == SetAppReplicaGone || f.Set == SetAppVerifyingTakeover || f.Set == SetAppTakeoverSources) {
 		return false
 	}
 	return slices.ContainsFunc(featureTable, func(e struct {
@@ -1343,6 +1352,7 @@ var Own = mustFeatures(
 	AppTagHoldPlanV1,
 	AppTakeoverAddressesV1,
 	AppTakeoverInputsV1,
+	AppTakeoverSourcesV1,
 	AppTaskEngineRestartV1,
 	AppTaskImageDigestV1,
 	AppTaskStartV1,
@@ -1422,6 +1432,7 @@ var Late = mustFeatures(
 	AppTakeoverAddressesV1,
 	AppTakeoverInputsV1,
 	AppSecretScopePinsV1,
+	AppTakeoverSourcesV1,
 	AppWaveSplitV1,
 	AppImageFirstV1,
 	AppWaveSplitAddedV1,

@@ -14,6 +14,7 @@ import (
 	"github.com/jay94ks/seafield/internal/engine"
 	"github.com/jay94ks/seafield/internal/network"
 	"github.com/jay94ks/seafield/internal/reconcile"
+	"github.com/jay94ks/seafield/internal/storage"
 	"github.com/moby/moby/api/types/container"
 	dockernet "github.com/moby/moby/api/types/network"
 	"github.com/moby/moby/client"
@@ -148,6 +149,25 @@ func (d *DockerDriver) syncRunning(ctx context.Context, s ContainerSpec, id engi
 		return got, err
 	}
 	return updated.Container, nil
+}
+
+// withSettingsOf is got as removal compares it with s. A change of in-place
+// settings that the engine refused, or applied in part, leaves the container
+// with some of its earlier ones; they do not say whose container it is.
+func withSettingsOf(got container.InspectResponse, s ContainerSpec) container.InspectResponse {
+	if got.Config == nil || got.HostConfig == nil {
+		return got
+	}
+	config, host := *got.Config, *got.HostConfig
+	host.Memory, host.NanoCPUs = s.Memory, s.NanoCPU
+	if s.Logging != nil && host.LogConfig.Type == s.Logging.Driver {
+		host.LogConfig = s.Logging.Native()
+	}
+	if s.Process != nil {
+		config.Healthcheck = s.Process.Healthcheck
+	}
+	got.Config, got.HostConfig = &config, &host
+	return got
 }
 
 func inPlaceAttachments(applied, target reconcile.Resource) bool {
@@ -354,4 +374,86 @@ func (m *Manager) AddressDetached(ctx context.Context, key string, generation ui
 		return false, errors.Join(reconcile.ErrPending, err, ctx.Err())
 	}
 	return true, nil
+}
+
+// unfinishedNetworks is the Applied spec of an Apply that changes the extra
+// networks of the running container and has not finished.
+func (d *DockerDriver) unfinishedNetworks(op reconcile.Operation) (ContainerSpec, bool) {
+	if op.Kind != reconcile.Apply || !inPlaceAttachments(d.applied, op.Target) {
+		return ContainerSpec{}, false
+	}
+	old, err := DecodeContainer(d.applied.Spec)
+	return old, err == nil
+}
+
+// attachmentsNotIn is the extra networks of s that other does not have.
+func attachmentsNotIn(s, other ContainerSpec) []TaskAttachment {
+	var out []TaskAttachment
+	for _, a := range s.Attachments {
+		if !slices.ContainsFunc(other.Attachments, func(b TaskAttachment) bool { return b.Bridge == a.Bridge }) {
+			out = append(out, a)
+		}
+	}
+	return out
+}
+
+// changedNetworks is s with every network whose pin an unfinished change of the
+// extra networks may hold, and the leases of those the change adds or drops
+// that are pinned, by Bridge. This node may have no record at all of such a
+// network: it then holds no pin, and the removal leaves it out. Without an
+// unfinished change it is s itself.
+func (d *DockerDriver) changedNetworks(ctx context.Context, s ContainerSpec, id engine.Identity, op reconcile.Operation) (all ContainerSpec, optional []TaskAttachment, pinned map[string]network.BridgeLease, err error) {
+	old, changing := d.unfinishedNetworks(op)
+	if !changing {
+		return s, nil, nil, nil
+	}
+	optional = slices.Concat(attachmentsNotIn(s, old), attachmentsNotIn(old, s))
+	all, pinned = s, map[string]network.BridgeLease{}
+	all.Attachments = nil
+	for _, a := range slices.Concat(s.Attachments, attachmentsNotIn(old, s)) {
+		if slices.ContainsFunc(optional, func(b TaskAttachment) bool { return b.Bridge == a.Bridge }) {
+			bridges := d.bridgeManager(s, a.BridgeOwner)
+			if bridges == nil {
+				return s, nil, nil, engine.ErrOwnership
+			}
+			lease, inspectErr := bridges.InspectConsumer(ctx, a.Bridge, containerConsumer(id), a.BridgeGeneration)
+			switch {
+			case errors.Is(inspectErr, storage.ErrMissing):
+				continue
+			case errors.Is(inspectErr, reconcile.ErrLease):
+				// Never taken or already returned.
+			case inspectErr != nil:
+				return s, nil, nil, inspectErr
+			default:
+				pinned[a.Bridge] = lease
+			}
+		}
+		all.Attachments = append(all.Attachments, a)
+	}
+	return all, optional, pinned, nil
+}
+
+// retiringNetworks reads the pins of the container got for its removal. A
+// change of its extra networks that did not finish leaves it on any of those
+// the change adds or drops. all is s with every such network, whose pins the
+// removal returns; matched is s with those the container is on, and leases
+// follows matched.Networks().
+func (d *DockerDriver) retiringNetworks(ctx context.Context, s ContainerSpec, id engine.Identity, op reconcile.Operation, got container.InspectResponse) (all, matched ContainerSpec, leases []network.BridgeLease, err error) {
+	all, optional, pinned, err := d.changedNetworks(ctx, s, id, op)
+	if err != nil {
+		return s, s, nil, err
+	}
+	matched = all
+	matched.Attachments = nil
+	for _, a := range all.Attachments {
+		if slices.ContainsFunc(optional, func(b TaskAttachment) bool { return b.Bridge == a.Bridge }) {
+			// Without a pin an endpoint on it fails the match.
+			if lease, ok := pinned[a.Bridge]; !ok || taskEndpoint(got.NetworkSettings, lease) == nil {
+				continue
+			}
+		}
+		matched.Attachments = append(matched.Attachments, a)
+	}
+	leases, err = d.inspectNetworks(ctx, matched, id)
+	return all, matched, leases, err
 }

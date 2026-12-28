@@ -334,7 +334,7 @@ func (i *instance) probeBackend(s Spec, b BackendSpec) (healthy, known bool) {
 
 // recordHealth writes a verdict into the backend's service balancer,
 // unless the backend was replaced meanwhile.
-func (i *instance) recordHealth(svc Service, b BackendSpec, healthy bool) {
+func (i *instance) recordHealth(svc Service, b BackendSpec, result healthResult) {
 	i.mu.Lock()
 	defer i.mu.Unlock()
 	r := i.copyRecord()
@@ -342,8 +342,14 @@ func (i *instance) recordHealth(svc Service, b BackendSpec, healthy bool) {
 	if !exists || !sameBackend(current, b) {
 		return // an old verdict cannot update its replacement
 	}
-	if current.Suspended || i.heldUnacquiredLocked(svc.ID, current) {
-		healthy = false
+	healthy, why := result.healthy, "health check"
+	if result.request {
+		why = "a request could not reach it"
+	}
+	if healthy && current.Suspended {
+		healthy, why = false, "its owner is lost"
+	} else if i.heldUnacquiredLocked(svc.ID, current) {
+		healthy, why = false, "its address is not acquired yet"
 	}
 	bal, e := RestoreBalancer(r.Balances[svc.ID])
 	was, draining := false, backendDraining(r, current)
@@ -364,7 +370,7 @@ func (i *instance) recordHealth(svc Service, b BackendSpec, healthy bool) {
 		i.failed = e
 		return
 	}
-	i.healthEvent(r.Spec, current, "health check", was, healthy)
+	i.healthEvent(r.Spec, current, why, was, healthy)
 	if healthy {
 		i.restart.wake()
 	}
@@ -493,7 +499,7 @@ func (i *instance) health() {
 				target := healthTargetKey(b)
 				result, check := i.manager.health.round(target, i, i.manager.recheckOf(s), time.Duration(s.HealthIntervalMS)*time.Millisecond, last, now)
 				if fresh(key, result) {
-					i.recordHealth(svc, b, result.healthy)
+					i.recordHealth(svc, b, result)
 				} else if result.healthy && result.seq != 0 && i.heldDownAgainstHub(svc, b) {
 					// The hub keeps a healthy target as it is and never checks
 					// it again, while the balancer set the backend down without
@@ -516,7 +522,7 @@ func (i *instance) health() {
 						return
 					}
 					if r := i.manager.health.done(target, healthy, time.Now()); fresh(key, r) {
-						i.recordHealth(svc, b, r.healthy)
+						i.recordHealth(svc, b, r)
 					}
 				}()
 			}

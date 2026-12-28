@@ -7,12 +7,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/jay94ks/seafield/internal/cluster"
 	"github.com/jay94ks/seafield/internal/cluster/control"
+	"github.com/jay94ks/seafield/internal/cluster/state"
 	"github.com/jay94ks/seafield/internal/deployment"
 	"github.com/jay94ks/seafield/internal/logsub"
 
@@ -68,10 +70,10 @@ func (q *inputRestore) start(ctx context.Context, wg *sync.WaitGroup, lost []los
 	}()
 }
 
-// restoreLostInputs writes again, after a reboot, the values of the
-// originals a running deploy still keeps: containers of a generation that is
-// no longer the Task's current one. The current generation is written by its
-// own inputs step. Nothing waits for it: it runs beside the caller, a value
+// restoreLostInputs writes again, after a reboot, the values of every kept
+// generation no inputs step writes: the originals a running deploy still
+// keeps, and the current generation of a Task the deploy has not reached yet.
+// Nothing waits for it: it runs beside the caller, a value
 // that cannot be read is logged with its reason, and the original still stops
 // without it.
 func (r *Runtime) restoreLostInputs(v cluster.View, apps control.Apps) {
@@ -83,9 +85,10 @@ func (r *Runtime) restoreLostInputs(v cluster.View, apps control.Apps) {
 		return
 	}
 	var lost []lostInput
+	works := appWorkloads(apps, r.Identity.Public)
 	for _, b := range store.Lost() {
 		key, generation := deployment.TaskOf(b), b.Needs().Generation
-		if o := v.State.Object(key); !o.Present || o.Generation == generation {
+		if o := v.State.Object(key); !o.Present || writtenByStep(works, v.State.Object, key, generation) {
 			continue
 		}
 		task, _, held := apps.GenerationBinding(key, generation)
@@ -103,6 +106,18 @@ func (r *Runtime) restoreLostInputs(v cluster.View, apps control.Apps) {
 		}})
 	}
 	r.restore.start(r.ctx, &r.wg, lost)
+}
+
+// writtenByStep reports whether an inputs step of works writes generation of
+// the Task key: one is applied for it and the inputs object is of that
+// generation.
+func writtenByStep(works []appWorkload, object func(string) state.Object, key string, generation uint64) bool {
+	for _, w := range works {
+		if w.step.Kind == "inputs" && strings.Replace(w.step.Key, "workload/inputs/", "workload/task/", 1) == key && object(w.step.Key).Generation == generation {
+			return true
+		}
+	}
+	return false
 }
 
 func (r *Runtime) restoreInputs(ctx context.Context, store *deployment.ProjectionStore, task deployment.ObjectRef, b deployment.Binding) error {

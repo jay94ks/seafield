@@ -176,10 +176,7 @@ func (e Execution) validReplacement() bool {
 			if !ok {
 				return false
 			}
-			at := old.index(stage.Key)
-			actual := old.d.Stages[at]
-			original := old.d.Plan.Steps[at]
-			if actual.Command == nil || actual.Result == nil || actual.Result.Code != state.Applied || actual.Command.Value != previous.Command.Value || actual.Result.Revision != previous.Result.Revision || actual.Result.Generation != previous.Result.Generation || original.Kind != previous.Step.Kind || original.Node != previous.Step.Node || original.Owner != previous.Step.Owner || !bytes.Equal(original.Goal, previous.Step.Goal) {
+			if !old.ran(*previous) {
 				return false
 			}
 		}
@@ -512,7 +509,7 @@ func (a Inventory) beginReplacement(c access.Catalog, ctx PlanningContext, b Blu
 	}
 	e.d.Replacement = &replacementExecution{Plan: plan, Previous: previousExecution}
 	if takingOver {
-		promoted, err := a.promotedSources(old, plan)
+		promoted, err := a.promotedSources(old, plan, Execution{d: *previousExecution}, ctx.Features[FeatureTakeoverSources])
 		if err != nil {
 			return a, err
 		}
@@ -555,6 +552,11 @@ func (a Inventory) beginReplacement(c access.Catalog, ctx PlanningContext, b Blu
 					e.d.Stages[index].Abandoned = &left
 				}
 			}
+		}
+	}
+	if takingOver && ctx.Features[FeatureTakeoverSources] {
+		if key, lost := e.lostSource(); lost {
+			return a, refuseTakeover("TAKEOVER_SOURCE_LOST", key, "the record of the earlier deploy that started this container is gone, so a deploy that changes it cannot replace it: keep this service in the file as it runs, or take the app down and deploy again")
 		}
 	}
 	// The mark is the rollout's own rule, which a plan made again keeps.

@@ -147,3 +147,28 @@ func TestAStopOfAContainerWithVolumesIsSentAgain(t *testing.T) {
 		_ = s.Close()
 	}
 }
+
+// A stop grace period changed in place is the one the container is stopped
+// with, though the engine keeps the one it was created with.
+func TestRetireUsesTheStopGraceChangedInPlace(t *testing.T) {
+	f, refs := stopPolicyBatch(t)
+	s := f.open(t)
+	defer func() { _ = s.Close() }()
+	ctx := context.Background()
+	if err := s.ActivateAll(ctx, refs); err != nil {
+		t.Fatal(err)
+	}
+	current, _ := json.Marshal(map[string]any{
+		"Schema":  1,
+		"Stop":    engine.StopPolicy{GraceSeconds: 30, Signal: "SIGQUIT"},
+		"Process": map[string]string{"StopSignal": "SIGQUIT"},
+		"Created": map[string]any{"Stop": engine.StopPolicy{GraceSeconds: 120, Signal: "SIGQUIT"}},
+	})
+	f.http.exitState = &container.State{Status: container.StateExited, StartedAt: "2026-11-14T01:00:00Z", FinishedAt: "2026-11-14T01:02:00Z"}
+	if err := s.RetireAllAs(ctx, refs, string(current)); err != nil {
+		t.Fatal(err)
+	}
+	if _, stops, _, grace, signal := f.http.seen(); stops != 1 || grace != "30" || signal != "SIGQUIT" {
+		t.Fatal("stopped with", stops, grace, signal)
+	}
+}
